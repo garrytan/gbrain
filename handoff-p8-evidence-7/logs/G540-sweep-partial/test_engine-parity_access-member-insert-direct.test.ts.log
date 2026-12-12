@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-member-insert-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) member insertion creates groups and exposes the stored member [209.38ms]
+(pass) duplicate member rejection keeps the original member and group set [141.60ms]
+[pglite arm] test/engine-parity/access-member-insert-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-member-insert-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-member-insert-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 38 expect() calls
+Ran 2 tests across 1 file. [3.91s]

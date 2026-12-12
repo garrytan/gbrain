@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/import-path.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import path guards > markSourceSynced stamps only the selected source and answers false for an unknown one [188.96ms]
+(pass) engine parity: import path guards > getSource returns one source row with its import columns; an unknown id is null [109.09ms]
+(pass) engine parity: import path guards > getConfigValues returns the stored rows of the named keys, ordered by key; unset keys are absent [100.26ms]
+(pass) engine parity: import path guards > readManagedModeRows returns the one unmanaged row of a fresh brain; getSourceStrictness is true only for canonical git [98.43ms]
+(pass) engine parity: import path guards > readPersistenceBrainId returns the brain identity, the same on every read [89.59ms]
+(pass) engine parity: import path guards > insertLocalWriterRow registers a writer once; readLocalWriterRow returns it, with or without the share lock [91.27ms]
+(pass) engine parity: import path guards > readTransactionSettings and applyTransactionSettings read and set settings inside the transaction only [75.34ms]
+(pass) engine parity: import path guards > readLedgerSource probes a source: an unknown id is null, a plain source has no coverage, and the batch probe reads the managed mode [124.06ms]
+(pass) engine parity: import path guards > isFolderRestricted is false for an open folder and true under a folder rule or a pending prefix [113.11ms]
+[pglite arm] test/engine-parity/import-path.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-path.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-path.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 182 expect() calls
+Ran 9 tests across 1 file. [4.45s]

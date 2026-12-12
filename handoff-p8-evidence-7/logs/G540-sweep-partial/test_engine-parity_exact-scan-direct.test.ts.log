@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-scan-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) exact scan returns null for a phrase with no words and no rows for an empty store [159.19ms]
+(pass) exact scan source and cursor filters exclude pages without silently returning them [163.79ms]
+(pass) exact scan reports an unchunked populated segmented body as a gap [147.28ms]
+(pass) exact held-snippet reads preserve key positions and rescan chunks in page and chunk order [152.54ms]
+(pass) exact held-snippet reads apply the caller page policy under excludePrivate [181.62ms]
+[pglite arm] test/engine-parity/exact-scan-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-scan-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-scan-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 68 expect() calls
+Ran 5 tests across 1 file. [4.41s]

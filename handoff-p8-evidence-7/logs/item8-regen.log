@@ -1,0 +1,43 @@
+$ bun scripts/regen-all.ts
+regen:all: schema (src/schema-embedded) ok
+regen:all: schema migrations bundle ok
+regen:all: pglite fresh schema snapshot ok
+regen:all: behavior-change table (behavior-changes.d) ok
+regen:all: error-code registry docs ok
+regen:all: agent operator protocol blocks ok
+regen:all: lookup table copies ok
+regen:all: harness adapter reference ok
+regen:all: operation manifest ok
+regen:all: public surface (docs/contracts/public-surface.json) ok
+regen:all: CLI reference (docs/CLI_REFERENCE.md) ok
+regen:all: MCP tool catalog ok
+regen:all: MCP tool reference (docs/mcp/TOOL_REFERENCE.md) ok
+regen:all: skills manifest ok
+regen:all: bundled skills module ok
+regen:all: eval metric glossary ok
+regen:all: CLI flag registry ok
+regen:all: plugin tree + persona variants ok
+                                  ^
+error: Browser build cannot import Bun builtin: "bun". When bundling for Bun, set target to 'bun'
+    at /var/tmp/p8/wt-next/src/core/ai/providers/claude-cli-language-model.ts:36:30
+
+18 | import { randomUUIDv7 } from 'bun';
+                                  ^
+error: Browser build cannot import Bun builtin: "bun". When bundling for Bun, set target to 'bun'
+    at /var/tmp/p8/wt-next/src/core/minions/spend-authorization.ts:18:30
+
+96 | import { randomUUIDv7 } from 'bun';
+                                  ^
+error: Browser build cannot import Bun builtin: "bun". When bundling for Bun, set target to 'bun'
+    at /var/tmp/p8/wt-next/src/core/minions/handlers/subagent.ts:96:30
+
+21 | import { randomUUIDv7 } from 'bun';
+                                  ^
+error: Browser build cannot import Bun builtin: "bun". When bundling for Bun, set target to 'bun'
+    at /var/tmp/p8/wt-next/src/core/minions/budget-meter.ts:21:30
+
+Bun v1.4.5 (Linux x64)
+regen:all: FAILED at slim OpenClaw context-engine plugin (bun scripts/generate-openclaw-context-engine-plugin.ts, exit 1).
+Fix: run that command directly, fix what it reports, then rerun bun run regen:all. Docs: docs/RELEASING.md#generated-artifacts
+error: script "regen:all" exited with code 1
+rc=1

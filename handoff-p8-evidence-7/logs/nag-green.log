@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/mcp-backup-nag.serial.test.ts:
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > warn cache + transport 'stdio' → extra block once per process; content[0] untouched [47.78ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport 'http' + warn cache → NO block (stdio-only notice); a later stdio call still gets it [7.21ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport UNSET + warn cache → NO block (fail-closed) [2.52ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > aggregate block never leaks local paths or source ids [2.53ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > ok cache → no backup block [2.45ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) maybeAttachBackupNotice (stdio aggregate block) > absent cache → no backup block [5.28ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > GBRAIN_BACKUP_CHECK=0 kill switch silences a warn cache [2.40ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > opts.remote:false (local gbrain call) → no backup block even with warn cache on stdio [1.75ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > hourly latch: an ok-cache consult blinds a warn cache written moments later, until reset [6.21ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > nag-gate integration: one shown block records an mcp entry + global_shown_count 1 [2.43ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport 'http' NEVER computes: cache stays absent, sources query never issued [302.66ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport UNSET is fail-closed: no compute, no sources query [317.59ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) stdio-gated refresher (TRUST PIN) > transport 'stdio' kicks the in-process refresher: absent cache gets computed + persisted [6.60ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) stdio-gated refresher (TRUST PIN) > attempt floor arms on the fresh-cache no-op path: a deleted cache is NOT recomputed within the hour [412.99ms]
+
+ 14 pass
+ 0 fail
+ 54 expect() calls
+Ran 14 tests across 1 file. [1.56s]

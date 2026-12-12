@@ -1,0 +1,68 @@
+bun test v1.4.5 (a7733435c)
+
+test/mcp-backup-nag.serial.test.ts:
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > warn cache + transport 'stdio' → extra block once per process; content[0] untouched [44.90ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport 'http' + warn cache → NO block (stdio-only notice); a later stdio call still gets it [6.64ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport UNSET + warn cache → NO block (fail-closed) [2.74ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > aggregate block never leaks local paths or source ids [2.43ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > ok cache → no backup block [2.18ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > absent cache → no backup block [2005.80ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > GBRAIN_BACKUP_CHECK=0 kill switch silences a warn cache [4.46ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > opts.remote:false (local gbrain call) → no backup block even with warn cache on stdio [2.05ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > hourly latch: an ok-cache consult blinds a warn cache written moments later, until reset [6.56ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > nag-gate integration: one shown block records an mcp entry + global_shown_count 1 [2.47ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport 'http' NEVER computes: cache stays absent, sources query never issued [302.53ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport UNSET is fail-closed: no compute, no sources query [307.56ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+333 |   test("transport 'stdio' kicks the in-process refresher: absent cache gets computed + persisted", async () => {
+334 |     expect(existsSync(backupStatusPath())).toBe(false);
+335 |     await callSearch({ remote: true, transport: 'stdio' });
+336 | 
+337 |     const appeared = await waitFor(() => existsSync(backupStatusPath()), 2000);
+338 |     expect(appeared).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-next/test/mcp-backup-nag.serial.test.ts:338:22)
+(fail) stdio-gated refresher (TRUST PIN) > transport 'stdio' kicks the in-process refresher: absent cache gets computed + persisted [2020.39ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+364 | 
+365 |     // __resetBackupRefreshForTests clears the floor → the compute runs.
+366 |     __resetBackupRefreshForTests();
+367 |     await callSearch({ remote: true, transport: 'stdio' });
+368 |     const appeared = await waitFor(() => existsSync(backupStatusPath()), 2000);
+369 |     expect(appeared).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-next/test/mcp-backup-nag.serial.test.ts:369:22)
+(fail) stdio-gated refresher (TRUST PIN) > attempt floor arms on the fresh-cache no-op path: a deleted cache is NOT recomputed within the hour [2429.65ms]
+
+ 12 pass
+ 2 fail
+ 48 expect() calls
+Ran 14 tests across 1 file. [7.60s]

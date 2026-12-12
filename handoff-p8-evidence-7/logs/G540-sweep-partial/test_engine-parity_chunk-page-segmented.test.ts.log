@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chunk-page-segmented.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: chunk reads of a segmented page > a segmented page with a published body and no chunks is chunkless with content; an empty shell is not [296.21ms]
+(pass) engine parity: chunk reads of a segmented page > a chunk staged for the next generation stays out of getChunkPage and getChunkWindows until the flip [274.15ms]
+(pass) engine parity: chunk reads of a segmented page > a chunk whose occurrence a deferred retire closed stays out of includeUnsealed reads and embedding maintenance [230.41ms]
+(pass) engine parity: chunk reads of a segmented page > the canonical chunk a relational walk names for a segmented page is a chunk of its live body [227.39ms]
+(pass) engine parity: chunk reads of a segmented page > getChunkPage pages a segmented page by position in document order, not by insertion chunk_index [250.35ms]
+(pass) engine parity: chunk reads of a segmented page > getChunkWindows names the manifest occurrence of each segmented chunk [222.29ms]
+(pass) engine parity: chunk reads of a segmented page > getChunkPage returns the visible chunks of a page whose earlier replaces left its chunk_index range far from zero [259.29ms]
+[pglite arm] test/engine-parity/chunk-page-segmented.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunk-page-segmented.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunk-page-segmented.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 94 expect() calls
+Ran 7 tests across 1 file. [5.43s]

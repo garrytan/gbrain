@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/facts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: facts > insertFact stores defaults and every supplied field; listFactsByEntity reads it back [199.73ms]
+(pass) engine parity: facts > listFactsByEntity orders newest valid_from first and pages with limit/offset [130.85ms]
+(pass) engine parity: facts > listFactsByEntity filters by kind, visibility, session, grep (wildcards literal) and consolidation [255.94ms]
+(pass) engine parity: facts > expireFact (forget) hides a fact from active reads, keeps history, and is idempotent [132.93ms]
+(pass) engine parity: facts > expireFact with supersededBy/successorFrom records the successor and ends validity [116.92ms]
+(pass) engine parity: facts > insertFact with supersedeId inserts the successor and closes the old fact atomically [130.87ms]
+(pass) engine parity: facts > listSupersessions filters by since, visibility and limit, newest supersession first [144.02ms]
+(pass) engine parity: facts > activeOnly reads drop validity-lapsed rows; activeOnly:false keeps them [129.79ms]
+(pass) engine parity: facts > listFactsSince windows on creation time, or on event time with eventTime [121.41ms]
+(pass) engine parity: facts > listFactsSince narrows by entity, session, kind, visibility, grep and audit rows before the limit [137.58ms]
+(pass) engine parity: facts > listFactsBySession returns a session newest first and honors filters and paging [134.40ms]
+(pass) engine parity: facts > listFactsKeyset pages oldest-first by (created_at, id) with no gaps or repeats, across two rows that share a timestamp [162.46ms]
+(pass) engine parity: facts > listFactsKeyset applies visibility, entity, session, grep and audit narrowing before the limit [128.91ms]
+(pass) engine parity: facts > insertFacts stores fence rows in order, resolves superseded-by row refs, and skips duplicate row numbers [141.63ms]
+(pass) engine parity: facts > insertFacts deleteForPageFirst replaces a page atomically; deleteFactsForPage spares excluded source prefixes and other pages [151.40ms]
+(pass) engine parity: facts > countUnconsolidatedFacts counts active entity-bound facts and ignores audit rows [157.30ms]
+(pass) engine parity: facts > findCandidateDuplicates (recency arm) returns active same-entity facts newest first, capped by k [141.48ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) ranks by cosine and only compares same-model current vectors [135.33ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) ranks the entity bucket by shared terms [97.83ms]
+(pass) engine parity: facts > findTrajectory returns the typed-claim history chronologically, world-only unless local [153.36ms]
+(pass) engine parity: facts > findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [101.76ms]
+(pass) engine parity: facts > trajectory regressions and scorecard red flags read the metric direction: churn down is fine, burn up and arr down regress [115.55ms]
+(pass) engine parity: facts > getFactsHealth partitions active/expired/consolidated and ranks top entities [156.32ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) orders by ts_rank_cd then newest, stems and drops audit, inactive, speaker and member rows [194.28ms]
+(pass) engine parity: facts > insertFact and insertFacts store a vector rounded to halfvec, with the model and text hash only when a model is named [143.17ms]
+(pass) engine parity: facts > insertFact refuses a vector of the wrong width, a NaN, an empty vector and a value past the halfvec range [128.76ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) orders by halfvec cosine distance and skips rows with no model, another model, another width or an audit source [170.01ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) with an embedding keeps only rows whose vector is comparable, in keyword order [130.75ms]
+(pass) engine parity: facts > findTrajectory returns a point's vector only when it comes from the brain's embedding model and the text is current [126.25ms]
+(pass) engine parity: facts > excludePrivate hides facts whose provenance, entity or holding page the private-provenance policy hides [1364.31ms]
+(pass) engine parity: facts > listSupersessions and findTrajectory apply the private-provenance policy under excludePrivate [784.86ms]
+(pass) engine parity: facts > excludePrivate follows the rename history to a private origin after a later rename drops the alias (#8920) [262.99ms]
+(pass) engine parity: facts > excludePrivate follows a slug alias from a renamed page to its restricted page [302.41ms]
+(pass) engine parity: facts > deletePages drops the aliases and rename history of a purged page, so excludePrivate stops following them [310.01ms]
+(pass) engine parity: facts > purgeDeletedPages drops the aliases and rename history of a purged page, so excludePrivate stops following them [311.59ms]
+[pglite arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/facts.test.ts: 34 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 35 pass
+ 0 fail
+ 1227 expect() calls
+Ran 35 tests across 1 file. [11.03s]

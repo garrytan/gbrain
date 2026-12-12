@@ -1,0 +1,350 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/import-command.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-FveSJq strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.2,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-FveSJq strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-O9mzUS strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-O9mzUS strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-9aiXWk strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-9aiXWk strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) engine parity: gbrain import completes on every engine > a markdown directory imports, then re-imports unchanged, with the same pages, tags and chunks [957.10ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Lc0ApW strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Lc0ApW strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Lc0ApW strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4byoqG strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4byoqG strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4byoqG strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-AILNi1 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-AILNi1 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-AILNi1 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) engine parity: gbrain import completes on every engine > a markdown directory imports, then re-imports one changed file with its new body, tags, aliases and chunks [909.45ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-d5CdrV strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-d5CdrV strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-1ikCKn strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-1ikCKn strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-aC05tI strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-aC05tI strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+(pass) engine parity: gbrain import completes on every engine > a registered folder source imports, then re-imports a changed body and a moved file, and stamps its last sync [837.35ms]
+(pass) engine parity: gbrain import completes on every engine > an unchanged image re-import is skipped without a refusal [189.42ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-y7iuuW strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-y7iuuW strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-tIPNXw strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-tIPNXw strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > markdown import: the stand-in answers what PGLite answers [600.44ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-3hFSHV strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-3hFSHV strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-3hFSHV strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-ssmFbx strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-ssmFbx strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-ssmFbx strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > modified re-import: the stand-in answers what PGLite answers [679.45ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-krkJnp strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-krkJnp strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Rx6S7Z strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Rx6S7Z strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > folder source: the stand-in answers what PGLite answers [685.34ms]
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > unchanged image re-import: the stand-in skips it [164.78ms]
+(pass) the Rust arm compares every import case, refusing none [0.30ms]
+[pglite arm] test/engine-parity/import-command.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-command.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-command.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 92 expect() calls
+Ran 9 tests across 1 file. [12.25s]

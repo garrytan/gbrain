@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/ignored-privacy-label-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the bulk read excludes a page a folder rule covers, a page naming readers and a page with a recognized label [315.95ms]
+(pass) honorAliases: false includes recognized alias-only pages while still excluding visibility, readers and folder rules [197.81ms]
+(pass) the limit applies to the pages that pass, not to the pages scanned [195.97ms]
+(pass) the single-page read returns a live page's stored type and frontmatter, and null for a missing or deleted page [183.78ms]
+[pglite arm] test/engine-parity/ignored-privacy-label-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/ignored-privacy-label-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/ignored-privacy-label-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 64 expect() calls
+Ran 4 tests across 1 file. [4.29s]

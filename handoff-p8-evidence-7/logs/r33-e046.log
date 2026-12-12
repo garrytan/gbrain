@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-repair33-caller-bytes.test.ts:
+(pass) every converted master caller reaches its typed member instead of retaining its converted raw write [0.97ms]
+(pass) impact caller preserves master default bytes before the typed call [0.68ms]
+(pass) impact caller retains its best-effort user-visible write error [1.63ms]
+(pass) agent-session caller sends reattribution before take retirement and preserves typed ids [0.34ms]
+(pass) restore-source caller computes federation before invoking its typed write [0.72ms]
+(pass) fence-attempt caller inserts first state raw then delegates versioned replacement [1.14ms]
+(pass) access repair apply invokes the typed derivation member with its planned page id [0.19ms]
+(pass) reason-purge caller scans its prepared Git range then sends the typed tombstone rows [31.08ms]
+(pass) captured-facts prepared caller applies exactly its typed expiry payload [1.29ms]
+(pass) ontology repair apply carries its fenced snapshot into the typed restore member [1.57ms]
+(pass) timeline repair apply locks its scoped page then rewrites the exact typed row [1.00ms]
+16 | export async function dropRekeyDuplicates(
+17 |   tx: RekeyEngine,
+18 |   sourceId: string,
+19 |   move: { where: string; entity: string; sms: string; params: [unknown, unknown] },
+20 | ): Promise<number> {
+21 |   const losers = await tx.listRekeyLosers(sourceId, move);
+                               ^
+TypeError: tx.listRekeyLosers is not a function. (In 'tx.listRekeyLosers(sourceId, move)', 'tx.listRekeyLosers' is undefined)
+      at dropRekeyDuplicates (/code/garrytan/gbrain-p8/src/core/facts/ontology-rekey.ts:21:27)
+      at <anonymous> (/code/garrytan/gbrain-p8/src/core/repair/facts-rehome.ts:137:13)
+      at async withTransactionSettings (/code/garrytan/gbrain-p8/src/core/persistence/context.ts:38:22)
+(fail) facts-rehome repair rechecks the candidate then invokes its typed move [0.79ms]
+269 |  * before the dump and committed after it has a `purged_at` below the archive time (review #10).
+270 |  */
+271 | export async function replayPurgesInRestore(tx: BrainEngine, input: { lines: PurgeMirrorLine[] | null; archivedAt: string; restoreId: string; allTimes?: boolean }):
+272 |   Promise<PurgeReplayResult> {
+273 |   const { PURGE_SWEEP_STORES } = await import('../persistence/page-purge.ts');
+274 |   const schema = await tx.readPurgeReplaySchema(PURGE_SWEEP_STORES);
+                                ^
+TypeError: tx.readPurgeReplaySchema is not a function. (In 'tx.readPurgeReplaySchema(PURGE_SWEEP_STORES)', 'tx.readPurgeReplaySchema' is undefined)
+      at replayPurgesInRestore (/code/garrytan/gbrain-p8/src/core/belief/purge-mirror.ts:274:27)
+      at async <anonymous> (/code/garrytan/gbrain-p8/src/core/belief/purge-mirror.ts:359:22)
+(fail) purge replay caller preserves the recorded request and hash in its typed replay write [0.92ms]
+
+ 11 pass
+ 2 fail
+ 48 expect() calls
+Ran 13 tests across 1 file. [475.00ms]

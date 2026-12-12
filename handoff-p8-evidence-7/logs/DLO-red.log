@@ -1,0 +1,149 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [403.25ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [246.17ms]
+73 | 
+74 | parityTest('lineGrammar: a moved generation refuses and writes nothing', { methods: ['replaceDerivedLinks'] }, async (engine) => {
+75 |   const f = await fixture(engine, TIMELINE);
+76 |   const lineGrammar = { ...(await readLineGrammarSettings(engine)), generation: '2001-01-01T00:00:00.000Z' };
+77 |   const error = await engine.replaceDerivedLinks(f.origin, f.links, { lineGrammar }).then(() => null, (e: unknown) => e);
+78 |   expect(error).toBeInstanceOf(DerivedLinkSettingsChangedError);
+                     ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class DerivedLinkSettingsChangedError extends DerivedLinkEndpointChangedError]
+Received value: 201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support replaceDerivedLinks (option lineGrammar) yet (it needs the links capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=replaceDerivedLinks (option lineGrammar) capability=links outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "links",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt-red/src/core/ops/contract.ts:206:13)
+      at takeOptions (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/common.ts:35:16)
+      at derivedItem (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/link-queries.ts:138:19)
+      at <anonymous> (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/link-queries.ts:192:18)
+      at run (node:async_hooks:144:29)
+      at _runAdmitted (/var/tmp/p8/wt-red/src/core/rust-engine.ts:542:34)
+
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/derived-link-options.test.ts:78:17)
+      at async checkRustArm (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:426:19)
+(fail) lineGrammar: a moved generation refuses and writes nothing [203.54ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [244.83ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [232.85ms]
+(pass) wanted: the origin's unresolved references are replaced with its links [285.35ms]
+(pass) wanted: a name row with no readAt refuses and writes nothing [169.00ms]
+(pass) batch: every option on every origin, in one transaction [289.86ms]
+145 |   const lineGrammar = await readLineGrammarSettings(engine);
+146 |   const error = await engine.replaceDerivedLinksBatch([
+147 |     { origin: f.origin, links: f.links },
+148 |     { origin: f.origin, links: f.links, opts: { lineGrammar: { ...lineGrammar, generation: '2001-01-01T00:00:00.000Z' } } },
+149 |   ]).then(() => null, (e: unknown) => e);
+150 |   expect(error).toBeInstanceOf(DerivedLinkSettingsChangedError);
+                      ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class DerivedLinkSettingsChangedError extends DerivedLinkEndpointChangedError]
+Received value: 201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support replaceDerivedLinksBatch (option lineGrammar) yet (it needs the links capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=replaceDerivedLinksBatch (option lineGrammar) capability=links outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "links",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt-red/src/core/ops/contract.ts:206:13)
+      at takeOptions (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/common.ts:35:16)
+      at derivedItem (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/link-queries.ts:138:19)
+      at map (1:11)
+      at replaceDerivedLinksBatch (/var/tmp/p8/wt-red/src/core/rust-engine/store-members/link-queries.ts:199:24)
+      at run (node:async_hooks:144:29)
+      at _runAdmitted (/var/tmp/p8/wt-red/src/core/rust-engine.ts:542:34)
+
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/derived-link-options.test.ts:150:17)
+      at async checkRustArm (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:426:19)
+(fail) batch: a moved generation on one origin refuses the whole batch [164.31ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [215.61ms]
+162 | 
+163 | // The Rust store serves every option: a typed refusal in any case fails here.
+164 | test('the Rust arm compares every derived-link option case, refusing none', () => {
+165 |   if (!rustArmRequested()) return;
+166 |   const tally = rustArmTally('test/engine-parity/derived-link-options.test.ts');
+167 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 10,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 0,
++   "refused": 8,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/derived-link-options.test.ts:167:90)
+(fail) the Rust arm compares every derived-link option case, refusing none [219.70ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 0 equal to PGLite, 8 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 3 fail
+ 45 expect() calls
+Ran 11 tests across 1 file. [8.10s]

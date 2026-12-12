@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chunk-safe-fence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chunk writes and the safe fence stamp > a sealed page reads as safe, and stays safe when upsertChunks repeats its chunks [385.13ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that changes a chunk takes the page out of safe-chunk reads until sealChunks runs again [233.04ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that adds a chunk, drops one, or changes only its metadata also invalidates the stamp [445.68ms]
+(pass) chunk writes and the safe fence stamp > getChunks with requireSafeChunks reads the chunks of a page past the fence only [205.67ms]
+(pass) the Rust arm compares every safe-fence case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunk-safe-fence.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 71 expect() calls
+Ran 5 tests across 1 file. [5.51s]

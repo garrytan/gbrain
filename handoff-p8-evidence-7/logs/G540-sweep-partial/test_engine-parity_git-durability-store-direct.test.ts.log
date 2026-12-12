@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/git-durability-store-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Git durability stores retain their production managed-persistence hold [166.35ms]
+(pass) durability changes affect only the requested host binding and preserve its path [110.92ms]
+[pglite arm] test/engine-parity/git-durability-store-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/git-durability-store-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/git-durability-store-direct.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 29 expect() calls
+Ran 2 tests across 1 file. [3.70s]

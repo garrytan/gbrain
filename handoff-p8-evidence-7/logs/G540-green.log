@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-arm-harness.test.ts:
+(pass) the Rust arm check > the capability names the tests rely on exist [0.40ms]
+(pass) the Rust arm check > an equal answer passes and is counted equal [0.52ms]
+(pass) the Rust arm check > a different answer without a row fails [0.25ms]
+(pass) the Rust arm check > ending on the typed refusal of a reached capability passes and is counted refused [0.25ms]
+(pass) the Rust arm check > FALSE PASS 1: a refusal caught earlier no longer excuses a different failure [0.15ms]
+(pass) the Rust arm check > a case that caught a refusal and then returned a value does not pass either [0.12ms]
+(pass) the Rust arm check > FALSE PASS 3: a refusal naming the capability of a declared member the case never called does not count as refused [0.14ms]
+(pass) the Rust arm check > a divergence row passes only when both answers are equal after its normaliser, and they still differ raw [0.56ms]
+(pass) the Rust arm check > FALSE PASS 2: a divergence row no longer excuses a thrown error [0.17ms]
+(pass) the Rust arm check > a divergence row does not excuse a different set of rows [0.14ms]
+(pass) the Rust arm check > a stale divergence row (the answers now match) fails [0.09ms]
+(pass) the Rust arm check > a divergence row that names no normaliser, or an unknown one, fails [0.07ms]
+(pass) the Rust arm check > every row of test/rust-expected-divergence/ names a normaliser that exists [0.17ms]
+
+ 13 pass
+ 0 fail
+ 38 expect() calls
+Ran 13 tests across 1 file. [469.00ms]

@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/import-writes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import-path writes > deleteChunksExcept keeps the named rows and the text seal, in one source only [292.31ms]
+(pass) engine parity: import-path writes > setChunkerVersion stamps one page; getPageSealState reads it back and answers null for a deleted or unknown page [141.46ms]
+(pass) engine parity: import-path writes > writeTextProjectionSeal seals only at the page revision and serves the chunks afterwards [159.26ms]
+(pass) engine parity: import-path writes > moveChunkIndexes swaps two kept chunks through a parking index and rewrites their spans [135.27ms]
+(pass) engine parity: import-path writes > getChunkReuseRows reports each stored chunk's recorded input and embedding flags, per source [152.30ms]
+(pass) engine parity: import-path writes > pruneFrontmatterTags and addPageTagsById keep explicitly added tags and adopt only frontmatter claims [148.79ms]
+(pass) engine parity: import-path writes > replaceDerivedAliases swaps derived rows only and stays in its source [144.12ms]
+(pass) engine parity: import-path writes > refreshPageOrigin records a live page's file path and fills a missing source URI without clobbering one [148.96ms]
+(pass) the Rust arm compares every import write case, refusing none [0.14ms]
+[pglite arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-writes.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 135 expect() calls
+Ran 9 tests across 1 file. [4.74s]

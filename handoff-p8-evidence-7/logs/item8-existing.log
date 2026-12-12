@@ -1,0 +1,489 @@
+bun test v1.4.5 (a7733435c)
+
+test/whois.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois matches exactly, ignoring case, accents, width and quotes > unaccented query, accented title [210.83ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > accented query, unaccented title [129.01ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > upper case [104.22ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > mixed case [100.92ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > full-width forms and an ideographic space [98.75ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > surrounding quotes and whitespace [99.72ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > typographic quotes [96.26ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > decomposed accent in the query [95.42ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > stroke letter [93.60ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: frontmatter email, query in another case [95.74ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: second address of an emails list [92.93ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: angle brackets around the address [93.10ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: mixed-case stored address declared as an alias (contact shape) [92.28ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > a declared alias matches and is labeled alias; titles rank before aliases; ambiguity is explicit [94.38ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > an email match ranks before an alias holding the same address [95.45ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > source_id narrows the lookup to one source [94.20ms]
+(pass) whois never matches a near name > short given name: explicit empty result, not an error [93.23ms]
+(pass) whois never matches a near name > nickname: explicit empty result, not an error [93.76ms]
+(pass) whois never matches a near name > typo: explicit empty result, not an error [93.65ms]
+(pass) whois never matches a near name > surname alone: explicit empty result, not an error [92.93ms]
+(pass) whois never matches a near name > given name alone: explicit empty result, not an error [93.88ms]
+(pass) whois never matches a near name > reordered name: explicit empty result, not an error [93.74ms]
+(pass) whois never matches a near name > first word of a title: explicit empty result, not an error [93.30ms]
+(pass) whois never matches a near name > the slug basename but not the title: explicit empty result, not an error [93.71ms]
+(pass) whois never matches a near name > different address: explicit empty result, not an error [93.60ms]
+(pass) whois never matches a near name > address local part only: explicit empty result, not an error [151.63ms]
+(pass) whois never matches a near name > a page whose body or longer title mentions the name is not a match [92.32ms]
+(pass) whois type filter > defaults to the schema pack entity types; types widens or narrows it [97.77ms]
+(pass) whois type filter > invalid parameters are refused [94.45ms]
+(pass) whois candidate read > every probe is served by an index: no sequential scan of pages or page_aliases [1254.55ms]
+(pass) whois read safety > a local caller sees every live page; deleted pages and archived sources never match [231.43ms]
+(pass) whois read safety > a remote caller never sees a page in an ungranted source [140.01ms]
+(pass) whois read safety > a remote caller never sees a private or quarantined page, by email, title or alias [115.29ms]
+
+test/whois-phone.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois by phone > +1 555 555 0100 finds the page holding the same number [115.35ms]
+(pass) whois by phone > 555-555-0100 finds the page holding the same number [69.44ms]
+(pass) whois by phone > (555) 555-0100 finds the page holding the same number [65.48ms]
+(pass) whois by phone > 15555550100 finds the page holding the same number [66.39ms]
+(pass) whois by phone > +15555550100 finds the page holding the same number [63.95ms]
+(pass) whois by phone > 001 555 555 0100 finds the page holding the same number [63.38ms]
+(pass) whois by phone > every value of a phones list matches, and a number with its own country code matches across formats [66.88ms]
+(pass) whois by phone > two pages with the number are ambiguous [65.57ms]
+(pass) whois by phone > quoted phone query "+1 555 555 0100" classifies as phone and matches (#11113) [63.41ms]
+(pass) whois by phone > quoted phone query '+1 555 555 0100' classifies as phone and matches (#11113) [62.80ms]
+(pass) whois by phone > quoted phone query "(555) 555-0100" classifies as phone and matches (#11113) [63.01ms]
+(pass) whois by phone > quoted phone query “+1 555 555 0100” classifies as phone and matches (#11113) [63.78ms]
+(pass) whois by phone > quoted phone query «+1 555 555 0100» classifies as phone and matches (#11113) [62.63ms]
+(pass) whois by phone > quoted phone query   "555-555-0100"   classifies as phone and matches (#11113) [64.05ms]
+(pass) whois by phone > quoted non-phone name stays a name query and quoted partial phone does not match (#11113) [66.87ms]
+(pass) whois by phone > a partial number, the last digits or a different number never match [73.55ms]
+(pass) whois by phone > a remote caller never sees a private page or an ungranted source by phone [77.12ms]
+
+test/rank-entities.test.ts:
+  Setting up brain schema (v350)...
+(pass) rank_entities counting > ranks by inbound edges with deterministic ties, folding a redirect stub without double counting [181.77ms]
+(pass) rank_entities counting > direction out and both pick the ranking key [117.77ms]
+(pass) rank_entities counting > type filter, link_type filter and include_mentions [117.25ms]
+(pass) rank_entities counting > default types come from the schema pack entity types [108.89ms]
+(pass) rank_entities counting > self-links and links to or from deleted pages do not count [121.32ms]
+(pass) rank_entities counting > an edge that folds into a self-link is dropped [102.13ms]
+(pass) rank_entities counting > the same slug in two sources stays two rows; a stub folds only within its own source [121.06ms]
+(pass) rank_entities counting > limit caps rows after folding [102.12ms]
+(pass) rank_entities counting > coverage says when link extraction is behind [100.13ms]
+(pass) rank_entities remote visibility > private pages, private-origin links, quarantined pages and foreign-source pages change no remote counts, rows or folded entries [280.13ms]
+(pass) rank_entities remote visibility > a stub whose target is hidden stays unfolded remotely and never names the target [128.02ms]
+(pass) rank_entities remote visibility > remote coverage reports a state without page counts [120.51ms]
+(pass) rank_entities remote visibility > pages the caller cannot read change local coverage and leave remote coverage current [312.12ms]
+(pass) rank_entities remote visibility > a source outside the grant answers not_found [88.81ms]
+(pass) rank_entities parameter validation > rejects direction="sideways" with a corrected example [86.47ms]
+(pass) rank_entities parameter validation > rejects types="person" with a corrected example [85.74ms]
+(pass) rank_entities parameter validation > rejects types=[] with a corrected example [85.55ms]
+(pass) rank_entities parameter validation > rejects types=["person'; DROP TABLE links; --"] with a corrected example [86.14ms]
+(pass) rank_entities parameter validation > rejects link_type="x' OR '1'='1" with a corrected example [87.48ms]
+(pass) rank_entities parameter validation > rejects link_type="amends" with a corrected example [87.73ms]
+(pass) rank_entities parameter validation > rejects include_mentions="yes" with a corrected example [86.21ms]
+(pass) rank_entities parameter validation > rejects limit=0 with a corrected example [87.29ms]
+(pass) rank_entities parameter validation > rejects limit=101 with a corrected example [85.35ms]
+(pass) rank_entities parameter validation > rejects limit=2.5 with a corrected example [86.16ms]
+(pass) rank_entities parameter validation > rejects limit="10" with a corrected example [86.36ms]
+(pass) rank_entities parameter validation > rejects source_id="" with a corrected example [86.52ms]
+(pass) rank_entities parameter validation > the links table survives an injection-shaped type [85.46ms]
+(pass) rank_entities possible duplicates > a title-prefixed duplicate is listed, never folded [73.17ms]
+(pass) rank_entities possible duplicates > a private duplicate is not named to a remote caller [85.16ms]
+
+test/owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner identity (pglite, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [33.03ms]
+(pass) owner identity (pglite, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [31.96ms]
+(pass) owner identity (pglite, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [11.28ms]
+(pass) owner identity (pglite, repo-less) > an owner member falls back to its own member page and carries its email and links [11.81ms]
+(pass) owner identity (pglite, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [9.04ms]
+(pass) owner identity (pglite, repo-less) > an identifier two members claim counts for neither [14.17ms]
+(pass) owner identity (pglite, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [13.33ms]
+(pass) owner identity (pglite, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [12.42ms]
+(pass) owner identity (pglite, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [11.16ms]
+(pass) owner identity (pglite, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [9.79ms]
+(pass) owner identity (pglite, repo-less) > the owner picture follows edits at once (no cache) [6.35ms]
+(pass) owner identity (pglite, repo-less) > setMemberEmail on the owner adds the identifier [5.18ms]
+(pass) owner identity (pglite, repo-less) > an account stored with capitals still proves the page that spells it the same way [5.55ms]
+(pass) owner identity (pglite, repo-less) > pages titled like the owner email never crowd out the pages that carry it [82.13ms]
+(pass) owner identity (pglite, repo-less) > an unloadable schema pack is reported, not answered silently [18.15ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner identity (postgres, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [24.87ms]
+(pass) owner identity (postgres, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [26.37ms]
+(pass) owner identity (postgres, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [17.28ms]
+(pass) owner identity (postgres, repo-less) > an owner member falls back to its own member page and carries its email and links [7.92ms]
+(pass) owner identity (postgres, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [9.98ms]
+(pass) owner identity (postgres, repo-less) > an identifier two members claim counts for neither [16.09ms]
+(pass) owner identity (postgres, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [12.09ms]
+(pass) owner identity (postgres, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [14.37ms]
+(pass) owner identity (postgres, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [11.16ms]
+(pass) owner identity (postgres, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [10.86ms]
+(pass) owner identity (postgres, repo-less) > the owner picture follows edits at once (no cache) [6.06ms]
+(pass) owner identity (postgres, repo-less) > setMemberEmail on the owner adds the identifier [7.10ms]
+(pass) owner identity (postgres, repo-less) > an account stored with capitals still proves the page that spells it the same way [9.26ms]
+(pass) owner identity (postgres, repo-less) > pages titled like the owner email never crowd out the pages that carry it [80.86ms]
+(pass) owner identity (postgres, repo-less) > an unloadable schema pack is reported, not answered silently [17.48ms]
+
+test/owner-identity-gst5200.test.ts:
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > detached hook with empty ancestry classifies inherited CODEX_THREAD_ID (!== sessionId) as agent-launched/detected [0.22ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > genuine top-level owner sessions remain owner: unset CODEX_THREAD_ID, self-matching CODEX_THREAD_ID, interactive harness, and remote-control host [0.31ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > deep truncated headless ancestry (codex exec with no launcher within max depth) still detects via inherited CODEX_THREAD_ID [0.05ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > GBRAIN_SESSION_AGENT precedence and speaker_owner_override_detected note with CODEX_THREAD_ID [0.48ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > end-to-end hook session-end --harness codex writes agent-launched/detected sidecar when detached (empty ancestry) with CODEX_THREAD_ID, and no sidecar for top-level owner [8.13ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > detached legacy SessionEnd hook (no GBRAIN_HOOK_ANCESTRY) still detects Codex worker via CODEX_THREAD_ID while keeping top-level owner as owner [804.12ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > cwd .env spoof of CODEX_THREAD_ID is quarantined, while real inherited CODEX_THREAD_ID is preserved when .env omits it [0.89ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page: attributed_to="user" + null or generic self-ref binds to people/<owner>, while third parties and unresolved entities stay untouched [285.53ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page where owner.label did NOT speak in the window: attributed_to="user" + null/self-ref does NOT bind to owner [103.99ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > unmarked page (gbrain capture meeting / recorder_label_absorbs): 100% fail-closed, never binds attributed_to="user" to owner [76.00ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > brain with no owner member and no owner person page configured falls back safely to memory/owner on marked pages and null on unmarked pages [98.35ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted page with Gmail-style owner.label: binds cleanly whether or not a person page exists [98.59ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > withdrawn owner claim is not resurrected when attributed_to="user" + null binds to people/<owner> [99.72ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > third-party claim withdrawn under Bob Example does not fall through and bind onto owner [109.91ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound [62.67ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > when facts.entity_inference is off, null-entity fallback stays disabled and a withdrawn owner claim with generic self-ref is not resurrected [81.15ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > re-extraction with --force preserves a prior free-relinked third-party entity under lock even when another page holds an unparented copy [58.30ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > export_user ChatGPT/Claude transcripts with User and Assistant turns bind user-attributed owner facts [50.87ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > owner-fallback rows are never marked exact for slot tagging so subjectless user statements cannot overwrite owner profile slots [63.31ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented append never copies an active relink from another window and never lets an older expired relink override a newer active row [46.45ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > keep-quiet private owner withdrawal never widens to world and never resurrects when facts.entity_inference is off [94.42ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented move A -> B with A also in replace does not transfer moved-and-retained relink to fresh A or C [36.82ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page: attributed_to="user" + null or generic self-ref binds to people/<owner>, while third parties and unresolved entities stay untouched [203.75ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page where owner.label did NOT speak in the window: attributed_to="user" + null/self-ref does NOT bind to owner [88.32ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > unmarked page (gbrain capture meeting / recorder_label_absorbs): 100% fail-closed, never binds attributed_to="user" to owner [80.77ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > brain with no owner member and no owner person page configured falls back safely to memory/owner on marked pages and null on unmarked pages [123.72ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted page with Gmail-style owner.label: binds cleanly whether or not a person page exists [110.13ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > withdrawn owner claim is not resurrected when attributed_to="user" + null binds to people/<owner> [121.42ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > third-party claim withdrawn under Bob Example does not fall through and bind onto owner [155.63ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound [87.76ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > when facts.entity_inference is off, null-entity fallback stays disabled and a withdrawn owner claim with generic self-ref is not resurrected [110.18ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > re-extraction with --force preserves a prior free-relinked third-party entity under lock even when another page holds an unparented copy [113.68ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > export_user ChatGPT/Claude transcripts with User and Assistant turns bind user-attributed owner facts [61.92ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > owner-fallback rows are never marked exact for slot tagging so subjectless user statements cannot overwrite owner profile slots [107.43ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented append never copies an active relink from another window and never lets an older expired relink override a newer active row [94.35ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > keep-quiet private owner withdrawal never widens to world and never resurrects when facts.entity_inference is off [163.03ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented move A -> B with A also in replace does not transfer moved-and-retained relink to fresh A or C [47.83ms]
+
+test/doctor-owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner_identity doctor check (pglite, repo-less) > a fresh keyless brain is ok and names the reserved owner page [11.50ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an owner with an email is ok, and the email never reaches the check [13.40ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an identifier two members claim warns, points at gbrain identity, and still prints no identifier [9.92ms]
+(pass) owner_identity doctor check (pglite, repo-less) > two person pages carrying the owner email are ok: each counts as the owner [37.43ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an unloadable schema pack warns instead of reporting ok [18.84ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an owner entity flip warns read-only with move-entity fix.argv and clears after moving [37.89ms]
+(pass) owner_identity doctor check (pglite, repo-less) > when both an identifier conflict and an entity flip exist, doctor points at gbrain identity first [11.42ms]
+(pass) owner_identity doctor check (pglite, repo-less) > pre-upgrade split derived facts on an alternate owner page warn read-only without a checkpoint record [16.21ms]
+(pass) owner_identity doctor check (pglite, repo-less) > rebound source resolves its current owner via sourceIdentity consistently with move-entity [17.69ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner_identity doctor check (postgres, repo-less) > a fresh keyless brain is ok and names the reserved owner page [10.02ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an owner with an email is ok, and the email never reaches the check [17.83ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an identifier two members claim warns, points at gbrain identity, and still prints no identifier [10.53ms]
+(pass) owner_identity doctor check (postgres, repo-less) > two person pages carrying the owner email are ok: each counts as the owner [32.73ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an unloadable schema pack warns instead of reporting ok [21.07ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an owner entity flip warns read-only with move-entity fix.argv and clears after moving [46.04ms]
+(pass) owner_identity doctor check (postgres, repo-less) > when both an identifier conflict and an entity flip exist, doctor points at gbrain identity first [14.72ms]
+(pass) owner_identity doctor check (postgres, repo-less) > pre-upgrade split derived facts on an alternate owner page warn read-only without a checkpoint record [15.17ms]
+(pass) owner_identity doctor check (postgres, repo-less) > rebound source resolves its current owner via sourceIdentity consistently with move-entity [19.64ms]
+
+test/identity-backfill-gst3216.test.ts:
+(pass) the renderer never puts the sent arrow on an incoming heading or hides an owner-label collision [1.42ms]
+(pass) proof requires connector evidence, exact turns and unambiguous labels [0.88ms]
+(pass) splicing preserves the rest of the file byte-for-byte, including CRLF and comments [0.82ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] identity backfill > a read-only preview pins the exact revision; applying keeps fresh work fresh without moving the watermark [214.30ms]
+(pass) [pglite] identity backfill > stale extraction tokens are not promoted, and a remote edit loses writer proof [374.02ms]
+(pass) [pglite] identity backfill > an unbound shared source or a source bound to two people is never upgraded [20.99ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] identity backfill > a read-only preview pins the exact revision; applying keeps fresh work fresh without moving the watermark [121.52ms]
+(pass) [postgres] identity backfill > stale extraction tokens are not promoted, and a remote edit loses writer proof [190.13ms]
+(pass) [postgres] identity backfill > an unbound shared source or a source bound to two people is never upgraded [18.35ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] managed approval survives a pending receipt and publishes only the reviewed file [1775.03ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] managed approval survives a pending receipt and publishes only the reviewed file [1300.41ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] connector files during identity backfill > Gmail commits only the marker, keeping original file bytes and mode private [286.21ms]
+(pass) [pglite] connector files during identity backfill > commit_lock_busy retries once then fails with fix.argv pointing to the approved apply [136.31ms]
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+(pass) [pglite] connector files during identity backfill > the iMessage owned folder can rebuild the trusted marker and the next sync does not hold the day [280.16ms]
+[import] WARNING: emails/[a].md shares content_hash with emails/1970/01/1970-01-01-example-b118d3d7 (46fe0146) but not its frontmatter.id. Indexing both.
+(pass) [pglite] connector files during identity backfill > Google backfill honors config.g_dir over local_path, skips missing canonical files, holds commit lock and pins --brain [223.64ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] connector files during identity backfill > Gmail commits only the marker, keeping original file bytes and mode private [131.27ms]
+(pass) [postgres] connector files during identity backfill > commit_lock_busy retries once then fails with fix.argv pointing to the approved apply [126.57ms]
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+(pass) [postgres] connector files during identity backfill > the iMessage owned folder can rebuild the trusted marker and the next sync does not hold the day [320.80ms]
+[import] WARNING: emails/[a].md shares content_hash with emails/1970/01/1970-01-01-example-b118d3d7 (46fe0146) but not its frontmatter.id. Indexing both.
+(pass) [postgres] connector files during identity backfill > Google backfill honors config.g_dir over local_path, skips missing canonical files, holds commit lock and pins --brain [250.18ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] a managed private iMessage day stays off disk even on a bound worktree [1732.01ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] a managed private iMessage day stays off disk even on a bound worktree [1296.83ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] managed resume refuses database-only approval once write-through enables a canonical Google file [1573.76ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] managed resume refuses database-only approval once write-through enables a canonical Google file [1276.03ms]
+
+test/setup-owner-card-gst3216.test.ts:
+(pass) ownerCardFrom and renderOwnerCard > carries name, aliases, emails and the owner page; drops phone numbers and link ids [0.35ms]
+(pass) ownerCardFrom and renderOwnerCard > strips markers, backticks and line breaks so a page cannot break out of the card [0.11ms]
+(pass) ownerCardFrom and renderOwnerCard > says nothing (null) with no name and no email; the rendered card names the opt-out [0.04ms]
+(pass) ownerCardFrom and renderOwnerCard > drops phone numbers written in any decimal digits (fullwidth included) [0.09ms]
+(pass) ownerCardFrom and renderOwnerCard > never truncates an email and never shows a phone-number page slug [0.05ms]
+(pass) ownerCardFrom and renderOwnerCard > a name or alias never proves identity: the card says so, and no address-like alias or title is listed [0.06ms]
+(pass) ownerCardStep > writes the card into a user-scope file after the block, once, and prints one line naming the file [1.44ms]
+(pass) ownerCardStep > never touches a project file, and never reads the owner for one [0.21ms]
+(pass) ownerCardStep > skips a thin-client (hosted or remote) brain and a brain that serves several people [0.52ms]
+(pass) ownerCardStep > --no-owner-card removes the card and is remembered; --owner-card opts back in; a declined block takes the card with it [2.92ms]
+(pass) ownerCardStep > a brain that turns out to serve several people (read from the brain) removes a card written earlier [1.63ms]
+(pass) ownerCardStep > an explicit --no-owner-card removes the card and is recorded even when the block itself was left as it was [1.56ms]
+(pass) ownerCardStep > a preserved brain-first block on a brain that now serves several people still loses the card [1.46ms]
+(pass) ownerCardStep > a dry run of a fresh install previews the card write [0.39ms]
+(pass) ownerCardStep > never writes into a file that resolves into a git repository, directly or through a symlink, and removes a card already there [0.56ms]
+(pass) ownerCardStep > a Claude Code local-scope or project .mcp.json entry that points at a hosted server also gets no card [0.77ms]
+(pass) ownerCardStep > a malformed project .mcp.json never hides a hosted user-scope entry [0.44ms]
+(pass) ownerCardStep > GIT_WORK_TREE=/ covers every file below the root [0.19ms]
+(pass) ownerCardStep > a work tree named by GIT_WORK_TREE (a bare dotfiles repo) counts as a repository; a damaged card there is reported, not called absent [0.30ms]
+(pass) ownerCardStep > a Claude Code entry that points at a hosted (HTTP) server gets no card from the local brain [0.29ms]
+(pass) ownerCardStep > a failed owner read says so: the card was not written, or one already there was not refreshed [0.62ms]
+(pass) ownerCardStep > a thin-client brain removes a card written earlier; --no-instructions with --no-owner-card records the opt-out [1.34ms]
+(pass) ownerCardStep > removing the card never deletes the file, even when nothing else is left in it [1.42ms]
+(pass) ownerCardStep > a brain with no owner yet, or an unreadable one, writes nothing; dry-run writes nothing [0.50ms]
+(pass) readOwnerCard > reads the owner from the brain setup pinned (--brain or a prior receipt), not the default one [1.26ms]
+(pass) gbrain setup and gbrain identity --card > setup writes the card into ~/.claude/CLAUDE.md and says so in one line; --remove takes it out [2629.63ms]
+(pass) gbrain setup and gbrain identity --card > setup --scope project never writes the card into the project file [836.84ms]
+(pass) gbrain setup and gbrain identity --card > --no-instructions and --no-owner-card remove the card; --owner-card brings it back [4616.86ms]
+  Setting up brain schema (v350)...
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > prints the owner card from the brain [16.29ms]
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > a running serve answers the same card through its owner_card administration [7.97ms]
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > says when the brain serves several people [5.67ms]
+(pass) gbrain identity --card while a running serve holds the PGLite brain > the serve answers over its local socket instead of the command failing with pglite_busy [5615.10ms]
+
+test/engine-parity/cli-reads-ops.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extraction pending pages > listExtractionPendingPages lists unverified auto-extracted pages in scope, newest first [277.87ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages skips held, pinned and archived pages and reads the source field as text [196.73ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages applies the caller page policy before its limit [145.61ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.09ms]
+[pglite arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-ops.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [469.46ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [361.11ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [506.48ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [510.69ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [471.27ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [480.64ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [451.79ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [606.62ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [427.11ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [289.29ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [65.30ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [324.94ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [81.47ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.11ms]
+[pglite arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part5-lineage-closed-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) Part 5 global lineage closure [pglite] > scanExactBatch hides SQL rows and Rust refuses under its own name [19.61ms]
+(pass) Part 5 global lineage closure [pglite] > listWantedPages hides SQL rows and Rust refuses under its own name [15.62ms]
+(pass) Part 5 global lineage closure [pglite] > matchSavedFacts hides SQL rows and Rust refuses under its own name [14.38ms]
+(pass) Part 5 global lineage closure [pglite] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [11.85ms]
+(pass) Part 5 global lineage closure [pglite] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [8.36ms]
+(pass) Part 5 global lineage closure [pglite] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [7.13ms]
+(pass) Part 5 global lineage closure [pglite] > listFactsByEntity hides SQL rows and Rust refuses under its own name [38.32ms]
+(pass) Part 5 global lineage closure [pglite] > getOntology hides SQL rows and Rust refuses under its own name [10.37ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [4.22ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [5.96ms]
+(pass) Part 5 global lineage closure [pglite] > searchKeyword hides SQL rows and Rust refuses under its own name [13.72ms]
+(pass) Part 5 global lineage closure [pglite] > searchTitles hides SQL rows and Rust refuses under its own name [7.01ms]
+(pass) Part 5 global lineage closure [pglite] > listSupersessions hides SQL rows and Rust refuses under its own name [8.80ms]
+(pass) Part 5 global lineage closure [pglite] > readReplacementTarget hides SQL rows and Rust refuses under its own name [7.50ms]
+(pass) Part 5 global lineage closure [pglite] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [15.56ms]
+(pass) Part 5 global lineage closure [pglite] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [10.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+93 |     && row.v1_circled === expected.v1_circled
+94 |     && row.current_i === expected.current_i;
+95 | }
+96 | 
+97 | function fingerprintRefusal(message: string): Error {
+98 |   return Object.assign(new Error(`shadow_seed_fingerprint_context: ${message}; no rows were imported`), {
+                                ^
+shadow_seed_fingerprint_context: the primary's lower() or [[:space:]] differs from the en-us-v1 table at 27 code point(s) (U+1C89, U+A7CB, U+A7CC, U+A7DA, U+A7DC), so its fingerprints would not match the store's; no rows were imported
+ code: "shadow_seed_fingerprint_context"
+
+      at fingerprintRefusal (/var/tmp/p8/wt-next/src/shadow/seed-fingerprint-context.ts:98:28)
+      at checkFoldTable (/var/tmp/p8/wt-next/src/shadow/seed-fingerprint-context.ts:87:9)
+      at async probeSeedFingerprintContext (/var/tmp/p8/wt-next/src/shadow/seed-fingerprint-context.ts:56:25)
+      at async <anonymous> (/var/tmp/p8/wt-next/src/shadow/seed.ts:350:13)
+(fail) Part 5 global lineage closure [postgres] > (unnamed) [1689.16ms]
+(pass) lineage readers preserve an ordinary populated note without owner-only marks [341.96ms]
+[pglite arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.73ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.46ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.08ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.11ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.10ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.55ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.08ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.12ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.22ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.10ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.07ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.32ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.09ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.10ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.46ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.70ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [601.77ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [424.50ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [37.84ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [45.96ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [26.55ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [28.30ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [25.54ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [292.99ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.24ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.16ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.08ms]
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [222.60ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [166.64ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [172.37ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [162.28ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [235.38ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [252.24ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [334.92ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [131.95ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [263.94ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [189.71ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [198.15ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.11ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.22ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.61ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [2.20ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.40ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [888.76ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.08ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.21ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.71ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.69ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.81ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.40ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.46ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.83ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.55ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.13ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.29ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.97ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.89ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [4.81ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.08ms]
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [9.98ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [26.99ms]
+
+test/part7b-71b-master-sql-pin.test.ts:
+(pass) listFreshExtractionOutcomes retains its master statement and bind vector [0.23ms]
+(pass) listFenceRowGroups retains its master statement and runs with no bind vector [0.16ms]
+(pass) countLegacyFactsPending retains its master statement and bind vector, answering the rows unparsed [0.09ms]
+(pass) findBulkFactDays retains its master statement and bind vector (no source filter) [1.28ms]
+(pass) findBulkFactDays retains its master statement and bind vector (a source filter) [0.66ms]
+(pass) readFenceRowOccupant retains its master statement and bind vector, answering the occupant id as a number or null [0.21ms]
+(pass) readFenceRowNumHint retains its master statement and bind vector, answering 0 for no row or a null maximum [0.18ms]
+(pass) listFenceRowSupersession retains its master statement and bind vector [0.09ms]
+(pass) listHeldWideningFactIds retains its master statement and bind vector [0.20ms]
+(pass) listExpirableFactIdsOfDeletedPage retains its master statement and bind vector, with and without a page id [0.15ms]
+(pass) readDeletedPageBody retains its master statement and bind vector, answering the newest row or null [0.21ms]
+(pass) listOntologyObservationSlugs retains its master statement and bind vector [0.10ms]
+(pass) listDeletedPageSlugsWithActiveFacts retains its master statement and bind vector [0.08ms]
+(pass) listHeldFactRows retains its master statement and bind vector (the age cutoff is bound as text) [0.37ms]
+(pass) listFencedFactsOfMissingPages retains its master statement and bind vector [0.14ms]
+(pass) listFactSourcePages retains its master statement and bind vector, copies the ids and answers numbers [0.29ms]
+(pass) listFactSourcePages with no ids makes no call [0.08ms]
+(pass) listFactHoldingRefs retains its master statement and bind vector, copies the ids and answers numeric ids [0.22ms]
+(pass) listFactHoldingRefs with no ids makes no call [0.08ms]
+(pass) listTypedClaimFactsAtPages retains its master statement and bind vector, copies both arrays and answers numeric ids [0.15ms]
+(pass) readFactWrittenDates retains its master statement and bind vector, copying the ids [0.15ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (an empty scope) [0.43ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (excludePrivate) [1.23ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (minTrust) [0.49ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (suppress) [0.53ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (all) [1.45ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (withSources) [1.26ms]
+(pass) listReadablePageSlugs sends the limit master concatenated it, as a bind that inlines to the same text [0.43ms]
+(pass) listReadablePageSlugs refuses a limit that is not a safe integer before any statement runs [0.31ms]
+(pass) listFactsReconcileBacklog retains its master statements and bind vectors, answering the rows and the segmented count [0.39ms]
+(pass) readHeldAccessState retains its master statement and bind vector [0.23ms]
+(pass) listHeldMoveRows retains its master statement and bind vector [0.12ms]
+(pass) listStruckHeldRows retains its master statement and bind vector [0.08ms]
+(pass) the master-caller listHeldMoveRows, listStruckHeldRows and listFactsReconcileBacklog retain master statements, with no COLLATE (only bind numbering differs) [0.73ms]
+(pass) readHeldRowVisibility retains its master statement and bind vector, answering the row or null [0.29ms]
+(pass) readHeldConfigValue retains its master statement and bind vector, answering the value or null [0.46ms]
+(pass) readHeldPageLocation retains its master statement and bind vector and hands the read options to the executor [0.24ms]
+(pass) readHeldVersionsEdited retains its master statement and bind vector, answering 0 for no row or a null count [0.13ms]
+(pass) listClaimConflictPairs retains its master statement and bind vector [0.24ms]
+(pass) countClaimConflictPairs retains its master statement and bind vector, answering the row or null [0.22ms]
+(pass) listUnarchivedSourceRows retains its master statement and runs with no bind vector [0.08ms]
+(pass) listAllUnarchivedSourceIds retains its master statement and runs with no bind vector [0.09ms]
+(pass) readLiveFactEntityPage retains its master statement and bind vector, with and without the private-page floor [0.33ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a local reader) [0.26ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a remote reader) [0.12ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (private pages hidden) [0.60ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a remote reader, private pages hidden, a trust floor and flagged rows suppressed) [0.54ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a trust floor) [0.24ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (flagged rows suppressed) [0.17ms]
+(pass) listContestedProposalPairs lets a failed read throw (the master caller caught it into contested_unavailable) [0.13ms]
+
+1 tests failed:
+(fail) Part 5 global lineage closure [postgres] > (unnamed) [1689.16ms]
+
+ 369 pass
+ 1 fail
+ 6889 expect() calls
+Ran 370 tests across 17 files. [88.04s]

@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/mention-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the explain and by-mention rebuild reads, called directly > the explain reads answer for a live page, a soft-deleted page, a missing page and another source's page [377.75ms]
+(pass) engine parity: the explain and by-mention rebuild reads, called directly > readPageRevisionForShare reads a live page's revision inside a transaction and answers nothing for a deleted or missing page [171.38ms]
+(pass) engine parity: the explain and by-mention rebuild reads, called directly > the name reads return a live page's text and frontmatter aliases, and search declarations with LIKE wildcards as literals [237.56ms]
+(pass) engine parity: the explain and by-mention rebuild reads, called directly > the declaration search stops at 50 pages [472.65ms]
+(pass) the Rust arm compares every mention read case, refusing none [0.21ms]
+[pglite arm] test/engine-parity/mention-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/mention-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/mention-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 128 expect() calls
+Ran 5 tests across 1 file. [5.01s]

@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-identity-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) readLiveMember names the live member a credential, the config or an id points at [257.50ms]
+(pass) readMayActFor answers a live credential list and the stdio config text [131.51ms]
+(pass) readAudiencePrincipals names the enabled members and the existing groups [109.59ms]
+(pass) hasLabelledOnlyMember counts disabled and removed members and stays once set [108.57ms]
+(pass) readAccessMembers lists by id, by declared email, and all, removed ones only when asked [121.36ms]
+(pass) readLinkedMember names the enabled member a trusted system link points at [109.68ms]
+(pass) the labelled-only test keeps counting a removed member, and the owner is exempt [129.64ms]
+(pass) readFolderAccess lists the rules the readers meet and every prefix that reads as nobody [122.25ms]
+[pglite arm] test/engine-parity/access-identity-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-identity-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-identity-direct.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 170 expect() calls
+Ran 8 tests across 1 file. [4.71s]

@@ -1,0 +1,245 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [281.22ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [171.95ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [170.48ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [177.14ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [227.50ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [273.54ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [346.19ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [144.29ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [281.26ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [196.25ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [197.54ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.19ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.48ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/cli-reads-ops.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extraction pending pages > listExtractionPendingPages lists unverified auto-extracted pages in scope, newest first [295.20ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages skips held, pinned and archived pages and reads the source field as text [272.67ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages applies the caller page policy before its limit [158.84ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.12ms]
+[pglite arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-ops.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [513.80ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [390.09ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [525.61ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [492.63ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [477.84ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [467.21ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [508.93ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [562.16ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [402.26ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [265.73ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [76.06ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [332.36ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [72.48ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.11ms]
+[pglite arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [636.35ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [433.60ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [24.30ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [29.43ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [22.05ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [20.05ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [23.70ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [249.62ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.09ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.13ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.09ms]
+
+test/whois.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois matches exactly, ignoring case, accents, width and quotes > unaccented query, accented title [140.40ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > accented query, unaccented title [91.44ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > upper case [98.49ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > mixed case [90.24ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > full-width forms and an ideographic space [92.59ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > surrounding quotes and whitespace [97.80ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > typographic quotes [96.07ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > decomposed accent in the query [123.02ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > stroke letter [102.23ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: frontmatter email, query in another case [101.27ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: second address of an emails list [94.32ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: angle brackets around the address [100.90ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: mixed-case stored address declared as an alias (contact shape) [101.45ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > a declared alias matches and is labeled alias; titles rank before aliases; ambiguity is explicit [101.88ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > an email match ranks before an alias holding the same address [104.84ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > source_id narrows the lookup to one source [91.37ms]
+(pass) whois never matches a near name > short given name: explicit empty result, not an error [89.29ms]
+(pass) whois never matches a near name > nickname: explicit empty result, not an error [89.63ms]
+(pass) whois never matches a near name > typo: explicit empty result, not an error [92.35ms]
+(pass) whois never matches a near name > surname alone: explicit empty result, not an error [92.40ms]
+(pass) whois never matches a near name > given name alone: explicit empty result, not an error [96.29ms]
+(pass) whois never matches a near name > reordered name: explicit empty result, not an error [91.48ms]
+(pass) whois never matches a near name > first word of a title: explicit empty result, not an error [97.22ms]
+(pass) whois never matches a near name > the slug basename but not the title: explicit empty result, not an error [98.06ms]
+(pass) whois never matches a near name > different address: explicit empty result, not an error [92.20ms]
+(pass) whois never matches a near name > address local part only: explicit empty result, not an error [151.81ms]
+(pass) whois never matches a near name > a page whose body or longer title mentions the name is not a match [98.37ms]
+(pass) whois type filter > defaults to the schema pack entity types; types widens or narrows it [114.89ms]
+(pass) whois type filter > invalid parameters are refused [95.72ms]
+(pass) whois candidate read > every probe is served by an index: no sequential scan of pages or page_aliases [1391.13ms]
+(pass) whois read safety > a local caller sees every live page; deleted pages and archived sources never match [223.87ms]
+(pass) whois read safety > a remote caller never sees a page in an ungranted source [143.29ms]
+(pass) whois read safety > a remote caller never sees a private or quarantined page, by email, title or alias [119.94ms]
+
+test/whois-phone.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois by phone > +1 555 555 0100 finds the page holding the same number [120.86ms]
+(pass) whois by phone > 555-555-0100 finds the page holding the same number [82.75ms]
+(pass) whois by phone > (555) 555-0100 finds the page holding the same number [76.07ms]
+(pass) whois by phone > 15555550100 finds the page holding the same number [75.34ms]
+(pass) whois by phone > +15555550100 finds the page holding the same number [76.54ms]
+(pass) whois by phone > 001 555 555 0100 finds the page holding the same number [74.61ms]
+(pass) whois by phone > every value of a phones list matches, and a number with its own country code matches across formats [81.33ms]
+(pass) whois by phone > two pages with the number are ambiguous [79.53ms]
+(pass) whois by phone > quoted phone query "+1 555 555 0100" classifies as phone and matches (#11113) [70.20ms]
+(pass) whois by phone > quoted phone query '+1 555 555 0100' classifies as phone and matches (#11113) [70.50ms]
+(pass) whois by phone > quoted phone query "(555) 555-0100" classifies as phone and matches (#11113) [74.56ms]
+(pass) whois by phone > quoted phone query “+1 555 555 0100” classifies as phone and matches (#11113) [71.96ms]
+(pass) whois by phone > quoted phone query «+1 555 555 0100» classifies as phone and matches (#11113) [70.66ms]
+(pass) whois by phone > quoted phone query   "555-555-0100"   classifies as phone and matches (#11113) [71.82ms]
+(pass) whois by phone > quoted non-phone name stays a name query and quoted partial phone does not match (#11113) [74.03ms]
+(pass) whois by phone > a partial number, the last digits or a different number never match [72.51ms]
+(pass) whois by phone > a remote caller never sees a private page or an ungranted source by phone [82.19ms]
+
+test/rank-entities.test.ts:
+  Setting up brain schema (v350)...
+(pass) rank_entities counting > ranks by inbound edges with deterministic ties, folding a redirect stub without double counting [183.88ms]
+(pass) rank_entities counting > direction out and both pick the ranking key [129.14ms]
+(pass) rank_entities counting > type filter, link_type filter and include_mentions [123.61ms]
+(pass) rank_entities counting > default types come from the schema pack entity types [113.55ms]
+(pass) rank_entities counting > self-links and links to or from deleted pages do not count [130.27ms]
+(pass) rank_entities counting > an edge that folds into a self-link is dropped [106.30ms]
+(pass) rank_entities counting > the same slug in two sources stays two rows; a stub folds only within its own source [136.64ms]
+(pass) rank_entities counting > limit caps rows after folding [107.69ms]
+(pass) rank_entities counting > coverage says when link extraction is behind [102.61ms]
+(pass) rank_entities remote visibility > private pages, private-origin links, quarantined pages and foreign-source pages change no remote counts, rows or folded entries [313.58ms]
+(pass) rank_entities remote visibility > a stub whose target is hidden stays unfolded remotely and never names the target [152.77ms]
+(pass) rank_entities remote visibility > remote coverage reports a state without page counts [152.39ms]
+(pass) rank_entities remote visibility > pages the caller cannot read change local coverage and leave remote coverage current [343.74ms]
+(pass) rank_entities remote visibility > a source outside the grant answers not_found [93.11ms]
+(pass) rank_entities parameter validation > rejects direction="sideways" with a corrected example [98.18ms]
+(pass) rank_entities parameter validation > rejects types="person" with a corrected example [92.37ms]
+(pass) rank_entities parameter validation > rejects types=[] with a corrected example [99.12ms]
+(pass) rank_entities parameter validation > rejects types=["person'; DROP TABLE links; --"] with a corrected example [98.00ms]
+(pass) rank_entities parameter validation > rejects link_type="x' OR '1'='1" with a corrected example [94.67ms]
+(pass) rank_entities parameter validation > rejects link_type="amends" with a corrected example [108.79ms]
+(pass) rank_entities parameter validation > rejects include_mentions="yes" with a corrected example [91.30ms]
+(pass) rank_entities parameter validation > rejects limit=0 with a corrected example [93.75ms]
+(pass) rank_entities parameter validation > rejects limit=101 with a corrected example [95.14ms]
+(pass) rank_entities parameter validation > rejects limit=2.5 with a corrected example [92.72ms]
+(pass) rank_entities parameter validation > rejects limit="10" with a corrected example [95.54ms]
+(pass) rank_entities parameter validation > rejects source_id="" with a corrected example [98.61ms]
+(pass) rank_entities parameter validation > the links table survives an injection-shaped type [91.15ms]
+(pass) rank_entities possible duplicates > a title-prefixed duplicate is listed, never folded [75.54ms]
+(pass) rank_entities possible duplicates > a private duplicate is not named to a remote caller [93.72ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [1.35ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.84ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.15ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.05ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.16ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.13ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.66ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.07ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.05ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.52ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.10ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.06ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.32ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.11ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.08ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [41.85ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [1.14ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.46ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.36ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.33ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [894.66ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.10ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.84ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.70ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.47ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.45ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.77ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.47ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.72ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.91ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.80ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.83ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.11ms]
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.93ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [41.54ms]
+
+test/owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner identity (pglite, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [33.44ms]
+(pass) owner identity (pglite, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [33.27ms]
+(pass) owner identity (pglite, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [12.36ms]
+(pass) owner identity (pglite, repo-less) > an owner member falls back to its own member page and carries its email and links [12.58ms]
+(pass) owner identity (pglite, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [11.81ms]
+(pass) owner identity (pglite, repo-less) > an identifier two members claim counts for neither [14.96ms]
+(pass) owner identity (pglite, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [12.88ms]
+(pass) owner identity (pglite, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [12.79ms]
+(pass) owner identity (pglite, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [11.66ms]
+(pass) owner identity (pglite, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [8.76ms]
+(pass) owner identity (pglite, repo-less) > the owner picture follows edits at once (no cache) [5.66ms]
+(pass) owner identity (pglite, repo-less) > setMemberEmail on the owner adds the identifier [5.04ms]
+(pass) owner identity (pglite, repo-less) > an account stored with capitals still proves the page that spells it the same way [5.17ms]
+(pass) owner identity (pglite, repo-less) > pages titled like the owner email never crowd out the pages that carry it [82.96ms]
+(pass) owner identity (pglite, repo-less) > an unloadable schema pack is reported, not answered silently [18.29ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner identity (postgres, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [27.68ms]
+(pass) owner identity (postgres, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [25.44ms]
+(pass) owner identity (postgres, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [16.52ms]
+(pass) owner identity (postgres, repo-less) > an owner member falls back to its own member page and carries its email and links [8.27ms]
+(pass) owner identity (postgres, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [16.13ms]
+(pass) owner identity (postgres, repo-less) > an identifier two members claim counts for neither [13.60ms]
+(pass) owner identity (postgres, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [12.68ms]
+(pass) owner identity (postgres, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [23.54ms]
+(pass) owner identity (postgres, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [13.55ms]
+(pass) owner identity (postgres, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [13.39ms]
+(pass) owner identity (postgres, repo-less) > the owner picture follows edits at once (no cache) [13.18ms]
+(pass) owner identity (postgres, repo-less) > setMemberEmail on the owner adds the identifier [7.62ms]
+(pass) owner identity (postgres, repo-less) > an account stored with capitals still proves the page that spells it the same way [5.94ms]
+(pass) owner identity (postgres, repo-less) > pages titled like the owner email never crowd out the pages that carry it [78.97ms]
+(pass) owner identity (postgres, repo-less) > an unloadable schema pack is reported, not answered silently [16.57ms]
+
+ 192 pass
+ 0 fail
+ 6136 expect() calls
+Ran 192 tests across 11 files. [39.84s]

@@ -1,0 +1,75 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [588.49ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [422.27ms]
+73 | 
+74 | parityTest('lineGrammar: a moved generation refuses and writes nothing', { methods: ['replaceDerivedLinks'] }, async (engine) => {
+75 |   const f = await fixture(engine, TIMELINE);
+76 |   const lineGrammar = { ...(await readLineGrammarSettings(engine)), generation: '2001-01-01T00:00:00.000Z' };
+77 |   const error = await engine.replaceDerivedLinks(f.origin, f.links, { lineGrammar }).then(() => null, (e: unknown) => e);
+78 |   expect(error).toBeInstanceOf(DerivedLinkSettingsChangedError);
+                     ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class DerivedLinkSettingsChangedError extends DerivedLinkEndpointChangedError]
+Received value: null
+
+      at <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/derived-link-options.test.ts:78:17)
+      at async checkRustArm (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:426:19)
+(fail) lineGrammar: a moved generation refuses and writes nothing [301.39ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [346.11ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [358.13ms]
+(pass) wanted: the origin's unresolved references are replaced with its links [449.38ms]
+(pass) wanted: a name row with no readAt refuses and writes nothing [237.62ms]
+(pass) batch: every option on every origin, in one transaction [451.20ms]
+145 |   const lineGrammar = await readLineGrammarSettings(engine);
+146 |   const error = await engine.replaceDerivedLinksBatch([
+147 |     { origin: f.origin, links: f.links },
+148 |     { origin: f.origin, links: f.links, opts: { lineGrammar: { ...lineGrammar, generation: '2001-01-01T00:00:00.000Z' } } },
+149 |   ]).then(() => null, (e: unknown) => e);
+150 |   expect(error).toBeInstanceOf(DerivedLinkSettingsChangedError);
+                      ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class DerivedLinkSettingsChangedError extends DerivedLinkEndpointChangedError]
+Received value: null
+
+      at <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/derived-link-options.test.ts:150:17)
+      at async checkRustArm (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:426:19)
+(fail) batch: a moved generation on one origin refuses the whole batch [227.08ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [326.69ms]
+162 | 
+163 | // The Rust store serves every option: a typed refusal in any case fails here.
+164 | test('the Rust arm compares every derived-link option case, refusing none', () => {
+165 |   if (!rustArmRequested()) return;
+166 |   const tally = rustArmTally('test/engine-parity/derived-link-options.test.ts');
+167 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 10,
++   "compared": 8,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/derived-link-options.test.ts:167:90)
+(fail) the Rust arm compares every derived-link option case, refusing none [0.47ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 3 fail
+ 69 expect() calls
+Ran 11 tests across 1 file. [7.90s]

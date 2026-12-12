@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/fence-holds-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fence hold filters preserve empty and missing owner state [195.58ms]
+(pass) generation key lock leaves hold rows unchanged across repeated acquisitions [89.58ms]
+(pass) fence hold reads return populated matching rows after a generation-key lock [91.94ms]
+[pglite arm] test/engine-parity/fence-holds-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/fence-holds-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/fence-holds-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 42 expect() calls
+Ran 3 tests across 1 file. [3.95s]

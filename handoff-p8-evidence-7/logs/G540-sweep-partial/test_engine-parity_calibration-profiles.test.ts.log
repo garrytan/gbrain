@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/calibration-profiles.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) calibration profiles parity > getLatestCalibrationProfile returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [209.11ms]
+(pass) calibration profiles parity > insertCalibrationProfile applies the column defaults and refuses a missing source or an out-of-range column without writing [107.73ms]
+(pass) calibration profiles parity > purgeCalibrationProfilesByWave counts a wave on a dry run and deletes only that wave, leaving the latest read on the others [110.89ms]
+[pglite arm] test/engine-parity/calibration-profiles.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/calibration-profiles.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/calibration-profiles.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 128 expect() calls
+Ran 3 tests across 1 file. [3.98s]

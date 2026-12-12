@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/claim-lifecycle-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) claim selection returns a queued request and stale claim recovery retains its identity [280.84ms]
+(pass) host consumer reads preserve empty state [95.64ms]
+(pass) stale claim expiry aborts before it can write [89.30ms]
+(pass) heartbeat writes abort before writes independently of consumer reads [102.61ms]
+[pglite arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 57 expect() calls
+Ran 4 tests across 1 file. [4.19s]

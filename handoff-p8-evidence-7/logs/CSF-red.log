@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chunk-safe-fence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chunk writes and the safe fence stamp > a sealed page reads as safe, and stays safe when upsertChunks repeats its chunks [323.21ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that changes a chunk takes the page out of safe-chunk reads until sealChunks runs again [213.99ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that adds a chunk, drops one, or changes only its metadata also invalidates the stamp [374.50ms]
+(pass) chunk writes and the safe fence stamp > getChunks with requireSafeChunks reads the chunks of a page past the fence only [171.30ms]
+140 | 
+141 | // Every safe-fence case is served by the Rust store: a typed refusal in any case fails here.
+142 | test('the Rust arm compares every safe-fence case, refusing none', () => {
+143 |   if (!rustArmRequested()) return;
+144 |   const tally = rustArmTally('test/engine-parity/chunk-safe-fence.test.ts');
+145 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 4,
++   "compared": 3,
+    "diverged": 0,
+-   "refused": 0,
++   "refused": 1,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/chunk-safe-fence.test.ts:145:90)
+(fail) the Rust arm compares every safe-fence case, refusing none [0.27ms]
+[pglite arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunk-safe-fence.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 1 fail
+ 65 expect() calls
+Ran 5 tests across 1 file. [4.48s]

@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/config-ingest.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: config > setConfig upserts and getConfig reads back; missing keys are null [256.98ms]
+(pass) engine parity: config > unsetConfig returns the deleted row count and is a no-op for a missing key [127.89ms]
+(pass) engine parity: config > listConfigKeys matches a literal prefix, sorted, and escapes LIKE wildcards [132.03ms]
+(pass) engine parity: config > getAllConfig returns every row as a key->value map reflecting set and unset [124.33ms]
+(pass) engine parity: config > getAllConfig excludes transcripts.archive.ledger.* while getConfig, getConfigValues and listConfigKeys still read them [149.59ms]
+(pass) engine parity: stats + ingest log > getStats counts pages, chunks, embeddings, links, tags and timeline entries [333.02ms]
+(pass) engine parity: stats + ingest log > getStats and getHealth confine to a source scope [337.56ms]
+(pass) engine parity: stats + ingest log > getHealth reports coverage, orphans, missing embeddings and the score parts [280.01ms]
+(pass) engine parity: stats + ingest log > logIngest then getIngestLog returns entries newest-first with a limit and source scope [118.44ms]
+[pglite arm] test/engine-parity/config-ingest.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/config-ingest.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/config-ingest.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 189 expect() calls
+Ran 9 tests across 1 file. [5.57s]

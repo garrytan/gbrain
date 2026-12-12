@@ -1,0 +1,264 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [395.06ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [252.89ms]
+(pass) lineGrammar: a moved generation refuses and writes nothing [179.31ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [223.04ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [265.92ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -3,29 +3,12 @@
+    "value": {
+      "acmeLive": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+      ],
+      "after": {
+-       "rows": [
+-         {
+-           "existing_matches": [],
+-           "link_types": [
+-             "works_at",
+-           ],
+-           "ref_kind": "slug",
+-           "referenced_by": 1,
+-           "sample_origins": [
+-             {
+-               "slug": "people/alice-example",
+-               "source_id": "default",
+-             },
+-           ],
+-           "target": "companies/missing-co",
+-           "target_source_id": "default",
+-         },
+-       ],
+-       "total": 1,
++       "rows": [],
++       "total": 0,
+      },
+      "backlinks": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+      ],
+      "ended": [
+@@ -47,57 +30,12 @@
+      "replaced": {
+        "created": 2,
+        "removed": 2,
+      },
+      "wanted": {
+-       "rows": [
+-         {
+-           "existing_matches": [],
+-           "link_types": [],
+-           "ref_kind": "slug",
+-           "referenced_by": 1,
+-           "sample_origins": [
+-             {
+-               "slug": "people/alice-example",
+-               "source_id": "default",
+-             },
+-           ],
+-           "target": "Not A Slug!",
+-           "target_source_id": "default",
+-         },
+-         {
+-           "existing_matches": [],
+-           "link_types": [],
+-           "ref_kind": "name",
+-           "referenced_by": 1,
+-           "sample_origins": [
+-             {
+-               "slug": "people/alice-example",
+-               "source_id": "default",
+-             },
+-           ],
+-           "target": "bob-example",
+-           "target_source_id": "default",
+-         },
+-         {
+-           "existing_matches": [],
+-           "link_types": [
+-             "works_at",
+-           ],
+-           "ref_kind": "slug",
+-           "referenced_by": 1,
+-           "sample_origins": [
+-             {
+-               "slug": "people/alice-example",
+-               "source_id": "default",
+-             },
+-           ],
+-           "target": "companies/missing-co",
+-           "target_source_id": "default",
+-         },
+-       ],
+-       "total": 3,
++       "rows": [],
++       "total": 0,
+      },
+      "written": {
+        "created": 2,
+        "removed": 0,
+      },
+
+- Expected  - 66
++ Received  + 4
+
+      at checkRustArm (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:426:19)
+(fail) wanted: the origin's unresolved references are replaced with its links [316.73ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "acmeLive": [],
+-     "backlinks": [],
+-     "ended": [],
+-     "error": "replaceWantedLinks: name rows need the readAt taken before the extraction read",
+-     "in2022": [],
+-     "links": [],
+-     "live": [],
++     "acmeLive": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++     ],
++     "backlinks": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++     ],
++     "ended": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++       "people/alice-example>companies/widget-co:works_at:markdown",
++     ],
++     "error": null,
++     "in2022": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++       "people/alice-example>companies/widget-co:works_at:markdown",
++     ],
++     "links": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++       "people/alice-example>companies/widget-co:works_at:markdown",
++     ],
++     "live": [
++       "people/alice-example>companies/acme-example:works_at:markdown",
++       "people/alice-example>companies/widget-co:works_at:markdown",
++     ],
+      "wanted": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 23
+
+      at checkRustArm (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:426:19)
+(fail) wanted: a name row with no readAt refuses and writes nothing [171.81ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "acmeLive": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/bob-example>companies/acme-example:works_at:markdown",
+      ],
+      "backlinks": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/bob-example>companies/acme-example:works_at:markdown",
+      ],
+      "bobEnded": [
+        "companies/acme-example",
+      ],
+      "ended": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/alice-example>companies/widget-co:works_at:markdown",
+      ],
+      "in2022": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/alice-example>companies/widget-co:works_at:markdown",
+      ],
+      "links": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/alice-example>companies/widget-co:works_at:markdown",
+      ],
+      "live": [
+        "people/alice-example>companies/acme-example:works_at:markdown",
+        "people/alice-example>companies/widget-co:works_at:markdown",
+      ],
+-     "wanted": [
+-       "dana-example",
+-     ],
++     "wanted": [],
+      "written": [
+        {
+          "created": 2,
+          "removed": 0,
+        },
+        {
+          "created": 1,
+          "removed": 0,
+        },
+      ],
+    },
+  }
+
+- Expected  - 3
++ Received  + 1
+
+      at checkRustArm (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/harness.ts:426:19)
+(fail) batch: every option on every origin, in one transaction [297.14ms]
+(pass) batch: a moved generation on one origin refuses the whole batch [161.33ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [225.68ms]
+162 | 
+163 | // The Rust store serves every option: a typed refusal in any case fails here.
+164 | test('the Rust arm compares every derived-link option case, refusing none', () => {
+165 |   if (!rustArmRequested()) return;
+166 |   const tally = rustArmTally('test/engine-parity/derived-link-options.test.ts');
+167 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 10,
++   "compared": 7,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-p8/test/engine-parity/derived-link-options.test.ts:167:90)
+(fail) the Rust arm compares every derived-link option case, refusing none [0.33ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 4 fail
+ 74 expect() calls
+Ran 11 tests across 1 file. [5.97s]

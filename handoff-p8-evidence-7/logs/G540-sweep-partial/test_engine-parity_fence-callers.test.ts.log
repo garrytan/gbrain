@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/fence-callers.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a fence write that claims its page is gone rechecks the page under the caller key before it retires rows [335.50ms]
+(pass) held fence entries name each held page with its file flag, and leave out a purged page only when asked [169.20ms]
+[pglite arm] test/engine-parity/fence-callers.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/fence-callers.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/fence-callers.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 63 expect() calls
+Ran 2 tests across 1 file. [4.20s]

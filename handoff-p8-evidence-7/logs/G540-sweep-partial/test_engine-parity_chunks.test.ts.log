@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chunks.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: chunks > upsertChunks stores chunks that getChunks serves only once the projection is sealed [295.69ms]
+(pass) engine parity: chunks > sealChunks replaces and seals chunks at the current revision; it refuses a stale revision, a deleted page and an unknown page [237.51ms]
+(pass) engine parity: chunks > sealChunks rolls back as one unit: a chunk write that fails after the old chunks were deleted leaves the old sealed set searchable [217.76ms]
+(pass) engine parity: chunks > upsertChunks replaces a page chunk set: edited text, new indexes, dropped tail [176.11ms]
+(pass) engine parity: chunks > upsertChunks keeps the id and vector of an embedded chunk that a new chunk above it shifts down [166.41ms]
+(pass) engine parity: chunks > getChunks includeEmbedding returns stored vectors; getChunksWithEmbeddings reads the full rows [154.44ms]
+(pass) engine parity: chunks > getChunkPage pages by chunk_index range and reports total and max index [153.99ms]
+(pass) engine parity: chunks > getChunkWindows reads requested chunk ranges for authorized sealed pages only [200.33ms]
+(pass) engine parity: chunks > countStaleChunks, sumStaleChunkChars and listStaleChunks agree on which chunks lack a vector [221.26ms]
+(pass) engine parity: chunks > setPageEmbeddingSignature drives signature-aware stale counts and invalidateStaleSignatureEmbeddings [282.36ms]
+(pass) engine parity: chunks > turning a page from a contextual retrieval tier back to none drops its vectors and signature [301.85ms]
+(pass) engine parity: chunks > invalidateContentDriftEmbeddings leaves vectors whose text still matches their embed-time hash [164.41ms]
+(pass) engine parity: chunks > countChunklessPagesWithContent and listChunklessPagesWithContent find pages that were never chunked [188.43ms]
+(pass) engine parity: chunks > readEmbeddingStateCounts and listEmbeddingStateRows classify every chunk and chunkless page [303.84ms]
+(pass) engine parity: chunks > deleteChunks removes every chunk of one page and leaves the others [176.99ms]
+(pass) engine parity: chunks > the same slug in two sources keeps separate chunk sets under sourceId scoping [197.91ms]
+[pglite arm] test/engine-parity/chunks.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunks.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunks.test.ts: 15 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 0 fail
+ 316 expect() calls
+Ran 16 tests across 1 file. [7.08s]
