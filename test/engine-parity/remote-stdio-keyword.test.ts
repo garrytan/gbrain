@@ -1,0 +1,139 @@
+/**
+ * BrainEngine parity: the keyword reads of MCP stdio `query`, asked by a no-grant stdio caller.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
+ *    an unrestricted stdio caller with no grant (the access src/mcp/dispatch.ts builds for a stdio read, private pages
+ *    hidden) gets the same rows as on PGLite from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
+ *    the keyword-path reads of `query` on a brain with no embeddings. MCP stdio `query` itself answers on PGLite and
+ *    Postgres; on the Rust engine it may stop only on the one listed member below, which has no Rust store member yet.
+ *  - Regression: on the Rust engine those four members built their store page policy without the caller tiers that
+ *    searchKeywordPages passes, so the stdio caller record (member-access short form, private pages hidden) matched no
+ *    callerless baseline and the read refused with "<member> (excludePrivate for a caller whose member pages, grants or
+ *    lineage widen the policy)". MCP `query` refused on searchKeyword; the alias hop swallowed the resolveAliases
+ *    refusal, so the aliases were lost silently. MCP `search` served because it reads through searchKeywordPages.
+ *  - Why existing coverage misses it: the keyword and alias parity cases call the engine without a caller record in
+ *    scope, and the MCP dispatch cases run as a trusted local caller or never reach searchKeyword.
+ *  - Seam: the pages and chunks `gbrain import <dir> --no-embed` writes are seeded with putPage and sealChunks, because
+ *    the import command still stops on replaceDerivedAliases on the Rust engine (import-command.test.ts KNOWN_STOPS).
+ *    Real engines, the caller access the stdio dispatcher builds, and the MCP dispatcher with the stdio server's options.
+ */
+import { afterAll, expect } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { Capability } from '../../src/core/engine-capabilities.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
+import { parityArms, type ParityBackend } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
+import { chunk, seedPage } from './chunk-fixtures.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+/**
+ * The member MCP stdio `query` still stops on when the engine is the Rust one: it stamps each result row's trust tier
+ * through readPageTrustRows, which has no Rust store member yet. Every refusal before it fails the case.
+ */
+const QUERY_STOP = 'readPageTrustRows';
+
+const roots: string[] = [];
+afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
+/** Two notes and a company page renamed from an old slug, with one frontmatter alias, as an import leaves them. */
+async function seedNotes(engine: BrainEngine): Promise<void> {
+  await seedPage(engine, { slug: 'notes/widgets', input: { type: 'note', title: 'Widgets', compiled_truth: 'Widgets Inc makes sprockets and gears.', timeline: '' },
+    chunks: [chunk(0, 'Widgets Inc makes sprockets and gears.')] });
+  await seedPage(engine, { slug: 'notes/gears', input: { type: 'note', title: 'Gears', compiled_truth: 'Gears turn sprockets. Widgets Inc sells them.', timeline: '' },
+    chunks: [chunk(0, 'Gears turn sprockets. Widgets Inc sells them.')] });
+  await seedPage(engine, { slug: 'companies/old-widget-co', input: { type: 'company', title: 'Widget Co', compiled_truth: 'Widget Co, known as sprocketworks, makes sprockets.', timeline: '' },
+    chunks: [chunk(0, 'Widget Co, known as sprocketworks, makes sprockets.')] });
+  await engine.updateSlug('companies/old-widget-co', 'companies/widget-co');
+  await engine.setPageAliases('companies/widget-co', 'default', ['sprocketworks']);
+}
+
+/** Runs `read` as the no-grant stdio caller: the access src/mcp/dispatch.ts builds for a stdio read with no auth. */
+async function asStdioCaller<T>(engine: BrainEngine, member: string, read: () => Promise<T>): Promise<T> {
+  const access = await withEngineScope(engine, () => remoteCallerAccess(engine, undefined, undefined, 'stdio', null, undefined, true));
+  try {
+    return await withEngineScope(engine, () => withCallerAccess(access, read));
+  } catch (e) {
+    // A refusal must fail the case on every arm, never count as the Rust arm's typed stop.
+    throw new Error(`${member} refused a no-grant stdio caller: ${(e as Error).message}`);
+  }
+}
+
+/** The stdio server's dispatch options (src/mcp/server.ts) without the session plumbing a bare dispatch does not need. */
+function stdioOpts(backend: ParityBackend) {
+  return { remote: true, admissionOrigin: 'interactive', transport: 'stdio' as const, takesHoldersAllowList: ['world'], sourceId: 'default', config: { engine: backend } };
+}
+
+/**
+ * The compared answer: without the degraded-recall notice, which names each arm's own brain config (engine, database
+ * path under the temp home) and is emitted once per process, and with each arm's own row ids (chunk_id) masked.
+ */
+function comparable(result: unknown): unknown {
+  return JSON.parse(JSON.stringify(result, (key, value) => {
+    if (key === 'gbrain_notices') return undefined;
+    if (key === 'text' && typeof value === 'string') return value.replace(/"chunk_id":\d+/g, '"chunk_id":"<id>"');
+    if (Array.isArray(value)) return value.filter(v => !(v && typeof v === 'object' && typeof v.text === 'string' && v.text.startsWith('[gbrain notice degraded_recall')));
+    return value;
+  }));
+}
+
+async function inHome<T>(fn: () => Promise<T>): Promise<T> {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-remote-stdio-keyword-home-'));
+  roots.push(home);
+  return withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, fn);
+}
+
+const rowsOf = (rows: Array<{ slug: string; title: string; source_id?: string; chunk_text?: string; score?: number }>) =>
+  rows.map(({ slug, title, source_id, chunk_text, score }) => ({ slug, title, source_id, chunk_text, score }));
+
+parityTest('a no-grant stdio caller\'s keyword search answers as on PGLite', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'searchKeyword'] }, async (engine) => {
+  await seedNotes(engine);
+  const rows = await asStdioCaller(engine, 'searchKeyword', () => engine.searchKeyword('sprockets', { excludePrivate: true, sourceId: 'default', limit: 10 }));
+  expect(rows.map(r => r.slug)).toContain('notes/widgets');
+  return rowsOf(rows);
+});
+
+parityTest('a no-grant stdio caller\'s title search answers as on PGLite', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'searchTitles'] }, async (engine) => {
+  await seedNotes(engine);
+  const rows = await asStdioCaller(engine, 'searchTitles', () => engine.searchTitles('widgets', { excludePrivate: true, sourceId: 'default' }));
+  expect(rows.map(r => r.slug)).toContain('notes/widgets');
+  return rowsOf(rows);
+});
+
+parityTest('a no-grant stdio caller\'s alias reads answer as on PGLite', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'resolveAliases', 'aliasCanonicalRefs'] }, async (engine) => {
+  await seedNotes(engine);
+  // The alias hop hands over its identity-tier bag (alias-hop.ts); hybrid search passes its option bag as the policy.
+  const aliases = await asStdioCaller(engine, 'resolveAliases', () => engine.resolveAliases(['sprocketworks', 'widget co'], { sourceId: 'default', excludePrivate: true, tokenHop: true } as never));
+  const canonical = await asStdioCaller(engine, 'aliasCanonicalRefs', () => engine.aliasCanonicalRefs(
+    [{ slug: 'companies/widget-co', source_id: 'default' }, { slug: 'notes/widgets', source_id: 'default' }], { sourceId: 'default', excludePrivate: true }));
+  const flat = [...aliases].map(([k, v]) => `${k} -> ${v.map(r => `${r.source_id}:${r.slug}`).join(', ')}`).sort();
+  expect(flat).toEqual(['sprocketworks -> default:companies/widget-co']);
+  expect(canonical).toEqual([{ source_id: 'default', canonical_slug: 'companies/widget-co' }]);
+  return { flat, canonical };
+});
+
+parityTest('MCP stdio query answers a no-grant stdio caller (Rust: up to the listed stop)', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'searchKeyword'] }, async (engine, backend) => {
+  return inHome(async () => {
+    await seedNotes(engine);
+    const result = await dispatchToolCall(engine, 'query', { query: 'sprockets', expand: false }, stdioOpts(backend) as never);
+    const text = JSON.stringify(result);
+    if (text.includes('engine_capability_missing')) {
+      const listed = `does not support ${QUERY_STOP} yet (it needs the ${RUST_ENGINE_MEMBERS[QUERY_STOP]} capability)`;
+      // The listed stop stays a typed refusal (the Rust arm counts it as the case's stop); any other refusal fails.
+      if (backend === 'rust' && text.includes(listed)) throw capabilityMissing(RUST_ENGINE_MEMBERS[QUERY_STOP] as Capability, QUERY_STOP);
+      throw new Error(`query refused a no-grant stdio caller: ${text}`);
+    }
+    expect(text).toContain('notes/widgets');
+    return comparable(result);
+  });
+});
