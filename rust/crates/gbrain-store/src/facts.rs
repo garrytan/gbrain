@@ -162,7 +162,7 @@ use crate::kv::{KvRead, KvWrite, for_each_prefix_paged, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{next_id, read_page};
 use crate::sources::read_source;
-use crate::text_rules::{js_number_plain, pg_lower_char};
+use crate::text_rules::{js_number, pg_lower_char};
 use crate::timeline_queries::timestamptz_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::{OriginStamp, StampRow, TrustPolicy, TrustTable, TrustTier, WriteTrust, stamp};
@@ -2586,8 +2586,8 @@ fn link_supersessions(
         }
         let prefix = format!(
             "{name} row {}: \"superseded by #{}\"",
-            js_number_plain(own),
-            js_number_plain(target_row)
+            js_number(own),
+            js_number(target_row)
         );
         let warning = if target_row == own {
             Some(format!(

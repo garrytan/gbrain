@@ -146,39 +146,70 @@ pub(crate) fn utf16_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
-/// The text JavaScript gives a number (`String(n)`), for a message that names one: `NaN`,
-/// `Infinity`, `-Infinity`, an exponent form (`1e-7`, `1.5e+21`) below 1e-6 and from 1e21, else
-/// plain digits. It differs from JavaScript in two known cases: negative zero prints `-0` (JavaScript
-/// prints `0`), and where two shortest decimals name the same double Rust may pick the other one
-/// (`2813227656115.5313` for JavaScript's `2813227656115.5312`).
+/// The text JavaScript gives a number (`String(n)`, ECMAScript `Number::toString`), for a message that
+/// names one: `NaN`, `Infinity`, `-Infinity`, `0` for both zeros, an exponent form (`1e-7`,
+/// `1.5e+21`) below 1e-6 and from 1e21, else plain digits.
+///
+/// The digits are the shortest that read back as the same double, and where two such decimals name
+/// it the one nearest the double, as V8 prints them. Rust's `Display` breaks that tie the other way
+/// (`2813227656115.5313` for JavaScript's `2813227656115.5312`), so the digits come from the
+/// shortest-round-trip printer `serde_json` uses for a float instead, and only the layout below is
+/// written out here. `tests/fixtures/js_numbers.json` holds numbers JavaScript printed.
 pub(crate) fn js_number(value: f64) -> String {
     if value.is_nan() {
-        "NaN".to_string()
-    } else if value.is_infinite() {
-        if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
-    } else if value != 0.0 && (value.abs() < 1e-6 || value.abs() >= 1e21) {
-        let text = format!("{value:e}");
-        match text.split_once('e') {
-            Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
-            _ => text,
-        }
-    } else {
-        format!("{value}")
+        return "NaN".to_string();
     }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let (digits, point) = shortest_digits(value.abs());
+    let k = digits.len() as i32;
+    let mut out = String::new();
+    if value < 0.0 {
+        out.push('-');
+    }
+    if k <= point && point <= 21 {
+        out.push_str(&digits);
+        out.extend(std::iter::repeat_n('0', (point - k) as usize));
+    } else if 0 < point && point <= 21 {
+        out.push_str(&digits[..point as usize]);
+        out.push('.');
+        out.push_str(&digits[point as usize..]);
+    } else if -6 < point && point <= 0 {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', (-point) as usize));
+        out.push_str(&digits);
+    } else {
+        let exponent = point - 1;
+        out.push_str(&digits[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        out.push(if exponent < 0 { '-' } else { '+' });
+        out.push_str(&exponent.unsigned_abs().to_string());
+    }
+    out
 }
 
-/// A JavaScript number as `String(n)` prints it, for the facts warning texts, for the row numbers
-/// those texts name: a whole number below 1e21 prints through `i128` and any other number through
-/// Rust's plain `Display`. Unlike [`js_number`] it is right for negative zero, but it never uses
-/// the exponent form, spells infinity `inf`, and prints a whole number above 2^53 with its exact
-/// digits (`123456789012345683968`, where JavaScript prints `123456789012345680000`). Kept apart
-/// from [`js_number`] so each call site keeps the text it had.
-pub(crate) fn js_number_plain(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        format!("{}", n as i128)
-    } else {
-        format!("{n}")
-    }
+/// The shortest decimal digits of a finite positive double and the position of the decimal point
+/// before them: `(digits, point)` means `0.digits * 10^point` (so `1` is `("1", 1)` and `0.001` is
+/// `("1", -2)`). `digits` has no leading or trailing zero.
+fn shortest_digits(positive: f64) -> (String, i32) {
+    let text = serde_json::to_string(&positive).expect("a finite float serialises");
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().expect("a float exponent")),
+        None => (text.as_str(), 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{whole}{fraction}");
+    let leading = all.len() - all.trim_start_matches('0').len();
+    let digits = all.trim_matches('0');
+    (digits.to_string(), whole.len() as i32 + exponent - leading as i32)
 }
 
 #[cfg(test)]
