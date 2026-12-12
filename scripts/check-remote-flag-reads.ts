@@ -656,7 +656,11 @@ function step(before: string, after: string, scripts: { before: string | null; a
   for (const p of problems) out.push(`FAIL: ${BASELINE_REL}:1 ${p}\n      Fix:  a scope change adds one marker per scanner widening, naming the exact ceilings, in the commit that raises SCANNER_VERSION in ${SCRIPT_REL}`);
 
   // The one-time widening to all of src (round 19) turned a file with no ceiling-ops into one with it; that step may raise the whole ceiling and add rows.
-  const widening = !/^#\s*ceiling-ops:/m.test(before) && /^#\s*ceiling-ops:/m.test(after);
+  const hadOps = /^#\s*ceiling-ops:/m.test(before);
+  const hasOps = /^#\s*ceiling-ops:/m.test(after);
+  // Once a version of the file has ceiling-ops it never loses it: removing it in one commit and re-adding it in the next would reach the excuse below.
+  if (hadOps && !hasOps) out.push(`FAIL: ${BASELINE_REL}:1 removed '# ceiling-ops:' in ${where}\n      Fix:  the ceiling-ops header is never removed once the file has it (a later re-add would pass for the one-time widening to all of src); restore it`);
+  const widening = !hadOps && hasOps;
   const excused = widening || (fresh.length > 0 && problems.length === 0);
 
   const rows = new Map(was.rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r]));
