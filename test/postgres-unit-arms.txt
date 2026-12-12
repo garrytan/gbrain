@@ -223,6 +223,7 @@ test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
+test/engine-parity/delta-facts-provenance.test.ts
 test/engine-parity/derivation-claim-forms-direct.test.ts
 test/engine-parity/derivation-edges-write-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
@@ -245,6 +246,8 @@ test/engine-parity/enforced-member-reads.test.ts
 test/engine-parity/entity-reads.test.ts
 test/engine-parity/eval-candidate-queries.test.ts
 test/engine-parity/eval-harness-reads.test.ts
+test/engine-parity/exact-identity-copy-meta.test.ts
+test/engine-parity/exact-identity-nul.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/export-bytes.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
@@ -313,6 +316,7 @@ test/engine-parity/link-evidence-direct.test.ts
 test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
+test/engine-parity/locking-reads-read-only.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/managed-write-scope.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
@@ -453,6 +457,7 @@ test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-skill-member-grants-direct.test.ts
 test/engine-parity/shared-skill-members.test.ts
+test/engine-parity/shared-skill-token-brain-wide.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
 test/engine-parity/slot-ends-refusal.test.ts
@@ -492,6 +497,7 @@ test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
 test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
+test/engine-parity/take-nudges-backdated.test.ts
 test/engine-parity/take-nudges.test.ts
 test/engine-parity/take-proposals.test.ts
 test/engine-parity/take-reads-direct.test.ts
@@ -1075,6 +1081,8 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/pilot-p8-g2-3-latest-grade-ties.test.ts
+test/pilot-part8-193-exact-identity-nul.test.ts
 test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
@@ -1203,6 +1211,7 @@ test/search-transcript-quote-legacy-claim.test.ts
 test/search-transcript-quote-tiers.test.ts
 test/search-transcript-quote.test.ts
 test/search-vector-scope-parity.test.ts
+test/search/fact-reserve-capability-refusal.test.ts
 test/search/page-rank-cut.test.ts
 test/search/rebuild-progress-queue-first-10367.test.ts
 test/search/rebuild-progress-steady-state.test.ts

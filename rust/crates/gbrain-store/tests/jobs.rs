@@ -532,3 +532,78 @@ fn admit_inside_a_transaction_is_one_statement() {
     // Outside a transaction the sequence continues past every id handed out.
     assert!(add(&b, "work", json!({})) > after);
 }
+
+#[test]
+fn a_cycle_lock_ttl_past_the_interval_or_timestamp_range_is_refused_and_writes_nothing() {
+    use gbrain_store::jobs::{LockAcquire, LockFilter, LockHolder};
+    let b = brain("jobs-lock-ttl");
+    const TOKEN: &str = "00000000-0000-4000-8000-00000000000a";
+    let lease = |pid: i64, ttl: f64| LockAcquire {
+        holder_pid: pid,
+        holder_host: Some(format!("host-{pid}")),
+        acquisition_token: TOKEN.into(),
+        ttl_minutes: ttl,
+        steal_grace_seconds: 0.0,
+    };
+    let refresh = |ttl: f64| LockHolder {
+        holder_pid: 7,
+        acquisition_token: TOKEN.into(),
+        ttl_minutes: Some(ttl),
+        max_age_seconds: None,
+    };
+    let rows = |id: &str| {
+        b.read_cycle_locks(&LockFilter::Id { lock_id: id.into() })
+            .unwrap()
+    };
+    // `${1e12} minutes` is past the interval's microseconds (22015); 153722867280 minutes fits it, but not now() plus it (22008).
+    let field = b.acquire_cycle_lock("ttl", &lease(1, 1e12)).unwrap_err();
+    assert_eq!(
+        (field.code, field.message.as_str()),
+        (
+            "interval_field_overflow",
+            "interval field value out of range: \"1000000000000 minutes\""
+        )
+    );
+    let range = b
+        .acquire_cycle_lock("ttl", &lease(1, 153_722_867_280.0))
+        .unwrap_err();
+    assert_eq!(
+        (range.code, range.message.as_str()),
+        ("timestamp_out_of_range", "timestamp out of range")
+    );
+    let syntax = b.acquire_cycle_lock("ttl", &lease(1, 1e21)).unwrap_err();
+    assert_eq!(
+        syntax.message,
+        "invalid input syntax for type interval: \"1e+21 minutes\""
+    );
+    assert!(rows("ttl").is_empty());
+
+    b.acquire_cycle_lock("held", &lease(7, 30.0))
+        .unwrap()
+        .unwrap();
+    let before = rows("held");
+    assert_eq!(
+        b.refresh_cycle_lock("held", &refresh(1e12))
+            .unwrap_err()
+            .code,
+        "interval_field_overflow"
+    );
+    assert_eq!(
+        b.refresh_cycle_lock("held", &refresh(153_722_867_280.0))
+            .unwrap_err()
+            .code,
+        "timestamp_out_of_range"
+    );
+    // No row matches: the interval is still read, the timestamp is not.
+    assert_eq!(
+        b.refresh_cycle_lock("absent", &refresh(1e12))
+            .unwrap_err()
+            .code,
+        "interval_field_overflow"
+    );
+    assert!(
+        !b.refresh_cycle_lock("absent", &refresh(153_722_867_280.0))
+            .unwrap()
+    );
+    assert_eq!(rows("held"), before);
+}

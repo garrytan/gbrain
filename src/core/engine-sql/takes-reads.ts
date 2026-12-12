@@ -291,6 +291,7 @@ export interface TakeGradeRow {
 /**
  * `gbrain takes grades`: the newest take_grade_cache verdict of each take on a live page (any source), then the
  * filters, newest first (graded_at, then take id), at most `limit` rows. `graded_at` is an ISO 8601 UTC string.
+ * On a timestamp tie, keep the first primary key in byte order to match the Rust store.
  */
 export async function listLatestTakeGrades(tx: Raw, f: TakeGradeFilter): Promise<TakeGradeRow[]> {
   const rows = await tx.executeRaw<Omit<TakeGradeRow, 'take_id' | 'row_num' | 'confidence' | 'graded_at'> & {
@@ -304,7 +305,8 @@ export async function listLatestTakeGrades(tx: Raw, f: TakeGradeFilter): Promise
          JOIN takes t ON t.id = g.take_id
          JOIN pages p ON p.id = t.page_id
         WHERE p.deleted_at IS NULL
-        ORDER BY g.take_id, g.graded_at DESC
+        ORDER BY g.take_id, g.graded_at DESC,
+                 g.prompt_version COLLATE "C", g.judge_model_id COLLATE "C", g.evidence_signature COLLATE "C"
      ) latest
      WHERE ($1::text IS NULL OR verdict = $1)
        AND ($2::real IS NULL OR confidence >= $2)

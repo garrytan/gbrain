@@ -2173,12 +2173,12 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async invalidateStaleSignatureEmbeddings(opts: { signature: string; sourceId?: string; includeNullSignature?: boolean }): Promise<number> {
-    const column = (await resolveActiveEmbeddingColumnFromEngine(this)).name;
+    const column = (await resolveActiveEmbeddingColumnFromEngine({ executeRaw: this.executeRaw.bind(this) })).name; // write member: config via executeRaw, no read route
     return chunksImpl.invalidateStaleSignatureEmbeddings(fn => this.transaction(fn), column, opts);
   }
 
   async invalidateContentDriftEmbeddings(opts?: { sourceId?: string }): Promise<number> {
-    const column = (await resolveActiveEmbeddingColumnFromEngine(this)).name;
+    const column = (await resolveActiveEmbeddingColumnFromEngine({ executeRaw: this.executeRaw.bind(this) })).name; // write member: config via executeRaw, no read route
     return chunksImpl.invalidateContentDriftEmbeddings(fn => this.transaction(fn), column, opts);
   }
 

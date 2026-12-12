@@ -939,7 +939,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deleteTakeGrade: 'readTakeGrade for that key',
   revertWaveTakeResolutions: 'listTakes for the takes of that wave',
   unapplyWaveTakeGrades: 'listWaveAppliedTakeIds for that wave',
-  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began)',
+  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, with the fired_at the call passed, or, when it passed none, fired since the call began)',
   purgeTakeNudgesByWave: 'nothing: it deletes only that wave\'s rows, so running it again deletes nothing more',
   claimTakeProposal: 'readTakeProposal for that proposal',
   releaseTakeProposalClaim: 'readTakeProposal for that proposal',

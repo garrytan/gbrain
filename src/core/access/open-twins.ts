@@ -8,7 +8,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { folderAccessFor } from './caller.ts';
-import { listMembers } from './members.ts';
+import { listLiveMembers } from './members.ts';
 import { identityFor, normalizePrincipal } from './principals.ts';
 
 /** The pages of one preview checked for twins, and the twins listed. */
@@ -22,7 +22,7 @@ export async function openTwins(engine: BrainEngine, pages: ReadonlyArray<{ sour
   const window = pages.slice(0, OPEN_TWINS_PAGES);
   if (!window.length) return { count: 0, twins: [], commands: [] };
   const inside = new Set<string | null>(readers.map(normalizePrincipal));
-  const outside = [[], ...(await listMembers(engine)).filter(member => member.status === 'enabled')
+  const outside = [[], ...(await listLiveMembers(engine)).filter(member => member.status === 'enabled')
     .map(member => identityFor(member.id, member.groups)).filter(identity => !identity.some(principal => inside.has(principal)))];
   const outsideReaders = await Promise.all(outside.map(async identity =>
     ({ identity, satisfied: identity.length ? (await folderAccessFor(engine, identity)).satisfiedRuleIds : [] })));

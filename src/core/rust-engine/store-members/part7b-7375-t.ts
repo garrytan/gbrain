@@ -1,7 +1,7 @@
 /** Part 7b (7.5 takes, versions and receipt reads): the Rust store adapters for the members in engine-members/part7b-7375-t.ts. */
 import type { Part7b7375TakesVersionsMembers } from '../../engine-members/part7b-7375-t.ts';
 import type { ContentReceiptBinding } from '../../engine-sql/part7b-7375-t.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { lockingReadCheck, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b7375TakesVersionsMembers> = Part7b7375TakesVersionsMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -39,9 +39,14 @@ export const readVersionContent: Member<'readVersionContent'> = (brain, versionI
   return storeCall({ member: 'readVersionContent' }, () => brain.readVersionContent({ versionId, pageId }));
 };
 
-/** The store serializes its writes (a transaction holds the one writer), so the row needs no lock: the read is `getConfig`, inside the caller's transaction. */
-export const readConfigForUpdate: Member<'readConfigForUpdate'> = (brain, key) =>
-  storeCall({ member: 'readConfigForUpdate' }, () => brain.getConfig(key));
+/**
+ * The store serializes its writes (a transaction holds the one writer), so the row needs no lock: the read is `getConfig`, inside the caller's
+ * transaction. A read-only transaction still refuses it, as Postgres refuses SELECT FOR UPDATE (lockingReadCheck).
+ */
+export const readConfigForUpdate: Member<'readConfigForUpdate'> = async (brain, key) => {
+  await lockingReadCheck(brain, 'readConfigForUpdate', [key], 'SELECT FOR UPDATE');
+  return storeCall({ member: 'readConfigForUpdate' }, () => brain.getConfig(key));
+};
 
 /**
  * The statement's six-table join over what the store keeps: the source and its incarnation, the brain id, the receipt's config row, the source's
