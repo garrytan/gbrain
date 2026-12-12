@@ -483,7 +483,8 @@ enum OffsetForm {
 /// it too (with a larger overfetch for a small scope), or run a plain pool statement when the scope's share of pages
 /// is large or tiny against a big table, a state this store does not weigh. The walk's refusal is the one every
 /// scope shares at the least overfetch; the TypeScript adapter refuses a scoped search whose offset plus candidate
-/// window passes 2^31 / 50, up to which no scope's statement refuses (`SCOPED_WINDOW_LIMIT` in store-members/vectors.ts).
+/// window is past 2^31 / 50 in either direction, within which no scope's statement refuses and a negative window gets
+/// `LIMIT must not be negative` from every one (`SCOPED_WINDOW_LIMIT` in store-members/vectors.ts).
 fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
     let narrowed = options.page_type.as_deref().is_some_and(|t| !t.is_empty())
         || options.types.as_ref().is_some_and(|t| !t.is_empty())

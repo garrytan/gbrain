@@ -107,8 +107,9 @@ the shape `searchTakes` returns, with the cosine as `score`.
 - **Refusal code.** A query PGLite cannot parse and an offset its `LIMIT`/`OFFSET` cannot take refuse
   with `invalid_argument` and PostgreSQL's message, in PGLite's order: an empty vector, a NaN, an infinite
   value, then the candidate limit (`offset + max(limit * 5, 100)`: a fraction gives
-  `invalid input syntax for type integer: "101.5"`, a negative one `LIMIT must not be negative`), then a
-  negative offset. PGLite throws SQLSTATE `22000`, `22P02` and `2201X`; the store has no SQLSTATE codes.
+  `invalid input syntax for type integer: "101.5"`, a negative one `LIMIT must not be negative`; a fraction whose
+  whole part is past the type, such as `-2147484000.125`, gives `value "-2147484000.125" is out of range for type
+  integer`, as Postgres reads the digits before it looks at what follows), then a negative offset. PGLite throws SQLSTATE `22000`, `22P02` and `2201X`; the store has no SQLSTATE codes.
 - **Infinite and huge offsets.** JSON has no infinity, so the member sends a non-finite offset as text
   (`"Infinity"`). An offset the SQL statement cannot hold is refused, with the number JavaScript prints, never
   saturated into an empty page. Which refusal an offset gets depends on the statement the SQL builder takes, and the
@@ -124,12 +125,18 @@ the shape `searchTakes` returns, with the cosine as `score`.
 - **Source-scoped offsets.** A scoped search walks the index too, or runs a plain pool statement, depending on the
   scope's share of the pages, which PGLite and Postgres read from planner statistics and an asynchronous count and
   this store does not weigh. Once the offset plus the candidate window `max(limit * 5, 100)` passes 42,949,672 (2^31 / 50,
-  where the walk setting overflows an int4 for a small scope) they refuse in some states and return `[]` in others. The
-  member refuses a scoped search past that sum with `engine_capability_missing` naming the limit, and a type filter or
-  a `where` does not spare it, because a scoped search with one still walks for some scopes. Two cases are never
-  refused for this: `vectorLegacyGuard`, and a column with no HNSW index. Their statements bind bigint parameters, so
-  every engine holds the offset (up to int8, as above). Up to the sum all engines agree. In rare states PGLite and
-  Postgres return `[]` where this engine refuses. Matching the scope-share estimate is a design follow-up.
+  where the walk setting overflows an int4 for a small scope) they refuse in some states and return `[]` in others.
+  A window below -42,949,672 gets a refusal text that depends on the same state: `LIMIT must not be negative`,
+  `integer out of range`, or a bigint range or syntax text. The member refuses a scoped search whose window is past
+  either bound with `engine_capability_missing` naming the limit (`above 42,949,672` or `below -42,949,672`), and a
+  type filter or a `where` does not spare it, because a scoped search with one still walks for some scopes. Two
+  cases are never refused for this: `vectorLegacyGuard`, and a column with no HNSW index. Their statements bind
+  bigint parameters, so every engine holds the offset (up to int8, as above). From -42,949,672 to 42,949,672 all
+  engines agree, and a negative window in that range gets `LIMIT must not be negative` from each. In rare states
+  PGLite and Postgres return `[]` where this engine refuses. Matching the scope-share estimate is a design follow-up.
+  A scoped search with a fractional offset inside those bounds keeps one difference: with no type filter, a mid or
+  tiny scope runs the joined statement and says `invalid input syntax for type bigint`, where this engine says
+  `integer`. Both refuse; the parity case pins both texts.
 - **Dimensions.** A query whose length differs from a stored vector's refuses with
   `different vector dimensions <query> and <stored>`, as soon as the scan compares the first vector the
   filters admit. When the filters admit no vector, or the brain has none, nothing is compared and the
