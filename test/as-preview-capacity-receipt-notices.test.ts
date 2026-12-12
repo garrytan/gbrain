@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetCapacityNoticesForTests, writeReceiptCapacityNotices } from '../src/core/persistence/capacity-snapshot.ts';
+import { applyCliOpNotices, captureCapacityNotices } from '../src/cli/op-notices.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { freshBrainFactory, requestFixture } from './helpers/persistence-request-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -50,6 +51,28 @@ for (const kind of testBackends()) {
         const as = await codes({ remote: false, applyRemoteReadPolicy: true });
         const local = await codes({ remote: false });
         expect({ remote, as }).toEqual({ remote: [], as: [] });
+        expect(local).toContain('write_capacity_low');
+      });
+    }, 120_000);
+
+    test('the capacity notices a CLI write prints after a --as op are the member\'s scopes, as a remote caller\'s', async () => {
+      const engine: BrainEngine = await factory.fresh();
+      await withEnv({ GBRAIN_HOME: scratch, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        await requestFixture(engine).then(r => r.admit('one'));
+        await engine.setConfig('persistence.limits.principal_lifetime_ids', '1000');
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("UPDATE persistence_counters SET lifetime_ids=$1 WHERE key LIKE 'principal:%'", [900]);
+        });
+        const printed = async (ctx: Parameters<typeof captureCapacityNotices>[1]) => {
+          __resetCapacityNoticesForTests();
+          await captureCapacityNotices(engine as never, ctx);
+          const { result } = applyCliOpNotices({ ok: true }, true);
+          return ((result as { notices?: Array<{ code: string }> }).notices ?? []).map(n => n.code);
+        };
+        const as = await printed({ remote: false, applyRemoteReadPolicy: true });
+        const local = await printed({ remote: false });
+        expect(as).toEqual([]);
         expect(local).toContain('write_capacity_low');
       });
     }, 120_000);
