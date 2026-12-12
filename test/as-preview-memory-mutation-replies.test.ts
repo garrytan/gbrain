@@ -220,20 +220,28 @@ for (const kind of testBackends()) {
 
     test('a deferred withdrawn refusal stored with its detail: the reply to a --as preview carries no `withdrawn`, as the member\'s key gets none; the local caller keeps it', async () => {
       await seed('people/zqwithdrawn-example', 'Zqwithdrawn Example', trio('withdrawn', 'world'));
-      const seen: Record<string, { refused: boolean; detail: boolean }> = {};
+      const seen: Record<string, { refused: boolean; detail: boolean; hookRan: boolean }> = {};
       for (const who of WHO) {
         const claim = claimOf('withdrawn', who);
         const seedId = await factId(claim);
         let armed = true;
+        let hookRan = false;
         // The claim is forgotten after the write was admitted and before it is prepared: only the preparation refuses it.
         installFaultHook(async (point, detail) => {
           if (!armed || point !== 'consumer:preparing' || detail.operation !== 'remember') return;
           armed = false;
+          hookRan = true;
           await recordFactWithdrawal(engine, seedId, 'default');
         });
-        const out = await call(who, 'remember', { request_id: randomUUID(), fact: claim, provenance: 'chat', entity: 'people/zqwithdrawn-example', ...(who === 'remote' ? {} : { visibility: 'world' }) }, true).finally(() => installFaultHook(undefined));
-        seen[who] = { refused: out.includes('fact_withdrawn') || out.includes('withdrawn'), detail: /"withdrawn":\s*\{/.test(out) };
+        // A member credential shares a fact with share: true (visibility "world" is refused up front), so the member's key
+        // writes the same world claim the withdrawal covers; without it the member's fact is private and is never refused.
+        const out = await call(who, 'remember', { request_id: randomUUID(), fact: claim, provenance: 'chat', entity: 'people/zqwithdrawn-example', ...(who === 'remote' ? { share: true } : { visibility: 'world' }) }, true).finally(() => installFaultHook(undefined));
+        // Refused means the withdrawal refusal itself: the invalid_params error carrying the fact_withdrawn message, not a
+        // reply that merely mentions the word (the page name of the fixture contains it) and not a successful write.
+        const { code, message } = errorOf(out);
+        seen[who] = { refused: code === 'invalid_params' && message?.startsWith('fact_withdrawn:') === true && !out.includes('"inserted"'), detail: /"withdrawn":\s*\{/.test(out), hookRan };
       }
+      expect({ remote: seen.remote!.hookRan, as: seen.as!.hookRan, local: seen.local!.hookRan }).toEqual({ remote: true, as: true, local: true });
       expect({ remote: seen.remote!.refused, as: seen.as!.refused, local: seen.local!.refused }).toEqual({ remote: true, as: true, local: true });
       expect(seen.remote!.detail).toBe(false);
       expect(seen.as!.detail).toBe(false);
