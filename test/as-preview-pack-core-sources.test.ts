@@ -90,7 +90,11 @@ for (const kind of testBackends()) {
     afterAll(async () => { resetGateway(); await close?.(); });
 
     const params = { entities: [PERSON] };
-    const view = (t: string) => ({ defaultCore: t.includes(DEFAULT_CORE), teamCore: t.includes(TEAM_CORE) });
+    /** Which core pages a pack carries. Only a successful pack reads: the reply must hold the entity's card, so an error, a refusal or an empty reply never reads as "no core page". */
+    const view = (t: string) => {
+      expect(t).toContain(`"slug":"${PERSON}"`);
+      return { defaultCore: t.includes(DEFAULT_CORE), teamCore: t.includes(TEAM_CORE) };
+    };
 
     test('a --as preview packs no core page of a source another member owns, as the member\'s key does not', async () => {
       const remote = text(await dispatchToolCall(engine, 'context_pack', { ...params }, { remote: true, transport: 'http', auth: bob, sourceId: TEAM, takesHoldersAllowList: ['world'] }) as Out);
