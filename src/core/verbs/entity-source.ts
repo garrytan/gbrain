@@ -22,6 +22,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError, verbError } from '../ops/contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam } from '../ops/context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { sortSourcesById } from '../source-rows.ts';
 import { boundMemberId, hiddenPersonalSources } from '../access/member-sources.ts';
 import { appliesHiddenCitationPolicy, callerIdentity, callerIsOwner } from '../search/private-visibility.ts';
 
@@ -65,7 +66,7 @@ export async function explicitEntitySource(ctx: OperationContext, raw: unknown, 
  * no member keeps the sentinel, which matches no source, as a remote `__all__` does.
  */
 async function allLiveSources(ctx: OperationContext, kept: string[]): Promise<string[]> {
-  const live = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"')).map(r => r.id);
+  const live = sortSourcesById(await ctx.engine.listAllSources()).map(r => r.id);
   if (!appliesHiddenCitationPolicy(ctx) || callerIsOwner()) return live;
   const member = boundMemberId(callerIdentity());
   if (member === null) return kept;
