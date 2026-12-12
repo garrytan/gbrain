@@ -147,6 +147,16 @@ impl Brain {
         })
     }
 
+    /// `listHeldGenerationInputRows(kind)`: resolves the held rows of `kind` that name an input pin.
+    #[napi]
+    pub fn list_held_generation_input_rows<'env>(
+        &self,
+        env: &'env Env,
+        kind: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_held_generation_input_rows(&kind))
+    }
+
     /// `readHeldGenerationContext(key, holdId)`: resolves `{ held_context }` or null.
     #[napi]
     pub fn read_held_generation_context<'env>(

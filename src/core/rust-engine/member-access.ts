@@ -340,7 +340,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
-  'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
+  'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listSourceLastCommits',
@@ -411,7 +411,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
-  'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
+  'findTakeId', 'findLiveTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

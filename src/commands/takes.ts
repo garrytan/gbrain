@@ -1007,8 +1007,8 @@ async function cmdHorizon(engine: BrainEngine, args: string[]): Promise<void> {
   const sourceId = await resolveSourceId(engine, flagValue(rest, '--source-id') ?? null);
   // The page stored under the exact spelling typed (or its lowercase) first, then the normal form, as an existing-page write resolves it.
   const slug = await storedWriteSlug(engine, sourceId, typed, normalizeSlug(typed)) ?? normalizeSlug(typed);
-  const pageId = await engine.readLivePageIdBySlug(slug, sourceId);
-  const takeId = pageId === null ? null : await engine.findTakeId(pageId, row);
+  // One statement: the live page at this slug and its take at this row match at one moment.
+  const takeId = await engine.findLiveTakeId(sourceId, slug, row);
   if (takeId === null) return fail(`No take ${slug}#${row} on source ${sourceId}. List the page's takes with: gbrain takes ${slug}`);
 
   if (sub === 'set') {
