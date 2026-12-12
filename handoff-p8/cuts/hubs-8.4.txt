@@ -1,0 +1,17 @@
+src/core/engine-members/governance.ts
+src/core/pglite-engine.ts
+src/core/postgres-engine.ts
+src/core/rust-engine/member-access.ts
+src/core/rust-engine/members.ts
+src/core/rust-engine/members/facts.ts
+src/core/rust-engine/members/records.ts
+src/core/rust-engine/owner-ipc/typed-member-classes.ts
+src/core/rust-engine/store-members/sources.ts
+src/core/rust-engine/store-members/trust-withdrawals.ts
+test/engine-parity/alias-fanout-reads.test.ts
+test/engine-parity/collate-aggregated-lists.test.ts
+test/engine-parity/collate-persistence-a.test.ts
+test/engine-parity/coverage.ts
+test/engine-parity/reads-privacy.test.ts
+test/engine-surface-coverage.test.ts
+test/helpers/postgres-engine-sql-cases.ts

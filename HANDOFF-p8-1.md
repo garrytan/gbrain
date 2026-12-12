@@ -53,7 +53,7 @@ Summary `/var/tmp/p8/logs/a1/SUMMARY.md`.
 - collation audit `30d9b8e8fd`, `33fccf83d3`: green 66/0; revert-red 56/10. Not covered: alias-target,
   symbol-name, git-gap, generation-activation sites.
 
-## Running subagent tasks (session ed6b8e05) and worktrees
+## Subagent tasks at handoff time (superseded by the wind-down table below)
 
 Each fixer has worktree `/code/garrytan/gbrain-<id>`, branch `vorflux/part8-<id>`, database `gbrain_<id>` on pg5441,
 logs `/var/tmp/p8/logs/astra/<ID>-*.log`, result `/var/tmp/p8/astra/fix-<id>.md`. Fixers do not commit generated files.
@@ -122,3 +122,32 @@ Branches come from `2ec10be9e7`. The branches are local only (not pushed).
 - Scripts `/var/tmp/p8/scripts/`: `gates.sh`, `postmerge.sh`, `pt.sh`, `run-sweep.sh`. Cut lists `/var/tmp/p8/cuts/`.
 - Rules: `/var/tmp/p8/handoff-p89/data/CONTEXT.md`, `/var/tmp/p8/worker-brief.md`,
   `/memory/knowledge/garry-tan/when-working-for-garry-tan.md`, `/memory/knowledge/gbrain/when-working-on-gbrain-from-vorflux.md`.
+
+## Wind-down (ruling EMBER-p8-handoff-1, 2026-12-11 22:45 PST)
+
+All worker branches are pushed (plain pushes; `check-master-preserved` 0 on each). Nothing was merged into
+`vorflux/part8` after `cb3216f8e9`. Every branch is based on `2ec10be9e7` (w82 on `1f952969e2`, w85 on its cut base).
+The pg5441 container is removed; the worktrees stay on the old machine only.
+
+| Branch | Pushed head | Done IDs | Stopped on |
+|---|---|---|---|
+| `vorflux/part8-w82` | `26f599ddb1d12fee2df2eab7e4822889e9b1ea14` | Cut 8.2 src/tests (`c413fda598`, `86b1f2d5aa`, `c535ab228d`); the 7 members 8.5 needs in `ff1eea7c27`; P8-G3-3 (red `498dff1b1b`, green `6ff3ffbc3c`); vector-score-order (red `c0df6898dd`, green `eaebe45f21`); `26f599ddb1` regen coverage.tsv only. | Not run: `postmerge.sh` (ratchets unchecked), cut parity sweep, goldens/`regen:all` (3 expected sql-text fails from the `COLLATE "C"` config read). Must-fix 1 status: see `results/result-w82.md`. |
+| `vorflux/part8-w85` | `e532d8b916931e9d843ba6582dc8ffd96687a5c9` | Must-fix 2 (red `ff40b6675a`, green `ff25de79b7` + `a84af1e73a`, TS pin `cb9d5f09fe`); belief ledger group; trust member batch `54c99e7ad3` (28 members, typecheck + guards only, no parity cases). Head is a regen commit; later work adds a new final regen. | Not started: write gate/withdrawals, questions, edge proposals/contradictions, wake crons/access tokens/carried 5/6, P8-G4-5, P8-G4-6. Has NOT merged part 8 / the 8.2 members. |
+| `vorflux/part8-fxa` | `7f74a344b0cc38aac5203de3be126bd789b6523a` | P8-G1-1, P8-G1-2 (red `c92cbe7ba2`, green `7f74a344b0`); P8-G5-11, -12, -13, -18 (red `2c138af72a`, green `9b645cd752`); P8-G5-22 `535535bb13`; P8-G5-47 `490269a45d`. | None. Note: G1-2 cross-engine value is now the page set, not the order. |
+| `vorflux/part8-fxb` | `48f04b769d966e80891832f03f6a1783f878c7d3` | P8-G1-4 (`db071e1b96`/`26428482da`), P8-G1-5 (`3eab002ce8`/`a0e956b6d3` + fixture `66539fa0b4`), P8-G2-5 (master test red / `2553847be0`), P8-G3-1 (`bffb4aa0b2`/`bde68b962e`), P8-G5-1 (`caafaf0636`/`ef0c98877d`), P8-G5-2 (`caafaf0636`/`0704561d10` + `9e80950ac2`), P8-G5-3 (`a775ee907f`/`9ea5c4fa26`), P8-G1-6 (`ee71a94d22`/`48f04b769d`, new `findLiveTakeId` on all engines). | P8-G2-4 not started. Generated files not committed (run `regen:all` and `coverage.ts --write`). |
+| `vorflux/part8-fxc` | `9758e3153ec1505679264918a3ae2eb562771468` | P8-G3-4 `dcf468b7c2`, P8-G3-5 `1707e0a26f`, P8-G3-6 `8e6b99d063`, P8-G4-1 `b6d0670ea9`, P8-G4-4 `20d638e7ff`, P8-G4-8 `501c6dd088`, P8-G4-9 `9cf18b08f0` + `9758e3153e`, P8-G4-11 `a7b7ff7ef8` (test-oracle fixes: red = green commit). | None. |
+| `vorflux/part8-fxd` | `04a27c56ab27890a98fd0f7a3cc74dd65a65aadf` | INIT-ROUTING, INIT-OPTIONS, INIT-CONFIG, INIT-ERRORS, INIT-EMBED-UPGRADE, INIT-NO-EMBED-HINT (red `5335c401d8`, `cd4a23b25a`, `b3a25aace3`; greens `a5b3977bf0`, `04789a7462`, `a5a07a6118`, `0229623d0b`, `04a27c56ab`); lint follow-up `a63e94d8e9` (init.ts ceiling 1885 -> 1833, readiness-advice allowlist entry moved). | None. Gap: `doctor/checks/embedding-plane.ts` still calls `enableArgv` directly (PGLite-style command for a Rust brain). No cli-flag-registry regen needed. |
+| `vorflux/part8-handoff-1` | this commit | This note, `ASTRA63-P8-VERIFY.md`, `handoff-p8/`. | n/a |
+
+Merge order for the successor: w82 into part 8 (then postmerge + gates + sweep), w85 merges part 8 and resumes,
+then fxa, fxb, fxc, fxd (plain merges), rebuild the addon, postmerge, gates, Rust-arm sweep, then G5-40 and G2-4.
+P8-G4-5 and P8-G4-6 are still assigned to the 8.5 work.
+
+### Files in `handoff-p8/`
+
+- `scripts/` gates.sh, postmerge.sh, pt.sh, run-sweep.sh (paths assume `/var/tmp/p8` and pg5441; adjust on the new machine).
+- `cuts/` cut file and hub lists for 8.2, 8.4, 8.5.
+- `worker-brief.md`; `results/` fix-fxa..fxd.md, result-w82.md, result-w85.md; `a1-SUMMARY.md`;
+  `part9-dropped-donor-tests.txt`.
+- `log-tails/` last 40 lines of each red/green/revert-red log: `astra/` (audit and init IDs), `a1/` (five earlier
+  must-fixes), `mf2/` (must-fix 2), `mf7/` (must-fix 7), `w82/` (G3-3 and vector-score-order). Full logs stayed on the old machine.
