@@ -68,7 +68,7 @@ import { warnOncePerProcess, validateSlug, contentHash, contentHashLegacy, ATOMS
 import { decorateEmbeddingDimError } from './embedding-dim-check.ts';
 import { embeddingSendBlocked } from './embedding-disabled.ts';
 import { resolveImportContextualMode } from './import-contextual-mode.ts';
-import { runGuardrails } from './guardrails.ts';
+import { isImageOcrAllowedForSource, runImportGuardrails, runSourceScopedImageOcr, unbumpImportConfigCounter } from './import-background-chat.ts';
 import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
 import { isImportDbOnlySlug } from './persistence/source-storage.ts';
@@ -377,7 +377,7 @@ export async function importFromContent(
     // full markdown payload at the exact pre-persist moment. The returned
     // verdict is intentionally ignored: this seam cannot block or mutate the
     // ingest. No-op when zero guardrails are registered (OSS default).
-    await runGuardrails({
+    await runImportGuardrails(engine, sourceId, {
       hook: 'file_storage.markdown',
       content,
       metadata: {
@@ -1249,7 +1249,7 @@ export async function importCodeFile(
   // Vendor-neutral guardrail seam (observe-only, fail-open). Runs AFTER the
   // code size guard, BEFORE hash compute, code-chunking, embedding, and DB
   // write. Verdict ignored by design; no-op when no guardrail is registered.
-  await runGuardrails({
+  await runImportGuardrails(engine, sourceId, {
     hook: 'file_storage.code',
     content,
     metadata: {
@@ -1729,52 +1729,31 @@ async function ocrBudgetExceeded(engine: BrainEngine): Promise<string | null> {
   return null;
 }
 
-async function maybeOcr(
-  engine: BrainEngine,
-  imgBuf: Buffer,
-  mime: string,
-): Promise<{ text: string; successful: boolean }> {
-  const opt = process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
-  if (opt !== 'true') return { text: '', successful: false };
+async function maybeOcr(engine: BrainEngine, imgBuf: Buffer, mime: string, sourceId: string): Promise<{ text: string; successful: boolean }> {
+  if (!(await isImageOcrAllowedForSource(engine, sourceId))) return { text: '', successful: false };
   let successful = false;
-  const text = await maybeOcrGated(engine, imgBuf, mime, () => { successful = true; });
+  const text = await maybeOcrGated(engine, imgBuf, mime, sourceId, () => { successful = true; });
   return { text, successful };
 }
 
-async function maybeOcrGated(
-  engine: BrainEngine,
-  imgBuf: Buffer,
-  mime: string,
-  onSuccess?: () => void,
-): Promise<string> {
-
-  // Counter helpers — quiet failure if config table is unavailable.
+async function maybeOcrGated(engine: BrainEngine, imgBuf: Buffer, mime: string, sourceId: string, onSuccess?: () => void): Promise<string> {
   async function bump(key: string) {
     try {
       const cur = parseInt((await engine.getConfig(key)) ?? '0', 10);
       await engine.setConfig(key, String((Number.isFinite(cur) ? cur : 0) + 1));
     } catch { /* non-fatal */ }
   }
-
-  // #3973: budget gate fires BEFORE the attempt counter — a budget skip is
-  // not an attempt, and the skip has its own counter for doctor ocr_health.
   const overBudget = await ocrBudgetExceeded(engine);
   if (overBudget) {
-    if (!_ocrRunBudget.warned) {
-      console.warn(`[gbrain] OCR skipped for the rest of this run: ${overBudget}`);
-      _ocrRunBudget.warned = true;
-    }
+    if (!_ocrRunBudget.warned) { console.warn(`[gbrain] OCR skipped for the rest of this run: ${overBudget}`); _ocrRunBudget.warned = true; }
     await bump('ocr_skipped_budget');
     return '';
   }
   _ocrRunBudget.images += 1;
   _ocrRunBudget.estUsd += OCR_EST_USD_PER_IMAGE;
-
   await bump('ocr_attempted');
   try {
     const { isAvailable, generateOcrText, getImageOcrModel } = await import('./ai/gateway.ts');
-    // getImageOcrModel throws on an unconfigured gateway; count that as
-    // no-key (the pre-#4107 isAvailable gate returned false there).
     let ocrModel: string | null = null;
     try { ocrModel = getImageOcrModel(); } catch { /* unconfigured gateway */ }
     if (!ocrModel || !isAvailable('expansion', ocrModel)) {
@@ -1785,10 +1764,16 @@ async function maybeOcrGated(
       await bump('ocr_failed_no_key');
       return '';
     }
-    const text = await generateOcrText(imgBuf, mime);
+    const scoped = await runSourceScopedImageOcr(engine, sourceId, () => generateOcrText(imgBuf, mime));
+    if (scoped.skippedByPolicy) {
+      _ocrRunBudget.images = Math.max(0, _ocrRunBudget.images - 1);
+      _ocrRunBudget.estUsd = Math.max(0, _ocrRunBudget.estUsd - OCR_EST_USD_PER_IMAGE);
+      await unbumpImportConfigCounter(engine, 'ocr_attempted');
+      return '';
+    }
     await bump('ocr_succeeded');
     onSuccess?.();
-    return text;
+    return scoped.text;
   } catch (err) {
     if (!_ocrWarnedThisSession) {
       console.warn(`[gbrain] OCR call failed (continuing without OCR text): ${err instanceof Error ? err.message : String(err)}`);
@@ -1884,7 +1869,7 @@ export async function importImageFile(
       `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
          FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${safeChunksFilter('p')}`,
       [sourceOpts.sourceId, imageSlug]);
-    const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
+    const ocrWanted = !opts.noEmbed && await isImageOcrAllowedForSource(engine, sourceOpts.sourceId);
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
     const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
@@ -1918,7 +1903,7 @@ export async function importImageFile(
   // images first-import doesn't serialize into 200s of OCR latency.
   const ocr = opts.noEmbed
     ? { text: '', successful: false }
-    : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
+    : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime, sourceOpts.sourceId));
   if ((hadProtectedOcr || (existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id))) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
       error: OCR_REQUIRED_ERROR };

@@ -57,6 +57,7 @@ import { listFenceCandidates, runFenceCensus, type FenceCandidate } from '../fen
 import { fenceRepairLlmEnabled, readFenceRepairCaps } from '../fence-repair/config.ts';
 import { mergedReceipt } from '../fence-repair/merge.ts';
 import { FENCE_REASONS } from '../fence-repair/reasons.ts';
+import { checkBackgroundChatSource } from '../background-chat-policy.ts';
 import { FENCE_REPAIR_ACTOR, type MergedFenceReceipt } from '../fence-repair/receipt.ts';
 import { checkoutFileExists, loadFenceSource, pageSha, readFenceTarget, spliceFileSections, writeFenceRepair, type FenceRepairMode, type FenceSource, type FenceTarget } from '../fence-repair/repair-io.ts';
 import type { OwnerRefusal } from '../persistence/owner-refusal.ts';
@@ -378,7 +379,7 @@ export const fencesRepair: RepairHandler = {
     if (ctx.remote !== false) throw trustedCliRequired('gbrain repair fences writes files and may call a paid model, so it runs only from the trusted local CLI or the maintenance job on the brain host.');
     const { entry, hash, last } = raw as FenceItem;
     try {
-      return await retireAfterLastItem(ctx.engine, 'fences', hash, last, () => applyFence(ctx, entry, { embed: opts?.embed === true, expect: hash, allowanceUsd: opts?.llmAllowanceUsd, deadline: opts?.deadline, noLlm: opts?.noLlm === true }));
+      return await retireAfterLastItem(ctx.engine, 'fences', hash, last, () => applyFence(ctx, entry, { embed: opts?.embed === true, expect: hash, allowanceUsd: opts?.llmAllowanceUsd, deadline: opts?.deadline, noLlm: opts?.noLlm === true, unattended: opts?.unattended === true }));
     } finally {
       if (!hash) await saveRotation(ctx.engine, ROTATION_OP, await rotationBrain(ctx.engine), rotationKey(entry)).catch(() => undefined);
     }
@@ -407,7 +408,7 @@ function digestOf(selection: Selection): string {
   return sha256(JSON.stringify([selection.source_ids, selection.only, selection.skip, selection.slugs, selection.no_llm]));
 }
 
-interface ApplyOptions { embed: boolean; expect: string | null; allowanceUsd?: number; deadline?: number; noLlm: boolean }
+interface ApplyOptions { embed: boolean; expect: string | null; allowanceUsd?: number; deadline?: number; noLlm: boolean; unattended?: boolean }
 
 async function applyFence(ctx: OperationContext, entry: ApprovedFence, opts: ApplyOptions): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
@@ -485,6 +486,12 @@ async function write(ctx: OperationContext, src: FenceSource, target: FenceTarge
 async function tier3(ctx: OperationContext, src: FenceSource, target: FenceTarget, analysis: Extract<FenceAnalysis, { status: 'llm' }>, entry: ApprovedFence, opts: ApplyOptions, held: HeldFn,
   reanalyze: (tailProse: ReadonlySet<string>) => Promise<FenceAnalysis>): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
+  if (opts.unattended) {
+    const decision = await checkBackgroundChatSource(engine, src.id);
+    if (!decision.allowed) {
+      return { applied: false, outcome: 'skipped', reason: 'source_background_chat_off', detail: { path: target.path, slug: target.slug, message: `Background chat is disabled for source ${src.id}; Tier 3 fence repair skipped.` } };
+    }
+  }
   const s = await settings(engine, { noLlm: opts.noLlm, ...(opts.allowanceUsd !== undefined ? { maxLlmUsd: opts.allowanceUsd } : {}) });
   const rows = fixLocation(analysis.fixes, analysis.residual).rows;
   if (!s.llmEnabled) return held('llm_disabled', `Model repair is off; row(s) ${rows.join(', ')} stay held.`, { rows, tier: 'llm' });
@@ -494,9 +501,9 @@ async function tier3(ctx: OperationContext, src: FenceSource, target: FenceTarge
   const now = () => new Date();
   const timeoutMs = Math.max(5_000, Math.min(CALL_TIMEOUT_MS(), opts.deadline !== undefined ? opts.deadline - Date.now() : Infinity));
   const result = await runTier3(target, analysis, src.incarnation, { ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER), store: attemptStore(engine), model, overrides: s.overrides,
-    capSource: s.capSource, perPageUsd: s.perPageUsd, perDayUsd: s.perDayUsd, ...(opts.allowanceUsd !== undefined ? { allowanceUsd: opts.allowanceUsd } : {}), timeoutMs, now, reanalyze });
+    capSource: s.capSource, perPageUsd: s.perPageUsd, perDayUsd: s.perDayUsd, ...(opts.allowanceUsd !== undefined ? { allowanceUsd: opts.allowanceUsd } : {}), timeoutMs, now, reanalyze, engine, unattended: opts.unattended === true });
   if (!result.ok) {
-    if (result.reason === 'claimed_elsewhere') return { applied: false, outcome: 'skipped', reason: 'claimed_elsewhere', detail: { path: target.path, slug: target.slug, message: result.message } };
+    if (result.reason === 'claimed_elsewhere' || result.reason === 'source_background_chat_off') return { applied: false, outcome: 'skipped', reason: result.reason, detail: { path: target.path, slug: target.slug, message: result.message }, ...(result.spentUsd ? { llm_usd: result.spentUsd } : {}) };
     const next = result.reason === 'budget_exhausted' ? result.resetsAt ?? nextUtcMidnight(new Date()) : null;
     const out = await held(result.reason, result.message, { ...(result.gate ? { gate: result.gate } : {}), ...(result.rows ? { rows: result.rows } : {}), next, tier: FENCE_REASONS[result.reason]?.stage === 'gate' ? 'manual' : 'llm' });
     const withSpend = { ...out, ...(result.spentUsd ? { llm_usd: result.spentUsd } : {}), detail: { ...out.detail, ...(result.memoHit ? { memo: 'rejected_before' } : {}) } };
