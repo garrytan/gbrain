@@ -54,6 +54,7 @@ describe('#7338: broadScopeCheck SQL shape and single-evaluation CTE', () => {
       { sourceId: 'bench', types: ['note'], excludePrivate: true },
     ] as SearchOpts[]) {
       const countStmt = buildKeywordCountStatement('budget', opts)!;
+      expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL)');
       expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM sources ls');
       expect(countStmt.sql).toContain("pg_catalog.row_security_active('pages')");
       expect(countStmt.sql).toContain("current_setting('app.scopes', true)");
@@ -125,6 +126,7 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
     const countExec = await explainExecuted(countStmt.sql, countStmt.params);
     expect(countExec.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'pages')).toBe(false);
     expect(countExec.some(n => n['Function Name'] === 'generate_series')).toBe(false);
+    expect(countExec.some(n => n['Index Name'] === 'pages_deleted_at_purge_idx')).toBe(true);
     expect(countExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(true);
     expect(countExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(true);
     expect(countExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
@@ -144,6 +146,32 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
     expect(await engine.countKeywordPages('cobaltquartz', { sourceId: 'bench', types: ['note'], excludePrivate: true, requireSafeChunks: true })).toBe(1);
     const hits = await engine.searchKeywordPages('cobaltquartz', remoteOpts, { limit: 6, offset: 0 });
     expect(hits.map(r => r.slug)).toEqual(['bench/p-42']);
+
+    // Same-source bulk soft deletion: tombstones retain chunks for 72h, so solePopulatedSource must fail closed via pages_deleted_at_purge_idx and keep both count and pages on the bounded narrow path.
+    await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE source_id = 'bench' AND slug NOT IN ('bench/p-5', 'bench/p-10', 'bench/p-15')");
+    await engine.executeRaw('ANALYZE pages');
+    try {
+      const tombCountStmt = buildKeywordCountStatement('commonbench', remoteOpts)!;
+      const tombCountExec = await explainExecuted(tombCountStmt.sql, tombCountStmt.params);
+      expect(tombCountExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(false);
+      const tombCountChunks = tombCountExec
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      expect(tombCountChunks).toBeLessThan(20);
+      expect(await engine.countKeywordPages('commonbench', remoteOpts)).toBe(3);
+
+      const tombPagesStmt = buildKeywordPagesStatement('commonbench', remoteOpts, { limit: 6, offset: 0 })!;
+      const tombPagesExec = await explainExecuted(tombPagesStmt.sql, tombPagesStmt.params);
+      expect(tombPagesExec.some(n => n['Subplan Name'] === 'CTE scope_check')).toBe(true);
+      const tombPagesChunks = tombPagesExec
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      expect(tombPagesChunks).toBeLessThan(20);
+      expect((await engine.searchKeywordPages('commonbench', remoteOpts, { limit: 10, offset: 0 })).map(r => r.slug).sort()).toEqual(['bench/p-10', 'bench/p-15', 'bench/p-5']);
+    } finally {
+      await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = 'bench'");
+      await engine.executeRaw('ANALYZE pages');
+    }
   });
 
   test('multi-source brain evaluates broadScopeShareSql exactly once in pagesStatement and keeps tiny/soft-deleted sources safe', async () => {
@@ -192,6 +220,7 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
       expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
     } finally {
       await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = 'bench'");
+      await engine.executeRaw('ANALYZE pages');
     }
   });
 

@@ -195,7 +195,7 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   const pageFiltered = selectivePageFilters.length > 0;
   const sourceFiltered = sourceFilter.length > 0;
   const solePopulatedSource = (notEq: string) =>
-    `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${notEq} AND (pg_catalog.row_security_active('pages') OR COALESCE(NULLIF(current_setting('app.scopes', true), ''), '*') <> '*' OR (SELECT lps.slug FROM pages lps WHERE lps.source_id = ls.id ORDER BY lps.source_id, lps.slug LIMIT 1) IS NOT NULL))`;
+    `(NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM sources ls WHERE ${notEq} AND (pg_catalog.row_security_active('pages') OR COALESCE(NULLIF(current_setting('app.scopes', true), ''), '*') <> '*' OR (SELECT lps.slug FROM pages lps WHERE lps.source_id = ls.id ORDER BY lps.source_id, lps.slug LIMIT 1) IS NOT NULL)))`;
   let broadScopeCheck: string | undefined;
   if (!pageFiltered && sourceScope) {
     broadScopeCheck = `${solePopulatedSource(sourceScope.notEq)} OR ${broadScopeShareSql(sourceScope.eq, sourceScope.sampleEq)}`;
