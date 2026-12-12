@@ -166,6 +166,9 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
       at: new Date(at as string).getTime(), words: recheck.get(Number(fact.id)) ?? new Set(matched.map(Number)), need: Number(need),
       cue: cue && (!cut(fact) || VISIBLE_CORRECTION_CUE.test(fact.fact)), trust: Number(trust_rank), figures: figures(fact.fact) }));
+    // A fact matched again on its visible text moves to its new place: most matched words first, then newest (the scan's
+    // order, which the cut facts' old counts no longer follow). Other facts keep the scan's own order.
+    if (recheck.size) found.sort((a, b) => b.words.size - a.words.size || b.at - a.at || b.fact.id - a.fact.id);
     const admitted = found.filter(r => r.words.size >= r.need);
     const correcting = new Set<number>();
     if (supersede) {
