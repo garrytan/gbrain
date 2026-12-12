@@ -11,6 +11,7 @@ use gbrain_store::link_queries::{
     ReferrerRecordCandidateInput, ReferrerRowInput, ReferrerTargetCountInput,
     ReferrerTargetSourcesInput, RelationshipKey, StaleKeysInput, StateWrite,
 };
+use gbrain_store::chunks::{ChunkInput, UpsertChunksOptions};
 use gbrain_store::links::AddLinkOptions;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
@@ -1078,4 +1079,64 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
             .unwrap(),
         None
     );
+}
+
+fn batch(b: &Brain, target: &str, cursor: u64, end: u64) -> (u64, u64, u64) {
+    let r = b.store.search_vector_backfill_batch(target, cursor, end).unwrap();
+    (r.hi, r.n, r.last)
+}
+
+#[test]
+fn search_vector_backfill_batch_reads_the_id_range_of_pages_and_chunks() {
+    let b = Brain::new("lt-sv-batch");
+    let empty = batch(&b, "pages", 0, 50_000);
+    assert_eq!(empty, (0, 0, 0));
+    let ids: Vec<u64> = ["a", "b", "c", "d"].iter().map(|s| b.page(s)).collect();
+    let (lo, hi) = (ids[0], ids[3]);
+    // `hi` is the highest id of the table whatever the window; `n` and `last` follow the window `(cursor, end]`.
+    assert_eq!(batch(&b, "pages", 0, hi), (hi, 4, hi));
+    assert_eq!(batch(&b, "pages", 0, lo), (hi, 1, lo));
+    assert_eq!(batch(&b, "pages", lo, ids[2]), (hi, 2, ids[2]));
+    assert_eq!(batch(&b, "pages", hi, hi + 50_000), (hi, 0, 0));
+    assert_eq!(batch(&b, "pages", 0, 0), (hi, 0, 0));
+    // Chunks: the ids of every page's chunks, not the pages' ids.
+    let upsert = |slug: &str, texts: &[&str]| {
+        let inputs: Vec<ChunkInput> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| de(json!({"chunk_index": i, "chunk_text": t, "chunk_source": "compiled_truth"})))
+            .collect();
+        b.store.upsert_chunks(slug, &inputs, &UpsertChunksOptions::default()).unwrap();
+    };
+    assert_eq!(batch(&b, "chunks", 0, 50_000), (0, 0, 0));
+    upsert("a", &["one", "two"]);
+    upsert("c", &["three"]);
+    let all = batch(&b, "chunks", 0, 50_000);
+    assert_eq!((all.1, all.0 >= all.2, all.2 > 0), (3, true, true));
+    assert_eq!(all.0, all.2);
+    let first = batch(&b, "chunks", 0, all.0 - 1);
+    assert_eq!((first.0, first.1), (all.0, 2));
+    assert!(first.2 < all.0);
+    assert_eq!(batch(&b, "chunks", first.2, all.0), (all.0, 1, all.0));
+}
+
+#[test]
+fn search_vector_backfill_batch_stops_at_the_keyset_batch_size_and_names_its_last_id() {
+    let b = Brain::new("lt-sv-batch-cap");
+    let ids: Vec<u64> = (0..5_003).map(|i| b.page(&format!("p{i}"))).collect();
+    let hi = *ids.last().unwrap();
+    let (reported_hi, n, last) = batch(&b, "pages", 0, hi + 1_000_000);
+    assert_eq!((reported_hi, n), (hi, 5_000));
+    assert_eq!(last, ids[4_999]);
+    // The next window starts after `last` and sees the rest.
+    assert_eq!(batch(&b, "pages", last, hi + 1_000_000), (hi, 3, hi));
+}
+
+#[test]
+fn search_vector_backfill_batch_refuses_a_target_that_is_not_pages_or_chunks() {
+    let b = Brain::new("lt-sv-batch-target");
+    b.page("a");
+    let error = b.store.search_vector_backfill_batch("facts", 0, 10).unwrap_err();
+    assert_eq!(error.code, "invalid_argument");
+    assert!(error.message.contains("pages or chunks"), "{}", error.message);
 }
