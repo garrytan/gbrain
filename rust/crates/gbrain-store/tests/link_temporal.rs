@@ -4,6 +4,7 @@
 mod common;
 
 use common::TempDir;
+use gbrain_store::chunks::{ChunkInput, UpsertChunksOptions};
 use gbrain_store::link_queries::{
     ApplyTemporalInput, EdgeValidityInput, EvidenceInput, InboundCountInput, KeysForOriginInput,
     KeysForPagesInput, KeysTouchingInput, ManualRelationship, ManualWriteInput, NoteRowsInput,
@@ -11,7 +12,6 @@ use gbrain_store::link_queries::{
     ReferrerRecordCandidateInput, ReferrerRowInput, ReferrerTargetCountInput,
     ReferrerTargetSourcesInput, RelationshipKey, StaleKeysInput, StateWrite,
 };
-use gbrain_store::chunks::{ChunkInput, UpsertChunksOptions};
 use gbrain_store::links::AddLinkOptions;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
@@ -1082,7 +1082,10 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
 }
 
 fn batch(b: &Brain, target: &str, cursor: u64, end: u64) -> (u64, u64, u64) {
-    let r = b.store.search_vector_backfill_batch(target, cursor, end).unwrap();
+    let r = b
+        .store
+        .search_vector_backfill_batch(target, cursor, end)
+        .unwrap();
     (r.hi, r.n, r.last)
 }
 
@@ -1104,9 +1107,13 @@ fn search_vector_backfill_batch_reads_the_id_range_of_pages_and_chunks() {
         let inputs: Vec<ChunkInput> = texts
             .iter()
             .enumerate()
-            .map(|(i, t)| de(json!({"chunk_index": i, "chunk_text": t, "chunk_source": "compiled_truth"})))
+            .map(|(i, t)| {
+                de(json!({"chunk_index": i, "chunk_text": t, "chunk_source": "compiled_truth"}))
+            })
             .collect();
-        b.store.upsert_chunks(slug, &inputs, &UpsertChunksOptions::default()).unwrap();
+        b.store
+            .upsert_chunks(slug, &inputs, &UpsertChunksOptions::default())
+            .unwrap();
     };
     assert_eq!(batch(&b, "chunks", 0, 50_000), (0, 0, 0));
     upsert("a", &["one", "two"]);
@@ -1127,7 +1134,9 @@ fn search_vector_backfill_batch_stops_at_the_keyset_batch_size_and_names_its_las
     let inputs: Vec<ChunkInput> = (0..5_003)
         .map(|i| de(json!({"chunk_index": i, "chunk_text": format!("chunk {i}"), "chunk_source": "compiled_truth"})))
         .collect();
-    b.store.upsert_chunks("big", &inputs, &UpsertChunksOptions::default()).unwrap();
+    b.store
+        .upsert_chunks("big", &inputs, &UpsertChunksOptions::default())
+        .unwrap();
     let far = 1_000_000;
     let (hi, n, last) = batch(&b, "chunks", 0, far);
     assert_eq!(n, 5_000);
@@ -1140,7 +1149,14 @@ fn search_vector_backfill_batch_stops_at_the_keyset_batch_size_and_names_its_las
 fn search_vector_backfill_batch_refuses_a_target_that_is_not_pages_or_chunks() {
     let b = Brain::new("lt-sv-batch-target");
     b.page("a");
-    let error = b.store.search_vector_backfill_batch("facts", 0, 10).unwrap_err();
+    let error = b
+        .store
+        .search_vector_backfill_batch("facts", 0, 10)
+        .unwrap_err();
     assert_eq!(error.code, "invalid_argument");
-    assert!(error.message.contains("pages or chunks"), "{}", error.message);
+    assert!(
+        error.message.contains("pages or chunks"),
+        "{}",
+        error.message
+    );
 }
