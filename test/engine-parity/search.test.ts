@@ -438,6 +438,37 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector spells an out-of-range query value the way JavaScript prints it',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // `embedding` is typed Float32Array, whose values are float4 already: an oversized one is an Infinity and every engine
+      // says `infinite value not allowed in vector`. A plain number[] (a caller that skips the type) reaches pgvector with the
+      // number's JavaScript text, and pgvector refuses a value past float4 by that text, e.g. `"1e+39" is out of range`.
+      const VALUES: Array<[string, number]> = [
+        ['1e39', 1e39], ['-1e39', -1e39], ['3.5e38', 3.5e38], ['3.4028236e38', 3.4028236e38], ['1e300', 1e300], ['1.5e-7 is in range', 1.5e-7],
+      ];
+      const out: Record<string, string> = {};
+      for (const [name, value] of VALUES) {
+        for (const kind of ['plain', 'float32'] as const) {
+          const query: unknown = kind === 'plain' ? Array.from(basisEmbedding(7)) : basisEmbedding(7);
+          (query as number[])[1] = value;
+          try {
+            const rows = await engine.searchVector(query as Float32Array, { limit: 5 });
+            out[`${kind} ${name}`] = `ok ${rows.length}`;
+          } catch (e) {
+            out[`${kind} ${name}`] = `refused ${(e as Error).message}`;
+          }
+        }
+      }
+      expect(out['plain 1e39']).toBe('refused "1e+39" is out of range for type vector');
+      expect(out['plain 3.5e38']).toBe('refused "3.5e+38" is out of range for type vector');
+      expect(out['float32 1e39']).toBe('refused infinite value not allowed in vector');
+      expect(out['plain 1.5e-7 is in range']).toBe('ok 0');
+      return out;
+    },
+  );
+
+  parityTest(
     'getEmbeddingsByChunkIds returns stored vectors keyed by chunk id',
     { methods: ['putPage', 'getChunks', 'getEmbeddingsByChunkIds'] },
     async (engine) => {

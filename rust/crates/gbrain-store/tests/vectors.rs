@@ -135,6 +135,28 @@ fn hnsw(value: &str) -> Option<(String, String)> {
 }
 
 #[test]
+fn a_query_value_past_float4_is_refused_with_the_text_javascript_prints() {
+    // Captured from PGLite and Postgres 17 with a plain number[] query (a Float32Array turns an oversized value into
+    // an infinity first): pgvector names the value by the text JavaScript gives the number.
+    let dir = TempDir::new("vectors-query-range");
+    let store = open(&dir);
+    let message = |value: f64| {
+        store
+            .search_vector(&[0.5, value], &de::<VectorSearchOptions>(json!({"limit": 5})))
+            .unwrap_err()
+            .message
+    };
+    assert_eq!(message(1e39), "\"1e+39\" is out of range for type vector");
+    assert_eq!(message(-1e39), "\"-1e+39\" is out of range for type vector");
+    assert_eq!(message(3.5e38), "\"3.5e+38\" is out of range for type vector");
+    assert_eq!(
+        message(3.4028236e38),
+        "\"3.4028236e+38\" is out of range for type vector"
+    );
+    assert_eq!(message(1e300), "\"1e+300\" is out of range for type vector");
+}
+
+#[test]
 fn an_offset_the_index_walk_statement_cannot_hold_is_refused_not_saturated() {
     // Up to the largest window whose doubled value is an int4, the search runs.
     assert_eq!(walk(json!(0)), None);
