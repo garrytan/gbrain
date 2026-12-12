@@ -50,6 +50,16 @@ const TAKES_IGNORED = [
   'embeddingColumn', 'afterDate', 'beforeDate', 'vectorLegacyGuard', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
 ] as const;
 
+/**
+ * The lowest offset a source-scoped search is refused at: 2^31 / 50. The SQL engines walk the index for a scoped search
+ * too, and set `hnsw.max_scan_tuples` to `(offset + window) * overfetch` as an int4, with an overfetch of up to 50 for a
+ * small scope. Whether a given scoped search walks, and its overfetch, depend on the scope's share of the stored pages
+ * (planner statistics and an asynchronous count), which the store does not estimate. So from this offset on the SQL
+ * engines refuse in some states and answer an empty page in others; this engine refuses in all of them rather than
+ * pick one. Below it every statement holds the offset and all engines agree.
+ */
+const SCOPED_OFFSET_LIMIT = 42_949_672;
+
 /** The SQL module's source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */
 function sourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown[] | null {
   if (Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0) return opts.sourceIds;
@@ -123,6 +133,10 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     exclude_private: policy ?? null,
     vector_legacy_guard: o.vectorLegacyGuard === true,
   };
+  // A scoped search past the limit is refused by name, never answered with an empty page the SQL engines may not give.
+  if (options.source_ids && Number(o.offset || 0) >= SCOPED_OFFSET_LIMIT) {
+    refuseMember('searchVector', `source-scoped offset at or above ${SCOPED_OFFSET_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
+  }
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
   // PGLite's undated hit carries both date keys as null; a zero vector's score is NaN, which JSON carries as null.
