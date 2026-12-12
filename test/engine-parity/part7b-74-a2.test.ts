@@ -10,6 +10,8 @@ import { createSource, parityArms, setPageOrigin } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE } from '../../src/core/engine-sql/version-prune.ts';
+import { LARGE_PAGE_VERSIONS_KEPT } from '../../src/core/page-body/limits.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -304,4 +306,33 @@ parityTest('listUnwithdrawnFacts lists an expired unnumbered fact a fence genera
   const at = label(ids);
   return rows.map(r => ({ ...r, id: at(Number(r.id)), generation_id: 'generation', retired_at: '<now>', expired_at: '<now>', page_id: r.page_id === null ? null : 'page-id',
     preimage: { ...r.preimage, id: at(r.preimage.id) }, generation: Number(r.generation) }));
+}));
+
+// A page that lost history (a version prune stamps `pages.version_history_gap_at`) reads `history_gap` true beside a page that did not, and a fence
+// with no page row at all reads false for both page flags (`IS NOT NULL` over the LEFT JOIN is never null).
+parityTest('listUnwithdrawnFacts reports history_gap for a page whose versions were pruned, and not for a page that kept them', { methods: ['listUnwithdrawnFacts', 'pruneHoldingPageVersions', 'createVersion', 'expireAndDetachFact', 'putPage'], timeout: 180_000 }, async (e, b) => strict(b, 'listUnwithdrawnFacts', async () => {
+  const pruned = 'memory/unattributed', kept = 'notes/a2-history-kept', pageless = 'notes/a2-no-page';
+  await e.putPage(pruned, page(pruned));
+  await e.putPage(kept, page(kept));
+  const pageId = (await e.readPageSnapshot(pruned, { sourceId: 'default' }))!.page.id;
+  for (let i = 0; i < LARGE_PAGE_VERSIONS_KEPT + HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE + 1; i++) await e.createVersion(pruned, { sourceId: 'default' });
+  const ids = await insert(e, [
+    fact('Retired on a pruned page', { row_num: 1, source_markdown_slug: pruned }), fact('Retired on a page that kept its versions', { row_num: 1, source_markdown_slug: kept }),
+    fact('Retired where no page row exists', { row_num: 1, source_markdown_slug: pageless }),
+  ]);
+  const preimage = (id: number, slug: string, text: string) => ({ id, row_num: 1, fact: text, visibility: 'world', expired_at: null, valid_until: null,
+    superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/a2', attributed_to: 'user', source_markdown_slug: slug });
+  await seedRetirement(e, b, pruned, [preimage(ids[0]!, pruned, 'Retired on a pruned page')]);
+  await seedRetirement(e, b, kept, [preimage(ids[1]!, kept, 'Retired on a page that kept its versions')]);
+  await seedRetirement(e, b, pageless, [preimage(ids[2]!, pageless, 'Retired where no page row exists')]);
+  for (const id of ids) await e.expireAndDetachFact('default', id);
+  const before = await e.listUnwithdrawnFacts(['default'], null, 'fact_fence');
+  expect(await e.pruneHoldingPageVersions(Number(pageId))).toBe(HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE);
+  const rows = await e.listUnwithdrawnFacts(['default'], null, 'fact_fence');
+  const flags = (list: typeof rows) => list.map(r => ({ fact: label(ids)(Number(r.id)), slug: r.slug, page_deleted: r.page_deleted, history_gap: r.history_gap }));
+  const out = { before: flags(before), after: flags(rows) };
+  const gapOf = (list: typeof rows, slug: string) => list.find(r => r.slug === slug)?.history_gap;
+  expect([gapOf(before, pruned), gapOf(before, kept), gapOf(before, pageless)]).toEqual([false, false, false]);
+  expect([gapOf(rows, pruned), gapOf(rows, kept), gapOf(rows, pageless)]).toEqual([true, false, false]);
+  return out;
 }));
