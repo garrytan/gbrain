@@ -34,7 +34,8 @@ import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { updateCompiledCoreRecord } from '../src/core/context/compiled-core.ts';
 import { initGuestSource, changeGuestWriters } from '../src/core/guests/sources.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { factWithdrawnRefusal } from '../src/core/facts/single-prepare.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -252,6 +253,16 @@ for (const kind of testBackends()) {
       expect({ remote: stamped(outs.remote), as: stamped(outs.as), local: stamped(outs.local) }).toEqual({ remote: true, as: true, local: true });
       expect({ remote: writerOf(outs.remote), as: writerOf(outs.as) }).toEqual({ remote: null, as: null });
       expect(writerOf(outs.local)).not.toBeNull();
+    }, 120_000);
+
+    test('a refusal of a withdrawn claim names what was withdrawn only to the trusted local caller: not inside a --as preview, as the member\'s key gets none', async () => {
+      await seed('people/zqrefusal-example', 'Zqrefusal Example', [{ claim: 'Zqrefusal seed claim', visibility: 'world' }]);
+      await local('forget_fact', { request_id: randomUUID(), id: await factId('Zqrefusal seed claim') });
+      const intent = { fact: 'Zqrefusal seed claim', kind: 'fact' as const, visibility: 'world' as const, entity_slug: 'people/zqrefusal-example' };
+      const detail = async (opts: { remote?: boolean }) => (await factWithdrawnRefusal(engine, 'default', intent, { excludePrivate: false, ...opts })).withdrawn;
+      const preview = await withCallerAccess({ applyRemoteReadPolicy: true }, () => detail({ remote: false }));
+      expect({ remote: await detail({ remote: true }), as: preview }).toEqual({ remote: undefined, as: undefined });
+      expect((await detail({ remote: false }))?.visibility).toBe('world');
     }, 120_000);
   });
 }
