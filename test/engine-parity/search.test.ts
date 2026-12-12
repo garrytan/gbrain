@@ -437,6 +437,106 @@ describe('engine parity: search', () => {
     },
   );
 
+  // A source-scoped search runs the index walk or a plain pool statement, chosen by the scope's share of the stored pages
+  // (planner statistics and an asynchronous count the SQL engines keep), so its statement depends on state the Rust store
+  // does not estimate. Below SCOPED_OFFSET_LIMIT (2^31 / 50: the walk setting `(offset + 100) * 50` fits an int4 at the
+  // largest overfetch) every statement holds the offset, so all engines agree. At or above it the SQL engines refuse in
+  // some states and answer [] in others; the Rust engine refuses all of them with a named capability refusal.
+  const SCOPED_OFFSET_LIMIT = 42_949_672;
+  // The largest offset whose walk setting `(offset + 100) * 50` fits an int4 even for a tiny scope (limit 20). The 99
+  // offsets between it and the limit are refused by the SQL engines for a tiny scope and answered [] by Rust.
+  const LARGEST_SAFE_SCOPED_OFFSET = 42_949_572;
+  const seedScopes = async (engine: BrainEngine, backend: string): Promise<void> => {
+    await seedPage(engine, {
+      slug: 'notes/probe', input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+      chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+    });
+    for (const id of ['big', 'tiny', 'mid']) await createSource(engine, backend as never, id);
+    const fill = async (source: string, count: number, basis: number) => {
+      for (let i = 0; i < count; i++) {
+        await seedPage(engine, {
+          slug: `notes/${source}-${i}`, input: { type: 'note', title: `${source} ${i}`, compiled_truth: 'probe.', timeline: '' },
+          chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(basis + (i % 3)) })],
+        }, { sourceId: source });
+      }
+    };
+    await fill('big', 30, 0); await fill('tiny', 1, 4); await fill('mid', 12, 2);
+  };
+  const SCOPES: Array<[string, string[]]> = [['all pages', ['big', 'mid', 'tiny', 'default']], ['large', ['big']], ['mid', ['mid']], ['tiny', ['tiny']]];
+
+  parityTest(
+    'searchVector with a source scope answers the same on every engine below the scoped offset limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const offset of [0, 1, 5, 1_000_000, 42_000_000, LARGEST_SAFE_SCOPED_OFFSET]) {
+          for (const opts of [{}, { type: 'note' }]) {
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts });
+              out[`${scopeName} ${offset} ${JSON.stringify(opts)}`] = `ok ${rows.map((r) => r.slug).join(',')}`;
+            } catch (e) {
+              out[`${scopeName} ${offset} ${JSON.stringify(opts)}`] = `refused ${(e as Error).message}`;
+            }
+          }
+        }
+      }
+      expect(out['all pages 0 {}']).toStartWith('ok notes/');
+      expect(Object.values(out).filter((v) => v.startsWith('refused'))).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope refuses an offset the SQL statements may not hold, naming the scoped offset limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const OFFSETS = [SCOPED_OFFSET_LIMIT, 1.5e9, 2 ** 31, 2 ** 53, 1e21, Infinity];
+      if (backend === 'rust') {
+        let last: unknown;
+        for (const [, sourceIds] of SCOPES) {
+          for (const offset of OFFSETS) {
+            for (const opts of [{}, { type: 'note' }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('42,949,672');
+              last = error;
+            }
+          }
+        }
+        // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
+        throw last;
+      }
+      // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The outcome
+      // is a hnsw.max_scan_tuples refusal (22023), an int4/bigint range refusal (22003), or an empty page; it varies with
+      // the scope's share, the statistics and the call, so it is recorded as evidence, not compared across engines.
+      const evidence: string[] = [];
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const offset of OFFSETS) {
+            let outcome: string;
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds });
+              outcome = `ok ${rows.length} rows`;
+              expect(rows).toEqual([]);
+            } catch (e) {
+              const err = e as { code?: string; message: string };
+              outcome = `refused ${err.code ?? ''} ${err.message}`;
+              expect(['22023', '22003']).toContain(err.code);
+            }
+            evidence.push(`${backend} | ${scopeName} | ${round} | offset ${offset}: ${outcome}`);
+          }
+        }
+      }
+      console.log(`SCOPED_OFFSET_EVIDENCE\n${evidence.join('\n')}`);
+      return 'recorded';
+    },
+  );
+
   parityTest(
     'searchVector spells an out-of-range query value the way JavaScript prints it',
     { methods: ['searchVector'] },
