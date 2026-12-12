@@ -70,6 +70,25 @@ function expectRawSqlMember(error: Refusal, member: string): void {
   expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
 }
 
+type ArmName = 'pglite' | 'postgres' | 'rust';
+
+/** PGLite, Postgres and Rust engines on new, empty stores, closed after `run`, so a seeded case leaves the shared engines as they were. */
+async function withFreshArms(run: (arms: ReadonlyArray<{ name: ArmName; engine: BrainEngine }>) => Promise<void>): Promise<void> {
+  const fresh = new PGLiteEngine();
+  await fresh.connect({});
+  await fresh.initSchema();
+  const isolated = await isolatedPersistencePostgres(postgresUrl!);
+  const brain = await openRustBrain();
+  try {
+    await run([{ name: 'pglite', engine: fresh }, { name: 'postgres', engine: isolated.engine }, { name: 'rust', engine: brain.engine }]);
+  } finally {
+    await fresh.disconnect();
+    await isolated.close();
+    await brain.engine.disconnect();
+    removeBrainDir(brain.dir);
+  }
+}
+
 if (!productRequested) describe('Part 5 legacy SQL behavior smoke', () => {
   let engine: PGLiteEngine;
 
@@ -149,6 +168,28 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expect(await hydrateChunks(postgres, [1])).toEqual([]);
     // listWalkChunkRows is a typed Rust member now, so the Rust answer is the PGLite answer, not a raw_sql refusal.
     expect(await hydrateChunks(rust.engine, [1])).toEqual(await hydrateChunks(sql, [1]));
+    // The same reads on a seeded code page, on new engines so the shared ones stay empty for the cases below.
+    await withFreshArms(async arms => {
+      const seeded: Array<{ name: string; engine: BrainEngine; ids: number[] }> = [];
+      for (const { name, engine } of arms) {
+        await engine.putPage('part5/served-code', { type: 'code', page_kind: 'code', title: 'run (typescript)', compiled_truth: 'function run() {}', timeline: '' } as never);
+        await installChunks(engine, 'part5/served-code', [chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'part5.served.run' })]);
+        seeded.push({ name, engine, ids: (await engine.getChunks('part5/served-code')).map(c => c.id) });
+      }
+      // Chunk ids come from each engine's own sequence, so an answer is compared with ids replaced by their position in that engine's chunk list.
+      const seen = async ({ engine, ids }: { engine: BrainEngine; ids: number[] }) => {
+        const at = (id: number) => `chunk#${ids.indexOf(id)}`;
+        return {
+          hydrated: (await hydrateChunks(engine, ids)).map(r => ({ ...r, chunk_id: at(r.chunk_id), page_id: typeof r.page_id })),
+          anchors: (await expandAnchors(engine, [], { nearSymbol: 'part5.served.run' })).map(a => ({ ...a, chunk_id: at(a.chunk_id) })),
+          languages: await symbolLanguages(engine, 'part5.served.run', 'default'),
+          supported: [...await supportedChunkIds(engine, ids)].map(at),
+        };
+      };
+      const expected = await seen(seeded[0]!);
+      expect(expected).toMatchObject({ hydrated: [{ slug: 'part5/served-code', chunk_id: 'chunk#0' }], anchors: [{ chunk_id: 'chunk#0', hop: 0, source: 'anchor' }], languages: ['typescript'], supported: ['chunk#0'] });
+      for (const arm of seeded.slice(1)) expect(await seen(arm), arm.name).toEqual(expected);
+    });
   });
 
   test('near-symbol anchors retain SQL result and the Rust engine serves it the same', async () => {
@@ -163,6 +204,23 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expect(await openTwins(postgres, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
     // Not a refusal of any kind: reading the members through executeRaw would refuse naming executeRaw, a raw stub leak.
     expect(await openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => ''));
+    // The scan with an enabled member outside the change and a twin in another source, on new engines so the shared ones stay as they were.
+    await withFreshArms(async arms => {
+      const outcomes: Array<{ name: string; found: unknown }> = [];
+      for (const { name, engine } of arms) {
+        await createSource(engine, name, 'part5-twin-src');
+        await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: ['part5-twin-group'], bindTokenId: null });
+        const note = { type: 'note' as const, title: 'Twin', compiled_truth: 'twin body', timeline: '', frontmatter: {} };
+        await engine.putPage('part5/twin', note);
+        // Only the member's group reads the twin, so the answer depends on the member's groups reaching the scan.
+        await engine.putPage('part5/twin', { ...note, frontmatter: { readable_by: ['group:part5-twin-group'] } }, { sourceId: 'part5-twin-src' });
+        outcomes.push({ name, found: await openTwins(engine, [{ source_id: 'default', slug: 'part5/twin' }], [], (source, slugs) => `cover ${source} ${slugs.join(',')}`) });
+      }
+      expect(outcomes[0]!.found).toEqual({
+        count: 1, twins: [{ source_id: 'part5-twin-src', slug: 'part5/twin', twin_of: 'default:part5/twin' }], commands: ['cover part5-twin-src part5/twin'],
+      });
+      for (const outcome of outcomes.slice(1)) expect(outcome.found, outcome.name).toEqual(outcomes[0]!.found);
+    });
   });
 
   test('moved-page fallback queries retain SQL values and name separate Rust losses', async () => {
@@ -325,28 +383,6 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => runClaimConflicts(rust.engine, { dryRun: true })), 'listActiveSourceIds');
   });
 
-  test('code-intel reads on a seeded code page give the same answer on PGLite, Postgres and Rust', async () => {
-    const seeded: Array<{ name: string; engine: BrainEngine; ids: number[] }> = [];
-    for (const [name, engine] of [['pglite', sql], ['postgres', postgres], ['rust', rust.engine]] as const) {
-      await engine.putPage('part5/served-code', { type: 'code', page_kind: 'code', title: 'run (typescript)', compiled_truth: 'function run() {}', timeline: '' } as never);
-      await installChunks(engine, 'part5/served-code', [chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'part5.served.run' })]);
-      seeded.push({ name, engine, ids: (await engine.getChunks('part5/served-code')).map(c => c.id) });
-    }
-    // Chunk ids come from each engine's own sequence, so an answer is compared with ids replaced by their position in that engine's chunk list.
-    const seen = async ({ engine, ids }: { engine: BrainEngine; ids: number[] }) => {
-      const at = (id: number) => `chunk#${ids.indexOf(id)}`;
-      return {
-        hydrated: (await hydrateChunks(engine, ids)).map(r => ({ ...r, chunk_id: at(r.chunk_id), page_id: typeof r.page_id })),
-        anchors: (await expandAnchors(engine, [], { nearSymbol: 'part5.served.run' })).map(a => ({ ...a, chunk_id: at(a.chunk_id) })),
-        languages: await symbolLanguages(engine, 'part5.served.run', 'default'),
-        supported: [...await supportedChunkIds(engine, ids)].map(at),
-      };
-    };
-    const expected = await seen(seeded[0]!);
-    expect(expected).toMatchObject({ hydrated: [{ slug: 'part5/served-code', chunk_id: 'chunk#0' }], anchors: [{ chunk_id: 'chunk#0', hop: 0, source: 'anchor' }], languages: ['typescript'], supported: ['chunk#0'] });
-    for (const arm of seeded.slice(1)) expect(await seen(arm), arm.name).toEqual(expected);
-  });
-
   test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {
     await sql.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth)
       VALUES('default','part5/callback','part5-callback','callback','fixture')`);
@@ -364,22 +400,5 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => countLegacyUnknownBySource(rust.engine, null)), 'countLegacyUnknownBySource');
     expectRawSqlMember(await refusalOf(() => readPurgeSourceLocalPath(rust.engine, 'default')), 'readPurgeSourceLocalPath');
     expectRawSqlMember(await refusalOf(() => listGitEffectsCarryingReason(rust.engine, 'default', 'x', 'x', 'x')), 'listGitEffectsCarryingReason');
-  });
-
-  test('open-twin scan with an enabled member outside the change and a twin in another source gives the same answer on PGLite, Postgres and Rust', async () => {
-    const outcomes: Array<{ name: string; found: unknown }> = [];
-    for (const [name, engine] of [['pglite', sql], ['postgres', postgres], ['rust', rust.engine]] as const) {
-      await createSource(engine, name, 'part5-twin-src');
-      await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: ['part5-twin-group'], bindTokenId: null });
-      const note = { type: 'note' as const, title: 'Twin', compiled_truth: 'twin body', timeline: '', frontmatter: {} };
-      await engine.putPage('part5/twin', note);
-      // Only the member's group reads the twin, so the answer depends on the member's groups reaching the scan.
-      await engine.putPage('part5/twin', { ...note, frontmatter: { readable_by: ['group:part5-twin-group'] } }, { sourceId: 'part5-twin-src' });
-      outcomes.push({ name, found: await openTwins(engine, [{ source_id: 'default', slug: 'part5/twin' }], [], (source, slugs) => `cover ${source} ${slugs.join(',')}`) });
-    }
-    expect(outcomes[0]!.found).toEqual({
-      count: 1, twins: [{ source_id: 'part5-twin-src', slug: 'part5/twin', twin_of: 'default:part5/twin' }], commands: ['cover part5-twin-src part5/twin'],
-    });
-    for (const outcome of outcomes.slice(1)) expect(outcome.found, outcome.name).toEqual(outcomes[0]!.found);
   });
 });
