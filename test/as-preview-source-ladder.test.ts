@@ -137,12 +137,16 @@ for (const kind of testBackends()) {
     });
 
     test('sources_list: a --as preview lists what the member\'s key lists, and the trusted caller lists every source', async () => {
-      const ids = (t: string) => (json(t) as { sources: Array<{ id: string }> }).sources.map(s => s.id).sort();
+      // The ids in the order the reply lists them (no sort, no filter): the preview must list exactly the member's key's sources, in its order.
+      const ids = (t: string) => (json(t) as { sources: Array<{ id: string }> }).sources.map(s => s.id);
       const seen = { remote: ids(await remote(bob, 'sources_list', {})), as: ids(await asMember(MEMBER, 'sources_list', {})), local: ids(await local('sources_list', {})) };
-      expect(seen.as).not.toContain(HIDDEN_SOURCE);
-      expect(seen.remote).not.toContain(HIDDEN_SOURCE);
-      expect(seen.local).toContain(HIDDEN_SOURCE);
-      expect(seen.as.filter(id => id !== WIKI)).toEqual(seen.remote.filter(id => id !== WIKI));
+      expect([...seen.remote].sort()).toEqual(['default', TEAM]);
+      expect(seen.as).toEqual(seen.remote);
+      for (const id of [HIDDEN_SOURCE, WIKI]) {
+        expect(seen.as).not.toContain(id);
+        expect(seen.remote).not.toContain(id);
+        expect(seen.local).toContain(id);
+      }
     });
   });
 }
