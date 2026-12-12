@@ -531,6 +531,27 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector on a column with no HNSW index holds an offset past int4 and past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A column of more than 2000 dimensions gets no HNSW index, so the SQL builder takes the joined statement, which binds
+      // bigint parameters: every engine answers an empty page on an empty brain, scoped or not.
+      const embeddingColumn = { name: 'embedding', type: 'vector' as const, dimensions: 2001, embeddingModel: '' };
+      const out: Record<string, string> = {};
+      for (const opts of [{ limit: 20, offset: 2 ** 31 }, { limit: 20, offset: 42_949_573, sourceIds: ['default'] }, { limit: 20, offset: 2 ** 31, sourceIds: ['default'] }]) {
+        try {
+          const rows = await engine.searchVector(basisEmbedding(7), { ...opts, embeddingColumn });
+          out[JSON.stringify(opts)] = `ok ${rows.length} rows`;
+        } catch (e) {
+          out[JSON.stringify(opts)] = `refused ${(e as Error).message}`;
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
     'searchVector with a source scope refuses an offset plus window the SQL statements may not hold, naming the scoped window limit',
     { methods: ['searchVector'] },
     async (engine, backend) => {
@@ -544,11 +565,14 @@ describe('engine parity: search', () => {
         let last: unknown;
         for (const [, sourceIds] of SCOPES) {
           for (const [limit, offset] of OFFSETS) {
-            const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds }).then(() => null, (e: unknown) => e);
-            expect(error).not.toBeNull();
-            expect((error as { code?: string }).code).toBe('engine_capability_missing');
-            expect((error as Error).message).toContain('42,949,672');
-            last = error;
+            // A type filter or a `where` (even an empty one) still walks for some scopes, so it is refused the same way.
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('42,949,672');
+              last = error;
+            }
           }
         }
         // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
