@@ -103,7 +103,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         source,
         mode: 'inline',
         notabilityFilter: coerceNotabilityFilter(job.data.notabilityFilter),
-        visibility: job.data.visibility === 'world' ? 'world' : 'private',
+        // Omitted visibility resolves the brain default in the backstop (fail-closed to private); a malformed or null value fails closed to private.
+        ...(job.data.visibility === undefined ? {} : { visibility: job.data.visibility === 'world' ? 'world' as const : 'private' as const }),
         ...(typeof job.data.model === 'string' && job.data.model ? { model: job.data.model } : {}),
         abortSignal: job.signal,
         deadlineAtMs: job.deadlineAtMs,
