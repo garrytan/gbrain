@@ -400,7 +400,12 @@ describe('engine parity: minion queue members', () => {
       await add(engine, 'sync', { data: { __owner_client_id: 'client-b' } });
       await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] }));
       const ids = (rows: JobRow[]) => rows.map(r => view(r)?.id);
+      // A negative limit or offset is invalid input on every engine, not an empty page.
+      const refusal = (filter: { limit?: number; offset?: number }) => engine.listJobs(filter)
+        .then(rows => ({ resolved: ids(rows) }), (e: unknown) => ({ code: (e as { code?: string }).code, message: (e as Error).message }));
       return {
+        negativeLimit: await refusal({ limit: -1 }),
+        negativeOffset: await refusal({ offset: -1 }),
         all: (await engine.listJobs()).map(view),
         empty: ids(await engine.listJobs({})),
         waiting: ids(await engine.listJobs({ status: 'waiting' })),

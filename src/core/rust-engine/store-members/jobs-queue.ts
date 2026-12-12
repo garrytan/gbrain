@@ -62,9 +62,18 @@ export const failJob: StoreMember<[id: number, lockToken: string, errorText: str
   async (brain, id, lockToken, errorText, newStatus, backoffMs, result) =>
     jobRow(await call('failJob', () => brain.failJob(id, lockToken, errorText, newStatus, backoffMs ?? null, result ?? null)));
 
+/** The store clamps a negative limit or offset to 0; the SQL engines refuse it with these SQLSTATEs, so the adapter does too. */
+function refuseNegativePage(filter: ListJobsFilter | undefined): void {
+  const bad = (filter?.limit ?? 0) < 0 ? { code: '2201W', message: 'LIMIT must not be negative' }
+    : (filter?.offset ?? 0) < 0 ? { code: '2201X', message: 'OFFSET must not be negative' } : null;
+  if (bad) throw Object.assign(new Error(bad.message), { code: bad.code });
+}
+
 /** The store breaks a created_at tie by id, newest first; the SQL engines leave a tie in table order. */
-export const listJobs: StoreMember<[filter?: ListJobsFilter], JobRow[]> = async (brain, filter) =>
-  (await call<JobRow[]>('listJobs', () => brain.listJobs(filter ?? null))).map(r => jobRow(r)!);
+export const listJobs: StoreMember<[filter?: ListJobsFilter], JobRow[]> = async (brain, filter) => {
+  refuseNegativePage(filter);
+  return (await call<JobRow[]>('listJobs', () => brain.listJobs(filter ?? null))).map(r => jobRow(r)!);
+};
 
 /** The lease timestamps cross the binding as ISO strings and come back as `Date`s, as PGLite returns them. */
 export const readJobInsight: StoreMember<[spec: JobInsightSpec], JobInsightRows> = async (brain, spec) => {
