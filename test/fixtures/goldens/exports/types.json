@@ -9924,6 +9924,7 @@
           "backoff_delay?: number | undefined",
           "backoff_jitter?: number | undefined",
           "backoff_type?: BackoffType | undefined",
+          "coalesce_nonterminal?: boolean | undefined",
           "coalesce_params?: boolean | undefined",
           "data?: Record<string, unknown> | undefined",
           "delay?: number | undefined",
