@@ -233,6 +233,7 @@ Errors from the addon are real `Error` objects with a `code`:
 | `page_not_found` | `addTag`, `addPageTagsById`, `createVersion`, `addLink` or `addTimelineEntry` named a page that does not exist. |
 | `page_ambiguous` | `readPageSnapshot` under `requireUnambiguous` found more than one readable page for the identifier. The addon rejects with this code. The TypeScript wrapper is to convert it to `PageSnapshotAmbiguousError` in `src/core/rust-engine/store-errors.ts`; that mapping does not exist there yet (`mapStoreError` returns every other code unchanged), so the code stays on the error. |
 | `constraint_violation` | A write breaks a table constraint PGLite enforces: a `linkSource` outside its CHECK, or a `deletePage` whose origin clear collides with another link. |
+| `cardinality_violation` | One `upsertChunks` or `sealChunks` call names the same `chunk_index` twice, wherever the two chunks sit in the list (Postgres SQLSTATE `21000`; the message is Postgres's `ON CONFLICT DO UPDATE command cannot affect row a second time`, and the TypeScript wrapper raises it with that code). Nothing was written, so the page keeps its chunks and its seal. See [Known differences](#known-differences-from-the-sql-engines) for a duplicate split across SQL batches. |
 | `revision_conflict` | `expectedRevision` does not match the page. |
 | `revision_required` | The page exists and the caller sent `force: false` without `expectedRevision`. |
 | `empty_overwrite` | A blank body would replace a page that has content. |
@@ -250,6 +251,12 @@ plain `ArrayBuffer`, or cannot answer for, is refused, so hiding `SharedArrayBuf
 prototype in JavaScript changes nothing. Rust reads and writes the accepted arrays through relaxed
 atomic cells and never builds a slice over them, which is only sound for memory no other thread
 can reach.
+
+## Known differences from the SQL engines
+
+Places where the Rust store is stricter than PGLite and Postgres on purpose. Each is named so it is not mistaken for a bug.
+
+- **A duplicate `chunk_index` split across SQL batches (`cardinality_violation`).** The SQL engines write a chunk list as `INSERT ... ON CONFLICT (page_id, chunk_index) DO UPDATE` statements of at most 500 rows or 16 MiB of JSON each (`src/core/batch-rows.ts`). Postgres 16 and PGLite refuse a duplicate only when both chunks land in the same statement (SQLSTATE `21000`); a duplicate that straddles two statements is no error there, and the later chunk silently wins. The Rust store does not copy that batch boundary: it refuses a duplicate anywhere in one call with the same SQLSTATE and message, before it writes anything.
 
 ## Good to know
 

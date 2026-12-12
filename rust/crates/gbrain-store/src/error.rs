@@ -111,6 +111,10 @@ pub const INVALID_TEXT_REPRESENTATION: &str = "invalid_text_representation";
 /// `value "<text>" is out of range for type <type>`). The message is the one Postgres gives, the text included; the
 /// engine raises the SQL error code with it.
 pub const VALUE_OUT_OF_RANGE: &str = "value_out_of_range";
+/// One write names the same row twice (Postgres SQLSTATE 21000, `cardinality_violation`, `ON CONFLICT DO UPDATE command
+/// cannot affect row a second time`): a chunk write that gives one `chunk_index` more than once. The message is the one
+/// Postgres gives. Nothing was written; the engine raises the SQL error code.
+pub const CARDINALITY_VIOLATION: &str = "cardinality_violation";
 
 /// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
 /// its read before this error returned.

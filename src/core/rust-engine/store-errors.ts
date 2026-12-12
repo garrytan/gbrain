@@ -74,6 +74,7 @@ const SQL_ERRORS = {
   invalid_row_count_in_limit_clause: ['2201W', 'LIMIT must not be negative'],
   timestamp_out_of_range: ['22008', 'timestamp out of range'],
   interval_out_of_range: ['22008', 'interval out of range'],
+  cardinality_violation: ['21000', 'ON CONFLICT DO UPDATE command cannot affect row a second time'],
 } as const;
 /** The errors the store raises under its own code with the SQL engines' message, the input text included: `[code] = SQLSTATE`. */
 const SQL_ERRORS_WITH_TEXT = {
@@ -114,6 +115,7 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
     case 'invalid_row_count_in_limit_clause':
     case 'timestamp_out_of_range':
     case 'interval_out_of_range':
+    case 'cardinality_violation':
       return Object.assign(new Error(SQL_ERRORS[code][1]), { code: SQL_ERRORS[code][0] });
     case 'invalid_datetime_format':
     case 'interval_field_overflow':
