@@ -14,6 +14,7 @@ import { join } from 'path';
 import { runSources } from '../src/commands/sources.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readScopeSourceConfigs } from '../src/core/engine-sql/access-credentials.ts';
+import { readSourceDeleteImpact } from '../src/core/engine-sql/part7b-7375-p.ts';
 
 // ── Stub engine that records queries ───────────────────────
 
@@ -53,6 +54,9 @@ function makeStub(rowsByPattern: Record<string, unknown[]> = {}): {
     // The scope-source check (access/attest-sources.ts) reads through the typed readScopeSourceConfigs member; it runs
     // the real engine-sql member over the recording executeRaw, so it sends and answers the statement the raw path did.
     readScopeSourceConfigs: (ids: readonly string[], lock?: 'share' | 'update') => readScopeSourceConfigs({ executeRaw } as never, ids, lock),
+    // The delete preview (destructive-guard.ts) reads its counts through the typed readSourceDeleteImpact member; the real
+    // engine-sql member runs over the recording executeRaw, so it sends and answers master's raw statements in their order.
+    readSourceDeleteImpact: (sourceId: string) => readSourceDeleteImpact(executeRaw as never, sourceId),
     setConfig,
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine),
     // Unused methods throw if called accidentally during these tests.
