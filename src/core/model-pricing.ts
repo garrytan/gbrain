@@ -84,8 +84,8 @@ export interface LongPromptTier {
  */
 export const ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS = 100_000;
 
-/** OpenAI GPT-6.3 Astra long-context boundary: prompts > 272,000 input tokens bill the whole request at long-context rates (developers.openai.com/api/docs/models/gpt-6.3-astra, verified 2026-12-11). */
-const OPENAI_GPT63_LONG_PROMPT_THRESHOLD_TOKENS = 272_000;
+/** OpenAI gpt-6-sol and gpt-6.3-astra bill the whole request at long-context rates above 272,000 input tokens. */
+const OPENAI_GPT6_LONG_PROMPT_THRESHOLD_TOKENS = 272_000;
 
 /**
  * The flat rates a request of `inputTokens` prompt tokens pays: the
@@ -168,7 +168,7 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
  * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
  * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
  */
-export const CANONICAL_PRICING_VERSION = '2026-12-11.v1' as const;
+export const CANONICAL_PRICING_VERSION = '2026-12-12.v1' as const;
 
 /**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
@@ -241,6 +241,20 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   'openai:gpt-5.6-sol':                   { input:  5.00, output: 30.00 },
   'openai:gpt-5.6-terra':                 { input:  2.50, output: 15.00 },
   'openai:gpt-5.6-luna':                  { input:  0.20, output:  1.20 },
+  // Standard rates: developers.openai.com/api/docs/models/gpt-6-sol.md and
+  // developers.openai.com/api/docs/pricing.md (checked 2026-12-12). Omit cache
+  // writes: the ledger cannot distinguish 30m from 12h retention.
+  'openai:gpt-6-sol':                     {
+    input: 2.00,
+    output: 10.00,
+    cache_read: 0.20,
+    long_prompt: {
+      threshold_tokens: OPENAI_GPT6_LONG_PROMPT_THRESHOLD_TOKENS,
+      input: 4.00,
+      output: 15.00,
+      cache_read: 0.40,
+    },
+  },
   // gpt-6.1-sol: list rate from platform.openai.com/docs/models/gpt-6.1-sol
   // (checked 2026-10-06; short-context standard tier). Priced so the fence
   // repair default (#6188) meters exactly.
@@ -262,7 +276,7 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
     output: 40.00,
     cache_read: 0.40,
     long_prompt: {
-      threshold_tokens: OPENAI_GPT63_LONG_PROMPT_THRESHOLD_TOKENS,
+      threshold_tokens: OPENAI_GPT6_LONG_PROMPT_THRESHOLD_TOKENS,
       input: 16.00,
       output: 60.00,
       cache_read: 0.80,

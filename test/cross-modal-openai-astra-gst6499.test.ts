@@ -360,7 +360,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
   });
 
   test('canonical pricing and all adjacent estimators price gpt-6.3-astra across <=272K short and >272K long-context tiers and fail closed on measured cache writes', () => {
-    expect(CANONICAL_PRICING_VERSION).toBe('2026-12-11.v1');
+    expect(CANONICAL_PRICING_VERSION).toBe('2026-12-12.v1');
     const expectedRow = {
       input: 8.00,
       output: 40.00,
@@ -499,7 +499,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
         cache_read_tokens: 72_000,
         cache_write_tokens: 0,
       });
-      expect(shortPriced.pricing_version).toBe('2026-12-11.v1');
+      expect(shortPriced.pricing_version).toBe('2026-12-12.v1');
       expect(shortPriced.pricing_status).toBe('priced');
       expect(shortPriced.input_cost_usd).toBeCloseTo(1.6, 10);
       expect(shortPriced.output_cost_usd).toBeCloseTo(0.4, 10);
@@ -514,7 +514,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
         cache_read_tokens: 100_000,
         cache_write_tokens: 0,
       });
-      expect(longPriced.pricing_version).toBe('2026-12-11.v1');
+      expect(longPriced.pricing_version).toBe('2026-12-12.v1');
       expect(longPriced.pricing_status).toBe('priced');
       expect(longPriced.input_cost_usd).toBeCloseTo(8.0, 10);
       expect(longPriced.output_cost_usd).toBeCloseTo(0.24, 10);
@@ -531,7 +531,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       cache_read_tokens: 0,
       cache_write_tokens: 10_000,
     });
-    expect(writeAmbiguous.pricing_version).toBe('2026-12-11.v1');
+    expect(writeAmbiguous.pricing_version).toBe('2026-12-12.v1');
     expect(writeAmbiguous.pricing_status).toBe('unknown');
     expect(writeAmbiguous.rates_per_mtok).toBeNull();
     expect(writeAmbiguous.cost_usd).toBeNull();

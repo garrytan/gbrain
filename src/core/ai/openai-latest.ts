@@ -108,7 +108,7 @@ const MID_SUFFIXES = ['terra'] as const;
 const CHEAP_SUFFIXES = ['luna', 'nano', 'mini'] as const;
 const KNOWN_SUFFIXES = new Set<string>([...TOP_SUFFIXES, ...MID_SUFFIXES, ...CHEAP_SUFFIXES]);
 /** Priced for metering/budgeting only — excluded from automatic default-tier discovery so adding a pricing row never flips defaults without an explicit opt-in. */
-const METERED_ONLY: ReadonlySet<string> = new Set(['gpt-6.1-terra']);
+const METERED_ONLY: ReadonlySet<string> = new Set(['gpt-6.1-terra', 'gpt-6-sol']);
 
 export interface ParsedOpenAIChatId {
   id: string;
