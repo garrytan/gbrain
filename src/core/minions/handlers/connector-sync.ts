@@ -86,6 +86,7 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
         provider: params.provider,
         sourceId: params.sourceId,
         full: params.full,
+        explicit: params.explicit,
         windowDays: params.windowDays,
         embed: params.embed,
         limit: params.limit,

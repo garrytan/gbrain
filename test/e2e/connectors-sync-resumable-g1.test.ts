@@ -299,4 +299,62 @@ describe('GST-6559 G1: source-bound resumable full repair across restart (real P
     expect(await engine.getConfig(connectorSourceKey('chatgpt', 'work-src', 'repair'))).toBe('');
     await engine.disconnect();
   });
+
+  test('--cancel-repair during an in-flight repair is not resurrected when the run finishes', async () => {
+    const convs: FixtureConversation[] = [
+      { id: 'race-1', title: 'Race 1', createTime: epoch('2026-10-01T00:00:00Z'), updateTime: epoch('2026-10-01T00:00:00Z'), turns: [{ role: 'user', text: 'u1' }, { role: 'assistant', text: 'a1' }] },
+      { id: 'race-2', title: 'Race 2', createTime: epoch('2026-10-02T00:00:00Z'), updateTime: epoch('2026-10-02T00:00:00Z'), turns: [{ role: 'user', text: 'u2' }, { role: 'assistant', text: 'a2' }] },
+    ];
+    srv = startFixture(chatgptHandler(newFixtureState(convs)));
+    saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: 'sessionKey=fixture-g1', savedAt: new Date(0).toISOString() });
+
+    const engine = new PGLiteEngine();
+    await engine.connect({ database_path: join(tmp, 'cancel-race-brain') });
+    await engine.initSchema();
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('work-src', 'work-src', '{}'::jsonb) ON CONFLICT (id) DO NOTHING");
+
+    let enteredIngest!: () => void;
+    const waitEntered = new Promise<void>(r => { enteredIngest = r; });
+    let releaseIngest!: () => void;
+    const gateIngest = new Promise<void>(r => { releaseIngest = r; });
+
+    const inFlight = runConnectorSync(engine, {
+      provider: 'chatgpt',
+      sourceId: 'work-src',
+      full: true,
+      limit: 1,
+      deps: {
+        baseUrlOverride: srv.baseUrl,
+        sleep: async () => {},
+        runIngest: async (_eng, ingestOpts) => {
+          enteredIngest();
+          await gateIngest;
+          return {
+            files: [{ path: ingestOpts.paths[0], format: 'chatgpt', sessions: [{ sessionId: 'race-2', pagesImported: 1, skipped: false }], skippedLines: 0, truncated: false, drift: false }],
+            pages: { imported: 1, skipped: 0, errored: 0 },
+            redactions: 0, partsDeleted: 0, cleanScan: true, driftFiles: 0,
+          } as never;
+        },
+      },
+    });
+
+    await waitEntered;
+    expect(await engine.getConfig(connectorSourceKey('chatgpt', 'work-src', 'repair'))).toBeTruthy();
+
+    _resetCliExitVerdictForTests();
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      await runConnectorSyncCmd(engine, ['chatgpt', '--source', 'work-src', '--cancel-repair', '--json']);
+    } finally {
+      console.log = origLog;
+    }
+    expect(currentExitCode()).toBe(0);
+
+    releaseIngest();
+    const res = await inFlight;
+    expect(res.repair_active).toBe(false);
+    expect(await engine.getConfig(connectorSourceKey('chatgpt', 'work-src', 'repair'))).toBe('');
+    await engine.disconnect();
+  });
 });

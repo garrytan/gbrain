@@ -125,6 +125,7 @@ export interface ConnectorSyncResult {
   noProgress?: boolean;
   no_progress?: boolean;
   repair_active?: boolean;
+  repair_stalled?: boolean;
   remaining_listed?: number;
   resume_argv?: string[];
   resume_command?: string;
@@ -191,6 +192,8 @@ export interface ConnectorSyncOpts {
   sourceId?: string;
   /** Ignore the watermark (first backfill / repair). */
   full?: boolean;
+  /** False for scheduled autopilot runs; defaults to true for explicit CLI/direct runs. */
+  explicit?: boolean;
   /** List-only preview: no detail fetches, no writes, no watermark change. */
   dryRun?: boolean;
   /** Max conversations fetched this run; a cap ⇒ NOT a clean run. */
@@ -226,16 +229,25 @@ interface ConnectorRepair {
   consecutiveNoProgress: number;
 }
 
+const SCHEDULED_REPAIR_STALL_THRESHOLD = 2;
+
 async function prepareRepair(engine: BrainEngine, input: ConnectorSyncOpts, sourceId: string, now: () => number) {
   const key = connectorSourceKey(input.provider, sourceId, 'repair');
   const raw = await engine.getConfig(key);
   let repair: ConnectorRepair | undefined;
   let existed = false;
+  let repairStalled = false;
   if (raw) {
     existed = true;
     try { repair = JSON.parse(raw) as ConnectorRepair; } catch { repair = undefined; }
     if (repair?.version !== 1 || repair.mode !== 'full' || repair.provider !== input.provider || repair.sourceId !== sourceId ||
         !repair.completed || !repair.bounds) throw new Error(`Invalid connector repair at ${key}; use --cancel-repair to discard it.`);
+    if (input.explicit === false && !input.full && (repair.consecutiveNoProgress ?? 0) >= SCHEDULED_REPAIR_STALL_THRESHOLD) {
+      // Do not starve scheduled incremental syncs on a stalled tight-bound repair; preserve the record for explicit CLI action.
+      repair = undefined;
+      existed = false;
+      repairStalled = true;
+    }
   } else if (input.full && !input.dryRun) {
     repair = {
       version: 1, repairId: crypto.randomUUID(), provider: input.provider, sourceId, brain: input.brainId, mode: 'full',
@@ -254,12 +266,27 @@ async function prepareRepair(engine: BrainEngine, input: ConnectorSyncOpts, sour
     ...input, ...bounds, brainId: input.brainId ?? repair?.brain,
     deadlineAt: input.deadlineAt ?? (bounds.deadlineSec === undefined ? undefined : now() + bounds.deadlineSec * 1000),
   };
-  async function saveRepair(clear = false) {
-    if (!repair || input.dryRun) return;
+  let persisted = existed;
+  let cancelledExternally = false;
+  async function saveRepair(clear = false): Promise<boolean> {
+    if (!repair || input.dryRun || cancelledExternally) return false;
+    if (persisted) {
+      const currentRaw = await engine.getConfig(key);
+      let currentId: string | undefined;
+      if (currentRaw) {
+        try { currentId = (JSON.parse(currentRaw) as { repairId?: string }).repairId; } catch { currentId = undefined; }
+      }
+      if (currentId !== repair.repairId) {
+        cancelledExternally = true;
+        return false;
+      }
+    }
     await engine.setConfig(key, clear ? '' : JSON.stringify(repair));
+    persisted = !clear;
+    return true;
   }
   if (repair && !input.dryRun) repair.bounds = bounds;
-  return { repair, existed, opts, saveRepair };
+  return { repair, existed, repairStalled, opts, saveRepair };
 }
 
 function setResume(base: ConnectorSyncResult, opts: ConnectorSyncOpts, sourceId: string, remaining: number, progress: number) {
@@ -354,7 +381,8 @@ export async function runConnectorSync(
     return { ...base, status: 'not_supported', hint: `no live connector for '${input.provider}'` };
   }
 
-  const { repair, existed, opts, saveRepair } = await prepareRepair(engine, input, sourceId, now);
+  const { repair, existed, repairStalled, opts, saveRepair } = await prepareRepair(engine, input, sourceId, now);
+  if (repairStalled) base.repair_stalled = true;
   const effectiveFull = !!(opts.full || repair);
   const windowDays = opts.windowDays ?? DEFAULT_WINDOW_DAYS;
   base.repair_active = existed;
@@ -376,8 +404,7 @@ export async function runConnectorSync(
     return { ...base, status: 'partial', hint: `probe failed: ${probe.detail}` };
   }
   if (repair && !opts.dryRun) {
-    await saveRepair();
-    base.repair_active = true;
+    base.repair_active = await saveRepair();
   }
 
   // Resolve the trailing-window since bound from this source's watermark.
@@ -606,8 +633,8 @@ export async function runConnectorSync(
   }
   if (repair) {
     repair.consecutiveNoProgress = base.noProgress ? repair.consecutiveNoProgress + 1 : 0;
-    await saveRepair(repairDone);
-    base.repair_active = !repairDone;
+    const saved = await saveRepair(repairDone);
+    base.repair_active = saved && !repairDone;
   }
 
   await writeReceipt(engine, base, sourceId, clean, now);
@@ -667,6 +694,9 @@ function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderNa
         ? ` ${base.held.length} recorded before their organization was tracked need one full re-sync, which ` +
           `re-downloads the whole history: ask the user, then run \`${shellQuote(fullSyncArgv(provider, sourceId, brainId))}\`.`
         : ''));
+  }
+  if (base.repair_stalled) {
+    parts.push(`An active full repair made no progress on repeated runs; this scheduled sync ran incrementally. Raise --max-requests or --deadline when resuming, or run \`${shellQuote(['gbrain', 'connectors', 'sync', provider, ...target, '--cancel-repair'])}\`.`);
   }
   if (base.pending.length) {
     parts.push(`${base.pending.length} conversation(s) were accepted and are still publishing; the next sync `

@@ -37,7 +37,9 @@
 
 import { existsSync } from 'fs';
 import type { BrainEngine, SourceRow } from '../core/engine.ts';
+import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
+import type { MinionJob } from '../core/minions/types.ts';
 import { SOURCE_FRESHNESS_PHASES, MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } from '../core/cycle.ts';
 import { GLOBAL_FLOOR_MIN, resolveGlobalFloorMin } from '../core/minions/handlers/autopilot-global-maintenance.ts';
 import { CONNECTOR_SOURCE_PHASES } from '../core/cycle/phase-scope.ts';
@@ -827,17 +829,34 @@ export async function maybeDispatchConnectorSyncs(
     const lastSyncAt = await readConnectorState(engine, provider, sourceId, 'last_sync_at');
     if (!isConnectorSyncStale(lastSyncAt, nowMs, floorMin)) continue;
 
-    const job = await queue.add(
-      'connector-sync',
-      buildConnectorSyncJobPayload({ provider, sourceId }),
-      {
-        queue: 'default',
-        coalesce_params: true,
-        coalesce_nonterminal: true,
-        max_attempts: 2,
-        timeout_ms: opts.timeoutMs,
-      },
-    );
+    const payload = buildConnectorSyncJobPayload({ provider, sourceId });
+    let job: MinionJob;
+    try {
+      job = await queue.add(
+        'connector-sync',
+        payload,
+        {
+          queue: 'default',
+          coalesce_params: true,
+          coalesce_nonterminal: true,
+          max_attempts: 2,
+          timeout_ms: opts.timeoutMs,
+        },
+      );
+    } catch (err) {
+      if (!isEngineCapabilityRefusal(err instanceof Error ? err.cause : undefined)) throw err;
+      job = await queue.add(
+        'connector-sync',
+        payload,
+        {
+          queue: 'default',
+          idempotency_key: `connector-sync:${provider}:${sourceId}:${opts.slot}`,
+          maxPending: 1,
+          max_attempts: 2,
+          timeout_ms: opts.timeoutMs,
+        },
+      );
+    }
     if (job.coalesced) {
       if (!opts.jsonMode) log(`[dispatch] coalesced connector-sync ${provider} (already in flight)`);
       continue;

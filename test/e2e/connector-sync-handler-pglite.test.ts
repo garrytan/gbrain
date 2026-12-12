@@ -14,6 +14,9 @@ import type { MinionJobContext } from '../../src/core/minions/types.ts';
 import { JobDeferredError } from '../../src/core/minions/errors.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
 import { buildConnectorSyncJobPayload } from '../../src/core/connectors/job-payload.ts';
+import { connectorSourceKey } from '../../src/core/connectors/config-keys.ts';
+import { saveCredential } from '../../src/core/connectors/credentials.ts';
+import { chatgptHandler, newFixtureState, startFixture } from '../fixtures/connectors/fixture-server.ts';
 
 let engine: PGLiteEngine;
 let tmp: string;
@@ -111,6 +114,99 @@ describe('connector-sync handler', () => {
       expect(await handler(fakeJob({ provider: 'chatgpt' }))).toMatchObject({ status: 'skipped', reason: 'auto_sync_off' });
     } finally {
       await held!.release();
+    }
+  });
+
+  test('scheduled handler run resumes an active repair with inherited bounds and clears it on clean finish', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const srv = startFixture(chatgptHandler(newFixtureState([
+      { id: 'sched-1', title: 'Sched 1', createTime: nowSec - 200, updateTime: nowSec - 200, turns: [{ role: 'user', text: 'hi 1' }, { role: 'assistant', text: 'ok 1' }] },
+      { id: 'sched-2', title: 'Sched 2', createTime: nowSec - 100, updateTime: nowSec - 100, turns: [{ role: 'user', text: 'hi 2' }, { role: 'assistant', text: 'ok 2' }] },
+    ])));
+    try {
+      await engine.setConfig('connectors.chatgpt.auto_sync', 'true');
+      saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: 'sessionKey=fixture-sched', savedAt: new Date(0).toISOString() });
+      const repairKey = connectorSourceKey('chatgpt', 'default', 'repair');
+      await engine.setConfig(repairKey, JSON.stringify({
+        version: 1,
+        repairId: 'r-sched-1',
+        provider: 'chatgpt',
+        sourceId: 'default',
+        mode: 'full',
+        startedAt: new Date(0).toISOString(),
+        completed: {},
+        failedInRepair: {},
+        bounds: { limit: 1 },
+        consecutiveNoProgress: 0,
+      }));
+
+      const handler = makeConnectorSyncHandler(engine, {
+        baseUrlOverride: srv.baseUrl,
+        sleep: async () => {},
+        runIngest: async (_eng, ingestOpts) => ({
+          files: [{ path: ingestOpts.paths[0], format: 'chatgpt', sessions: [{ sessionId: 'sched-2', pagesImported: 1, skipped: false }, { sessionId: 'sched-1', pagesImported: 1, skipped: false }], skippedLines: 0, truncated: false, drift: false }],
+          pages: { imported: 1, skipped: 0, errored: 0 },
+          redactions: 0, partsDeleted: 0, cleanScan: true, driftFiles: 0,
+        }) as never,
+      });
+
+      const r1 = (await handler(fakeJob(buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'default' })))) as { fetched: number; repair_active?: boolean };
+      expect(r1.fetched).toBe(1);
+      expect(r1.repair_active).toBe(true);
+      const mid = JSON.parse((await engine.getConfig(repairKey))!) as { completed: Record<string, string> };
+      expect(Object.keys(mid.completed)).toHaveLength(1);
+
+      const r2 = (await handler(fakeJob(buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'default' })))) as { fetched: number; repair_active?: boolean; status: string };
+      expect(r2.fetched).toBe(1);
+      expect(r2.status).toBe('success');
+      expect(r2.repair_active).toBe(false);
+      expect(await engine.getConfig(repairKey)).toBe('');
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('scheduled handler run falls back to incremental sync when repair is stalled without erasing the stored repair', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const srv = startFixture(chatgptHandler(newFixtureState([
+      { id: 'fresh-1', title: 'Fresh 1', createTime: nowSec - 60, updateTime: nowSec - 60, turns: [{ role: 'user', text: 'fresh' }, { role: 'assistant', text: 'reply' }] },
+    ])));
+    try {
+      await engine.setConfig('connectors.chatgpt.auto_sync', 'true');
+      saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: 'sessionKey=fixture-stalled', savedAt: new Date(0).toISOString() });
+      const repairKey = connectorSourceKey('chatgpt', 'default', 'repair');
+      const stalledRaw = JSON.stringify({
+        version: 1,
+        repairId: 'r-stalled-1',
+        provider: 'chatgpt',
+        sourceId: 'default',
+        mode: 'full',
+        startedAt: new Date(0).toISOString(),
+        completed: {},
+        failedInRepair: {},
+        bounds: { maxRequests: 1 },
+        consecutiveNoProgress: 2,
+      });
+      await engine.setConfig(repairKey, stalledRaw);
+
+      const handler = makeConnectorSyncHandler(engine, {
+        baseUrlOverride: srv.baseUrl,
+        sleep: async () => {},
+        runIngest: async (_eng, ingestOpts) => ({
+          files: [{ path: ingestOpts.paths[0], format: 'chatgpt', sessions: [{ sessionId: 'fresh-1', pagesImported: 1, skipped: false }], skippedLines: 0, truncated: false, drift: false }],
+          pages: { imported: 1, skipped: 0, errored: 0 },
+          redactions: 0, partsDeleted: 0, cleanScan: true, driftFiles: 0,
+        }) as never,
+      });
+
+      const res = (await handler(fakeJob(buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'default' })))) as { status: string; fetched: number; repair_stalled?: boolean; hint?: string };
+      expect(res.status).toBe('success');
+      expect(res.fetched).toBe(1);
+      expect(res.repair_stalled).toBe(true);
+      expect(res.hint).toContain('--cancel-repair');
+      expect(await engine.getConfig(repairKey)).toBe(stalledRaw);
+    } finally {
+      srv.stop();
     }
   });
 });

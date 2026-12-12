@@ -25,6 +25,7 @@ import { MinionWorker } from '../../src/core/minions/worker.ts';
 import { makeConnectorSyncHandler } from '../../src/core/minions/handlers/connector-sync.ts';
 import { runConnectorSyncCmd } from '../../src/commands/connectors/sync.ts';
 import { buildConnectorSyncJobPayload } from '../../src/core/connectors/job-payload.ts';
+import { maybeDispatchConnectorSyncs } from '../../src/commands/autopilot-fanout.ts';
 import { saveCredential } from '../../src/core/connectors/credentials.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { chatgptHandler, newFixtureState, startFixture } from '../fixtures/connectors/fixture-server.ts';
@@ -83,6 +84,48 @@ describe('GST-6559 G2: SQL admission fail-closed guard', () => {
     const b = buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'src-b', windowDays: 0, embed: false, explicit: true });
     expect(a).toEqual({ provider: 'chatgpt', sourceId: 'src-a', full: false, embed: true, explicit: true, windowDays: 30 });
     expect(b).toEqual({ provider: 'chatgpt', sourceId: 'src-b', full: false, embed: false, explicit: true, windowDays: 0 });
+  });
+
+  test('maybeDispatchConnectorSyncs falls back to idempotency_key + maxPending:1 on non-SQL engines', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gb-g2-rust-fb-'));
+    const prevHome = process.env.GBRAIN_HOME;
+    process.env.GBRAIN_HOME = tmp;
+    try {
+      saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: 'sessionKey=fb', savedAt: new Date(0).toISOString() });
+      const fakeCapabilityErr = Object.assign(new Error('sql refused'), { code: 'engine_capability_missing' });
+      const addCalls: Array<Record<string, unknown>> = [];
+      const fakeQueue = {
+        add: async (_name: string, _data: unknown, opts: Record<string, unknown>) => {
+          addCalls.push(opts);
+          if (opts.coalesce_nonterminal) {
+            throw new Error('Nonterminal job coalescing requires SQL admission; this engine does not support it.', { cause: fakeCapabilityErr });
+          }
+          return { id: 77, coalesced: false };
+        },
+      };
+      const fakeEngine = {
+        getConfig: async (key: string) => {
+          if (key === 'connectors.chatgpt.auto_sync') return 'true';
+          if (key === 'connectors.source_id') return 'rust-src';
+          return null;
+        },
+      };
+      const res = await maybeDispatchConnectorSyncs(fakeEngine as never, fakeQueue as never, {
+        slot: '2026-12-12T04',
+        timeoutMs: 60_000,
+        jsonMode: false,
+        log: () => {},
+        emit: () => {},
+      });
+      expect(res.dispatched).toEqual(['chatgpt']);
+      expect(addCalls).toHaveLength(2);
+      expect(addCalls[0]).toMatchObject({ coalesce_params: true, coalesce_nonterminal: true });
+      expect(addCalls[1]).toMatchObject({ idempotency_key: 'connector-sync:chatgpt:rust-src:2026-12-12T04', maxPending: 1 });
+    } finally {
+      if (prevHome === undefined) delete process.env.GBRAIN_HOME;
+      else process.env.GBRAIN_HOME = prevHome;
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
