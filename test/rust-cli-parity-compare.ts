@@ -156,10 +156,17 @@ export interface OptionRefusal {
 /** One row of the parity table, as far as the stale-entry check needs it. */
 export interface TableRow { command: string; state: string; member?: string | null }
 
-/** The entries of `list` that no row of `rows` raised as a refusal, each with why. */
+/** The entries of `list` that no row of `rows` raised as a refusal of the entry's member, each with why. */
 export function staleOptionRefusals(list: readonly OptionRefusal[], rows: readonly TableRow[]): string[] {
-  void list; void rows;
-  return [];
+  const stale: string[] = [];
+  for (const entry of list) {
+    const mine = rows.filter((row) => row.command === entry.command);
+    if (mine.length === 0) { stale.push(`${entry.command} -> ${entry.member}: no case runs this command, so the entry is stale`); continue; }
+    if (mine.some((row) => row.state === 'refused' && row.member === entry.member)) continue;
+    const seen = mine.map((row) => (row.state === 'refused' ? `refused ${row.member ?? 'with no member'}` : row.state)).join(', ');
+    stale.push(`${entry.command} -> ${entry.member} (${entry.option}): the command no longer refuses it (${seen}), so the entry is stale`);
+  }
+  return stale;
 }
 
 /** What `refusedMember` reports for a capability refusal that names no member. */
@@ -170,8 +177,9 @@ export const UNNAMED_MEMBER = 'unknown member';
  *
  * Nothing that did not answer passes quietly:
  *  - after setup selected the Rust engine, a command that reports there is no Rust engine fails;
- *  - a typed capability refusal must name its member, and that member must be one the documented unsupported list holds.
- *    A refusal naming a member the store serves means a command the engine claims was newly refused.
+ *  - a typed capability refusal must name its member, and that member must be one the documented unsupported list holds,
+ *    or one the option-refusal list holds for this exact command (test/rust-cli-parity-option-refusals.ts).
+ *    Any other refusal means a command the engine claims was newly refused.
  */
 export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[] }): RustRunVerdict {
   if (engineMissing(rust)) {
@@ -184,7 +192,9 @@ export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean
   if (member === null) return { state: 'ran', member: null, failure: null };
   if (member === UNNAMED_MEMBER) return { state: 'refused', member, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
   if (!options.isUnsupportedMember(member)) {
-    return { state: 'refused', member, failure: `the capability refusal names ${member}, which the documented unsupported list does not hold (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
+    const listed = options.command !== undefined && (options.optionRefusals ?? []).some((e) => e.command === options.command && e.member === member);
+    if (listed) return { state: 'refused', member, failure: null };
+    return { state: 'refused', member, failure: `the capability refusal names ${member}, which neither the documented unsupported list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
   }
   return { state: 'refused', member, failure: null };
 }

@@ -25,9 +25,10 @@
  *  - `diverged`: anything else (other output, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
  *
- * A refusal that names no member, or a member the store serves or the list does not hold, fails the test: that is a
- * claimed command newly refused. A build whose CLI cannot select the Rust engine (it reports
- * `Unknown engine type: "rust"`) fails the "selects the Rust engine" test, and a command that reports a missing engine
+ * A refusal that names no member, or a member that neither the unsupported list nor the option-refusal list
+ * (test/rust-cli-parity-option-refusals.ts: command, member, option, reason) holds for that command, fails the test:
+ * that is a claimed command newly refused. A listed entry that no command raises any more fails it too. A build whose
+ * CLI cannot select the Rust engine (it reports `Unknown engine type: "rust"`) fails the "selects the Rust engine" test, and a command that reports a missing engine
  * after setup selected Rust fails too: neither is a pass. Only a run with no addon at all skips this block. The table
  * goes to stdout at the end of the file.
  *
@@ -52,7 +53,8 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import { rustRefusal } from './engine-parity/rust-arm.ts';
-import { classifyRustRun, parseJson, sameAnswer, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
+import { classifyRustRun, parseJson, sameAnswer, staleOptionRefusals, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
+import { OPTION_REFUSALS } from './rust-cli-parity-option-refusals.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -160,7 +162,7 @@ const COMMANDS: string[][] = [
 ];
 
 type State = 'equal' | 'refused' | 'diverged' | 'no-engine';
-interface Row { command: string; state: State; note: string }
+interface Row { command: string; state: State; note: string; member?: string | null }
 const table: Row[] = [];
 const setupRows: Row[] = [];
 const setupFailures: string[] = [];
@@ -187,7 +189,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const [pg, rust] = await Promise.all([cli(brains.pglite, args), cli(brains.rust, args)]);
       if (pg.exitCode !== 0) throw new Error(`PGLite setup ${label(args)} failed (${pg.exitCode}): ${pg.stdout}\n${pg.stderr}`);
       // A setup write ends in one of three ways: it ran, it stopped on a typed refusal of a member Rust does not serve, or it fails.
-      const verdict = classifyRustRun(rust, { setupSelectedRust: false, isUnsupportedMember });
+      const verdict = classifyRustRun(rust, { setupSelectedRust: false, isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS });
       if (verdict.state === 'no-engine') { rustArm = 'no-engine'; setupRows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
       if (rust.exitCode === 0) {
         const mirror = await cli(brains.mirror, args);
@@ -226,14 +228,14 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         table.push({ command: label(args), state: 'no-engine', note: '' });
         return;
       }
-      const verdict = classifyRustRun(rust, { setupSelectedRust: rustArm === 'on', isUnsupportedMember });
+      const verdict = classifyRustRun(rust, { setupSelectedRust: rustArm === 'on', isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS });
       if (verdict.state === 'no-engine') {
         table.push({ command: label(args), state: 'no-engine', note: verdict.failure ?? '' });
         if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
         return;
       }
       if (verdict.state === 'refused') {
-        table.push({ command: label(args), state: 'refused', note: verdict.member ?? '' });
+        table.push({ command: label(args), state: 'refused', note: verdict.member ?? '', member: verdict.member });
         if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
         return;
       }
@@ -248,6 +250,12 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
     }, 240_000);
   }
+
+  test('every entry of the option-refusal list is still raised by exactly the command it names', () => {
+    // Without a Rust engine no command refused anything, so the list cannot be judged; the engine test above already failed.
+    if (rustArm !== 'on') return;
+    expect(staleOptionRefusals(OPTION_REFUSALS, table)).toEqual([]);
+  });
 });
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
