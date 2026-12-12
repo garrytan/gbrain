@@ -91,12 +91,16 @@ for (const kind of testBackends()) {
 
     test('traverse_graph hops: a --as preview gets the member\'s bounded edge context; the local caller keeps the full text', async () => {
       const params = { slug: FUNDER, hops: HOPS };
-      const longest = (t: string) => Math.max(0, ...[...t.matchAll(/zqlongctx x*…?/g)].map(m => m[0].length));
-      const seen = { remote: longest(await remote('traverse_graph', params)), as: longest(await as('traverse_graph', params)), local: longest(await local('traverse_graph', params)) };
-      expect(seen.local).toBeGreaterThan(400);
-      expect(seen.remote).toBeGreaterThan(0);
-      expect(seen.remote).toBeLessThanOrEqual(160);
-      expect(seen.as).toBe(seen.remote);
+      // Every distinct `context` value the reply carries for the long edge, whole (not a prefix of it), so text after the
+      // ellipsis, a different tail or a second copy counts.
+      const contexts = (t: string) => [...new Set([...t.matchAll(/"context":("(?:[^"\\]|\\.)*")/g)].map(m => JSON.parse(m[1]!) as string).filter(c => c.includes('zqlongctx')))];
+      const seen = { remote: contexts(await remote('traverse_graph', params)), as: contexts(await as('traverse_graph', params)), local: contexts(await local('traverse_graph', params)) };
+      expect(seen.local).toEqual([LONG]);
+      expect(seen.remote).toHaveLength(1);
+      expect(seen.remote[0]!.startsWith('zqlongctx x')).toBe(true);
+      expect(seen.remote[0]!.length).toBeLessThanOrEqual(160);
+      expect(seen.remote[0]!.endsWith('…')).toBe(true);
+      expect(seen.as).toEqual(seen.remote);
     }, 120_000);
   });
 }
