@@ -5192,19 +5192,6 @@
       }
     },
     "sources": {
-      "advanceSourcePurgeEpoch": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "countDefaultSourceSplit": {
         "default": [
           {
@@ -5296,32 +5283,6 @@
           }
         ]
       },
-      "listSourcePathPages": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "listSourcePathRows": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "listSourceRoutingRows": {
         "default": [
           {
@@ -5361,47 +5322,10 @@
           }
         ]
       },
-      "readFirstSourceId": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "readSourceRow": {
         "default": [
           {
             "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSourcesNotReadable": {
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "factsFloor": [
-          {
-            "paramCount": 3,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5441,19 +5365,6 @@
         "default": [
           {
             "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "writeSourceSyncHeartbeat": {
-        "default": [
-          {
-            "paramCount": 1,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
