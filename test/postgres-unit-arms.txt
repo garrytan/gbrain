@@ -180,6 +180,7 @@ test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/attendance-pages.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
+test/engine-parity/belief-ledger.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
