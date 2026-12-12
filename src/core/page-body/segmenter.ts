@@ -40,7 +40,7 @@ import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-m
 import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
-import { clip, DATE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
+import { clip, DATE, isCalendarDate, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
 import { stepCodeFence } from '../fence-scan.ts';
 import { SEGMENT_MAX_BYTES, SEGMENT_MIN_BYTES, SEGMENT_RANK4_BYTES, SEGMENT_TARGET_BYTES } from './limits.ts';
 import type { BodyRegion, JsonObject, SegmentCutKind } from './types.ts';
@@ -599,6 +599,7 @@ export class Segmenter {
     let dateMin: string | null = null;
     let dateMax: string | null = null;
     for (const m of text.matchAll(DATE)) {
+      if (!isCalendarDate(m)) continue;
       if (dateMin === null || m[0] < dateMin) dateMin = m[0];
       if (dateMax === null || m[0] > dateMax) dateMax = m[0];
     }

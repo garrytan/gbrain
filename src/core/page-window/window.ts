@@ -223,6 +223,12 @@ export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
 export const FENCE = /^ {0,3}(```|~~~)/;
 export const DATE = /\b((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g;
 
+/** True when a `DATE` match is a real calendar day (not 02-31 etc.); Postgres rejects the rest with 22008. */
+export function isCalendarDate(m: RegExpMatchArray): boolean {
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
+
 /** `text` cut to `max` UTF-16 units on a code point, with an ellipsis when cut. */
 export function clip(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -301,6 +307,7 @@ export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT
     let min: string | undefined;
     let max: string | undefined;
     for (const m of text.matchAll(DATE)) {
+      if (!isCalendarDate(m)) continue;
       if (!min || m[0] < min) min = m[0];
       if (!max || m[0] > max) max = m[0];
     }
