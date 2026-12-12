@@ -36,6 +36,8 @@
  * (archive_open_day) until it closes or has been quiet for transcripts.archive.quiet_minutes. No fact extraction.
  */
 
+import { withHermesSnapshots } from './hermes.ts';
+import type { HeldSnapshots } from './types.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -123,7 +125,7 @@ export interface ArchiveScanEntry {
   load(): Promise<ArchiveConversation | null>;
 }
 
-export interface ArchiveScanOpts { sinceMs?: number; minMtimeMs?: number; dayOf: (ts: string) => string }
+export interface ArchiveScanOpts { sinceMs?: number; minMtimeMs?: number; dayOf: (ts: string) => string; snapshots?: HeldSnapshots }
 
 export interface ArchiveReader {
   harness: TranscriptFormat;
@@ -696,7 +698,7 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
   const enabled = await archiveEnabled(engine);
   if (!enabled && !dryRun) return off();
   const { sourceId, privacy } = await effectiveSource(engine, opts.sourceId);
-  if (dryRun) return archiveSource(engine, opts, { enabled, sourceId, privacy });
+  if (dryRun) return withHermesSnapshots(snapshots => archiveSource(engine, opts, { enabled, sourceId, privacy, snapshots }));
   const { opError } = await import('../ops/contract.ts');
   const unproven = () => opError('archive_audience_unproven', 'The brain\'s audience could not be checked (its client-usage read failed), so the conversation archive wrote nothing: a page written as personal could be open to other members.',
     'Rerun gbrain transcripts archive run; if it repeats, declare the audience with gbrain config set brain.audience personal|shared.');
@@ -716,7 +718,7 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
       }
       if (locked.privacy.unproven) throw unproven();
       if (!await archiveEnabled(engine)) return off(sourceId === await configuredSource(engine, opts.sourceId));
-      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      return withHermesSnapshots(snapshots => archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal, snapshots }));
     });
   } catch (err) {
     if (!(err instanceof LockUnavailableError)) throw err;
@@ -748,7 +750,7 @@ function maybeKeepPlainArchiveDay(
   return { rendered, contentHash };
 }
 
-async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
+async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal; snapshots?: HeldSnapshots }): Promise<ArchiveRunResult> {
   const dryRun = opts.dryRun === true;
   const now = opts.now ?? new Date();
   const { enabled, sourceId, privacy } = ctx;
@@ -798,7 +800,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
   const dayOf = (ts: string) => localDay(ts, tz.timezone);
   const pastDeadline = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs && (result.stopped_at_deadline = true);
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, snapshots: ctx.snapshots }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();

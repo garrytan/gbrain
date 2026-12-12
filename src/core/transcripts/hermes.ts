@@ -27,6 +27,7 @@ import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import type {
+  HeldSnapshots,
   FileDiagnostics,
   ParsedSession,
   ParseSessionsOpts,
@@ -233,6 +234,16 @@ function clarifyAnswers(content: string | null): Array<{ question: string; text:
   return answers;
 }
 
+/** One snapshot per store for the whole of `run`: a run that reads sessions one by one must not copy the store each time. */
+export async function withHermesSnapshots<T>(run: (held: HeldSnapshots) => Promise<T>): Promise<T> {
+  const held: HeldSnapshots = new Map();
+  try {
+    return await run(held);
+  } finally {
+    for (const dir of held.values()) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export const hermesAdapter: TranscriptAdapter = {
   format: 'hermes',
   specTarget: HERMES_SPEC_TARGET,
@@ -265,16 +276,19 @@ export const hermesAdapter: TranscriptAdapter = {
     // directory), is copied instead, so nothing is ever created beside it.
     // Any other failure, a busy writer included, surfaces: copying a store
     // mid-transaction is the torn read the snapshot exists to prevent.
-    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-'));
+    const held = opts.snapshots;
+    const reused = held?.get(path);
+    const tmp = reused ?? mkdtempSync(join(tmpdir(), 'gbrain-hermes-'));
     const copyPath = join(tmp, basename(path));
+    let copied = reused !== undefined;
     let sessions = 0;
     let skippedLines = 0;
     let filteredSyntheticRows = 0;
     let unexplainedEmptyRows = 0;
     let partialError: string | undefined;
     try {
-      let vacuumed = false;
-      if (existsSync(path + '-wal') && existsSync(path + '-shm')) {
+      let vacuumed = copied;
+      if (!vacuumed && existsSync(path + '-wal') && existsSync(path + '-shm')) {
         try {
           const source = new Database(path, { readonly: true });
           try {
@@ -296,17 +310,19 @@ export const hermesAdapter: TranscriptAdapter = {
           if (existsSync(path + suffix)) copyFileSync(path + suffix, copyPath + suffix);
         }
       }
+      copied = true;
+      held?.set(path, tmp);
 
       const db = new Database(copyPath, { readonly: true });
       try {
         let sessionRows: SessionRow[];
         try {
           sessionRows = db
-            .query<SessionRow, []>(
+            .query<SessionRow, string[]>(
               'SELECT id, title, display_name, started_at, cwd, model, source ' +
-                'FROM sessions ORDER BY started_at',
+                `FROM sessions ${opts.sessionId === undefined ? '' : 'WHERE id = ? '}ORDER BY started_at`,
             )
-            .all();
+            .all(...(opts.sessionId === undefined ? [] : [opts.sessionId]));
         } catch (err) {
           // Missing/renamed tables = host schema drift, not a crash.
           return {
@@ -419,7 +435,8 @@ export const hermesAdapter: TranscriptAdapter = {
         db.close();
       }
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      // A snapshot kept for the run is removed by withHermesSnapshots; a failed copy is never kept.
+      if (!held || !copied) rmSync(tmp, { recursive: true, force: true });
     }
 
     const expectedEmpty =
