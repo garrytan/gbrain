@@ -1435,7 +1435,7 @@ Validate and pack locally before publishing:
 
 ```bash
 bun run --cwd packages/openclaw-plugin build
-cd packages/openclaw-plugin && npm pack --dry-run
+(cd packages/openclaw-plugin && npm pack --dry-run)
 clawhub package validate ./packages/openclaw-plugin
 ```
 

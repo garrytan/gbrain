@@ -106,13 +106,35 @@ export interface ProfileKeyRecord {
   url: string;
   tokenSha256: string;
   previousTokenSha256?: string;
+  previousUrl?: string;
   status: 'pending' | 'active' | 'revoked';
+  updatedAt: string;
+}
+
+export interface LiveConsumerRecord {
+  consumerId: string;
+  profileKey: string;
+  url: string;
+  pid: number;
+  procStartTime?: string;
+  updatedAt: string;
+}
+
+export interface ManagedServerRecord {
+  pid: number;
+  pgid?: number;
+  procStartTime?: string;
+  url: string;
+  mode: 'wrapper' | 'direct';
+  wrapperPath?: string;
   updatedAt: string;
 }
 
 export interface PluginStateFile {
   schemaVersion: 1;
   profiles: Record<string, ProfileKeyRecord>;
+  consumers?: Record<string, LiveConsumerRecord>;
+  managedServer?: ManagedServerRecord;
 }
 
 export interface ResolvedBinary {
@@ -133,5 +155,7 @@ export function normalizePluginConfig(raw: Record<string, unknown> | undefined):
 export function redactSecrets(text: string, secrets: readonly (string | undefined | null)[] = []): string {
   const values = secrets.filter((s): s is string => !!s && s.length >= 4).sort((a, b) => b.length - a.length);
   for (const value of values) text = text.replaceAll(value, '[REDACTED]');
-  return text.replace(/gbrain_admin=[^;\s"']+|Bearer\s+[^\s"']+/gi, '[REDACTED]');
+  return text
+    .replace(/(postgres(?:ql)?:\/\/[^:\s/@]+:)[^@\s/]+@/gi, '$1[REDACTED]@')
+    .replace(/gbrain_admin=[^;\s"']+|Bearer\s+[^\s"']+/gi, '[REDACTED]');
 }

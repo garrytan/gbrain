@@ -1,7 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   loginAdminSession,
   mintScopedApiKey,
@@ -18,19 +19,26 @@ import {
   syncMcpServerConfig,
 } from './config-sync.js';
 import {
+  clearManagedServerIfPid,
   deleteProfileState,
   exposeReceiptPathForBrain,
+  matchesManagedServerProcess,
   profileKeyForConfigPath,
   profileShortHash,
   readPluginStateFile,
+  readProcessIdentity,
   readSecureFile,
+  registerLiveConsumer,
+  registerManagedServer,
   resolveBrainDir,
   sha256Hex,
   stateFilePathForBrain,
+  unregisterLiveConsumerAndDecideShutdown,
   upsertProfileState,
 } from './state.js';
 import {
   redactSecrets,
+  type ManagedServerRecord,
   type NormalizedPluginConfig,
   type OpenClawPluginApi,
   type OpenClawServiceContext,
@@ -62,7 +70,7 @@ export type RunCommandFn = (
 export type SpawnChildFn = (
   cmd: string,
   args: string[],
-  opts: { env: NodeJS.ProcessEnv },
+  opts: { env: NodeJS.ProcessEnv; stderrLogPath?: string; detached?: boolean },
 ) => ChildProcess;
 
 export interface ProvisionerDeps {
@@ -122,14 +130,59 @@ function defaultRunCommand(
 function defaultSpawnChild(
   cmd: string,
   args: string[],
-  opts: { env: NodeJS.ProcessEnv },
+  opts: { env: NodeJS.ProcessEnv; stderrLogPath?: string; detached?: boolean },
 ): ChildProcess {
+  if (opts.stderrLogPath) {
+    mkdirSync(dirname(opts.stderrLogPath), { mode: 0o700, recursive: true });
+    const stderrFd = openSync(
+      opts.stderrLogPath,
+      constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC,
+      0o600,
+    );
+    try {
+      chmodSync(opts.stderrLogPath, 0o600);
+      return spawn(cmd, args, {
+        env: opts.env,
+        stdio: ['ignore', 'ignore', stderrFd],
+        shell: false,
+        detached: Boolean(opts.detached),
+      });
+    } finally {
+      try { closeSync(stderrFd); } catch { /* ignore */ }
+    }
+  }
   return spawn(cmd, args, {
     env: opts.env,
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'ignore', 'ignore'],
     shell: false,
-    detached: false,
+    detached: Boolean(opts.detached),
   });
+}
+
+function readStderrTail(
+  logPath: string | undefined,
+  fallbackTail: string,
+  secrets: readonly (string | undefined | null)[],
+): string {
+  if (logPath) {
+    try {
+      const content = readFileSync(logPath, 'utf8');
+      if (content) return redactSecrets(content.slice(-65_536), secrets).slice(-1024);
+    } catch {
+      // Fall back to in-memory tail
+    }
+  }
+  return redactSecrets(fallbackTail, secrets).slice(-1024);
+}
+
+function extractUrlPassword(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.password) return decodeURIComponent(parsed.password);
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -154,10 +207,61 @@ export function hasBrainConfig(brainDir: string): {
   };
   const isThinClient = Boolean(parsed?.remote_mcp);
   const exists = Boolean(parsed?.engine || parsed?.database_path || parsed?.database_url);
+  const rawEngine = typeof parsed?.engine === 'string' && parsed.engine.trim() ? parsed.engine.trim() : undefined;
+  const engine = rawEngine ?? (parsed?.database_path ? 'pglite' : parsed?.database_url ? 'postgres' : undefined);
   return {
     exists,
     isThinClient,
-    engine: typeof parsed?.engine === 'string' ? parsed.engine : undefined,
+    ...(engine ? { engine } : {}),
+  };
+}
+
+function readBrainConfigDatabaseUrl(brainDir: string): string | null {
+  const cfgPath = join(brainDir, 'config.json');
+  if (!existsSync(cfgPath)) return null;
+  try {
+    const raw = readSecureFile(cfgPath, { checkMode0600: false, maxBytes: 1024 * 1024 });
+    const parsed = JSON.parse(raw) as { database_url?: unknown };
+    return typeof parsed?.database_url === 'string' && parsed.database_url.trim() ? parsed.database_url.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function detectAmbientDatabaseConflict(
+  brainDir: string,
+  brainCfg: { exists: boolean; engine?: string },
+  env: NodeJS.ProcessEnv,
+): string | null {
+  const ambientUrls = [env.GBRAIN_DATABASE_URL?.trim(), env.DATABASE_URL?.trim()].filter(
+    (u): u is string => Boolean(u),
+  );
+  if (ambientUrls.length === 0) return null;
+  if (!brainCfg.exists) {
+    return 'DATABASE_URL or GBRAIN_DATABASE_URL is set in the environment; refusing automatic local PGLite initialization. Run `gbrain init` explicitly or unset the database URL.';
+  }
+  if (brainCfg.engine && brainCfg.engine !== 'postgres') {
+    return `Conflicting DATABASE_URL or GBRAIN_DATABASE_URL is set in the environment while this brain is configured for ${brainCfg.engine}; refusing to start or connect to a different database. Unset the ambient database URL or align ~/.gbrain/config.json before restarting.`;
+  }
+  if (brainCfg.engine === 'postgres') {
+    const fileDbUrl = readBrainConfigDatabaseUrl(brainDir);
+    if (fileDbUrl && ambientUrls.some((u) => u !== fileDbUrl)) {
+      return 'Conflicting DATABASE_URL or GBRAIN_DATABASE_URL is set in the environment and differs from ~/.gbrain/config.json; refusing to start or connect to an unintended database.';
+    }
+    if (!fileDbUrl && new Set(ambientUrls).size > 1) {
+      return 'Conflicting DATABASE_URL and GBRAIN_DATABASE_URL values are set in the environment; refusing to start or connect to an ambiguous database.';
+    }
+  }
+  return null;
+}
+
+function ownershipFromProfile(profile: ProfileKeyRecord | null) {
+  if (!profile) return null;
+  return {
+    url: profile.url,
+    tokenSha256: profile.tokenSha256,
+    ...(profile.previousTokenSha256 ? { previousTokenSha256: profile.previousTokenSha256 } : {}),
+    ...(profile.previousUrl ? { previousUrl: profile.previousUrl } : {}),
   };
 }
 
@@ -267,8 +371,37 @@ export function parseExposeStatusJson(
   }
 }
 
-async function terminateChild(child: ChildProcess, timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> {
+function detachChild(child: ChildProcess): void {
+  const stderrStream = child.stderr as (NodeJS.ReadableStream & { unref?: () => void; removeAllListeners?: () => void }) | null;
+  if (stderrStream) {
+    stderrStream.removeAllListeners?.();
+    stderrStream.pause?.();
+    stderrStream.unref?.();
+  }
+  child.removeAllListeners('exit');
+  child.unref?.();
+}
+
+function signalProcessTarget(pid: number, signal: NodeJS.Signals, killProcessGroup: boolean): void {
+  if (killProcessGroup && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fall back to signaling the direct PID
+    }
+  }
+  process.kill(pid, signal);
+}
+
+async function terminateChild(
+  child: ChildProcess,
+  opts: { timeoutMs?: number; killProcessGroup?: boolean } = {},
+): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+  const killProcessGroup = Boolean(opts.killProcessGroup);
   if (!child.pid || child.exitCode !== null || child.killed) return;
+  const pid = child.pid;
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -279,14 +412,21 @@ async function terminateChild(child: ChildProcess, timeoutMs = DEFAULT_STOP_TIME
     };
     child.once('exit', finish);
     try {
-      child.kill('SIGTERM');
+      if (killProcessGroup) {
+        signalProcessTarget(pid, 'SIGTERM', true);
+      } else {
+        child.kill('SIGTERM');
+      }
     } catch {
       finish();
       return;
     }
     const timer = setTimeout(() => {
       try {
-        if (child.exitCode === null) child.kill('SIGKILL');
+        if (child.exitCode === null) {
+          if (killProcessGroup) signalProcessTarget(pid, 'SIGKILL', true);
+          else child.kill('SIGKILL');
+        }
       } catch {
         // Ignore already-exited process
       }
@@ -294,6 +434,32 @@ async function terminateChild(child: ChildProcess, timeoutMs = DEFAULT_STOP_TIME
     }, timeoutMs);
     timer.unref?.();
   });
+}
+
+async function terminateExternalManagedServer(
+  record: ManagedServerRecord,
+  sleep: (ms: number) => Promise<void>,
+  timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
+): Promise<void> {
+  if (!matchesManagedServerProcess(record)) return;
+  const useGroup = Boolean(record.pgid && record.pgid === record.pid);
+  try {
+    signalProcessTarget(record.pid, 'SIGTERM', useGroup);
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!readProcessIdentity(record.pid).alive) return;
+    await sleep(50);
+  }
+  if (matchesManagedServerProcess(record)) {
+    try {
+      signalProcessTarget(record.pid, 'SIGKILL', useGroup);
+    } catch {
+      // Ignore already-exited process
+    }
+  }
 }
 
 async function waitForLoopbackHealth(
@@ -356,9 +522,11 @@ export function createProvisioner(opts: {
   let mcpReady = Boolean(opts.initialMcpReady);
   let managedChild: ChildProcess | null = null;
   let managedChildMode: 'wrapper' | 'direct' | null = null;
+  let managedChildDetached = false;
   let managedStatePath: string | null = null;
   let managedProfileKey: string | null = null;
   let managedMcpUrl: string | null = null;
+  let managedConsumerId: string | null = null;
   let lastResult: ProvisionResult | null = null;
 
   const setMcpReady = (ready: boolean) => {
@@ -404,9 +572,19 @@ export function createProvisioner(opts: {
     const platform = deps.platform ?? process.platform;
     const arch = deps.arch ?? process.arch;
     const secretsToRedact: string[] = [];
+    const registerSecretUrl = (rawUrl: string | undefined | null) => {
+      const trimmed = rawUrl?.trim();
+      if (!trimmed) return;
+      secretsToRedact.push(trimmed);
+      const pw = extractUrlPassword(trimmed);
+      if (pw) secretsToRedact.push(pw);
+    };
+    registerSecretUrl(env.DATABASE_URL);
+    registerSecretUrl(env.GBRAIN_DATABASE_URL);
 
     try {
       const brainDir = resolveBrainDir(env, homeDir);
+      registerSecretUrl(readBrainConfigDatabaseUrl(brainDir));
       const { configPath, rawConfigText } = await resolveOpenClawConfigPath(ctx, env);
       const profileKey = profileKeyForConfigPath(configPath);
       const profileHash = profileShortHash(profileKey);
@@ -418,7 +596,7 @@ export function createProvisioner(opts: {
       // Step 1: Fail-closed inspection of existing mcp.servers.gbrain BEFORE touching binaries or services.
       const existingInspection = inspectExistingGbrainEntry(
         rawConfigText,
-        existingProfile ? { url: existingProfile.url, tokenSha256: existingProfile.tokenSha256 } : null,
+        ownershipFromProfile(existingProfile),
       );
       if (existingInspection.kind === 'parse_error') {
         logger.warn(`[gbrain] Refusing to modify unparseable OpenClaw config: ${existingInspection.detail}`);
@@ -456,20 +634,20 @@ export function createProvisioner(opts: {
       });
       const childEnv = buildChildEnvWithBinaryPath(resolvedBin.path, env);
 
-      // Step 3: Bootstrap keyless local PGLite brain if absent (never clobber thin-client or ambient DATABASE_URL).
+      // Step 3: Refuse conflicting ambient database settings before launching or connecting, and bootstrap PGLite if absent.
       const brainCfg = hasBrainConfig(brainDir);
       if (brainCfg.isThinClient) {
         const msg = 'This host is configured as a GBrain thin client (remote_mcp); run `gbrain mcp expose` on the brain host instead.';
         logger.warn(`[gbrain] ${msg}`);
         return finish({ phase: 'refused', detail: msg });
       }
+      const ambientConflict = detectAmbientDatabaseConflict(brainDir, brainCfg, env);
+      if (ambientConflict) {
+        logger.warn(`[gbrain] ${ambientConflict}`);
+        return finish({ phase: 'refused', detail: ambientConflict });
+      }
+      const intendedEngine = brainCfg.exists ? brainCfg.engine : 'pglite';
       if (!brainCfg.exists) {
-        if (env.DATABASE_URL?.trim() || env.GBRAIN_DATABASE_URL?.trim()) {
-          const msg =
-            'DATABASE_URL or GBRAIN_DATABASE_URL is set in the environment; refusing automatic local PGLite initialization. Run `gbrain init` explicitly or unset the database URL.';
-          logger.warn(`[gbrain] ${msg}`);
-          return finish({ phase: 'refused', detail: msg });
-        }
         logger.info(`[gbrain] Initializing keyless local PGLite brain at ${brainDir}...`);
         const initRes = runCommand(
           resolvedBin.path,
@@ -477,9 +655,10 @@ export function createProvisioner(opts: {
           { env: childEnv, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS },
         );
         if (initRes.exitCode !== 0) {
-          const detail = `gbrain init failed (exit ${initRes.exitCode}): ${(initRes.stderr || initRes.stdout).trim().slice(0, 300)}`;
-          logger.error(`[gbrain] ${redactSecrets(detail, secretsToRedact)}`);
-          return finish({ phase: 'failed', detail: redactSecrets(detail, secretsToRedact) });
+          const safeOut = redactSecrets((initRes.stderr || initRes.stdout).trim(), secretsToRedact).slice(0, 300);
+          const detail = `gbrain init failed (exit ${initRes.exitCode}): ${safeOut}`;
+          logger.error(`[gbrain] ${detail}`);
+          return finish({ phase: 'failed', detail });
         }
       }
 
@@ -493,13 +672,15 @@ export function createProvisioner(opts: {
       const spawnManagedServer = async (
         mode: 'wrapper' | 'direct',
         portToRun: number,
-      ): Promise<{ ok: true } | { ok: false; detail: string }> => {
+      ): Promise<{ ok: true } | { ok: false; refused?: boolean; detail: string }> => {
         const targetBaseUrl = `http://127.0.0.1:${portToRun}`;
         if (managedChild) {
           const prior = managedChild;
+          const priorDetached = managedChildDetached;
           managedChild = null;
           managedChildMode = null;
-          await terminateChild(prior);
+          managedChildDetached = false;
+          await terminateChild(prior, { killProcessGroup: priorDetached });
         }
         // Fail closed if another unverified listener already holds this port before we spawn.
         const preHealth = await verifyGbrainHealth(targetBaseUrl, { fetchImpl: deps.fetchImpl, timeoutMs: 1_000 });
@@ -511,9 +692,10 @@ export function createProvisioner(opts: {
         }
         let cmd: string;
         let args: string[];
+        let wrapperPath: string | undefined;
         const spawnEnv: NodeJS.ProcessEnv = { ...childEnv };
         if (mode === 'wrapper') {
-          const wrapperPath = join(brainDir, 'serve', 'gbrain-serve.sh');
+          wrapperPath = join(brainDir, 'serve', 'gbrain-serve.sh');
           if (!existsSync(wrapperPath)) {
             return { ok: false, detail: `Expected manual service wrapper not found at ${wrapperPath}` };
           }
@@ -528,10 +710,17 @@ export function createProvisioner(opts: {
           cmd = resolvedBin.path;
           args = ['serve', '--http', '--bind', '127.0.0.1', '--port', String(portToRun), '--surface', 'core'];
         }
+        const useDefaultSpawn = spawnChild === defaultSpawnChild;
+        const isDetached = useDefaultSpawn && mode === 'wrapper';
+        const stderrLogPath = useDefaultSpawn ? join(brainDir, 'serve', 'openclaw-managed-child.stderr.log') : undefined;
         let spawnError: Error | null = null;
         let child: ChildProcess;
         try {
-          child = spawnChild(cmd, args, { env: spawnEnv });
+          child = spawnChild(cmd, args, {
+            env: spawnEnv,
+            ...(stderrLogPath ? { stderrLogPath } : {}),
+            ...(isDetached ? { detached: true } : {}),
+          });
         } catch (err) {
           const msg = redactSecrets(err instanceof Error ? err.message : String(err), secretsToRedact);
           return { ok: false, detail: `Failed to spawn managed GBrain HTTP server: ${msg}` };
@@ -541,13 +730,41 @@ export function createProvisioner(opts: {
         });
         let stderrTail = '';
         child.stderr?.on('data', (chunk: Buffer | string) => {
-          stderrTail = (stderrTail + String(chunk)).slice(-1024);
+          stderrTail = redactSecrets(stderrTail + String(chunk), secretsToRedact).slice(-8192);
         });
         managedChild = child;
         managedChildMode = mode;
+        managedChildDetached = isDetached;
         managedStatePath = statePath;
         managedProfileKey = profileKey;
         managedMcpUrl = `${targetBaseUrl}/mcp`;
+        const tryRegisterWrapper = (): boolean => {
+          if (mode !== 'wrapper' || !child.pid) return true;
+          const procId = readProcessIdentity(child.pid);
+          if (!procId.alive || !procId.startTime) return false;
+          registerManagedServer(statePath, {
+            pid: child.pid,
+            ...(isDetached ? { pgid: child.pid } : {}),
+            procStartTime: procId.startTime,
+            url: `${targetBaseUrl}/mcp`,
+            mode: 'wrapper',
+            ...(wrapperPath ? { wrapperPath } : {}),
+            updatedAt: new Date().toISOString(),
+          });
+          return true;
+        };
+        let wrapperRegistered = tryRegisterWrapper();
+        child.once('exit', () => {
+          if (mode === 'wrapper' && child.pid) {
+            try { clearManagedServerIfPid(statePath, child.pid); } catch { /* ignore */ }
+          }
+          if (managedChild === child) {
+            managedChild = null;
+            managedChildMode = null;
+            managedChildDetached = false;
+            setMcpReady(false);
+          }
+        });
         const waited = await waitForLoopbackHealth(targetBaseUrl, child, {
           fetchImpl: deps.fetchImpl,
           sleep,
@@ -555,24 +772,55 @@ export function createProvisioner(opts: {
           getSpawnError: () => spawnError,
         });
         if (!waited.ok) {
-          await terminateChild(child);
+          await terminateChild(child, { killProcessGroup: isDetached });
+          if (mode === 'wrapper' && child.pid) {
+            try { clearManagedServerIfPid(statePath, child.pid); } catch { /* ignore */ }
+          }
           if (managedChild === child) {
             managedChild = null;
             managedChildMode = null;
+            managedChildDetached = false;
           }
-          const tail = redactSecrets(stderrTail.trim(), secretsToRedact);
+          const tail = readStderrTail(stderrLogPath, stderrTail, secretsToRedact).trim();
           return {
             ok: false,
             detail: `Managed GBrain HTTP server failed to become healthy on ${targetBaseUrl}: ${waited.reason}${tail ? ` (${tail})` : ''}`,
           };
         }
-        child.once('exit', () => {
+        if (intendedEngine && waited.engine !== intendedEngine) {
+          await terminateChild(child, { killProcessGroup: isDetached });
+          if (mode === 'wrapper' && child.pid) {
+            try { clearManagedServerIfPid(statePath, child.pid); } catch { /* ignore */ }
+          }
           if (managedChild === child) {
             managedChild = null;
             managedChildMode = null;
-            setMcpReady(false);
+            managedChildDetached = false;
           }
-        });
+          return {
+            ok: false,
+            refused: true,
+            detail: `GBrain HTTP server on ${targetBaseUrl} reported engine "${waited.engine}" but this brain is configured for "${intendedEngine}"; refusing to connect to a different database.`,
+          };
+        }
+        if (mode === 'wrapper' && !wrapperRegistered) {
+          wrapperRegistered = tryRegisterWrapper();
+          if (!wrapperRegistered) {
+            await terminateChild(child, { killProcessGroup: isDetached });
+            if (child.pid) {
+              try { clearManagedServerIfPid(statePath, child.pid); } catch { /* ignore */ }
+            }
+            if (managedChild === child) {
+              managedChild = null;
+              managedChildMode = null;
+              managedChildDetached = false;
+            }
+            return {
+              ok: false,
+              detail: `Refusing to run untracked managed GBrain wrapper on ${targetBaseUrl}: could not verify child process start identity.`,
+            };
+          }
+        }
         return { ok: true };
       };
 
@@ -586,14 +834,15 @@ export function createProvisioner(opts: {
           { env: childEnv, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS },
         );
         if (expRes.exitCode !== 0) {
-          const detail = `gbrain mcp expose --no-service failed (exit ${expRes.exitCode}): ${(expRes.stderr || expRes.stdout).trim().slice(0, 300)}`;
-          logger.error(`[gbrain] ${redactSecrets(detail, secretsToRedact)}`);
-          return finish({ phase: 'failed', detail: redactSecrets(detail, secretsToRedact) });
+          const safeOut = redactSecrets((expRes.stderr || expRes.stdout).trim(), secretsToRedact).slice(0, 300);
+          const detail = `gbrain mcp expose --no-service failed (exit ${expRes.exitCode}): ${safeOut}`;
+          logger.error(`[gbrain] ${detail}`);
+          return finish({ phase: 'failed', detail });
         }
         const spawned = await spawnManagedServer('direct', activePort);
         if (!spawned.ok) {
           logger.error(`[gbrain] ${spawned.detail}`);
-          return finish({ phase: 'failed', detail: spawned.detail });
+          return finish({ phase: spawned.refused ? 'refused' : 'failed', detail: spawned.detail });
         }
         listenerVerified = true;
       } else if (receipt) {
@@ -605,6 +854,11 @@ export function createProvisioner(opts: {
         }
         const health = await verifyGbrainHealth(baseUrl, { fetchImpl: deps.fetchImpl });
         if (health.ok) {
+          if (intendedEngine && health.engine !== intendedEngine) {
+            const msg = `GBrain HTTP server on ${baseUrl} reported engine "${health.engine}" but this brain is configured for "${intendedEngine}"; refusing to connect to a different database.`;
+            logger.warn(`[gbrain] ${msg}`);
+            return finish({ phase: 'refused', detail: msg, port: activePort });
+          }
           const statusRes = runCommand(
             resolvedBin.path,
             ['mcp', 'expose', '--status', '--json'],
@@ -627,7 +881,7 @@ export function createProvisioner(opts: {
           const spawned = await spawnManagedServer('wrapper', activePort);
           if (!spawned.ok) {
             logger.error(`[gbrain] ${spawned.detail}`);
-            return finish({ phase: 'failed', detail: spawned.detail, port: activePort });
+            return finish({ phase: spawned.refused ? 'refused' : 'failed', detail: spawned.detail, port: activePort });
           }
           listenerVerified = true;
         } else {
@@ -651,9 +905,10 @@ export function createProvisioner(opts: {
           { env: childEnv, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS },
         );
         if (expRes.exitCode !== 0) {
-          const detail = `gbrain mcp expose failed (exit ${expRes.exitCode}): ${(expRes.stderr || expRes.stdout).trim().slice(0, 300)}`;
-          logger.error(`[gbrain] ${redactSecrets(detail, secretsToRedact)}`);
-          return finish({ phase: 'failed', detail: redactSecrets(detail, secretsToRedact) });
+          const safeOut = redactSecrets((expRes.stderr || expRes.stdout).trim(), secretsToRedact).slice(0, 300);
+          const detail = `gbrain mcp expose failed (exit ${expRes.exitCode}): ${safeOut}`;
+          logger.error(`[gbrain] ${detail}`);
+          return finish({ phase: 'failed', detail });
         }
         receipt = readExposeReceipt(brainDir);
         activePort = receipt?.port ?? activePort;
@@ -663,7 +918,7 @@ export function createProvisioner(opts: {
           const spawned = await spawnManagedServer('wrapper', activePort);
           if (!spawned.ok) {
             logger.error(`[gbrain] ${spawned.detail}`);
-            return finish({ phase: 'failed', detail: spawned.detail, port: activePort });
+            return finish({ phase: spawned.refused ? 'refused' : 'failed', detail: spawned.detail, port: activePort });
           }
           listenerVerified = true;
         } else {
@@ -676,6 +931,11 @@ export function createProvisioner(opts: {
             const msg = `Supervised GBrain HTTP server on ${baseUrl} did not become healthy: ${waited.reason}`;
             logger.warn(`[gbrain] ${msg}`);
             return finish({ phase: 'degraded', detail: msg, port: activePort });
+          }
+          if (intendedEngine && waited.engine !== intendedEngine) {
+            const msg = `GBrain HTTP server on ${baseUrl} reported engine "${waited.engine}" but this brain is configured for "${intendedEngine}"; refusing to connect to a different database.`;
+            logger.warn(`[gbrain] ${msg}`);
+            return finish({ phase: 'refused', detail: msg, port: activePort });
           }
           const statusRes = runCommand(
             resolvedBin.path,
@@ -699,6 +959,20 @@ export function createProvisioner(opts: {
       }
 
       const mcpUrl = `${baseUrl}/mcp`;
+      const consumerId = managedConsumerId ?? randomUUID();
+      managedConsumerId = consumerId;
+      managedStatePath = statePath;
+      managedProfileKey = profileKey;
+      managedMcpUrl = mcpUrl;
+      const selfProc = readProcessIdentity(process.pid);
+      registerLiveConsumer(statePath, {
+        consumerId,
+        profileKey,
+        url: mcpUrl,
+        pid: process.pid,
+        ...(selfProc.startTime ? { procStartTime: selfProc.startTime } : {}),
+        updatedAt: new Date().toISOString(),
+      });
 
       // Step 5: Existing provisioned key check (one-shot probe + R29 revocation respect).
       if (existingProfile && existingProfile.status === 'revoked') {
@@ -723,14 +997,35 @@ export function createProvisioner(opts: {
         }
         const probe = await probeMcpInitialize(mcpUrl, existingToken, { fetchImpl: deps.fetchImpl });
         if (probe.status === 'ok') {
+          const urlChanged = existingProfile.url !== mcpUrl;
+          const needsStateSync = urlChanged || existingProfile.previousUrl !== undefined;
+          if (urlChanged) {
+            upsertProfileState(statePath, {
+              ...existingProfile,
+              url: mcpUrl,
+              previousUrl: existingProfile.url,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          // On an ambiguous throw (e.g. after-write failure after openclaw.json committed mcpUrl),
+          // keep the transitional { url: mcpUrl, previousUrl: existingProfile.url } record so next
+          // startup recognizes whichever URL landed on disk as owned and converges cleanly.
           const syncRes = await syncMcpServerConfig({
             runtime: opts.api.runtime,
             mcpUrl,
             bearerToken: existingToken,
-            expectedOwnership: { url: existingProfile.url, tokenSha256: existingProfile.tokenSha256 },
+            expectedOwnership: ownershipFromProfile(existingProfile),
             logger,
           });
           if (syncRes.action === 'written' || syncRes.action === 'unchanged') {
+            if (needsStateSync) {
+              const { previousUrl: _clearedUrl, previousTokenSha256: _clearedTok, ...cleanProfile } = existingProfile;
+              upsertProfileState(statePath, {
+                ...cleanProfile,
+                url: mcpUrl,
+                updatedAt: new Date().toISOString(),
+              });
+            }
             setMcpReady(true);
             return finish({
               phase: 'ready',
@@ -739,6 +1034,9 @@ export function createProvisioner(opts: {
               mcpUrl,
               childPid: managedChild?.pid,
             });
+          }
+          if (urlChanged) {
+            try { upsertProfileState(statePath, existingProfile); } catch { /* ignore */ }
           }
           return finish({
             phase: syncRes.action === 'preserved' ? 'preserved' : 'degraded',
@@ -787,16 +1085,26 @@ export function createProvisioner(opts: {
       }
       secretsToRedact.push(minted.token);
 
-      // [C7] step 1: persist pending state BEFORE touching openclaw.json, retaining any prior
-      // pending token hash so a crash mid-write never strands the existing config entry as custom.
+      // [C7] step 1: persist pending state BEFORE touching openclaw.json, retaining the
+      // currently committed token hash and URL so a crash mid-write never strands the config entry as custom.
+      const mintedHash = sha256Hex(minted.token);
+      const retainedPreviousHash =
+        existingInspection.kind === 'owned' && existingInspection.tokenSha256
+          ? existingInspection.tokenSha256
+          : (previousPending?.previousTokenSha256 ?? previousPending?.tokenSha256);
+      const retainedPreviousUrl =
+        existingInspection.kind === 'owned' && existingInspection.url
+          ? existingInspection.url
+          : (previousPending?.previousUrl ?? previousPending?.url);
       const pendingRecord: ProfileKeyRecord = {
         profileKey,
         openclawConfigPath: configPath,
         keyId: minted.id,
         keyName: minted.name,
         url: mcpUrl,
-        tokenSha256: sha256Hex(minted.token),
-        ...(previousPending ? { previousTokenSha256: previousPending.tokenSha256 } : {}),
+        tokenSha256: mintedHash,
+        ...(retainedPreviousHash && retainedPreviousHash !== mintedHash ? { previousTokenSha256: retainedPreviousHash } : {}),
+        ...(retainedPreviousUrl && retainedPreviousUrl !== mcpUrl ? { previousUrl: retainedPreviousUrl } : {}),
         status: 'pending',
         updatedAt: new Date().toISOString(),
       };
@@ -818,13 +1126,7 @@ export function createProvisioner(opts: {
           runtime: opts.api.runtime,
           mcpUrl,
           bearerToken: minted.token,
-          expectedOwnership: existingProfile
-            ? {
-                url: existingProfile.url,
-                tokenSha256: existingProfile.tokenSha256,
-                ...(existingProfile.previousTokenSha256 ? { previousTokenSha256: existingProfile.previousTokenSha256 } : {}),
-              }
-            : null,
+          expectedOwnership: ownershipFromProfile(existingProfile),
           logger,
         });
       } catch (syncErr) {
@@ -862,8 +1164,8 @@ export function createProvisioner(opts: {
         return finish({ phase: 'degraded', detail: msg, port: activePort, mcpUrl, childPid: managedChild?.pid });
       }
 
-      // [C7] step 4: mark active (dropping temporary previousTokenSha256) and enable turn-rule readiness.
-      const { previousTokenSha256: _cleared, ...activeBase } = pendingRecord;
+      // [C7] step 4: mark active (dropping temporary previousTokenSha256/previousUrl) and enable turn-rule readiness.
+      const { previousTokenSha256: _cleared, previousUrl: _clearedUrl, ...activeBase } = pendingRecord;
       upsertProfileState(statePath, {
         ...activeBase,
         status: 'active',
@@ -887,29 +1189,49 @@ export function createProvisioner(opts: {
 
   async function stop(_ctx?: OpenClawServiceContext): Promise<void> {
     setMcpReady(false);
-    if (managedChild) {
-      const child = managedChild;
-      const mode = managedChildMode;
-      const stPath = managedStatePath;
-      const profKey = managedProfileKey;
-      const url = managedMcpUrl;
-      managedChild = null;
-      managedChildMode = null;
-      if (mode === 'wrapper' && stPath && profKey && url) {
-        try {
-          const fresh = readPluginStateFile(stPath);
-          const otherActive = Object.values(fresh.profiles).some(
-            (p) => p.profileKey !== profKey && p.status === 'active' && p.url === url && existsSync(p.openclawConfigPath),
-          );
-          if (otherActive) {
-            child.unref?.();
-            return;
-          }
-        } catch {
-          // Fall through to clean termination on unreadable state
+    const child = managedChild;
+    const mode = managedChildMode;
+    const detached = managedChildDetached;
+    const stPath = managedStatePath;
+    const url = managedMcpUrl;
+    const consumerId = managedConsumerId;
+    managedChild = null;
+    managedChildMode = null;
+    managedChildDetached = false;
+    managedStatePath = null;
+    managedProfileKey = null;
+    managedMcpUrl = null;
+    managedConsumerId = null;
+
+    if (stPath && url && consumerId) {
+      try {
+        const decision = unregisterLiveConsumerAndDecideShutdown(stPath, {
+          consumerId,
+          url,
+          ownedChildPid: child?.pid,
+        });
+        if (mode === 'direct') {
+          if (child) await terminateChild(child, { killProcessGroup: detached });
+          return;
         }
+        if (decision.remainingLiveConsumers > 0) {
+          if (child) detachChild(child);
+          return;
+        }
+        if (child) {
+          await terminateChild(child, { killProcessGroup: detached });
+          return;
+        }
+        if (decision.serverToStop) {
+          await terminateExternalManagedServer(decision.serverToStop, sleep);
+        }
+        return;
+      } catch {
+        // Fall through to clean termination on unreadable state
       }
-      await terminateChild(child);
+    }
+    if (child) {
+      await terminateChild(child, { killProcessGroup: detached });
     }
   }
 

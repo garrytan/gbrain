@@ -1,11 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync,
+  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
   realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import type { PluginStateFile, ProfileKeyRecord } from './types.js';
+import type { LiveConsumerRecord, ManagedServerRecord, PluginStateFile, ProfileKeyRecord } from './types.js';
 
 export function resolveGbrainHome(raw?: string, homeDir = homedir()): string {
   const path = raw?.trim();
@@ -78,10 +79,13 @@ function checkedState(data: PluginStateFile): PluginStateFile {
   const profiles: PluginStateFile['profiles'] = {};
   for (const [key, record] of Object.entries(data.profiles)) {
     if (!record || !/^[a-f0-9]{64}$/.test(key) || record.profileKey !== key) throw invalid;
-    const { profileKey, openclawConfigPath, keyId, keyName, url, tokenSha256, previousTokenSha256, status, updatedAt } = record;
+    const { profileKey, openclawConfigPath, keyId, keyName, url, tokenSha256, previousTokenSha256, previousUrl, status, updatedAt } = record;
     if (![openclawConfigPath, keyId, keyName, url, tokenSha256, status, updatedAt].every(v => typeof v === 'string') ||
         !/^[a-f0-9]{64}$/.test(tokenSha256) || !['pending', 'active', 'revoked'].includes(status)) throw invalid;
     if (previousTokenSha256 !== undefined && (typeof previousTokenSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(previousTokenSha256))) {
+      throw invalid;
+    }
+    if (previousUrl !== undefined && typeof previousUrl !== 'string') {
       throw invalid;
     }
     profiles[key] = {
@@ -92,11 +96,58 @@ function checkedState(data: PluginStateFile): PluginStateFile {
       url,
       tokenSha256,
       ...(previousTokenSha256 ? { previousTokenSha256 } : {}),
+      ...(previousUrl ? { previousUrl } : {}),
       status,
       updatedAt,
     };
   }
-  return { schemaVersion: 1, profiles };
+  let consumers: Record<string, LiveConsumerRecord> | undefined;
+  if (data.consumers !== undefined) {
+    if (!data.consumers || typeof data.consumers !== 'object' || Array.isArray(data.consumers)) throw invalid;
+    const nextConsumers: Record<string, LiveConsumerRecord> = {};
+    for (const [cid, rec] of Object.entries(data.consumers)) {
+      if (!rec || !cid || rec.consumerId !== cid) throw invalid;
+      if (typeof rec.profileKey !== 'string' || !/^[a-f0-9]{64}$/.test(rec.profileKey)) throw invalid;
+      if (typeof rec.url !== 'string' || typeof rec.updatedAt !== 'string') throw invalid;
+      if (typeof rec.pid !== 'number' || !Number.isInteger(rec.pid) || rec.pid <= 0) throw invalid;
+      if (rec.procStartTime !== undefined && typeof rec.procStartTime !== 'string') throw invalid;
+      nextConsumers[cid] = {
+        consumerId: rec.consumerId,
+        profileKey: rec.profileKey,
+        url: rec.url,
+        pid: rec.pid,
+        ...(rec.procStartTime ? { procStartTime: rec.procStartTime } : {}),
+        updatedAt: rec.updatedAt,
+      };
+    }
+    if (Object.keys(nextConsumers).length > 0) consumers = nextConsumers;
+  }
+  let managedServer: ManagedServerRecord | undefined;
+  if (data.managedServer !== undefined) {
+    const s = data.managedServer;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw invalid;
+    if (typeof s.pid !== 'number' || !Number.isInteger(s.pid) || s.pid <= 0) throw invalid;
+    if (s.pgid !== undefined && (typeof s.pgid !== 'number' || !Number.isInteger(s.pgid) || s.pgid <= 0)) throw invalid;
+    if (s.procStartTime !== undefined && typeof s.procStartTime !== 'string') throw invalid;
+    if (typeof s.url !== 'string' || typeof s.updatedAt !== 'string') throw invalid;
+    if (s.mode !== 'wrapper' && s.mode !== 'direct') throw invalid;
+    if (s.wrapperPath !== undefined && typeof s.wrapperPath !== 'string') throw invalid;
+    managedServer = {
+      pid: s.pid,
+      ...(s.pgid ? { pgid: s.pgid } : {}),
+      ...(s.procStartTime ? { procStartTime: s.procStartTime } : {}),
+      url: s.url,
+      mode: s.mode,
+      ...(s.wrapperPath ? { wrapperPath: s.wrapperPath } : {}),
+      updatedAt: s.updatedAt,
+    };
+  }
+  return {
+    schemaVersion: 1,
+    profiles,
+    ...(consumers ? { consumers } : {}),
+    ...(managedServer ? { managedServer } : {}),
+  };
 }
 
 export function readPluginStateFile(statePath: string): PluginStateFile {
@@ -195,5 +246,127 @@ export function deleteProfileState(statePath: string, profileKey: string, expect
       writePluginStateFile(statePath, data);
     }
     return data;
+  });
+}
+
+export function readProcessIdentity(pid: number): { alive: boolean; startTime?: string } {
+  if (!Number.isInteger(pid) || pid <= 0) return { alive: false };
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen !== -1) {
+        const fields = stat.slice(closeParen + 2).trim().split(/\s+/);
+        const procState = fields[0];
+        if (procState === 'Z' || procState === 'X' || procState === 'x') return { alive: false };
+        const startTime = fields[19];
+        return { alive: true, ...(startTime ? { startTime } : {}) };
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ESRCH') return { alive: false };
+    }
+  }
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return { alive: false };
+    if (code !== 'EPERM') return { alive: false };
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        shell: false,
+        timeout: 2_000,
+      });
+      const startTime = (r.stdout ?? '').trim();
+      if (r.status === 0 && startTime) return { alive: true, startTime };
+    } catch {
+      // Ignore ps errors and treat process as alive without startTime
+    }
+  }
+  return { alive: true };
+}
+
+export function isConsumerRecordAlive(record: LiveConsumerRecord): boolean {
+  const id = readProcessIdentity(record.pid);
+  if (!id.alive) return false;
+  if (record.procStartTime && id.startTime && record.procStartTime !== id.startTime) return false;
+  return true;
+}
+
+export function matchesManagedServerProcess(record: ManagedServerRecord): boolean {
+  if (!record.procStartTime) return false;
+  const id = readProcessIdentity(record.pid);
+  if (!id.alive || !id.startTime) return false;
+  return id.startTime === record.procStartTime;
+}
+
+export function registerManagedServer(statePath: string, server: ManagedServerRecord): PluginStateFile {
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    data.managedServer = server;
+    writePluginStateFile(statePath, data);
+    return data;
+  });
+}
+
+export function clearManagedServerIfPid(statePath: string, pid: number): PluginStateFile {
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    if (data.managedServer?.pid === pid) {
+      delete data.managedServer;
+      writePluginStateFile(statePath, data);
+    }
+    return data;
+  });
+}
+
+export function registerLiveConsumer(statePath: string, consumer: LiveConsumerRecord): PluginStateFile {
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    const live: Record<string, LiveConsumerRecord> = {};
+    for (const [cid, rec] of Object.entries(data.consumers ?? {})) {
+      if (cid !== consumer.consumerId && isConsumerRecordAlive(rec)) {
+        live[cid] = rec;
+      }
+    }
+    live[consumer.consumerId] = consumer;
+    data.consumers = live;
+    writePluginStateFile(statePath, data);
+    return data;
+  });
+}
+
+export function unregisterLiveConsumerAndDecideShutdown(
+  statePath: string,
+  opts: { consumerId: string; url: string; ownedChildPid?: number },
+): { remainingLiveConsumers: number; serverToStop: ManagedServerRecord | null } {
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    const live: Record<string, LiveConsumerRecord> = {};
+    for (const [cid, rec] of Object.entries(data.consumers ?? {})) {
+      if (cid !== opts.consumerId && isConsumerRecordAlive(rec)) {
+        live[cid] = rec;
+      }
+    }
+    if (Object.keys(live).length > 0) {
+      data.consumers = live;
+    } else {
+      delete data.consumers;
+    }
+    const remainingForUrl = Object.values(live).filter((c) => c.url === opts.url).length;
+    let serverToStop: ManagedServerRecord | null = null;
+    if (remainingForUrl === 0 && data.managedServer) {
+      const matchesOwned = opts.ownedChildPid !== undefined && data.managedServer.pid === opts.ownedChildPid;
+      if (matchesOwned || (data.managedServer.mode === 'wrapper' && data.managedServer.url === opts.url)) {
+        serverToStop = data.managedServer;
+        delete data.managedServer;
+      }
+    }
+    writePluginStateFile(statePath, data);
+    return { remainingLiveConsumers: remainingForUrl, serverToStop };
   });
 }

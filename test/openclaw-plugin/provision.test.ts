@@ -774,25 +774,43 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(capturedCmd).toBe(wrapperPath);
     expect(capturedArgs).toEqual([]);
 
-    // Simulate Profile B adopting the same shared headless wrapper
-    upsertProfileState(stateFilePathForBrain(brainDir), {
-      profileKey: profileKeyForConfigPath(configPathB),
-      openclawConfigPath: configPathB,
-      keyId: 'prof-b-key',
-      keyName: 'openclaw-plugin-b',
-      url: `http://127.0.0.1:${mock.port}/mcp`,
-      tokenSha256: sha256Hex('gb_tok_b'),
-      status: 'active',
-      updatedAt: new Date().toISOString(),
+    // Start a real live Profile B consumer adopting the same shared headless wrapper
+    const rtB = makeRuntime(configPathB, {});
+    const provB = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime: rtB.runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home },
+        homeDir: home,
+        runCommand: () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            status: 'exposed',
+            receipt: { port: mock.port, service: { target: 'none', state: 'manual', wrapper_path: wrapperPath } },
+            checks: [{ name: 'service', status: 'ok' }, { name: 'verify.local', status: 'ok' }],
+          }),
+          stderr: '',
+        }),
+      },
     });
+    const rB = await provB.start({ config: {}, stateDir: stateDirB, logger });
+    expect(rB.phase, rB.detail).toBe('ready');
 
-    // Stopping Profile A must detach and leave the shared wrapper alive for Profile B
+    // Stopping Profile A while live Profile B is still connected must detach and leave the wrapper alive
     await provA.stop();
     expect(provA.isMcpReady()).toBe(false);
     expect(children[0]!.exitCode).toBeNull();
     expect(children[0]!.killed).toBe(false);
-    // Clean up test child process
-    children[0]!.kill('SIGKILL');
+
+    // Stopping Profile B (the last live consumer) must terminate the wrapper cleanly
+    await provB.stop();
+    expect(provB.isMcpReady()).toBe(false);
+    await new Promise<void>((r) => {
+      if (children[0]!.exitCode !== null || children[0]!.signalCode !== null) { r(); return; }
+      children[0]!.once('exit', () => r());
+      setTimeout(r, 2000);
+    });
+    expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null || children[0]!.killed).toBe(true);
   });
 
   test('preserves remote https://gbrain.io/mcp entry without touching binary or starting server', async () => {
