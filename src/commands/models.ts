@@ -30,6 +30,7 @@
  * provider billing minimums.
  */
 
+import { splitProviderModelId } from '../core/model-id.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { gbrainPath } from '../core/config.ts';
 import {
@@ -817,8 +818,7 @@ export function parseSkipProviders(args: readonly string[]): string[] {
 
 function shouldSkipProvider(modelStr: string, skip: string[]): boolean {
   if (skip.length === 0) return false;
-  const colon = modelStr.indexOf(':');
-  const provider = colon === -1 ? '' : modelStr.slice(0, colon).toLowerCase();
+  const provider = splitProviderModelId(modelStr).provider?.toLowerCase() ?? '';
   return skip.includes(provider);
 }
 

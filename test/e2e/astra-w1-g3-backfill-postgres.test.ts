@@ -1,0 +1,498 @@
+/**
+ * GST-6560 (Astra W1: G3) — Real Postgres 16 E2E test suite for 24h per-source
+ * embed-backfill spend enforcement under concurrency, paid failures, retries,
+ * worker interruption, and rolling charge-time windows.
+ *
+ * Runs against real Postgres 16 (DATABASE_URL) with ZERO real API calls.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { getEngine, hasDatabase, setupDB, teardownDB } from './helpers.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { MinionQueue } from '../../src/core/minions/queue.ts';
+import { MinionWorker } from '../../src/core/minions/worker.ts';
+import { makeEmbedBackfillHandler } from '../../src/core/minions/handlers/embed-backfill.ts';
+import { submitEmbedBackfill } from '../../src/core/embed-backfill-submit.ts';
+import {
+  resolveSyncEmbedBackfill,
+  formatSyncEmbedBackfillOutcome,
+} from '../../src/core/sync-embed-backfill.ts';
+import { getCurrentBudgetTracker } from '../../src/core/ai/gateway.ts';
+import type { EmbedStaleResult } from '../../src/core/embed-stale.ts';
+
+const describeE2E = hasDatabase() ? describe : describe.skip;
+const SOURCE = 'g3-spend-example';
+const HOUR = 60 * 60 * 1000;
+const MIN = 60 * 1000;
+
+async function resetSourceState() {
+  const engine = getEngine();
+  await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'embed-backfill'");
+  await engine.executeRaw(
+    "DELETE FROM config WHERE key IN ('embed.backfill_max_usd', 'embed.backfill_max_usd_per_source_24h', 'spend.posture', 'embed.backfill_cooldown_min', 'pricing.overrides')",
+  );
+}
+
+describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spend cap', () => {
+  beforeAll(async () => {
+    await setupDB();
+    await getEngine().executeRaw(
+      "INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+      [SOURCE],
+    );
+  });
+
+  afterAll(async () => {
+    await teardownDB();
+  });
+
+  beforeEach(async () => {
+    await resetSourceState();
+  });
+
+  test('G3-1: reverses the inverted $2.50 cap — blocks 1x $2.50 job and admits 3x $0.10 jobs ($0.30 total)', async () => {
+    const engine = getEngine();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '2.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+    const now = Date.now();
+    const finished = new Date(now - 30 * MIN).toISOString();
+
+    // Case A: 1 completed job that spent $2.50 (replaces old broken count=1 < 2.50!)
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, result, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'completed', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::timestamptz, $4::timestamptz, $4::timestamptz, $4::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, reason: 'seed' }),
+        JSON.stringify({ status: 'ok', spentUsd: 2.5 }),
+        JSON.stringify({
+          spentUsd: 2.5,
+          spend_attempts: [
+            {
+              attempt: 1,
+              execution_id: 'exec-1',
+              started_at: finished,
+              updated_at: finished,
+              charged_at: finished,
+              settled_at: finished,
+              spent_usd: 2.5,
+              reserved_usd: 2.5,
+              settled: true,
+              outcome: 'ok',
+            },
+          ],
+        }),
+        finished,
+      ],
+    );
+
+    const blocked = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'test-cap-hit',
+      cooldownMinOverride: 0,
+      nowMs: now,
+    });
+    expect(blocked.status).toBe('spend_capped');
+    if (blocked.status === 'spend_capped') {
+      expect(blocked.spend24hUsd).toBeCloseTo(2.5, 4);
+      expect((blocked as any).settled24hUsd).toBeCloseTo(2.5, 4);
+      expect((blocked as any).reservedUsd).toBeCloseTo(0, 4);
+      expect((blocked as any).unknownCostUsd).toBeCloseTo(0, 4);
+      expect((blocked as any).jobStarted).toBe(false);
+      expect((blocked as any).nextRecheckAt).toBeTruthy();
+    }
+
+    // Case B: 3 completed jobs of $0.10 each ($0.30 total) under $2.50 cap -> MUST submit!
+    await resetSourceState();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '2.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+    for (let i = 0; i < 3; i++) {
+      const ts = new Date(now - (40 + i) * MIN).toISOString();
+      await engine.executeRaw(
+        `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, result, progress, created_at, started_at, finished_at, updated_at)
+         VALUES ('embed-backfill', 'completed', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::timestamptz, $4::timestamptz, $4::timestamptz, $4::timestamptz)`,
+        [
+          JSON.stringify({ sourceId: SOURCE, reason: `seed-${i}` }),
+          JSON.stringify({ status: 'ok', spentUsd: 0.1 }),
+          JSON.stringify({
+            spentUsd: 0.1,
+            spend_attempts: [
+              {
+                attempt: 1,
+                execution_id: `exec-${i}`,
+                started_at: ts,
+                updated_at: ts,
+                charged_at: ts,
+                settled_at: ts,
+                spent_usd: 0.1,
+                reserved_usd: 0.5,
+                settled: true,
+                outcome: 'ok',
+              },
+            ],
+          }),
+          ts,
+        ],
+      );
+    }
+
+    const admitted = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'test-under-cap',
+      cooldownMinOverride: 0,
+      nowMs: now,
+    });
+    expect(admitted.status).toBe('submitted');
+    if (admitted.status === 'submitted') {
+      const [row] = await engine.executeRaw<{ data: { maxCostUsd?: number; reservedBudgetUsd?: number } }>(
+        'SELECT data FROM minion_jobs WHERE id = $1',
+        [admitted.jobId],
+      );
+      // Persisted cap clamped to min(jobCap=5.00, remaining24h=2.20) = 2.20!
+      expect(row.data.maxCostUsd).toBeCloseTo(2.2, 4);
+    }
+  });
+
+  test('G3-2: two competing Postgres connections racing across a bucket boundary with $0.01 left admit at most 1 job and make 0 over-budget calls', async () => {
+    const engine = getEngine();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '2.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+
+    // Align two timestamps across a 5-minute bucket boundary so idempotency keys differ!
+    const bucketEdge = Math.floor(Date.now() / (5 * MIN)) * (5 * MIN);
+    const tsBeforeBucket = bucketEdge - 1000;
+    const tsAfterBucket = bucketEdge + 1000;
+    const settledTs = new Date(tsBeforeBucket - 30 * MIN).toISOString();
+
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, result, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'completed', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::timestamptz, $4::timestamptz, $4::timestamptz, $4::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, reason: 'seed-249' }),
+        JSON.stringify({ status: 'ok', spentUsd: 2.49 }),
+        JSON.stringify({
+          spentUsd: 2.49,
+          spend_attempts: [
+            {
+              attempt: 1,
+              execution_id: 'exec-249',
+              started_at: settledTs,
+              updated_at: settledTs,
+              charged_at: settledTs,
+              settled_at: settledTs,
+              spent_usd: 2.49,
+              reserved_usd: 2.5,
+              settled: true,
+              outcome: 'ok',
+            },
+          ],
+        }),
+        settledTs,
+      ],
+    );
+
+    const connA = new PostgresEngine();
+    const connB = new PostgresEngine();
+    await connA.connect({ database_url: process.env.DATABASE_URL! });
+    await connB.connect({ database_url: process.env.DATABASE_URL! });
+    try {
+      const [resA, resB] = await Promise.all([
+        submitEmbedBackfill(connA, SOURCE, {
+          reason: 'race-a',
+          cooldownMinOverride: 0,
+          nowMs: tsBeforeBucket,
+        }),
+        submitEmbedBackfill(connB, SOURCE, {
+          reason: 'race-b',
+          cooldownMinOverride: 0,
+          nowMs: tsAfterBucket,
+        }),
+      ]);
+
+      const submitted = [resA, resB].filter(r => r.status === 'submitted');
+      expect(submitted).toHaveLength(1);
+      const winner = submitted[0];
+      expect(winner.status).toBe('submitted');
+
+      // Run the winner on a real worker and assert the BudgetTracker cap is <= $0.01
+      // and refuses an over-budget call BEFORE any provider call runs!
+      let observedCap: number | undefined;
+      let providerCalls = 0;
+      const runStale = async (): Promise<EmbedStaleResult> => {
+        const tracker = getCurrentBudgetTracker();
+        observedCap = tracker?.snapshot().maxCostUsd;
+        if (tracker) {
+          // Attempting to reserve $0.026 (over the $0.01 headroom) MUST throw before dispatch!
+          expect(() =>
+            tracker.reserve({
+              modelId: 'openai:text-embedding-3-large',
+              kind: 'embed',
+              estimatedInputTokens: 200_000, // ~$0.026 > $0.01
+              maxOutputTokens: 0,
+            }),
+          ).toThrow(/exceeds --max-cost|budget|cap/i);
+        } else {
+          providerCalls++;
+        }
+        return {
+          embedded: 0,
+          chunksProcessed: 0,
+          pagesProcessed: 0,
+          invalidated: 0,
+          lastCursor: null,
+          done: true,
+          aborted: false,
+          remaining: 0,
+          blocked: 0,
+          complete: true,
+        };
+      };
+
+      const queue = new MinionQueue(engine);
+      const worker = new MinionWorker(engine, { pollInterval: 25 });
+      worker.register('embed-backfill', makeEmbedBackfillHandler(engine, { runStale }));
+      const running = worker.start();
+      try {
+        for (let i = 0; i < 200; i++) {
+          const j = await queue.getJob((winner as any).jobId);
+          if (j?.status === 'completed' || j?.status === 'failed' || j?.status === 'dead') break;
+          await new Promise(r => setTimeout(r, 25));
+        }
+      } finally {
+        worker.stop();
+        await running;
+      }
+
+      const winnerJob = await queue.getJob((winner as any).jobId);
+      expect(winnerJob?.status).toBe('completed');
+      expect(observedCap).toBeDefined();
+      expect(observedCap!).toBeLessThanOrEqual(0.010001);
+      expect(providerCalls).toBe(0);
+    } finally {
+      await connA.disconnect();
+      await connB.disconnect();
+    }
+  });
+
+  test('G3-3: paid throw on Attempt 1 followed by $0 retry on Attempt 2 preserves Attempt 1 spend in 24h ledger', async () => {
+    const engine = getEngine();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '1.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+    await engine.setConfig(
+      'pricing.overrides',
+      JSON.stringify({ 'openai:text-embedding-3-large': { input: 100.0 } }),
+    );
+
+    const sub = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'retry-test',
+      cooldownMinOverride: 0,
+    });
+    expect(sub.status).toBe('submitted');
+    if (sub.status !== 'submitted') return;
+    await engine.executeRaw('UPDATE minion_jobs SET backoff_delay = 10, max_attempts = 2 WHERE id = $1', [
+      sub.jobId,
+    ]);
+
+    let callNum = 0;
+    const runStale = async (): Promise<EmbedStaleResult> => {
+      callNum++;
+      const tracker = getCurrentBudgetTracker();
+      if (callNum === 1) {
+        // Spend $1.20 (12,000 tokens @ $100/MTok override), then throw!
+        tracker?.record({
+          modelId: 'openai:text-embedding-3-large',
+          kind: 'embed',
+          inputTokens: 12_000,
+          outputTokens: 0,
+        });
+        throw new Error('simulated mid-run transient failure after $1.20 spend');
+      }
+      // Attempt 2: spends $0 and completes cleanly!
+      return {
+        embedded: 0,
+        chunksProcessed: 0,
+        pagesProcessed: 0,
+        invalidated: 0,
+        lastCursor: null,
+        done: true,
+        aborted: false,
+        remaining: 0,
+        blocked: 0,
+        complete: true,
+      };
+    };
+
+    const queue = new MinionQueue(engine);
+    const worker = new MinionWorker(engine, { pollInterval: 25 });
+    worker.register('embed-backfill', makeEmbedBackfillHandler(engine, { runStale }));
+    const running = worker.start();
+    try {
+      for (let i = 0; i < 300; i++) {
+        const j = await queue.getJob(sub.jobId);
+        if (j?.status === 'completed' || j?.status === 'dead' || j?.status === 'failed') break;
+        await new Promise(r => setTimeout(r, 25));
+      }
+    } finally {
+      worker.stop();
+      await running;
+    }
+
+    expect(callNum).toBe(2);
+    const finishedJob = await queue.getJob(sub.jobId);
+    expect(finishedJob?.status).toBe('completed');
+
+    // Now lower cap to $1.00 -> MUST be spend_capped because Attempt 1 spent $1.20!
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '1.00');
+    const afterRetry = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'after-retry-check',
+      cooldownMinOverride: 0,
+    });
+    expect(afterRetry.status).toBe('spend_capped');
+    if (afterRetry.status === 'spend_capped') {
+      expect(afterRetry.spend24hUsd).toBeCloseTo(1.2, 3);
+    }
+  });
+
+  test('G3-4: 25-hour-old job charged today counts in rolling 24h window; interrupted worker retains bounded unknown hold', async () => {
+    const engine = getEngine();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '1.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+    const now = Date.now();
+    const created25hAgo = new Date(now - 25 * HOUR).toISOString();
+    const charged30mAgo = new Date(now - 30 * MIN).toISOString();
+
+    // Job queued 25h ago, retried & charged $1.60 30 minutes ago!
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, result, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'completed', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::timestamptz, $5::timestamptz, $5::timestamptz, $5::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, reason: 'old-queued-recent-charge' }),
+        JSON.stringify({ status: 'ok', spentUsd: 1.6 }),
+        JSON.stringify({
+          spentUsd: 1.6,
+          spend_attempts: [
+            {
+              attempt: 2,
+              execution_id: 'exec-recent',
+              started_at: charged30mAgo,
+              updated_at: charged30mAgo,
+              charged_at: charged30mAgo,
+              settled_at: charged30mAgo,
+              spent_usd: 1.6,
+              reserved_usd: 2.0,
+              settled: true,
+              outcome: 'ok',
+            },
+          ],
+        }),
+        created25hAgo,
+        charged30mAgo,
+      ],
+    );
+
+    const cappedByRecentCharge = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'check-rolling-charge-ts',
+      cooldownMinOverride: 0,
+      nowMs: now,
+    });
+    expect(cappedByRecentCharge.status).toBe('spend_capped');
+
+    // Now test interrupted worker (unsettled attempt on dead row: $0.20 observed, $1.00 reserved -> $0.80 unknown!)
+    await resetSourceState();
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '0.90');
+    await engine.setConfig('embed.backfill_max_usd', '1.00');
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'dead', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::timestamptz, $3::timestamptz, $3::timestamptz, $3::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, reason: 'crash-test', maxCostUsd: 1.0, reservedBudgetUsd: 1.0 }),
+        JSON.stringify({
+          spentUsd: 0.2,
+          spend_attempts: [
+            {
+              attempt: 1,
+              execution_id: 'exec-crash',
+              started_at: charged30mAgo,
+              updated_at: charged30mAgo,
+              charged_at: charged30mAgo,
+              spent_usd: 0.2,
+              reserved_usd: 1.0,
+              settled: false,
+            },
+          ],
+        }),
+        charged30mAgo,
+      ],
+    );
+
+    const crashedOutcome = await resolveSyncEmbedBackfill(engine, SOURCE, {
+      reason: 'check-crash-unknown',
+      autoSubmitDisabled: false,
+    });
+    expect(crashedOutcome.status).toBe('skipped');
+    if (crashedOutcome.status === 'skipped') {
+      expect(crashedOutcome.reason).toBe('spend_capped');
+      expect((crashedOutcome as any).settled_24h_usd).toBeCloseTo(0.2, 4);
+      expect((crashedOutcome as any).unknown_cost_usd).toBeCloseTo(0.8, 4);
+      expect((crashedOutcome as any).unknown_cost_jobs).toBe(1);
+      expect((crashedOutcome as any).reserved_usd).toBeCloseTo(0, 4);
+      expect((crashedOutcome as any).job_started).toBe(false);
+      const formatted = formatSyncEmbedBackfillOutcome(crashedOutcome);
+      expect(formatted).toMatch(/settled/i);
+      expect(formatted).toMatch(/unknown/i);
+      expect(formatted).toMatch(/consent|approval/i);
+    }
+  });
+
+  test('G3-5: disabled caps (off/unlimited) and spend.posture=tokenmax honor operator overrides without NaN', async () => {
+    const engine = getEngine();
+    const now = Date.now();
+    const ts = new Date(now - 30 * MIN).toISOString();
+
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, result, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'completed', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::text::jsonb, $4::timestamptz, $4::timestamptz, $4::timestamptz, $4::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, reason: 'big-seed' }),
+        JSON.stringify({ status: 'ok', spentUsd: 50.0 }),
+        JSON.stringify({
+          spentUsd: 50.0,
+          spend_attempts: [
+            {
+              attempt: 1,
+              execution_id: 'exec-50',
+              started_at: ts,
+              updated_at: ts,
+              charged_at: ts,
+              settled_at: ts,
+              spent_usd: 50.0,
+              reserved_usd: 50.0,
+              settled: true,
+              outcome: 'ok',
+            },
+          ],
+        }),
+        ts,
+      ],
+    );
+
+    // Disabled daily cap -> admits!
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', 'off');
+    const offRes = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'cap-off',
+      cooldownMinOverride: 0,
+      nowMs: now,
+    });
+    expect(offRes.status).toBe('submitted');
+
+    // Reset waiting job, test tokenmax with finite $2.50 cap -> admits with spendCapBypassed: true
+    await engine.executeRaw("DELETE FROM minion_jobs WHERE status = 'waiting'");
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '2.50');
+    await engine.setConfig('spend.posture', 'tokenmax');
+    const tmRes = await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'tokenmax-test',
+      cooldownMinOverride: 0,
+      nowMs: now + 5 * MIN,
+    });
+    expect(tmRes.status).toBe('submitted');
+    if (tmRes.status === 'submitted') {
+      expect(tmRes.spendCapBypassed).toBe(true);
+    }
+  });
+});

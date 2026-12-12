@@ -4697,6 +4697,8 @@
         "kind": "interface",
         "members": [
           "cacheReadTokens?: number | undefined",
+          "cacheWrite1hTokens?: number | undefined",
+          "cacheWrite5mTokens?: number | undefined",
           "cacheWriteTokens?: number | undefined",
           "inputTokens: number",
           "outputTokens: number"

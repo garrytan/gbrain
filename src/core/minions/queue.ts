@@ -76,6 +76,7 @@ export interface TrustedSubmitOpts {
   delegatedClientId?: string;
   /** Consent-gated CLI producers only: the user's spend authorization (spend-authorization.ts). */
   spendAuthorization?: SpendAuthorization;
+  admitInTransaction?: typeof jobsAdmission.admitJobInTransaction;
 }
 
 const MIGRATION_VERSION = 7;
@@ -329,7 +330,7 @@ export class MinionQueue {
     const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
     const d = data as Record<string, unknown> | undefined;
     const queueName = opts?.queue ?? 'default';
-    const admitted = await jobsAdmission.admitJobInTransaction(this.engine, {
+    const admitted = await (trusted?.admitInTransaction ?? jobsAdmission.admitJobInTransaction)(this.engine, {
       insert: {
         name: jobName,
         queue: queueName,
@@ -385,7 +386,6 @@ export class MinionQueue {
       decide: (tx, row) => decideCoalesce(tx, row, authority),
       parentAuthorityKind: raw => parseSubmissionAuthority(raw)?.kind ?? null,
     });
-    // Master opened this transaction in the queue; engine-sql/jobs.ts admitJobInTransaction keeps it there (the Rust store's native admitJob member takes over inside it when raw SQL refuses).
     const result = rowToMinionJob(admitted.row);
     if (admitted.coalesced) result.coalesced = true;
     const coalesceAudit: CoalesceAuditEvent | null = admitted.audit;

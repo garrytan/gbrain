@@ -4,6 +4,7 @@
  * Keeps queue capability, automatic submission results, human text, and the
  * single-source JSON envelope aligned without growing the sync command facade.
  */
+import { formatUsdAmount } from './budget/format-usd.ts';
 import type { BrainEngine } from './engine.ts';
 import { syncFailureJsonFields, type ManagedSyncFailure } from './persistence/sync-failures.ts';
 import { syncHoldJsonFields } from './persistence/sync-holds.ts';
@@ -141,7 +142,9 @@ export type SyncEmbedBackfillOutcome =
       reason: 'no_worker_surface' | 'auto_submit_disabled';
     }
   | { status: 'skipped'; reason: 'cooldown'; command: string }
-  | { status: 'skipped'; reason: 'spend_capped'; command: string; spend_cap_usd: number }
+  | { status: 'skipped'; reason: 'spend_capped'; command: string; spend_cap_usd: number;
+      settled_24h_usd: number; reserved_usd: number; unknown_cost_usd: number; unknown_cost_jobs: number;
+      spend_24h_usd: number; next_recheck_at: string | null; job_started: false; inspect_command: string }
   | { status: 'skipped'; reason: 'stalled'; command: string; failures: number }
   /** The brain is keyless by choice; `notice` (embed_backfill_skipped) only on the first skip for this brain state. */
   | { status: 'skipped'; reason: 'embedding_disabled'; notice?: RenderedNotice };
@@ -174,7 +177,10 @@ export async function resolveSyncEmbedBackfill(
       return {
         status: 'skipped',
         reason: 'spend_capped',
-        command,
+        command: submitted.inspectCommand, inspect_command: submitted.inspectCommand, job_started: false,
+        settled_24h_usd: submitted.settled24hUsd, reserved_usd: submitted.reservedUsd,
+        unknown_cost_usd: submitted.unknownCostUsd, unknown_cost_jobs: submitted.unknownCostJobs,
+        spend_24h_usd: submitted.spend24hUsd, next_recheck_at: submitted.nextRecheckAt,
         spend_cap_usd: submitted.spendCapUsd,
       };
     case 'no_worker_surface':
@@ -214,10 +220,14 @@ export function formatSyncEmbedBackfillOutcome(
         return `embed-backfill skipped${source}: the last ${outcome.failures} runs failed on the same blocked pages with nothing embedded; `
           + `see \`gbrain doctor --only embed_backfill_stalled\` (manual drain: \`${outcome.command}\`)`;
       }
-      const detail = outcome.reason === 'cooldown'
-        ? 'cooldown'
-        : `24h spend cap $${outcome.spend_cap_usd}`;
-      return `embed-backfill skipped (${detail})${source}; manual drain: \`${outcome.command}\``;
+      if (outcome.reason === 'spend_capped') {
+        return `embed-backfill skipped${source}; no job started. 24h spend cap ${formatUsdAmount(outcome.spend_cap_usd)}: `
+          + `${formatUsdAmount(outcome.settled_24h_usd)} settled, ${formatUsdAmount(outcome.reserved_usd)} reserved, `
+          + `${formatUsdAmount(outcome.unknown_cost_usd)} held for unknown cost (${outcome.unknown_cost_jobs} jobs). `
+          + `Recheck ${outcome.next_recheck_at ?? 'after pending jobs settle'}. Inspect read-only: ${outcome.inspect_command}. `
+          + 'User consent is required to raise the cap or run a paid manual drain.';
+      }
+      return `embed-backfill skipped (cooldown)${source}; manual drain: \`${outcome.command}\``;
     }
     default:
       outcome satisfies never;

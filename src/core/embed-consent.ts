@@ -15,7 +15,20 @@
  */
 import type { BrainEngine } from './engine.ts';
 import type { Action } from './agent-output.ts';
-import { requireConsent, type Authorization } from './consent.ts';
+import { splitProviderModelId } from './model-id.ts';
+import { getRecipe } from './ai/recipes/index.ts';
+import { getEmbeddingModel, getImageOcrModel, isAvailable } from './ai/gateway.ts';
+import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, ocrInputTokenCeiling } from './ai/image-token-ceilings.ts';
+import { multimodalEmbeddingModel } from './ai/multimodal-model.ts';
+import { embeddingsDisabled } from './embedding-disabled.ts';
+import { planStaleImageWork, type StaleImagePlan } from './embed-stale-images.ts';
+import { isMultimodalEnabled } from './sync.ts';
+import { estimateCostFromChars } from './embedding-pricing.ts';
+import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
+import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
+import { effectiveEmbeddingRatePerMTok, overrideFor, priceChatUsage } from './budget/reservation-cost.ts';
+import { formatUsdAmount } from './budget/format-usd.ts';
+import { DEFAULT_PAID_CAP_USD, derivedCapUsd, parseConsentFlags, requireConsent, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
 
 /** Job names whose handler is an embedding backfill (an explicit `jobs submit` of one is paid work). */
@@ -29,6 +42,7 @@ export interface EmbedBackfillScope {
   unestimated?: boolean;
   /** `--images`: the run spends with the multimodal embedding model and, when OCR is on, the OCR model. */
   images?: boolean;
+  noImages?: boolean;
 }
 
 /**
@@ -53,84 +67,120 @@ export function embedBackfillFix(opts: { backlog: number; verifyCheck: string })
 /** A local embedding provider whose recipe bills nothing (ollama, llama-server, lmstudio): no spend, no egress. */
 export async function embeddingProviderIsFree(model?: string): Promise<boolean> {
   try {
-    const { getEmbeddingModel } = await import('./ai/gateway.ts');
-    const { getRecipe } = await import('./ai/recipes/index.ts');
-    const provider = (model ?? getEmbeddingModel()).split(':')[0] ?? '';
+    const provider = splitProviderModelId(model ?? getEmbeddingModel()).provider?.toLowerCase() ?? '';
     return getRecipe(provider)?.touchpoints?.embedding?.cost_per_1m_tokens_usd === 0;
   } catch {
     return false;
   }
 }
 
-/**
- * True when an embed run would spend: embeddings on, a paid embedding provider
- * with credentials. An image run (fix wave 13 P1.18) also spends with the
- * multimodal model and, when OCR is on, the OCR model, even when the text
- * provider is free; an unreadable model counts as paid.
- */
-export async function embedWouldSpend(engine: BrainEngine, opts: { images?: boolean } = {}): Promise<boolean> {
-  const { embeddingsDisabled } = await import('./embedding-disabled.ts');
+function ocrPrice(modelId: string, overrides: PricingOverrides) {
+  return priceChatUsage({ modelId, overrides, uncachedInputTokens: ocrInputTokenCeiling(), outputTokens: OCR_MAX_OUTPUT_TOKENS });
+}
+
+function activeOcr() {
+  if (process.env.GBRAIN_EMBEDDING_IMAGE_OCR !== 'true') return null;
+  const model = getImageOcrModel();
+  return isAvailable('expansion', model) ? model : null;
+}
+
+export async function embedWouldSpend(engine: BrainEngine, opts: {
+  images?: boolean; implicitImages?: boolean; sourceId?: string; imagePlan?: StaleImagePlan; pricingOverrides?: PricingOverrides;
+} = {}): Promise<boolean> {
   if (await embeddingsDisabled(engine)) return false;
+  const overrides = opts.pricingOverrides ?? await loadPricingOverrides(engine) ?? {};
   try {
-    const { isAvailable, getImageOcrModel } = await import('./ai/gateway.ts');
-    if (isAvailable('embedding') && !(await embeddingProviderIsFree())) return true;
-    if (!opts.images) return false;
-    const { multimodalEmbeddingModel } = await import('./ai/multimodal-model.ts');
-    const multimodal = multimodalEmbeddingModel();
-    if (multimodal && !(await embeddingProviderIsFree(multimodal))) return true;
-    if (process.env.GBRAIN_EMBEDDING_IMAGE_OCR !== 'true') return false;
-    const ocr = getImageOcrModel();
-    return isAvailable('expansion', ocr) && !(await embeddingProviderIsFree(ocr));
+    if (isAvailable('embedding') && effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), overrides) !== 0) return true;
+    if (!opts.images && !opts.implicitImages) return false;
+    const plan = opts.imagePlan ?? (opts.images ? undefined : await planStaleImageWork(engine, opts));
+    if (!opts.images && !plan?.candidates) return false;
+    const model = multimodalEmbeddingModel();
+    if (model && effectiveEmbeddingRatePerMTok(engine, model, overrides) !== 0) return true;
+    const ocr = activeOcr();
+    return !!ocr && (!!opts.images || !!plan?.ocrCount) && ocrPrice(ocr, overrides) !== 0;
   } catch {
-    return opts.images === true;
+    return !!opts.images || !!opts.implicitImages;
   }
 }
 
-/**
- * Pre-flight USD estimate of a backfill from the text it would embed; null when unknown. A chunk of a page embedded
- * with a context wrapper counts the wrapper too (embedding-context.ts: `<context>title\n</context>\n`, 21 characters
- * around a title of at most 300), and an operator's `pricing.overrides` rate wins over the shipped table, as it does
- * when the run is metered.
- */
+async function textWork(engine: BrainEngine, scope: EmbedBackfillScope) {
+  const params = scope.sourceId ? [scope.sourceId] : [];
+  const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
+  const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; n: number | string; chars: number | string; wrappable: number | string }>(
+    `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
+        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+      FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, params);
+  const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
+      WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
+  const chunkChars = chunks.reduce((sum, row) => {
+    const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
+    return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);
+  }, 0);
+  const chars = chunkChars + Number(chunkless[0]?.chars ?? 0);
+  return { chars, chunks: chunks.reduce((sum, row) => sum + Number(row.n ?? 0), 0), pages: Number(chunkless[0]?.n ?? 0) };
+}
+
+export function describeModelRate(model: string, overrides: PricingOverrides, chat = false): string {
+  const rate = overrideFor(model, overrides);
+  if (!rate) return model;
+  const output = chat ? ` input, ${formatUsdAmount(rate.output)} output` : '';
+  return `${model} (custom rate ${formatUsdAmount(rate.input)}${output} per million tokens)`;
+}
+
+export function previewCap(args: readonly string[], estimate: number | null) {
+  const explicit = parseConsentFlags(args).maxUsd;
+  const cap = explicit ?? (estimate === null ? DEFAULT_PAID_CAP_USD : derivedCapUsd(estimate));
+  return `${explicit === null ? 'proposed ' : ''}cap ${formatUsdAmount(cap)}`;
+}
+
+export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfillScope) {
+  const pricingOverrides = Object.freeze(await loadPricingOverrides(engine) ?? {});
+  const images = scope.images === true;
+  const implicitImages = !images && !scope.noImages && !scope.all && !scope.unestimated && isMultimodalEnabled();
+  const imagePlan = images || implicitImages ? await planStaleImageWork(engine, scope) : undefined;
+  const paid = await embedWouldSpend(engine, { ...scope, implicitImages, imagePlan, pricingOverrides });
+  const parts: string[] = [];
+  const costs: Array<number | null> = [];
+  if (!images) {
+    try {
+      const model = getEmbeddingModel();
+      const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
+      const work = scope.unestimated ? null : await textWork(engine, scope);
+      costs.push(rate === 0 ? 0 : work && rate !== null ? estimateCostFromChars(work.chars, rate) : null);
+      const count = work ? `${work.chunks} text chunks and ${work.pages} chunkless pages` : 'selected text';
+      parts.push(`${count} with ${describeModelRate(model, pricingOverrides)}`);
+    } catch {
+      costs.push(null);
+      parts.push('selected text (count or model unavailable)');
+    }
+  }
+  if (imagePlan && (images || imagePlan.candidates > 0)) {
+    const model = multimodalEmbeddingModel();
+    parts.push(`${imagePlan.candidates} stale images${model ? ` with ${describeModelRate(model, pricingOverrides)}` : ''}`);
+    if (model) {
+      const rate = effectiveEmbeddingRatePerMTok(engine, model, pricingOverrides);
+      costs.push(rate === null ? null : imagePlan.imageEmbedCount * MULTIMODAL_IMAGE_TOKEN_CEILING * rate / 1_000_000);
+    }
+    const ocr = activeOcr();
+    if (ocr && imagePlan.ocrCount > 0) {
+      const price = ocrPrice(ocr, pricingOverrides);
+      costs.push(price === null ? null : imagePlan.ocrCount * price);
+      parts.push(`${imagePlan.ocrCount} OCR images with ${describeModelRate(ocr, pricingOverrides, true)}`);
+    }
+  }
+  const est_usd = scope.unestimated || costs.includes(null) ? null : costs.reduce<number>((sum, v) => sum + (v ?? 0), 0);
+  return { pricingOverrides, imagePlan, paid, est_usd, work: parts.join('; ') };
+}
+
+export type EmbedBackfillPlan = Awaited<ReturnType<typeof planEmbedBackfill>>;
+
 export async function estimateEmbedBackfillUsd(engine: BrainEngine, scope: EmbedBackfillScope): Promise<number | null> {
-  if (scope.unestimated) return null;
-  try {
-    const { getEmbeddingModel } = await import('./ai/gateway.ts');
-    const { estimateCostFromChars, lookupEmbeddingPrice } = await import('./embedding-pricing.ts');
-    const { loadPricingOverrides } = await import('./budget/budget-tracker.ts');
-    const { overrideFor } = await import('./budget/reservation-cost.ts');
-    const { buildContextualPrefix, modeRequiresWrapper } = await import('./embedding-context.ts');
-    const model = getEmbeddingModel(), price = lookupEmbeddingPrice(model);
-    const rate = overrideFor(model, await loadPricingOverrides(engine))?.input ?? (price.kind === 'known' ? price.pricePerMTok : null);
-    if (rate === null) return null;
-    const params = scope.sourceId ? [scope.sourceId] : [];
-    const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
-    const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; chars: number | string; wrappable: number | string }>(
-      `SELECT p.title, p.contextual_retrieval_mode AS mode, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
-          COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
-        FROM content_chunks c JOIN pages p ON p.id = c.page_id
-        WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}
-        GROUP BY p.id, p.title, p.contextual_retrieval_mode`, params);
-    const chunkless = scope.all ? [] : await engine.executeRaw<{ chars: number | string }>(
-      `SELECT COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
-        WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
-    const chunkChars = chunks.reduce((sum, row) => {
-      const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
-      return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);
-    }, 0);
-    const chars = chunkChars + Number(chunkless[0]?.chars ?? 0);
-    return estimateCostFromChars(chars, rate);
-  } catch {
-    return null;
-  }
+  try { return (await planEmbedBackfill(engine, scope)).est_usd; } catch { return null; }
 }
 
-/**
- * CLI handlers only. Null when the run cannot spend (embeddings disabled, no
- * provider credentials); otherwise the Authorization, or throws the exit-3
- * `confirmation_required` refusal. A user cap below the estimate refuses up
- * front with `cost_cap_exceeded` (nothing runs).
- */
 export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   command: string;
   /** The exact command that runs once approved (`--yes` is appended). */
@@ -138,18 +188,21 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   preview_argv?: string[];
   args: readonly string[];
   scope: EmbedBackfillScope;
+  plan?: EmbedBackfillPlan;
 }): Promise<Authorization | null> {
-  if (!(await embedWouldSpend(engine, { images: opts.scope.images === true }))) return null;
-  const est = await estimateEmbedBackfillUsd(engine, opts.scope);
-  const cost = est === null ? 'its cost could not be estimated in advance' : `it is estimated at $${est.toFixed(4)}`;
+  const plan = opts.plan ?? await planEmbedBackfill(engine, opts.scope);
+  if (!plan.paid) return null;
+  const est = plan.est_usd;
+  const cost = est === null ? 'cost unknown in advance' : `estimated at ${formatUsdAmount(est)}`;
+  const quote = `${plan.work}; ${cost}, ${previewCap(opts.args, est)}`;
   const auth = await requireConsent({
     command: opts.command,
     effects: ['paid'],
     actor: 'agent',
-    what: 'Embedding backfill',
-    why: `Embedding sends page text to the configured embedding provider, which bills per token; ${cost}.`,
-    risk: 'Spends money with the embedding provider. Keyword search keeps working without it.',
-    user_message: `Generating the missing embeddings sends your page text to the embedding provider and costs money (${est === null ? 'cost unknown in advance' : `about $${est.toFixed(4)}`}). OK to run it?`,
+    what: `Embedding backfill: ${quote}`,
+    why: `Embedding sends the selected content to the listed providers: ${quote}.`,
+    risk: 'Spends money with the listed providers. Keyword search keeps working without it.',
+    user_message: `Index ${quote}? This sends the selected content to these providers and costs money.`,
     argv: opts.argv,
     ...(opts.preview_argv ? { preview_argv: opts.preview_argv } : {}),
     est_usd: est,
@@ -157,7 +210,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   }, { getConfig: (key) => engine.getConfig(key) });
   if (auth.cap_usd !== null && est !== null && est > auth.cap_usd) {
     throw opError('cost_cap_exceeded',
-      `The embedding backfill is estimated at $${est.toFixed(4)}, above the $${auth.cap_usd.toFixed(2)} cap; nothing ran.`,
+      `The embedding backfill (${plan.work}) is estimated at ${formatUsdAmount(est)}, above the ${formatUsdAmount(auth.cap_usd)} cap; nothing ran. Projected: ${formatUsdAmount(est)}; spent: $0.00.`,
       'Ask the user whether to raise the cap, then re-run with a higher --max-usd.',
       { why: 'A run whose estimate exceeds its cap would stop part-way.' });
   }

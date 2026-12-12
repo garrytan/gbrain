@@ -67,7 +67,7 @@ export const QUOTA_MAX_WAITING_DEFAULT: Readonly<Record<string, number>> = {};
  * so coalescing never crosses owner lanes — one OAuth client's submit must not
  * be suppressed by (or handed a job id owned by) another client.
  */
-export const PARAM_HASH_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['__param_hash', '__submitter']);
+export const PARAM_HASH_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['__param_hash', '__submitter', 'maxCostUsd', 'reservedBudgetUsd']);
 
 /**
  * error_text prefix stamped by the waiting-TTL sweep. The 24h-cancellation
