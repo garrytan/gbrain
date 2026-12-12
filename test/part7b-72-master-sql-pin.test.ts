@@ -131,18 +131,32 @@ test('readFactCacheWatermark and readTrustGeneration retain their master stateme
   expect(calls).toEqual([master('readFactCacheWatermark', ['a']), master('readFactCacheWatermark', ['b']), { text: callers.readTrustGeneration!.text, params: [] }]);
 });
 
-test('the unfenced-fact reads retain their master statements and bind vectors', async () => {
+test('the unfenced-fact reads retain their master helper statements and bind vectors', async () => {
   const { raw, calls } = recorder();
   await factsPurge.countUnfencedFactGroups(raw, { sourceId: 'a' });
   await factsPurge.countUnfencedFactGroups(raw, {});
+  expect(calls).toEqual(helpers.countUnfencedFactGroups!.calls);
+});
+
+test('listUnfencedFactRows sends the master helper statement, byte order included, with the master caller\'s tier and flag projections', async () => {
+  const { raw, calls } = recorder();
   await factsPurge.listUnfencedFactRows(raw, { fenceableSourceIds: ['a', 'b'] });
+  await factsPurge.listUnfencedFactRows(raw, { sourceId: 'a' });
+  await factsPurge.listUnfencedFactRows(raw, {});
   expect(await factsPurge.listUnfencedFactRows(raw, { fenceableSourceIds: [] })).toEqual([]);
-  // The caller statement (509054b0be) ordered by the server's locale; the engine-sql helper on master (b1ec662196, facts-purge.ts listUnfencedFactRows)
-  // orders by byte order, "whatever the server locale". The member keeps the helper's contract, so its pin is the caller text with that order by.
-  const byteOrder = { text: callers.listUnfencedFactRows!.text.replace('ORDER BY source_id, entity_slug, id', 'ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id'), params: [['a', 'b']] };
-  expect(byteOrder.text).not.toBe(callers.listUnfencedFactRows!.text);
-  expect(calls).toEqual([master('countUnfencedFactGroups', ['a']), master('countUnfencedFactGroupsAll', []), byteOrder]);
-  expect(calls[2]!.text).toContain('ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id');
+  // The engine-sql helper on master (facts-purge.ts listUnfencedFactRows) orders by byte order, "whatever the server locale"; the master caller
+  // (unfenced-facts.ts, 509054b0be) also projects `trust_tier` and the activation flag. The member sends the helper's statement with those two
+  // projections taken word for word from the caller's text.
+  const caller = callers.listUnfencedFactRows!.text;
+  const projections = caller.slice(caller.indexOf('trust_tier, '), caller.indexOf(' AS flagged, ') + ' AS flagged, '.length);
+  expect(projections).toStartWith('trust_tier, ((CASE f.trust_tier');
+  const expected = helpers.listUnfencedFactRows!.calls.map(call => {
+    const text = call.text.replace('attributed_to,\n            ', `attributed_to,\n            ${projections}`);
+    expect(text).not.toBe(call.text);
+    return { text, params: call.params };
+  });
+  expect(calls).toEqual(expected);
+  for (const call of calls) expect(call.text).toContain('ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id');
 });
 
 test('the relink candidate reads retain their master statements and bind vectors', async () => {
