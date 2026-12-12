@@ -294,7 +294,7 @@ export const RUST_ENGINE_MEMBERS = {
   getFile: 'files',
   listFilesForPage: 'files',
   // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  listFiles: 'raw_sql',
+  listFiles: 'files',
   // code_edges
   addCodeEdges: 'code_edges',
   deleteCodeEdgesForChunks: 'code_edges',

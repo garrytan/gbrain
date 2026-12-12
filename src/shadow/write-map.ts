@@ -357,6 +357,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part8-87
   'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
   'leaveSharedSkillMember', 'rebindSharedSkillMember',
+  // part8-84
+  'detachPageOrigin',
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   // Part 8.6: the take grade cache, a calibration wave's undo, the nudge log and the take proposal queue write through their own statements.
   'claimTakeProposal', 'deleteTakeGrade', 'deleteTakeProposalTombstones', 'insertTakeGrade', 'insertTakeNudge', 'insertTakeProposal',

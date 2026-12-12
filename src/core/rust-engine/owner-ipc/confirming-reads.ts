@@ -73,6 +73,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
   'readSharedSkillMember', 'readSharedSkillRevision',
+  // part8-84
+  'countChunksBySource', 'countJobsByStatus', 'countLivePagesBySource', 'hasFactWithdrawalForSubject',
+  'listLiveOriginPages', 'listLiveSlugOrigins', 'listPathTwinSlugs', 'listRepairScanPages', 'listSymbolChunkIds',
+  'listWalkChunkRows', 'readEmbedBackfillBySource', 'readEmbedBacklogRows', 'readFirstDue',
+  'readFirstLiveSlugAtPath', 'readLastSyncJob', 'readRenameIdentityRows', 'readSourceJobCounts',
   'readDreamJobStatus', 'readChunkInputHashes',
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades',
   'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
@@ -426,6 +431,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   issueSharedSkillDeliveryBatch: 'readSharedSkillDeliveryBatch for that batch',
   leaveSharedSkillMember: 'readSharedSkillMember for that member',
   rebindSharedSkillMember: 'readSharedSkillMember for that member',
+  // part8-84
+  detachPageOrigin: 'readPageDatabaseOnlyReason for that page (the reason it was detached with)',
   upsertTakeHorizon: 'listTakeHorizons for that take',
   deleteTakeHorizon: 'listTakeHorizons for that take',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
