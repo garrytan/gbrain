@@ -59,7 +59,7 @@ async function run(e: BrainEngine, calls: Call[], inputs: Array<[number, Outcome
 
 parityTest('an integer column refuses a fraction, NaN, an infinity and a value past 2^31 exactly as the SQL cast does, in every member that binds one', {
   methods: ['readPageKind', 'hasTakeClaim', 'listTakeRowNums', 'listInlineVersionTexts', 'readTakeRowTierByClaim', 'readLiveFactRowTier', 'readPageVersion',
-    'readRowTrustTier', 'listPagesBySlugsOrIds', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+    'readRowTrustTier', 'listPagesBySlugsOrIds', 'listPageDateFields', 'listProvenAttributionBatch', 'fillProvenAttribution'],
 }, async (e: BrainEngine, _b: ParityBackend) => {
   const calls: Call[] = [
     ['readPageKind', (x, n) => x.readPageKind(n)],
@@ -73,6 +73,7 @@ parityTest('an integer column refuses a fraction, NaN, an infinity and a value p
     ['readPageVersion.page', (x, n) => x.readPageVersion(1, n)],
     ['readRowTrustTier.pages', (x, n) => x.readRowTrustTier('pages', n)],
     ['listPagesBySlugsOrIds', (x, n) => x.listPagesBySlugsOrIds('default', [], [n])],
+    ['listPageDateFields', (x, n) => x.listPageDateFields([n])],
     ['listProvenAttributionBatch.pages.first', (x, n) => x.listProvenAttributionBatch('pages', ['default'], n, 5)],
     ['listProvenAttributionBatch.pages.last', (x, n) => x.listProvenAttributionBatch('pages', ['default'], 1, n)],
     ['listProvenAttributionBatch.page_versions.first', (x, n) => x.listProvenAttributionBatch('page_versions', ['default'], n, 5)],
