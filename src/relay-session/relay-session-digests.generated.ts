@@ -11,7 +11,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay.ts", "5cf80429ea8c49ebe7c6bb7683a9a5be041502e169297efed3ca597557c68f67"],
   ["src/core/env-trust.ts", "8e18a59a53a042809d2ac0ba81310e8c18d6dc9f1953913b2d07b3e808d4a1dc"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
-  ["src/core/net-guard.ts", "7c531749eb5b1dab25d9454b97693cd809e136319583481a1d3b98b8cf8b9f91"],
+  ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],
   ["src/core/page-size-policy.ts", "a54d6d5ad613bb0a93fa038ccdc2e484f5fffa311f6e5ef3b70cb61301f4638d"],
   ["src/core/secret-scan-allowlist.ts", "632100ccd1ac7d10865406a60a80f3dc11a68d0aeac15ee4fb5b22004ecc3ff5"],
   ["src/core/secret-scan-assignment.ts", "ca28b84a5affac9d8cb4e979e456d6df4890a311fe441f85265f3279082f2302"],

@@ -563,6 +563,10 @@ describe('OIDC net-guard real TLS transport: proxy bypass, decompression caps, r
         res.socket?.write('HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n');
         return;
       }
+      if (req.url === '/head-sized') {
+        res.socket?.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9999999\r\nConnection: keep-alive\r\n\r\n');
+        return;
+      }
       if (req.url === '/truncated') {
         res.socket?.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"partial":true');
         res.socket?.end();
@@ -601,6 +605,19 @@ describe('OIDC net-guard real TLS transport: proxy bypass, decompression caps, r
       });
       expect(noContentRes.statusCode).toBe(204);
       expect(noContentRes.body).toBe('');
+
+      const headRes = await pinnedOutboundRequest({
+        url: 'https://idp.acme-example.test:' + edgePort + '/head-sized',
+        method: 'HEAD',
+        policy: testLoopbackPolicy,
+        lookupAll: async () => [{ address: '127.0.0.1', family: 4 }],
+        ca: caCert,
+        maxResponseBytes: 1024,
+        timeoutMs: 400,
+      });
+      expect(headRes.statusCode).toBe(200);
+      expect(headRes.headers['content-length']).toBe('9999999');
+      expect(headRes.body).toBe('');
 
       await expect(
         pinnedOutboundRequest({

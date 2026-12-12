@@ -444,10 +444,20 @@ test('forced unknown-kid refetch hitting 429, truncated_response, or WAF 403 nev
   await invalid(verifier.verifyIdentity(idp.token({}, { kid: 'unknown-1' })));
   expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
 
-  // WAF 403 during forced unknown-kid refetch -> does not clear fresh snapshot; valid token keeps verifying
+  // Concurrent ordinary read during a delayed failing forced unknown-kid refetch (WAF 403) serves fresh snapshot without failing
   idp.time += 31_000;
-  idp.jwks = () => json({}, 403);
-  await expect(verifier.verifyIdentity(idp.token({}, { kid: 'unknown-2' }))).rejects.toBeInstanceOf(OidcConfigError);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  idp.jwks = async () => {
+    started.resolve();
+    await gate.promise;
+    return json({}, 403);
+  };
+  const forcedPromise = verifier.verifyIdentity(idp.token({}, { kid: 'unknown-2' }));
+  await started.promise;
+  expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
+  gate.resolve();
+  await expect(forcedPromise).rejects.toBeInstanceOf(OidcConfigError);
   expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
 
   // truncated_response on normal TTL refresh -> transient OidcProviderUnavailableError, serves stale keys

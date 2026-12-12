@@ -1180,6 +1180,10 @@ async function sendSinglePinnedHttp11(
         }
         headersParsed = true;
         headerChunks.length = 0;
+        if (opts.method === 'HEAD' || statusCode === 204 || (statusCode >= 300 && statusCode < 400)) {
+          finish(null, { statusCode, headers: respHeaders, bodyBuffer: Buffer.alloc(0) });
+          return;
+        }
         const cl = respHeaders['content-length'];
         if (cl && DECIMAL_DIGITS_RE.test(cl)) {
           expectedContentLength = Number.parseInt(cl, 10);
@@ -1190,11 +1194,7 @@ async function sendSinglePinnedHttp11(
         }
         isChunked = Boolean(respHeaders['transfer-encoding']?.toLowerCase().includes('chunked'));
         if (isChunked) chunkDecoder = new ChunkedFramingDecoder(opts.maxResponseBytes);
-        if (statusCode >= 300 && statusCode < 400) {
-          finish(null, { statusCode, headers: respHeaders, bodyBuffer: Buffer.alloc(0) });
-          return;
-        }
-        if (!isChunked && (expectedContentLength === 0 || statusCode === 204)) {
+        if (!isChunked && expectedContentLength === 0) {
           finalizeResponse();
           return;
         }

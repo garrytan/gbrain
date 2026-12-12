@@ -196,8 +196,11 @@ export class OidcDiscoveryCache {
       const meta = await this.getMetadata();
       const state = this.keyState;
       if (!state || state.issuer !== meta.issuer || state.jwksUri !== meta.jwksUri) throw failure();
-      if (state.keysInflight) return await state.keysInflight;
       const now = this.now();
+      if (!opts.forceRefetchForUnknownKid && state.snapshot && now - state.snapshot.fetchedAt < JWKS_TTL_MS) {
+        return state.snapshot.keys;
+      }
+      if (state.keysInflight) return await state.keysInflight;
       const force = opts.forceRefetchForUnknownKid && now - state.lastAttempt >= MIN_REFETCH_MS;
       if (!force && state.snapshot && now - state.snapshot.fetchedAt < JWKS_TTL_MS) return state.snapshot.keys;
       state.backoff.check(now);
