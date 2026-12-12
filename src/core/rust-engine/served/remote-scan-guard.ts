@@ -16,18 +16,21 @@ import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 type PageRow = { id: number; slug: string; source_id: string };
+/** An extra rule a --as preview adds: the refs among the given that its member's source floor keeps (a remote caller passes none). */
+type Floor = (refs: readonly { source_id: string; slug: string }[]) => Promise<Set<string>>;
 
 /** The most hidden pages one call steps past. */
 export const SCAN_STEP_LIMIT = 1000;
 
 /** The call target for `nextLivePageAfter` on `engine` for a remote caller: `plain` is the member itself on that engine. */
-export function nextReadablePage(engine: object, plain: Member): Member {
+export function nextReadablePage(engine: object, plain: Member, floor?: Floor): Member {
   return async (...args) => {
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     let row = await plain(...args) as PageRow | null;
     for (let hidden = 0; row; hidden++) {
       const { readable } = await remotePageAccess(engine as BrainEngine, [{ source_id: row.source_id, slug: row.slug }]);
-      if (readable.has(`${row.source_id}\u0000${row.slug}`)) return row;
+      const key = `${row.source_id}\u0000${row.slug}`;
+      if (readable.has(key) && (!floor || (await floor([row])).has(key))) return row;
       const deadline = readDeadline();
       const late = deadline !== undefined && Date.now() >= deadline;
       if (hidden >= SCAN_STEP_LIMIT || late) throw scanGapHidden(hidden + 1, late);

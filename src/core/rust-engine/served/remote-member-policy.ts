@@ -54,6 +54,9 @@
  * pageScope). A remote caller cannot write inside a transaction it holds, and a `begin` frame that leaves `read_only` out
  * still opens one for writing here, so without this the member would read a private page by asking in such a transaction.
  *
+ * A local `--as <member>` preview (no remote mark, a caller access record with `applyRemoteReadPolicy`) gets the page-id pre-check, the
+ * scan step and the one snapshot on the read members too (`readsAs`), cut to the member's own source floor since it has no claim
+ * and no grant; a side write and every other member keep the remote mark alone.
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
@@ -65,7 +68,9 @@ import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
-import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
+import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
+import { currentCallerAccess, readsAsRemoteCaller } from '../../search/private-visibility.ts';
+import { boundMemberId, hiddenPersonalSources } from '../../access/member-sources.ts';
 import { withRollbackOnly } from '../optimistic-transaction.ts';
 import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
 import { remoteRegistryGuard } from './remote-registry-guard.ts';
@@ -114,6 +119,23 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
 };
 
 /**
+ * Whether `member`'s read rule applies to this call: a remote caller's, or a local `--as <member>` preview's. The preview keeps
+ * the local write route (its remote mark is off) and carries the member's read policy in its caller access record, which
+ * rides every owner-socket and served-wire call. Only a read member is read as the preview's member: a side write
+ * (`bumpPageRetrievals`) and every member outside OWNER_IPC_REMOTE_READS keep the remote mark alone.
+ */
+const readsAs = (member: string): boolean => isRemoteCaller() || (readsAsRemoteCaller() && OWNER_IPC_REMOTE_READS.has(member));
+
+/** A --as preview's own source floor (it has no claim and no grant): the refs among `refs` whose source is not another member's personal source; the owner keeps all. */
+async function previewFloor(engine: BrainEngine, refs: readonly { source_id: string; slug: string }[]): Promise<Set<string>> {
+  const key = (r: { source_id: string; slug: string }): string => `${r.source_id}\u0000${r.slug}`;
+  const access = currentCallerAccess();
+  if (access.owner) return new Set(refs.map(key));
+  const hidden = await hiddenPersonalSources(engine, [...new Set(refs.map(r => r.source_id))], boundMemberId(access.identity) ?? '', false);
+  return new Set(refs.filter(r => !hidden.has(r.source_id)).map(key));
+}
+
+/**
  * The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first,
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
@@ -121,7 +143,7 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   const guarded = guardedCall(engine, member, method, route, memberKey);
   if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
   // Refuse an unfilterable credential-floor read before even inspecting the engine's snapshot capability.
-  return remoteTrustFloorGate(member, (...args) => (oneSnapshot(engine)
+  return remoteTrustFloorGate(member, (...args) => (oneSnapshot(engine, member)
     ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
     : guarded(...args)), isRemoteCaller);
 }
@@ -130,9 +152,9 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
  * True when a remote caller's guarded call on `engine` runs in one snapshot: multi-user mode (the only mode with member
  * principals), on the engine itself (a transaction handle already reads one snapshot).
  */
-function oneSnapshot(engine: object): boolean {
+function oneSnapshot(engine: object, member: string): boolean {
   const e = engine as { multiuser?: unknown; _txScope?: unknown };
-  return isRemoteCaller() && e.multiuser === true && e._txScope == null;
+  return readsAs(member) && e.multiuser === true && e._txScope == null;
 }
 
 /**
@@ -157,13 +179,14 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
   // The page policy, whatever transaction carries the read and whatever flag the client sent (see the header).
   if (member === 'readPageSnapshot') {
     const read = plain;
-    plain = (...args) => (isRemoteCaller() && inNonOwnerMemberSession()
+    plain = (...args) => (readsAsRemoteCaller() && inNonOwnerMemberSession()
       ? read(args[0], { ...(args[1] as object | undefined), excludePrivate: true }, ...args.slice(2)) : read(...args));
   }
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
-  if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
+  if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args)
+    : readsAs(member) ? nextReadablePage(engine, plain, refs => previewFloor(engine as BrainEngine, refs))(...args) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
   // Output guards (served/remote-output-guard.ts, Ask B): rows that name pages are cut to the pages the caller may read.
@@ -173,7 +196,8 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return undefined;
   return async (...args) => {
-    if (!isRemoteCaller()) return plain(...args);
+    const remote = isRemoteCaller();
+    if (!remote && !readsAs(member)) return plain(...args);
     const raw = guard.ids(args);
     const ids = Array.isArray(raw) ? (raw as unknown[]) : [raw];
     if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
@@ -185,7 +209,10 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
     // guard has no core exception: the page's source must be one the claim grants.
     const listed = await listRefs(typed, [...new Set(ids as number[])]);
     const granted = grantedSources();
-    const refs = guard.strict ? listed.filter(r => granted?.has(r.source_id)) : await pageIdRefsInGrant(typed, listed);
+    // A --as preview has no claim and no grant: its source floor is the member's (personal sources of another member cut).
+    const floor = remote ? null : await previewFloor(typed, listed);
+    const refs = floor ? listed.filter(r => floor.has(`${r.source_id}\u0000${r.slug}`))
+      : guard.strict ? listed.filter(r => granted?.has(r.source_id)) : await pageIdRefsInGrant(typed, listed);
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     throwIfRequestAborted();
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
