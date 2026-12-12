@@ -3,6 +3,7 @@ import type { Part7b7375RepairMembers } from '../../engine-members/part7b-7375-r
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { deleteOpCheckpoint, readOpCheckpointRecord, writeOpCheckpointRecords } from './op-checkpoint.ts';
+import { listWriteRequestsByRequestIds } from './persistence.ts';
 import { readAdmittedWriteRequests } from './sync-run-reads.ts';
 
 type Member<K extends keyof Part7b7375RepairMembers> = Part7b7375RepairMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -36,4 +37,36 @@ export const listRequestStates: Member<'listRequestStates'> = async (brain, prin
   if (!requestIds.length) return [];
   const rows = await readAdmittedWriteRequests(brain, principalKind, principalId, requestIds, false);
   return rows.map(row => ({ request_id: String(row.request_id), state: row.state }));
+};
+
+const requestsByIds = (brain: Parameters<Member<'listAdmittedRequestIds'>>[0], requestIds: readonly string[]) => listWriteRequestsByRequestIds(brain, requestIds);
+
+export const readLivePageIdText: Member<'readLivePageIdText'> = async (brain, sourceId, slug) => {
+  throwIfRequestAborted();
+  const id = await storeCall({ member: 'readLivePageIdText' }, () => brain.readLivePageIdBySlug(slug, sourceId)) as number | string | null;
+  return id === null || id === undefined ? null : String(id);
+};
+
+export const readLivePageRevisionText: Member<'readLivePageRevisionText'> = async (brain, sourceId, slug) => {
+  throwIfRequestAborted();
+  const id = await storeCall({ member: 'readLivePageRevisionText' }, () => brain.readLivePageIdBySlug(slug, sourceId)) as number | string | null;
+  if (id === null || id === undefined) return null;
+  const rows = await storeCall({ member: 'readLivePageRevisionText' }, () => brain.readPageRevisions([Number(id)])) as Array<{ knowledge_revision: unknown }>;
+  const revision = rows[0]?.knowledge_revision;
+  return revision === null || revision === undefined ? null : String(revision);
+};
+
+export const readWriteRequestRowByRequestId: Member<'readWriteRequestRowByRequestId'> = async (brain, requestId) => {
+  throwIfRequestAborted();
+  return (await requestsByIds(brain, [requestId]))[0] ?? null;
+};
+
+export const listRequestStatesByIds: Member<'listRequestStatesByIds'> = async (brain, requestIds) => {
+  throwIfRequestAborted();
+  return (await requestsByIds(brain, requestIds)).map(row => ({ request_id: String(row.request_id), state: row.state }));
+};
+
+export const listAdmittedRequestIds: Member<'listAdmittedRequestIds'> = async (brain, requestIds) => {
+  throwIfRequestAborted();
+  return (await requestsByIds(brain, requestIds)).map(row => String(row.request_id));
 };

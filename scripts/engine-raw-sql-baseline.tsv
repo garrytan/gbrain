@@ -1018,12 +1018,11 @@ src/core/repair/captured-facts.ts	execute_raw	6
 src/core/repair/consolidate-ties.ts	execute_raw	3
 src/core/repair/contextual-mode.ts	execute_raw	1
 src/core/repair/conversation-labels.ts	execute_raw	14
-src/core/repair/core.ts	execute_raw	5	+1 #11105: repairRequestId probes (request_id, state) in lightweight batches without loading full TOASTed intent payloads; no state-only typed engine method exists yet
 src/core/repair/duplicate-facts.ts	execute_raw	2
 src/core/repair/extractor-facts.ts	execute_raw	5
 src/core/repair/fact-claim-dates.ts	execute_raw	2
 src/core/repair/facts-rehome.ts	execute_raw	3
-src/core/repair/failed-writes.ts	execute_raw	15
+src/core/repair/failed-writes.ts	execute_raw	1
 src/core/repair/fences.ts	execute_raw	4
 src/core/repair/file-drift-class.ts	execute_raw	12	came from #9614 and #9615 (whole-class held file-drift preview and apply), opened before this ratchet: the preview reads the held file_drift checkpoints and the source incarnation, and the apply adds its lease, progress and manifest reads and writes; these move behind typed engine methods with the next change in the repair area
 src/core/repair/file-drift.ts	execute_raw	7	+1 #9711: slugFileDriftHold reads one file_drift hold by slug for a --slug selection on a mirror

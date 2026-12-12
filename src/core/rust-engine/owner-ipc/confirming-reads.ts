@@ -15,6 +15,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'listFactExtractionRequests', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans', 'listLaterRequestCounts', 'readPageUpdatedAfter', 'listSupersedingRequests',
+  'readLivePageIdText', 'listRequestStatesByIds', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listAdmittedRequestIds',
   'readRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
   'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
   'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',

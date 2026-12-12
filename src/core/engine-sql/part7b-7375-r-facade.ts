@@ -9,6 +9,20 @@ export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   deleteRepairCursor(fingerprint: string) { return r.deleteRepairCursor(this._part7bSql, fingerprint); }
   readJournalCounterTotals(keys: readonly string[]) { return r.readJournalCounterTotals(this._part7bSql, keys); }
   listRequestStates(principalKind: string, principalId: string, requestIds: readonly string[]) { return r.listRequestStates(this._part7bSql, principalKind, principalId, requestIds); }
+  listFactExtractionRequests(sourceIds: readonly string[], digests: readonly string[]) { return r.listFactExtractionRequests(this._part7bSql, sourceIds, digests); }
+  readLivePageIdText(sourceId: string, slug: string) { return r.readLivePageIdText(this._part7bSql, sourceId, slug); }
+  readFactsAbsorbRun(key: string) { return r.readFactsAbsorbRun(this._part7bSql, key); }
+  listLostCallerWrites(sourceIds: readonly string[], replayable: readonly string[]) { return r.listLostCallerWrites(this._part7bSql, sourceIds, replayable); }
+  countCompactedCallerRefusals(sourceIds: readonly string[], operations: readonly string[]) { return r.countCompactedCallerRefusals(this._part7bSql, sourceIds, operations); }
+  listCommittedSlugSpans(sourceIds: readonly string[], slugs: readonly string[], removals: readonly string[]) { return r.listCommittedSlugSpans(this._part7bSql, sourceIds, slugs, removals); }
+  listCommittedDigestSpans(sourceIds: readonly string[], slugs: readonly string[], digests: readonly string[]) { return r.listCommittedDigestSpans(this._part7bSql, sourceIds, slugs, digests); }
+  listRequestStatesByIds(requestIds: readonly string[]) { return r.listRequestStatesByIds(this._part7bSql, requestIds); }
+  readLivePageRevisionText(sourceId: string, slug: string) { return r.readLivePageRevisionText(this._part7bSql, sourceId, slug); }
+  readWriteRequestRowByRequestId(requestId: string) { return r.readWriteRequestRowByRequestId(this._part7bSql, requestId); }
+  listLaterRequestCounts(ids: readonly string[]) { return r.listLaterRequestCounts(this._part7bSql, ids); }
+  readPageUpdatedAfter(sourceId: string, slug: string, at: string | Date) { return r.readPageUpdatedAfter(this._part7bSql, sourceId, slug, at); }
+  listSupersedingRequests(ids: readonly string[]) { return r.listSupersedingRequests(this._part7bSql, ids); }
+  listAdmittedRequestIds(requestIds: readonly string[]) { return r.listAdmittedRequestIds(this._part7bSql, requestIds); }
 }
 
 export interface Part7b7375RepairSqlMembers extends Pick<BrainEngine, 'executeRaw'> {}

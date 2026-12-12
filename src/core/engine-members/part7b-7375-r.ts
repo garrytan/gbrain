@@ -1,5 +1,6 @@
 /** Part 7b (7.3 purge and 7.5 repair): the BrainEngine members of group r, the statements the repair and purge-replay callers still ran through `executeRaw`. */
-import type { RequestState } from '../persistence/model.ts';
+import type { RequestState, WriteRequest } from '../persistence/model.ts';
+import type { ExtractionRequestRow, LostCallerWriteRow, CommittedSlugSpan, CommittedDigestSpan, SupersessionRow } from '../engine-sql/part7b-7375-r.ts';
 
 export interface Part7b7375RepairMembers {
   /** The `completed_keys` array of the repair runner's cursor checkpoint (`op='repair'`) under `fingerprint`, or null when none (repair/core.ts readCursor). */
@@ -12,4 +13,33 @@ export interface Part7b7375RepairMembers {
   readJournalCounterTotals(keys: readonly string[]): Promise<Array<{ key: string; lifetime_ids: string; terminal_bytes: string }>>;
   /** The request id and state of the principal's requests among `requestIds`, without their payloads (repair/core.ts repairRequestId probes). */
   listRequestStates(principalKind: string, principalId: string, requestIds: readonly string[]): Promise<Array<{ request_id: string; state: RequestState }>>;
+
+  /** The entity requests of the extractions whose input digests are `digests`, in `sourceIds` (repair failed-writes factExtractions). */
+  listFactExtractionRequests(sourceIds: readonly string[], digests: readonly string[]): Promise<ExtractionRequestRow[]>;
+  /** The id (as text) of the live page at `slug` in the source, or null (repair failed-writes factsRecovery). */
+  readLivePageIdText(sourceId: string, slug: string): Promise<string | null>;
+  /** The newest `facts-absorb` job under idempotency key `key`: its status and data, or null (repair failed-writes factsRecovery). */
+  readFactsAbsorbRun(key: string): Promise<{ status: string; data: Record<string, unknown> } | null>;
+  /** The uncompacted caller writes of `sourceIds` a writer guard or source drift refused, in sequence order, among the `replayable` operations (repair failed-writes lostCallerWrites). */
+  listLostCallerWrites(sourceIds: readonly string[], replayable: readonly string[]): Promise<LostCallerWriteRow[]>;
+  /** How many compacted receipts of `sourceIds` a guard or drift refused among `operations` (repair failed-writes lostCallerWrites). */
+  countCompactedCallerRefusals(sourceIds: readonly string[], operations: readonly string[]): Promise<number>;
+  /** Per (source, slug) among `slugs`: the newest committed removal (any of `removals`) and the newest committed write, as sequence text. */
+  listCommittedSlugSpans(sourceIds: readonly string[], slugs: readonly string[], removals: readonly string[]): Promise<CommittedSlugSpan[]>;
+  /** Per (source, slug, digest) among `slugs` and `digests`: the newest committed request's sequence text. */
+  listCommittedDigestSpans(sourceIds: readonly string[], slugs: readonly string[], digests: readonly string[]): Promise<CommittedDigestSpan[]>;
+  /** The request id and state of the requests among `requestIds`, any principal (repair failed-writes replay rounds). */
+  listRequestStatesByIds(requestIds: readonly string[]): Promise<Array<{ request_id: string; state: string }>>;
+  /** The knowledge revision (as text) of the live page at `slug` in the source, or null (repair failed-writes pageRevision). */
+  readLivePageRevisionText(sourceId: string, slug: string): Promise<string | null>;
+  /** The journal row with request id `requestId`, or null (repair failed-writes replayAttempt). */
+  readWriteRequestRowByRequestId(requestId: string): Promise<WriteRequest | null>;
+  /** Per (source, slug) of the requests `ids` name: how many requests came after the earliest of them (repair failed-writes supersessionBatches). */
+  listLaterRequestCounts(ids: readonly string[]): Promise<Array<{ source_id: string; slug: string; later: number }>>;
+  /** Whether the page at `slug` in the source was updated after `at`, or null when it does not exist (repair failed-writes verdicts). */
+  readPageUpdatedAfter(sourceId: string, slug: string, at: string | Date): Promise<{ later: boolean } | null>;
+  /** For each request in `ids`, the request that supersedes it first, with that request's state, operation and whether its digest matches (repair failed-writes verdicts). */
+  listSupersedingRequests(ids: readonly string[]): Promise<SupersessionRow[]>;
+  /** The request ids among `requestIds` the journal already holds (repair segmented-mirror apply). */
+  listAdmittedRequestIds(requestIds: readonly string[]): Promise<string[]>;
 }

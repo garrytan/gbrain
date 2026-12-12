@@ -36,3 +36,61 @@ test('repair/core.ts capacity and repairRequestId probes are master\'s text and 
     { text: 'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])', params: ['local_cli', 'p', ['i1', 'i2']] },
   ]);
 });
+
+// ---- failed-writes.ts and segmented-mirror.ts (text and binds from `git show 509054b0be:src/core/repair/{failed-writes,segmented-mirror}.ts`) ----
+const same = (calls: Call[], want: Array<{ text: string; params: unknown[] }>) => {
+  const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
+  expect(calls.map(c => ({ text: squash(c.text), params: c.params }))).toEqual(want.map(w => ({ text: squash(w.text), params: w.params })));
+};
+
+test('failed-writes.ts plain reads are master\'s text and binds', async () => {
+  const { exec, calls } = recorder([[], [], [], [], [], [], [], [], [{ updated_at: 1 }]]);
+  await r.listFactExtractionRequests(exec as never, ['s'], ['d']);
+  await r.readLivePageIdText(exec as never, 's', 'a/b');
+  await r.readFactsAbsorbRun(exec as never, 'k');
+  await r.listCommittedSlugSpans(exec as never, ['s'], ['a'], ['rm']);
+  await r.listCommittedDigestSpans(exec as never, ['s'], ['a'], ['dg']);
+  await r.listRequestStatesByIds(exec as never, ['i']);
+  await r.readLivePageRevisionText(exec as never, 's', 'a/b');
+  await r.readWriteRequestRowByRequestId(exec as never, 'i');
+  await r.readPageUpdatedAfter(exec as never, 's', 'a/b', '2020-01-01');
+  same(calls, [
+    { text: `SELECT source_id, intent->>'inputDigest' AS input_digest, slug, state, error_code, error_message,
+      intent->>'batchKey' AS batch_key FROM persistence_requests WHERE operation='extract_facts' AND source_id = ANY($1::text[])
+      AND NOT compacted AND intent IS NOT NULL AND intent->>'kind'='managed_facts_entity' AND intent->>'inputDigest' = ANY($2::text[])`, params: [['s'], ['d']] },
+    { text: 'SELECT id::text FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', params: ['s', 'a/b'] },
+    { text: "SELECT status, data FROM minion_jobs WHERE name='facts-absorb' AND idempotency_key=$1 ORDER BY id DESC LIMIT 1", params: ['k'] },
+    { text: `SELECT c.source_id, c.slug, max(c.sequence) FILTER (WHERE c.operation = ANY($3::text[]))::text AS removal, max(c.sequence)::text AS write
+      FROM persistence_requests c WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug`, params: [['s'], ['a'], ['rm']] },
+    { text: `SELECT c.source_id, c.slug, c.digest, max(c.sequence)::text AS same FROM persistence_requests c
+      WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.digest = ANY($3::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug, c.digest`, params: [['s'], ['a'], ['dg']] },
+    { text: 'SELECT request_id::text, state FROM persistence_requests WHERE request_id = ANY($1::uuid[])', params: [['i']] },
+    { text: 'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', params: ['s', 'a/b'] },
+    { text: 'SELECT * FROM persistence_requests WHERE request_id=$1::uuid', params: ['i'] },
+    { text: 'SELECT updated_at > $3::timestamptz AS later FROM pages WHERE source_id=$1 AND slug=$2', params: ['s', 'a/b', '2020-01-01'] },
+  ]);
+});
+
+test('failed-writes.ts later-request counts, admitted ids and supersession are master\'s text and binds', async () => {
+  const { exec, calls } = recorder([[], [], []]);
+  await r.listLaterRequestCounts(exec as never, ['u']);
+  await r.listAdmittedRequestIds(exec as never, ['i']);
+  await r.listSupersedingRequests(exec as never, ['u']);
+  same(calls.slice(0, 2), [
+    { text: `SELECT p.source_id, p.slug, count(*)::int AS later FROM (SELECT source_id, slug, min(sequence) AS sequence FROM persistence_requests
+      WHERE id = ANY($1::uuid[]) GROUP BY 1, 2) p JOIN persistence_requests c ON c.source_id=p.source_id AND c.slug=p.slug AND c.sequence>p.sequence GROUP BY 1, 2`, params: [['u']] },
+    { text: 'SELECT request_id::text AS request_id FROM persistence_requests WHERE request_id=ANY($1::uuid[])', params: [['i']] },
+  ]);
+  expect(calls[2]!.params).toEqual([['u']]);
+  expect(calls[2]!.text).toContain('CROSS JOIN LATERAL');
+});
+
+test('failed-writes.ts refused-write censuses bind the source ids and operations in master\'s order', async () => {
+  const { exec, calls } = recorder([[], [{ count: 3 }]]);
+  await r.listLostCallerWrites(exec as never, ['s'], ['put_page']);
+  expect(await r.countCompactedCallerRefusals(exec as never, ['s'], ['put_page'])).toBe(3);
+  expect(calls[0]!.params).toEqual([['s'], ['put_page']]);
+  expect(calls[1]!.params).toEqual([['s'], ['put_page']]);
+  expect(calls[0]!.text).toContain("jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string'");
+  expect(calls[0]!.text).toContain('ORDER BY r.sequence');
+});

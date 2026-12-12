@@ -60,7 +60,7 @@ import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
-import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
+import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, PAGE_REMOVAL_OPERATIONS } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
@@ -71,8 +71,6 @@ const REPLAYABLE = [...CALLER_REPLAYABLE_OPERATIONS];
 const REMEMBER_PREPARED_KEYS = ['entity_slug', 'fence', 'valid_from', 'valid_until', 'entity_inferred', 'entity_warning', 'visibility_defaulted'];
 const REMOTE_PREPARED_KEYS = ['source_kind', 'source_uri', 'ingested_via'];
 const PAGE_REMOVALS = PAGE_REMOVAL_OPERATIONS;
-const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
-const DRIFT_REFUSAL = DRIFT_REFUSAL_SQL('r');
 /** One managed fact entity request of an extraction (every request sharing its source and input digest). */
 interface ExtractionRequest { source_id: string; input_digest: string; slug: string; state: string; error_code: string | null; error_message: string | null; batch_key: string | null }
 
@@ -83,9 +81,7 @@ async function factExtractions(engine: BrainEngine, sourceIds: string[], rows: F
   const extractions = new Map<string, ExtractionRequest[]>();
   const digests = [...new Set(rows.filter(row => row.operation === 'extract_facts').map(row => String(row.intent.inputDigest)))];
   if (!digests.length) return extractions;
-  for (const row of await engine.executeRaw<ExtractionRequest>(`SELECT source_id, intent->>'inputDigest' AS input_digest, slug, state, error_code, error_message,
-      intent->>'batchKey' AS batch_key FROM persistence_requests WHERE operation='extract_facts' AND source_id = ANY($1::text[])
-      AND NOT compacted AND intent IS NOT NULL AND intent->>'kind'='managed_facts_entity' AND intent->>'inputDigest' = ANY($2::text[])`, [sourceIds, digests])) {
+  for (const row of await engine.listFactExtractionRequests(sourceIds, digests)) {
     const key = extractionKey(row.source_id, row.input_digest);
     extractions.set(key, [...(extractions.get(key) ?? []), row]);
   }
@@ -122,11 +118,11 @@ async function factsRecovery(engine: BrainEngine, write: FailedWrite, extraction
   const job = typeof write.intent.originalRequestId === 'string' ? write.intent.originalRequestId : null;
   const extractAgain = `re-extract: gbrain call extract_facts again on the current text of ${origin ?? 'the source turn'} with a new request_id (one model call)`;
   if (!job || write.state !== 'conflict') return extractAgain;
-  const [page] = await engine.executeRaw<{ id: string }>('SELECT id::text FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [write.source_id, write.slug]);
-  if (!page && write.page_id !== null) return `not recoverable: entity page ${write.slug} was deleted after these facts were admitted`;
-  if ((page?.id ?? null) !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
+  const pageId = await engine.readLivePageIdText(write.source_id, write.slug);
+  if (pageId === null && write.page_id !== null) return `not recoverable: entity page ${write.slug} was deleted after these facts were admitted`;
+  if (pageId !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
   const key = factsAbsorbWriteKey(job);
-  const [run] = await engine.executeRaw<{ status: string; data: Record<string, unknown> }>("SELECT status, data FROM minion_jobs WHERE name='facts-absorb' AND idempotency_key=$1 ORDER BY id DESC LIMIT 1", [key]);
+  const run = await engine.readFactsAbsorbRun(key);
   if (run && run.status !== 'dead' && run.status !== 'completed' && run.status !== 'cancelled') return `pending: its facts-absorb job (${key}) is ${run.status}; preview again once it ends`;
   const open = (extractions.get(extractionKey(write.source_id, write.intent.inputDigest)) ?? []).filter(row => row.state !== 'committed');
   if (!open.every(isEntityMovedRefusal) && !open.every(row => row.error_code === 'source_changed')) {
@@ -189,26 +185,13 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
   not_replayable: { unpinned_target: number; revision_superseded: number } }> {
   type Lost = { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: 'source_changed' | 'writer_guard';
     unpinned: boolean; stale_revision: boolean };
-  const caller = `r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')`;
-  const refused = `(${GUARD_REFUSAL} OR ${DRIFT_REFUSAL})`;
-  const [rows, [compacted]] = await Promise.all([
-    engine.executeRaw<Lost>(
-      `SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,
-        CASE WHEN r.state='conflict' THEN 'source_changed' ELSE 'writer_guard' END AS reason,
-        (r.operation='remember' AND jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string') AS unpinned,
-        (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM
-          (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision
-      FROM persistence_requests r
-      WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND ${refused} AND ${caller}
-      ORDER BY r.sequence`, [sourceIds, REPLAYABLE]),
+  const [rows, compacted] = await Promise.all([
+    engine.listLostCallerWrites(sourceIds, REPLAYABLE) as Promise<Lost[]>,
     // A compacted receipt keeps no intent, so an owner-produced put_page cannot be told from a caller's; remember and
     // add_timeline_entry are always caller writes.
-    engine.executeRaw<{ count: number }>(
-      `SELECT count(*)::int AS count FROM persistence_requests r
-      WHERE r.source_id = ANY($1::text[]) AND r.compacted AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}) AND r.operation = ANY($2::text[])`,
-      [sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page')]),
+    engine.countCompactedCallerRefusals(sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page')),
   ]);
-  if (!rows.length) return { lost: [], compacted: Number(compacted?.count ?? 0), not_replayable: { unpinned_target: 0, revision_superseded: 0 } };
+  if (!rows.length) return { lost: [], compacted: Number(compacted), not_replayable: { unpinned_target: 0, revision_superseded: 0 } };
   // Attempt rows this command submitted belong to their original (walked below), not to the listing.
   const requestIds = new Set(rows.map(row => row.request_id));
   const replays = new Set<string>();
@@ -217,14 +200,8 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
   // Supersession, set-based: per slug the newest committed removal and write, per (slug, digest) the newest committed same intent.
   const slugs = [...new Set(originals.map(row => row.slug))];
   const [bySlug, byDigest] = await Promise.all([
-    engine.executeRaw<{ source_id: string; slug: string; removal: string | null; write: string | null }>(
-      `SELECT c.source_id, c.slug, max(c.sequence) FILTER (WHERE c.operation = ANY($3::text[]))::text AS removal, max(c.sequence)::text AS write
-      FROM persistence_requests c WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug`,
-      [sourceIds, slugs, PAGE_REMOVALS]),
-    engine.executeRaw<{ source_id: string; slug: string; digest: string; same: string }>(
-      `SELECT c.source_id, c.slug, c.digest, max(c.sequence)::text AS same FROM persistence_requests c
-      WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.digest = ANY($3::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug, c.digest`,
-      [sourceIds, slugs, [...new Set(originals.map(row => row.digest))]]),
+    engine.listCommittedSlugSpans(sourceIds, slugs, PAGE_REMOVALS),
+    engine.listCommittedDigestSpans(sourceIds, slugs, [...new Set(originals.map(row => row.digest))]),
   ]);
   const later = (a: string | null | undefined, b: string) => a != null && BigInt(a) > BigInt(b);
   const slugKey = (row: { source_id: string; slug: string }) => `${row.source_id}\0${row.slug}`;
@@ -236,8 +213,7 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
   // Replay attempts whose row is not a refusal (committed, or still live): one read per attempt round, rounds are few.
   const lost: Lost[] = [];
   for (let attempt = 0; pending.length; attempt++) {
-    const states = new Map((await engine.executeRaw<{ request_id: string; state: string }>(
-      'SELECT request_id::text, state FROM persistence_requests WHERE request_id = ANY($1::uuid[])', [pending.map(row => replayId(row.id, attempt))])).map(row => [row.request_id, row.state]));
+    const states = new Map((await engine.listRequestStatesByIds(pending.map(row => replayId(row.id, attempt)))).map(row => [row.request_id, row.state]));
     const next: Lost[] = [];
     for (const row of pending) {
       const state = states.get(replayId(row.id, attempt));
@@ -265,14 +241,12 @@ Promise<{ lost: { source_id: string; operation: string; reason: 'source_changed'
     groups.set(key, group);
   }
   const sorted = [...groups.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.operation.localeCompare(b.operation) || a.reason.localeCompare(b.reason));
-  return { lost: sorted.map(group => ({ source_id: group.source_id, operation: group.operation, reason: group.reason, count: group.digests.size })), compacted: Number(compacted?.count ?? 0),
+  return { lost: sorted.map(group => ({ source_id: group.source_id, operation: group.operation, reason: group.reason, count: group.digests.size })), compacted: Number(compacted),
     not_replayable: { unpinned_target: unpinned.size, revision_superseded: stale.size } };
 }
 
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
-  const [page] = await engine.executeRaw<{ revision: string | null }>(
-    'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
-  return page?.revision ?? null;
+  return engine.readLivePageRevisionText(sourceId, slug);
 }
 
 function replayId(failedId: string, attempt: number): string {
@@ -288,7 +262,7 @@ function replayId(failedId: string, attempt: number): string {
 async function replayAttempt(engine: BrainEngine, failedId: string): Promise<{ id: string; prior: WriteRequest | null }> {
   for (let attempt = 0; ; attempt++) {
     const id = replayId(failedId, attempt);
-    const [prior] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid', [id]);
+    const prior = await engine.readWriteRequestRowByRequestId(id);
     if (!prior || prior.state === 'committed' || !isTerminal(prior)) return { id, prior: prior ?? null };
   }
 }
@@ -353,10 +327,7 @@ const SUPERSESSION_ROWS_PER_READ = 100_000;
  */
 async function supersessionBatches(engine: BrainEngine, open: FailedWrite[]): Promise<string[][]> {
   if (!open.length) return [];
-  const spans = new Map((await engine.executeRaw<{ source_id: string; slug: string; later: number }>(
-    `SELECT p.source_id, p.slug, count(*)::int AS later FROM (SELECT source_id, slug, min(sequence) AS sequence FROM persistence_requests
-      WHERE id = ANY($1::uuid[]) GROUP BY 1, 2) p JOIN persistence_requests c ON c.source_id=p.source_id AND c.slug=p.slug AND c.sequence>p.sequence GROUP BY 1, 2`,
-    [open.map(write => write.id)])).map(row => [`${row.source_id}\0${row.slug}`, row.later]));
+  const spans = new Map((await engine.listLaterRequestCounts(open.map(write => write.id))).map(row => [`${row.source_id}\0${row.slug}`, row.later]));
   const batches: string[][] = [];
   let rows = Infinity;
   for (const write of open) {
@@ -383,8 +354,7 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
     if (walk.committed) { verdicts.set(write.id, { class: 'already_written', detail: 'replayed by gbrain repair failed-writes' }); continue; }
     const drifted = walk.lastFailed;
     if (drifted?.error_code === 'source_changed') {
-      const [written] = await engine.executeRaw<{ later: boolean }>(
-        'SELECT updated_at > $3::timestamptz AS later FROM pages WHERE source_id=$1 AND slug=$2', [write.source_id, write.slug, drifted.updated_at]);
+      const written = await engine.readPageUpdatedAfter(write.source_id, write.slug, drifted.updated_at);
       const page = `${write.source_id}\0${write.slug}`;
       if (!written?.later && !drift.has(page)) drift.set(page, stillDrifted(engine, write));
       if (!written?.later && await drift.get(page)) { verdicts.set(write.id, { class: 'file_database_drift', detail: driftDetail(write.source_id, write.slug) }); continue; }
@@ -393,9 +363,7 @@ async function dispositions(engine: BrainEngine, writes: FailedWrite[]): Promise
   }
   const later = new Map<string, { state: string; operation: string; same_intent: boolean }>();
   for (const ids of await supersessionBatches(engine, open)) {
-    for (const row of await engine.executeRaw<{ id: string; state: string; operation: string; same_intent: boolean }>(
-      `SELECT r.id::text, c.state, c.operation, c.same_intent FROM persistence_requests r CROSS JOIN LATERAL (SELECT c.state, c.operation, c.digest=r.digest AS same_intent
-        FROM persistence_requests c WHERE ${supersessionSql('r', 'c')} ORDER BY ${supersessionOrderSql('r', 'c')} LIMIT 1) c WHERE r.id = ANY($1::uuid[])`, [ids])) later.set(row.id, row);
+    for (const row of await engine.listSupersedingRequests(ids)) later.set(row.id, row);
   }
   for (const write of open) {
     const row = later.get(write.id);
@@ -582,7 +550,7 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
       return { applied: false, outcome: 'changed_since_preview', reason: 'the page changed since the preview' };
     }
   }
-  const [stored] = await ctx.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [failed.id]);
+  const stored = await ctx.engine.readWriteRequestById(failed.id) as WriteRequest;
   try { await authorizeStoredRequest(ctx.engine, stored); } catch (error) {
     if (error instanceof OperationError) return { applied: false, outcome: 'authority_revoked', reason: `${error.code}: ${error.message}` };
     throw error;

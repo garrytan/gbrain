@@ -8,8 +8,8 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1014/1254
-# part7b_7375_repair: 5/5
+# covered: 1028/1268
+# part7b_7375_repair: 19/19
 # part7b_7375_purge: 11/11
 # part7b_7375_page_scans: 10/10
 # part7b_7375_fence_scans: 8/8
@@ -275,6 +275,20 @@ writeRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
 deleteRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
 readJournalCounterTotals	part7b_7375_repair	yes	1	no	yes	yes	serves
 listRequestStates	part7b_7375_repair	yes	1	no	yes	yes	serves
+listFactExtractionRequests	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+readLivePageIdText	part7b_7375_repair	yes	1	no	yes	yes	serves
+readFactsAbsorbRun	part7b_7375_repair	yes	1	no	yes	yes	refuses:minion_queue
+listLostCallerWrites	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+countCompactedCallerRefusals	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+listCommittedSlugSpans	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+listCommittedDigestSpans	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+listRequestStatesByIds	part7b_7375_repair	yes	1	no	yes	yes	serves
+readLivePageRevisionText	part7b_7375_repair	yes	1	no	yes	yes	serves
+readWriteRequestRowByRequestId	part7b_7375_repair	yes	1	no	yes	yes	serves
+listLaterRequestCounts	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+readPageUpdatedAfter	part7b_7375_repair	yes	1	no	yes	yes	refuses:pages
+listSupersedingRequests	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
+listAdmittedRequestIds	part7b_7375_repair	yes	1	no	yes	yes	serves
 listWithdrawalSlugs	part7b_7375_purge	yes	1	no	yes	yes	serves
 countPurgedPageFacts	part7b_7375_purge	yes	1	no	yes	yes	serves
 listPurgedPageFactCandidates	part7b_7375_purge	yes	1	no	yes	yes	serves
@@ -995,13 +1009,13 @@ getPage	pages	yes	85	yes	yes	yes	serves
 readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	340	yes	yes	yes	serves
+putPage	pages	yes	341	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	89	yes	yes	yes	serves
+softDeletePage	pages	yes	90	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves

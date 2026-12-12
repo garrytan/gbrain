@@ -7,6 +7,20 @@ export const PART7B_MEMBERS = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  listFactExtractionRequests: 'persistence_journal',
+  readLivePageIdText: 'pages',
+  readFactsAbsorbRun: 'minion_queue',
+  listLostCallerWrites: 'persistence_journal',
+  countCompactedCallerRefusals: 'persistence_journal',
+  listCommittedSlugSpans: 'persistence_journal',
+  listCommittedDigestSpans: 'persistence_journal',
+  listRequestStatesByIds: 'persistence_journal',
+  readLivePageRevisionText: 'pages',
+  readWriteRequestRowByRequestId: 'persistence_journal',
+  listLaterRequestCounts: 'persistence_journal',
+  readPageUpdatedAfter: 'pages',
+  listSupersedingRequests: 'persistence_journal',
+  listAdmittedRequestIds: 'persistence_journal',
   readRepairCursor: 'persistence_journal',
   writeRepairCursor: 'persistence_journal',
   deleteRepairCursor: 'persistence_journal',

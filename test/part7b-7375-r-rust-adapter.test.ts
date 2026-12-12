@@ -13,6 +13,11 @@ const INVOCATIONS: Record<keyof typeof adapters, unknown[]> = {
   deleteRepairCursor: ['fp'],
   readJournalCounterTotals: [['brain']],
   listRequestStates: ['local_cli', 'p', ['i1']],
+  readLivePageIdText: ['s', 'a/b'],
+  readLivePageRevisionText: ['s', 'a/b'],
+  readWriteRequestRowByRequestId: ['i1'],
+  listRequestStatesByIds: [['i1']],
+  listAdmittedRequestIds: [['i1']],
 };
 const recording = (answer?: unknown) => {
   const calls: Array<{ member: string; args: unknown[] }> = [];
@@ -32,11 +37,11 @@ for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof ad
 
 test('the adapters send the positional payloads the native methods take', async () => {
   const { brain, calls } = recording([]);
-  await adapters.readRepairCursor(brain, 'fp');
-  await adapters.writeRepairCursor(brain, 'fp', { kind: 'k' });
-  await adapters.deleteRepairCursor(brain, 'fp');
-  await adapters.readJournalCounterTotals(brain, ['brain']);
-  await adapters.listRequestStates(brain, 'local_cli', 'p', ['i1']);
+  await (adapters.readRepairCursor as Adapter)(brain, 'fp');
+  await (adapters.writeRepairCursor as Adapter)(brain, 'fp', { kind: 'k' });
+  await (adapters.deleteRepairCursor as Adapter)(brain, 'fp');
+  await (adapters.readJournalCounterTotals as Adapter)(brain, ['brain']);
+  await (adapters.listRequestStates as Adapter)(brain, 'local_cli', 'p', ['i1']);
   expect(calls.map(call => call.member)).toEqual(['readOpCheckpointRecord', 'writeOpCheckpointRecords', 'deleteOpCheckpoint', 'readCounterRows', 'readAdmittedWriteRequests']);
   expect(calls[1]!.args).toEqual(['repair', [{ fingerprint: 'fp', record: { kind: 'k' } }]]);
   expect(calls[3]!.args).toEqual([['brain']]);

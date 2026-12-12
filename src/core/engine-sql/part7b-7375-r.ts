@@ -1,6 +1,8 @@
 /** Part 7b (7.3 purge, 7.5 repair; group r): the SQL each member runs, moved verbatim from its caller at master 509054b0be. */
-import type { RequestState } from '../persistence/model.ts';
+import type { RequestState, WriteRequest } from '../persistence/model.ts';
+import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import type { RawQuery } from './executor.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** repair/core.ts readCursor. */
 export async function readRepairCursor(exec: RawQuery, fingerprint: string): Promise<unknown[] | null> {
@@ -30,4 +32,114 @@ export async function listRequestStates(exec: RawQuery, principalKind: string, p
   return exec.executeRaw<{ request_id: string; state: RequestState }>(
     'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])',
     [principalKind, principalId, [...requestIds]]);
+}
+
+/** One managed fact entity request of an extraction (every request sharing its source and input digest). */
+export interface ExtractionRequestRow { source_id: string; input_digest: string; slug: string; state: string; error_code: string | null; error_message: string | null; batch_key: string | null }
+/** A refused caller write the failed-writes census reads. */
+export interface LostCallerWriteRow { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: 'source_changed' | 'writer_guard'; unpinned: boolean; stale_revision: boolean }
+export interface CommittedSlugSpan { source_id: string; slug: string; removal: string | null; write: string | null }
+export interface CommittedDigestSpan { source_id: string; slug: string; digest: string; same: string }
+export interface SupersessionRow { id: string; state: string; operation: string; same_intent: boolean }
+
+/** repair/failed-writes.ts factExtractions. */
+export async function listFactExtractionRequests(exec: RawQuery, sourceIds: readonly string[], digests: readonly string[]): Promise<ExtractionRequestRow[]> {
+  return exec.executeRaw<ExtractionRequestRow>(`SELECT source_id, intent->>'inputDigest' AS input_digest, slug, state, error_code, error_message,
+      intent->>'batchKey' AS batch_key FROM persistence_requests WHERE operation='extract_facts' AND source_id = ANY($1::text[])
+      AND NOT compacted AND intent IS NOT NULL AND intent->>'kind'='managed_facts_entity' AND intent->>'inputDigest' = ANY($2::text[])`, [[...sourceIds], [...digests]]);
+}
+
+/** repair/failed-writes.ts factsRecovery, the entity page the facts were admitted on. */
+export async function readLivePageIdText(exec: RawQuery, sourceId: string, slug: string): Promise<string | null> {
+  const [page] = await exec.executeRaw<{ id: string }>('SELECT id::text FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
+  return page ? page.id : null;
+}
+
+/** repair/failed-writes.ts factsRecovery, the job that retries the facts. */
+export async function readFactsAbsorbRun(exec: RawQuery, key: string): Promise<{ status: string; data: Record<string, unknown> } | null> {
+  const [run] = await exec.executeRaw<{ status: string; data: Record<string, unknown> }>("SELECT status, data FROM minion_jobs WHERE name='facts-absorb' AND idempotency_key=$1 ORDER BY id DESC LIMIT 1", [key]);
+  return run ?? null;
+}
+
+const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
+const DRIFT_REFUSAL = DRIFT_REFUSAL_SQL('r');
+
+/** repair/failed-writes.ts lostCallerWrites, the uncompacted refusals. */
+export async function listLostCallerWrites(exec: RawQuery, sourceIds: readonly string[], replayable: readonly string[]): Promise<LostCallerWriteRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,
+        CASE WHEN r.state='conflict' THEN 'source_changed' ELSE 'writer_guard' END AS reason,
+        (r.operation='remember' AND jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string') AS unpinned,
+        (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM
+          (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision
+      FROM persistence_requests r
+      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${trustedSql(GUARD_REFUSAL)} OR ${trustedSql(DRIFT_REFUSAL)}) AND r.operation = ANY(${[...replayable]}::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')
+      ORDER BY r.sequence`);
+  return exec.executeRaw<LostCallerWriteRow>(text, params);
+}
+
+/** repair/failed-writes.ts lostCallerWrites, the compacted refusals. */
+export async function countCompactedCallerRefusals(exec: RawQuery, sourceIds: readonly string[], operations: readonly string[]): Promise<number> {
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS count FROM persistence_requests r
+      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND r.compacted AND (${trustedSql(GUARD_REFUSAL)} OR ${trustedSql(DRIFT_REFUSAL)}) AND r.operation = ANY(${[...operations]}::text[])`);
+  const [row] = await exec.executeRaw<{ count: number }>(text, params);
+  return Number(row?.count ?? 0);
+}
+
+/** repair/failed-writes.ts lostCallerWrites, supersession by slug. */
+export async function listCommittedSlugSpans(exec: RawQuery, sourceIds: readonly string[], slugs: readonly string[], removals: readonly string[]): Promise<CommittedSlugSpan[]> {
+  return exec.executeRaw<CommittedSlugSpan>(
+    `SELECT c.source_id, c.slug, max(c.sequence) FILTER (WHERE c.operation = ANY($3::text[]))::text AS removal, max(c.sequence)::text AS write
+      FROM persistence_requests c WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug`,
+    [[...sourceIds], [...slugs], [...removals]]);
+}
+
+/** repair/failed-writes.ts lostCallerWrites, supersession by digest. */
+export async function listCommittedDigestSpans(exec: RawQuery, sourceIds: readonly string[], slugs: readonly string[], digests: readonly string[]): Promise<CommittedDigestSpan[]> {
+  return exec.executeRaw<CommittedDigestSpan>(
+    `SELECT c.source_id, c.slug, c.digest, max(c.sequence)::text AS same FROM persistence_requests c
+      WHERE c.source_id = ANY($1::text[]) AND c.slug = ANY($2::text[]) AND c.digest = ANY($3::text[]) AND c.state='committed' GROUP BY c.source_id, c.slug, c.digest`,
+    [[...sourceIds], [...slugs], [...digests]]);
+}
+
+/** repair/failed-writes.ts lostCallerWrites, one replay round. */
+export async function listRequestStatesByIds(exec: RawQuery, requestIds: readonly string[]): Promise<Array<{ request_id: string; state: string }>> {
+  return exec.executeRaw<{ request_id: string; state: string }>('SELECT request_id::text, state FROM persistence_requests WHERE request_id = ANY($1::uuid[])', [[...requestIds]]);
+}
+
+/** repair/failed-writes.ts pageRevision. */
+export async function readLivePageRevisionText(exec: RawQuery, sourceId: string, slug: string): Promise<string | null> {
+  const [page] = await exec.executeRaw<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
+  return page?.revision ?? null;
+}
+
+/** repair/failed-writes.ts replayAttempt. */
+export async function readWriteRequestRowByRequestId(exec: RawQuery, requestId: string): Promise<WriteRequest | null> {
+  const [prior] = await exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid', [requestId]);
+  return prior ?? null;
+}
+
+/** repair/failed-writes.ts supersessionBatches. */
+export async function listLaterRequestCounts(exec: RawQuery, ids: readonly string[]): Promise<Array<{ source_id: string; slug: string; later: number }>> {
+  return exec.executeRaw<{ source_id: string; slug: string; later: number }>(
+    `SELECT p.source_id, p.slug, count(*)::int AS later FROM (SELECT source_id, slug, min(sequence) AS sequence FROM persistence_requests
+      WHERE id = ANY($1::uuid[]) GROUP BY 1, 2) p JOIN persistence_requests c ON c.source_id=p.source_id AND c.slug=p.slug AND c.sequence>p.sequence GROUP BY 1, 2`, [[...ids]]);
+}
+
+/** repair/failed-writes.ts verdicts, a source_changed refusal against the page now. */
+export async function readPageUpdatedAfter(exec: RawQuery, sourceId: string, slug: string, at: string | Date): Promise<{ later: boolean } | null> {
+  const [written] = await exec.executeRaw<{ later: boolean }>('SELECT updated_at > $3::timestamptz AS later FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug, at]);
+  return written ?? null;
+}
+
+/** repair/failed-writes.ts verdicts, the first later request that proves a write superseded. */
+export async function listSupersedingRequests(exec: RawQuery, ids: readonly string[]): Promise<SupersessionRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT r.id::text, c.state, c.operation, c.same_intent FROM persistence_requests r CROSS JOIN LATERAL (SELECT c.state, c.operation, c.digest=r.digest AS same_intent
+        FROM persistence_requests c WHERE ${trustedSql(supersessionSql('r', 'c'))} ORDER BY ${trustedSql(supersessionOrderSql('r', 'c'))} LIMIT 1) c WHERE r.id = ANY(${[...ids]}::uuid[])`);
+  return exec.executeRaw<SupersessionRow>(text, params);
+}
+
+/** repair/segmented-mirror.ts apply. */
+export async function listAdmittedRequestIds(exec: RawQuery, requestIds: readonly string[]): Promise<string[]> {
+  const rows = await exec.executeRaw<{ request_id: string }>('SELECT request_id::text AS request_id FROM persistence_requests WHERE request_id=ANY($1::uuid[])', [[...requestIds]]);
+  return rows.map(row => row.request_id);
 }

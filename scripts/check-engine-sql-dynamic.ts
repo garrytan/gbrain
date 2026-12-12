@@ -66,6 +66,8 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  supersessionSql: 'src/core/persistence/terminal-classify.ts: constant supersession predicate over two code-provided request aliases and the constant PAGE_REMOVAL_OPERATIONS list; no values',
+  supersessionOrderSql: 'src/core/persistence/terminal-classify.ts: constant ORDER BY list over two code-provided request aliases; no values',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',

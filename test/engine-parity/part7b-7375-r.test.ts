@@ -6,11 +6,14 @@
 import { afterAll, expect } from 'bun:test';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { PRINCIPAL, seedRequests } from '../helpers/part7b-7375-journal.ts';
+import { PRINCIPAL, journalRequest, seedRequests } from '../helpers/part7b-7375-journal.ts';
+import { createSource } from './harness.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['readRepairCursor', 'writeRepairCursor', 'deleteRepairCursor', 'readJournalCounterTotals', 'listRequestStates'] as const;
+const MEMBERS = ['readRepairCursor', 'writeRepairCursor', 'deleteRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
+  'readLivePageIdText', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listRequestStatesByIds', 'listAdmittedRequestIds'] as const;
 
 async function strict<T>(backend: ParityBackend, member: string, body: () => Promise<T>): Promise<T> {
   try { const result = await body(); reached.add(`${backend}:${member}`); return result; }
@@ -59,4 +62,93 @@ parityTest('readJournalCounterTotals and listRequestStates read the counters and
   expect(byId(states)).toEqual([`${A}:queued`, `${B}:queued`]);
   expect([other, empty]).toEqual([[], []]);
   return { totals: totals.map(t => ({ key: t.key, ids: Number(t.lifetime_ids), bytes: Number(t.terminal_bytes) })), states: byId(states) };
+});
+
+const note = (title: string) => ({ type: 'note' as const, title, compiled_truth: 'body', timeline: '' });
+const D = ['80000000-0000-4000-8000-0000000000d1', '80000000-0000-4000-8000-0000000000d2', '80000000-0000-4000-8000-0000000000d3'];
+
+parityTest('page and journal lookups by slug and by request id answer the same: id, revision, row, states, admitted ids', {
+  methods: ['readLivePageIdText', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listRequestStatesByIds', 'listAdmittedRequestIds', 'putPage', 'softDeletePage'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
+  await e.putPage('notes/gone', note('gone'), { sourceId: 'work' });
+  await e.softDeletePage('notes/gone', { sourceId: 'work' });
+  await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', requestId: D[0]!, done: { state: 'committed', outcome: { status: 'created_or_updated' } } });
+  await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', requestId: D[1]! });
+  const id = await strict(b, 'readLivePageIdText', () => e.readLivePageIdText('work', 'notes/live'));
+  const gone = await strict(b, 'readLivePageIdText', () => e.readLivePageIdText('work', 'notes/gone'));
+  const other = await strict(b, 'readLivePageIdText', () => e.readLivePageIdText('default', 'notes/live'));
+  const revision = await strict(b, 'readLivePageRevisionText', () => e.readLivePageRevisionText('work', 'notes/live'));
+  const noRevision = await strict(b, 'readLivePageRevisionText', () => e.readLivePageRevisionText('work', 'notes/gone'));
+  const row = await strict(b, 'readWriteRequestRowByRequestId', () => e.readWriteRequestRowByRequestId(D[0]!));
+  const missing = await strict(b, 'readWriteRequestRowByRequestId', () => e.readWriteRequestRowByRequestId(D[2]!));
+  const states = await strict(b, 'listRequestStatesByIds', () => e.listRequestStatesByIds([D[0]!, D[1]!, D[2]!]));
+  const noStates = await strict(b, 'listRequestStatesByIds', () => e.listRequestStatesByIds([]));
+  const admitted = await strict(b, 'listAdmittedRequestIds', () => e.listAdmittedRequestIds([D[1]!, D[2]!]));
+  expect({ gone, other, noRevision, missing, noStates }).toEqual({ gone: null, other: null, noRevision: null, missing: null, noStates: [] });
+  expect(typeof id).toBe('string');
+  expect(admitted).toEqual([D[1]!]);
+  // The revision is a random uuid per page: arms agree on its shape and that a second read returns the same one.
+  const again = await strict(b, 'readLivePageRevisionText', () => e.readLivePageRevisionText('work', 'notes/live'));
+  return { idIsText: typeof id, revisionIsUuid: /^[0-9a-f-]{36}$/.test(revision ?? ''), revisionStable: revision === again, row: row && { request_id: String(row.request_id), operation: row.operation, state: row.state, slug: row.slug, source_id: row.source_id },
+    states: states.map(r => `${r.request_id}:${r.state}`).sort(), admitted };
+});
+
+/** Members the Rust store keeps no data for (see the DECISION list): each case runs on the SQL arms and ends on the typed refusal on Rust. */
+async function heldSeed(e: BrainEngine, b: ParityBackend) {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
+  await journalRequest(e, b, { operation: 'extract_facts', sourceId: 'work', slug: 'people/x', digest: 'e'.repeat(64),
+    intent: { kind: 'managed_facts_entity', inputDigest: 'dig-1', batchKey: 'batch-1' }, done: { state: 'conflict', errorCode: 'revision_conflict', errorMessage: 'moved' } });
+  const refused = await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', digest: 'a'.repeat(64),
+    done: { state: 'failed', errorCode: 'writer_coordinator_required', errorMessage: 'a writer holds the key' } });
+  await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', digest: 'a'.repeat(64), done: { state: 'committed', outcome: { status: 'created_or_updated' } } });
+  return refused;
+}
+
+parityTest('listFactExtractionRequests lists the entity requests of the given input digests (held on Rust)', { methods: ['listFactExtractionRequests'] }, async (e, b) => {
+  await heldSeed(e, b);
+  const rows = await e.listFactExtractionRequests(['work'], ['dig-1']);
+  const none = await e.listFactExtractionRequests(['work'], ['dig-none']);
+  expect(none).toEqual([]);
+  return { rows, none };
+});
+
+parityTest('readFactsAbsorbRun reads no run for a key no job holds (held on Rust)', { methods: ['readFactsAbsorbRun'] }, async (e) => {
+  const none = await e.readFactsAbsorbRun('facts-absorb:none');
+  expect(none).toBeNull();
+  return { none };
+});
+
+parityTest('listLostCallerWrites and countCompactedCallerRefusals census the refused caller writes (held on Rust)', { methods: ['listLostCallerWrites', 'countCompactedCallerRefusals'] }, async (e, b) => {
+  await heldSeed(e, b);
+  const lost = await e.listLostCallerWrites(['work'], ['put_page']);
+  const none = await e.listLostCallerWrites(['work'], ['edit_page']);
+  const compacted = await e.countCompactedCallerRefusals(['work'], ['put_page']);
+  expect(none).toEqual([]);
+  return { lost: lost.map(r => ({ slug: r.slug, operation: r.operation, reason: r.reason, unpinned: r.unpinned, stale: r.stale_revision })), compacted };
+});
+
+parityTest('listCommittedSlugSpans and listCommittedDigestSpans span the committed requests of a slug (held on Rust)', { methods: ['listCommittedSlugSpans', 'listCommittedDigestSpans'] }, async (e, b) => {
+  await heldSeed(e, b);
+  const slugs = await e.listCommittedSlugSpans(['work'], ['notes/live', 'notes/none'], ['delete_page']);
+  const digests = await e.listCommittedDigestSpans(['work'], ['notes/live'], ['a'.repeat(64), 'z'.repeat(64)]);
+  return { slugs: slugs.map(s => ({ slug: s.slug, removal: s.removal, write: s.write !== null })), digests: digests.map(d => ({ slug: d.slug, digest: d.digest, same: d.same !== null })) };
+});
+
+parityTest('listLaterRequestCounts and listSupersedingRequests count what came after a refused request (held on Rust)', { methods: ['listLaterRequestCounts', 'listSupersedingRequests'] }, async (e, b) => {
+  const refused = await heldSeed(e, b);
+  const later = await e.listLaterRequestCounts([refused.id]);
+  const superseding = await e.listSupersedingRequests([refused.id]);
+  return { later, superseding: superseding.map(r => ({ state: r.state, operation: r.operation, same_intent: r.same_intent })) };
+});
+
+parityTest('readPageUpdatedAfter says whether a page changed after a moment (held on Rust)', { methods: ['readPageUpdatedAfter'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
+  const past = await e.readPageUpdatedAfter('work', 'notes/live', '2000-01-01T00:00:00Z');
+  const future = await e.readPageUpdatedAfter('work', 'notes/live', '2999-01-01T00:00:00Z');
+  const none = await e.readPageUpdatedAfter('work', 'notes/none', '2000-01-01T00:00:00Z');
+  return { past, future, none };
 });
