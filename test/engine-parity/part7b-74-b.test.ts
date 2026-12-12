@@ -114,11 +114,22 @@ parityTest('listLabelFactCandidates orders each page facts by id, keeps each pag
     expect(order.some(f => f.includes('control'))).toBe(false);
     expect(order).toContain('gap fact');
     for (const slug of slugs) expect(order.indexOf(`${slug} first`)).toBeLessThan(order.indexOf(`${slug} second`));
-    // Page order itself is the engine's collation (Postgres en_US puts 'a-c' after 'ab'; PGLite and the Rust store compare bytes), the same
-    // known SQL-arm difference as scanUnfencedFactRows, so the arms compare the pages as sets and keep the order within a page.
-    const pages = slugs.map(slug => `${slug}: ${order.filter(f => f.startsWith(slug)).join(', ')}`).sort();
     for (const slug of slugs) { const at = order.map((f, i) => (f.startsWith(slug) ? i : -1)).filter(i => i >= 0); expect(at[1]! - at[0]!).toBe(1); }
-    return { pages, gap: order.includes('gap fact') };
+    // The whole sequence against master's ORDER BY f.source_id, f.source_markdown_slug, f.id (engine-sql/part7b-74-b.ts): pages in
+    // slug order, each page's facts by id. PGLite and the Rust store order slugs by bytes ('-' sorts before 'b'), which is the reference.
+    const listed = [...slugs, 'meetings/n-gap'];
+    const sequence = (pageOrder: readonly string[]) => pageOrder.flatMap(slug => (slug === 'meetings/n-gap' ? ['gap fact'] : [`${slug} first`, `${slug} second`]));
+    const reference = sequence([...listed].sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y))));
+    if (b === 'postgres') {
+      // The one documented provider difference: a Postgres server orders the slugs by its own collation (en_US puts 'a-c' after 'ab'), the
+      // same known SQL-arm difference as scanUnfencedFactRows. That arm's reference is the server's own ORDER BY of the same slugs; once its
+      // sequence matches that exactly, it reports the byte-order reference so the arms still compare one value.
+      const server = await e.executeRaw<{ slug: string }>('SELECT s AS slug FROM unnest($1::text[]) s ORDER BY s', [listed]);
+      expect(order).toEqual(sequence(server.map(r => r.slug)));
+      return { order: reference };
+    }
+    expect(order).toEqual(reference);
+    return { order };
   }));
 
 parityTest('countLabelFacts counts only the evidenced, unexcluded epoch rows and caps like the SQL', { methods: ['countLabelFacts', 'putPage', 'insertFacts', 'upsertOpenLoop', 'insertFactWithdrawal', 'softDeletePage'] }, async (e, b) =>
