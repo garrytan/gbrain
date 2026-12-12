@@ -17,13 +17,13 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, type EngineMethod } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
-const BASE = ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig'];
+const BASE: EngineMethod[] = ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig'];
 const SLUGS = ['notes/a', 'notes/b', 'notes/c', 'notes/d', 'notes/e'];
 
 function page(title: string): PageInput {
