@@ -59,7 +59,7 @@ export const QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment('p');
 /** Fact-row twin: excludes facts whose source page (same source, `source_markdown_slug`) is quarantined. */
 export function quarantinedProvenanceFilterFragment(factAlias: string): string {
   return `NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id `
-    + `AND qp.slug = ${factAlias}.source_markdown_slug AND NOT ${quarantineFilterFragment('qp')})`;
+    + `AND qp.slug = ${factAlias}.source_markdown_slug AND NOT ${quarantineFilterFragment('qp')} OFFSET 0)`;
 }
 
 export interface QuarantineMarker {
