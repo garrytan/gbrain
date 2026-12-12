@@ -107,6 +107,36 @@ describe('calibration profiles parity', () => {
       return out;
     });
 
+  // Astra mu-115: getLatestCalibrationProfile selects `id::text AS id`, so its `ORDER BY ..., id DESC` orders that text
+  // output column: of two profiles of one instant, id 9 sorts after id 10 as text and is the one returned. The unchanged
+  // check selects no `id` column, so it orders the number and compares the profile with id 10. Ids differ per engine (a
+  // Postgres sequence keeps counting), so the case fills older rows until the tied pair is the last id of one digit
+  // count and the first of the next (9 and 10, or 99 and 100, ...).
+  parityTest('getLatestCalibrationProfile breaks a tie of one instant by the id as text (9 before 10); the unchanged check by the id as a number',
+    { methods: ['insertCalibrationProfile', 'getLatestCalibrationProfile', 'isCalibrationProfileUnchanged'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const fill = () => engine.insertCalibrationProfile(profile({ holder: 'filler', generatedAt: T(1), modelId: 'filler' }));
+      const lastFillerId = async () => Number((await engine.getLatestCalibrationProfile({ holder: 'filler' }))!.id);
+      await fill();
+      // One filler so far, so this reads its id; ids then count up by one per insert.
+      const first = await lastFillerId();
+      const nines = 10 ** String(first + 1).length - 1;
+      for (let id = first + 1; id < nines; id++) await fill();
+      await engine.insertCalibrationProfile(profile({ holder: 'tied', generatedAt: T(2), modelId: 'tie-lower-id', brier: 0.25 }));
+      await engine.insertCalibrationProfile(profile({ holder: 'tied', generatedAt: T(2), modelId: 'tie-higher-id', brier: 0.5 }));
+      const latest = await engine.getLatestCalibrationProfile({ holder: 'tied', sourceId: 'default' });
+      const spec = { sourceId: 'default', holder: 'tied', totalResolved: 12, accuracy: 0.7, partialRate: 0.1 };
+      const out = {
+        latest: latest?.model_id,
+        latestIdDigits: String(latest?.id).length,
+        nineDigits: String(nines).length,
+        unchangedLower: await engine.isCalibrationProfileUnchanged({ ...spec, brier: 0.25, modelId: 'tie-lower-id' }),
+        unchangedHigher: await engine.isCalibrationProfileUnchanged({ ...spec, brier: 0.5, modelId: 'tie-higher-id' }),
+      };
+      expect(out).toEqual({ latest: 'tie-lower-id', latestIdDigits: out.nineDigits, nineDigits: out.nineDigits, unchangedLower: false, unchangedHigher: true });
+      return { latest: out.latest, idIsAllNines: /^9+$/.test(String(latest?.id)), unchangedLower: out.unchangedLower, unchangedHigher: out.unchangedHigher };
+    });
+
   parityTest('isCalibrationProfileUnchanged compares only the latest profile of the source and holder, REAL-rounded, NULL-safe',
     { methods: ['insertCalibrationProfile', 'isCalibrationProfileUnchanged'] }, async (engine, backend) => {
       await seed(engine, backend);
