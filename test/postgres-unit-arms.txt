@@ -191,6 +191,7 @@ test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
+test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
@@ -840,6 +841,7 @@ test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
 test/migrations-v0_14_0-engines.serial.test.ts
+test/migrations-v0_28_0-engines.serial.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts

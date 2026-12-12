@@ -444,6 +444,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPurgeProbeItems', 'readSourcePurgeFlags', 'listLiveChunksByIds', 'readWriteRequestById', 'findTopologyChanges',
   'hasNotifierCoverage', 'readCapacityForecastInputs', 'readSegmentedGateEvidence', 'hasBeliefEvents',
   'listPageTrustTiersByKey', 'pageAwaitsRederive',
+  // v0.28.0 on a Rust brain: the belief-history coverage read the takes fence path reaches.
+  'listCoveredSources',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

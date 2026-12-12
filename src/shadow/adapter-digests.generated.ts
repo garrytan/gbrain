@@ -57,7 +57,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/aliases.ts", "b64731ccbdcb411c3c54f0e26b82e47b3df3e04e6cd091b994ff010b9f27c91e"],
 
-  ["store-members/belief-ledger.ts", "0c03a0b848f6d1a6258f7f42e36b7c744b18aa233121e30c313f80691abd73d2"],
+  ["store-members/belief-ledger.ts", "f6b0c555fa13df0663756dc700f49605435f3b9d7ef8dafeab82fbcd4534c6e8"],
 
   ["store-members/belief-purge-ledger.ts", "61c94aab7241d6b4a298a0479c65e226618122263f34c476c55996a86408a3cb"],
 
