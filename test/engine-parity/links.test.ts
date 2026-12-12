@@ -23,6 +23,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { Link, PageInput, PageType, RelationalFanoutOpts, SearchResult } from '../../src/core/types.ts';
 import { linkFamily } from '../../src/core/search/relational-chain.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
@@ -582,6 +583,83 @@ describe('engine parity: relational fan-out', () => {
       const none = await engine.listPageLinksForFailback('fb/missing', 'default');
       expect(none).toEqual([]);
       return { visible, hub, removed, alt, none };
+    },
+  );
+
+  parityTest(
+    'listPageLinksForFailback keeps a link whose far end, origin or own page is rederive-hidden or private, in link-id order',
+    { methods: ['listPageLinksForFailback', 'getLinks', 'addLink', 'putPage', 'getPage'] },
+    async (engine, backend) => {
+      // Fixture: the marker as chronicle-backfill.test.ts writes it (the Rust engine serves no positional form).
+      const mark = async (slug: string) => {
+        const id = String((await engine.getPage(slug))!.id);
+        if (backend === 'rust') await (engine as RustEngine).openStore('listRederiveHeldConceptIds').brain.markNeedsRederive({ table: 'pages', ids: [id], sourceId: 'default', requestId: null, reason: 'test', hiddenNow: [] });
+        else await engine.markNeedsRederive('pages', [id], 'default', null, 'test', []);
+      };
+      await seedPages(engine, ['fm/hub', 'fm/open', 'fm/held-to', 'fm/held-origin', 'fm/held-from']);
+      await engine.putPage('fm/private-to', page('fm/private-to', { frontmatter: { visibility: 'private' } }));
+      await engine.putPage('fm/private-from', page('fm/private-from', { frontmatter: { visibility: 'private' } }));
+      // Insert order is the link-id order the read must return (the rows do not sort by slug or type).
+      await engine.addLink('fm/hub', 'fm/private-to', 'private ctx', 'cites', 'manual');
+      await engine.addLink('fm/hub', 'fm/held-to', 'held ctx', 'cites', 'manual');
+      await engine.addLink('fm/hub', 'fm/open', 'origin ctx', 'key_people', 'frontmatter', 'fm/held-origin', 'key_people');
+      await engine.addLink('fm/hub', 'fm/open', 'open ctx', 'cites', 'manual');
+      await engine.addLink('fm/held-from', 'fm/open', 'held from ctx', 'cites', 'manual');
+      await engine.addLink('fm/held-from', 'fm/held-to', 'held both ctx', 'cites', 'manual');
+      await engine.addLink('fm/private-from', 'fm/open', 'private from ctx', 'cites', 'manual');
+      const before = (await engine.getLinks('fm/hub', { sourceId: 'default' })).map((l) => `${l.to_slug}:${l.context}`).sort();
+      await mark('fm/held-to');
+      await mark('fm/held-origin');
+      await mark('fm/held-from');
+      // The ordinary read hides the link to the held target and the link from the held origin; the failback read does not.
+      const visible = (await engine.getLinks('fm/hub', { sourceId: 'default' })).map((l) => `${l.to_slug}:${l.context}`).sort();
+      expect(before).toContain('fm/held-to:held ctx');
+      expect(visible).not.toContain('fm/held-to:held ctx');
+      expect(visible).not.toContain('fm/open:origin ctx');
+      const rows = (r: Link[]) => linkViews(r).map((l) => [l.from_slug, l.to_slug, l.link_type, l.context, l.link_source, l.origin_slug, l.origin_source_id, l.origin_field]);
+      const hub = await engine.listPageLinksForFailback('fm/hub', 'default');
+      expect(rows(hub)).toEqual([
+        ['fm/hub', 'fm/private-to', 'cites', 'private ctx', 'manual', null, null, null],
+        ['fm/hub', 'fm/held-to', 'cites', 'held ctx', 'manual', null, null, null],
+        ['fm/hub', 'fm/open', 'key_people', 'origin ctx', 'frontmatter', 'fm/held-origin', 'default', 'key_people'],
+        ['fm/hub', 'fm/open', 'cites', 'open ctx', 'manual', null, null, null],
+      ]);
+      const held = await engine.listPageLinksForFailback('fm/held-from', 'default');
+      expect(rows(held)).toEqual([
+        ['fm/held-from', 'fm/open', 'cites', 'held from ctx', 'manual', null, null, null],
+        ['fm/held-from', 'fm/held-to', 'cites', 'held both ctx', 'manual', null, null, null],
+      ]);
+      const priv = await engine.listPageLinksForFailback('fm/private-from', 'default');
+      expect(rows(priv)).toEqual([['fm/private-from', 'fm/open', 'cites', 'private from ctx', 'manual', null, null, null]]);
+      expect(hub.every((l) => l.from_source_id === 'default' && l.to_source_id === 'default')).toBe(true);
+      return { before, visible, hub: linkViews(hub), held: linkViews(held), priv: linkViews(priv) };
+    },
+  );
+
+  parityTest(
+    'listPageLinksForFailback after a hard delete: a purged far end takes its link row with it, a purged origin leaves the link with null origin slug, and a soft-deleted far end stays',
+    { methods: ['listPageLinksForFailback', 'addLink', 'putPage', 'softDeletePage', 'deletePage'] },
+    async (engine) => {
+      // Schema note: links.to_page_id is ON DELETE CASCADE and links.origin_page_id is ON DELETE SET NULL, so a link row
+      // that outlives its far end cannot exist; this case pins what a hard delete leaves behind instead.
+      await seedPages(engine, ['pg/hub', 'pg/soft', 'pg/purged', 'pg/origin', 'pg/kept']);
+      await engine.addLink('pg/hub', 'pg/purged', 'purged ctx', 'cites', 'manual');
+      await engine.addLink('pg/hub', 'pg/soft', 'soft ctx', 'cites', 'manual');
+      await engine.addLink('pg/hub', 'pg/kept', 'origin ctx', 'key_people', 'frontmatter', 'pg/origin', 'key_people');
+      await engine.addLink('pg/hub', 'pg/kept', 'kept ctx', 'cites', 'manual');
+      await engine.softDeletePage('pg/soft');
+      const before = (await engine.listPageLinksForFailback('pg/hub', 'default')).map((l) => `${l.to_slug}:${l.context}`);
+      expect(before).toEqual(['pg/purged:purged ctx', 'pg/soft:soft ctx', 'pg/kept:origin ctx', 'pg/kept:kept ctx']);
+      await engine.deletePage('pg/purged');
+      await engine.deletePage('pg/origin');
+      const after = await engine.listPageLinksForFailback('pg/hub', 'default');
+      const view = linkViews(after).map((l) => [l.to_slug, l.link_type, l.context, l.origin_slug, l.origin_source_id]);
+      expect(view).toEqual([
+        ['pg/soft', 'cites', 'soft ctx', null, null],
+        ['pg/kept', 'key_people', 'origin ctx', null, null],
+        ['pg/kept', 'cites', 'kept ctx', null, null],
+      ]);
+      return { before, after: linkViews(after) };
     },
   );
 });
