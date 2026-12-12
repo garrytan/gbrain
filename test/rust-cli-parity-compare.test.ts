@@ -132,6 +132,7 @@ describe('what the comparator does not set aside', () => {
   });
 
   test('a real timestamp under a timestamp key is still replaced', () => {
+    expect(equal('{"computed_at":"2026-12-12T12:00:00.500Z"}\n', '{"computed_at":"2026-12-13T09:30:01.500Z"}\n')).toBe(true);
     expect(equal('{"updated_at":"2026-12-12T12:00:00.500Z"}\n', '{"updated_at":"2026-12-13T09:30:01.500Z"}\n')).toBe(true);
   });
 });

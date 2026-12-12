@@ -15,8 +15,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * fixture holds (the timeline codec writes a date that way), so it stays in what is compared.
  */
 const INSTANT = /^(?!\d{4}-\d{2}-\d{2}[T ]00:00:00(\.0+)?(Z|\+00:?00)?$)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
-/** Wall-clock stamps by key (the keys of test/rust-engine-differential.test.ts, plus first_seen). */
-const TIMESTAMP_KEY = /(^|_)(created_at|updated_at|updated_at_iso|deleted_at|snapshot_at|ingested_at|embedded_at|last_written_at|last_sync_at|last_checked|first_seen)$/;
+/** Wall-clock stamps by key (the keys of test/rust-engine-differential.test.ts, plus first_seen, computed_at). */
+const TIMESTAMP_KEY = /(^|_)(created_at|updated_at|updated_at_iso|deleted_at|snapshot_at|ingested_at|embedded_at|last_written_at|last_sync_at|last_checked|first_seen|computed_at)$/;
 /** Timings and values read off the clock (how long ago "now" a page changed). */
 const CLOCK_KEY = /(^|_)(latency_ms|duration_ms|duration_s|elapsed_ms|took_ms|days_since_effective)$/;
 /** Row ids: serial numbers that follow insert order, never the brain's content. */
