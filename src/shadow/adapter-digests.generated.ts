@@ -321,11 +321,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/private-provenance.ts", "e8b845c54a52adf2b39eb51f82cd0db9a5df7a86ab2c38b987e5f8b8121b8648"],
 
-  ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
+  ["store-members/purge-absent-stores.ts", "3598e2ad0c8c76a8f9774e06db678bf6c3653cd5a8080dc087a133816dd76aa7"],
 
   ["store-members/purge-plan.ts", "e794fb35ebe15506f5d54f7b2b73e952c9ccc21e2cfdffcccb9c878f27231e64"],
 
-  ["store-members/purge-receipt.ts", "d49531245bfe3f1a361be78d51affcb77cb430387e084244f339c71a8f7572fb"],
+  ["store-members/purge-receipt.ts", "bbb8477017f2f0b560534535f1103ac76b3fdafdf90591965aa500e96189e385"],
 
   ["store-members/quoted-takes.ts", "05449ab5a09b28d367e3c0f725cd25ada75eb3897eebe6d74a303899f2c4e117"],
 

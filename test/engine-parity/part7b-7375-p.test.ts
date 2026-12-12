@@ -274,8 +274,8 @@ for (const [label, names, error] of [
 parityTest('readPurgeReplaySchema keeps a table the store holds no rows for, as the SQL schema has it', {
   methods: ['readPurgeReplaySchema'],
 }, async (e, backend) => strict(backend, 'readPurgeReplaySchema', async () => {
-  const { STORE_ABSENT_PROBE_TABLES, RECEIPT_ABSENT_SLUG_STORES } = await import('../../src/core/rust-engine/store-members/purge-absent-stores.ts');
-  const unstored = [...STORE_ABSENT_PROBE_TABLES, ...RECEIPT_ABSENT_SLUG_STORES].sort();
+  const { UNSTORED_RELATIONS } = await import('../../src/core/rust-engine/store-members/purge-absent-stores.ts');
+  const unstored = [...UNSTORED_RELATIONS].sort();
   const schema = await e.readPurgeReplaySchema([...unstored, ...unstored.map(n => `public.${n.toUpperCase()}`)]);
   expect(schema.stores).toEqual([...unstored, ...unstored.map(n => `public.${n.toUpperCase()}`)]);
   return schema;
