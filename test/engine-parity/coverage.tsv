@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1113/1317
+# covered: 1124/1328
 # chunks_p8_83: 3/3
 # doctor_pages_p8_83: 1/1
 # doctor_search_p8_83: 1/1
@@ -25,6 +25,7 @@
 # segmented_body_p8_83: 1/1
 # takes_p8_83: 1/1
 # write_misc_p8_83: 10/10
+# part7b_76_journal: 11/11
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -346,6 +347,17 @@ readGitGapPageBatch	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapSourceRow	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapSourceRows	write_misc_p8_83	yes	1	no	yes	yes	serves
 writeOpCheckpointRecord	write_misc_p8_83	yes	1	no	yes	yes	serves
+readTakeClaim	part7b_76_journal	yes	1	no	yes	yes	serves
+upsertTakeHorizon	part7b_76_journal	yes	2	no	yes	yes	serves
+deleteTakeHorizon	part7b_76_journal	yes	1	no	yes	yes	serves
+listTakeHorizons	part7b_76_journal	yes	2	no	yes	yes	serves
+listHorizonScanRows	part7b_76_journal	yes	1	no	yes	yes	serves
+readForecastPredictions	part7b_76_journal	yes	1	no	yes	yes	serves
+readPredictionLedgerEvents	part7b_76_journal	yes	1	no	yes	yes	serves
+readLatestTakeGrades	part7b_76_journal	yes	1	no	yes	yes	serves
+readDreamDeferralReceipt	part7b_76_journal	yes	1	no	yes	yes	serves
+listLaterPersistenceRequests	part7b_76_journal	yes	1	no	yes	yes	serves
+listCommittedOutputRequests	part7b_76_journal	yes	1	no	yes	yes	serves
 resolveFrozenHits	c1a_page_delivery	yes	2	no	yes	yes	serves
 probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
@@ -531,7 +543,7 @@ readAccessStateUnreadable	access_policy_reads_direct	yes	1	no	yes	yes	serves
 listAccessCoverage	access_policy_reads_direct	yes	2	no	yes	yes	serves
 readAccessPolicyRevisions	access_policy_reads_direct	yes	1	no	yes	yes	serves
 listAccessRules	access_policy_reads_direct	yes	2	no	yes	yes	serves
-deleteTakesByIds	take_fence_direct	yes	1	no	yes	yes	serves
+deleteTakesByIds	take_fence_direct	yes	3	no	yes	yes	serves
 listTakeIdsLeavingFence	take_fence_direct	yes	1	no	yes	yes	serves
 readInlinePageRegions	page_metadata_direct	yes	1	no	yes	yes	serves
 readPageChunkerVersion	page_metadata_direct	yes	1	no	yes	yes	serves
@@ -1062,13 +1074,13 @@ getPage	pages	yes	102	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	370	yes	yes	yes	serves
+putPage	pages	yes	375	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	92	yes	yes	yes	serves
+softDeletePage	pages	yes	94	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	6	no	yes	yes	serves
@@ -1241,9 +1253,9 @@ upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
 listFiles	raw_files	yes	8	no	yes	yes	refuses:raw_sql
-addTakesBatch	takes	yes	33	yes	yes	yes	serves
+addTakesBatch	takes	yes	37	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
-listTakes	takes	yes	18	no	yes	yes	serves
+listTakes	takes	yes	19	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
 searchTakesVector	takes	yes	3	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -1341,7 +1353,7 @@ readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	16	no	yes	yes	serves
-readLedgerSource	import_guards	yes	13	no	yes	yes	serves
+readLedgerSource	import_guards	yes	14	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
 setWriteContext	import_guards	no	0	no	-	-	-

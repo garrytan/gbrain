@@ -449,6 +449,18 @@ impl Brain {
             s.list_latest_take_grades(&filter)
         })
     }
+    /// `readLatestTakeGrades(takeIds)`: the newest verdict row of each listed take that has one, by take id.
+    #[napi]
+    pub fn read_latest_take_grades<'env>(
+        &self,
+        env: &'env Env,
+        take_ids: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let ids: Vec<i64> = required(take_ids, "readLatestTakeGrades takeIds")?;
+            s.read_latest_take_grades(&ids)
+        })
+    }
     /// `readLiveTakePage({ pageId, rowNum, claim })`: `{ slug, source_id }` or null.
     #[napi]
     pub fn read_live_take_page<'env>(

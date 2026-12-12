@@ -344,6 +344,7 @@ test/engine-parity/part7-repair33-checkpoint.test.ts
 test/engine-parity/part7-repair33-replay.test.ts
 test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
+test/engine-parity/part7b-76.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
