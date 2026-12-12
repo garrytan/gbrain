@@ -30,7 +30,7 @@ import { mkdirSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isoWeekFilename, resolveAuditDir } from '../audit-week-file.ts';
 import { estimateMaxCostUsd, ANTHROPIC_PRICING } from '../anthropic-pricing.ts';
-import { canonicalLookup, type ModelPricing } from '../model-pricing.ts';
+import { canonicalLookup, priceAtPromptSize, type ModelPricing } from '../model-pricing.ts';
 import type { BrainEngine } from '../engine.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
@@ -82,6 +82,27 @@ export interface BudgetMeterOpts {
   auditPath?: string;
 }
 
+export interface PerRequestEstimate {
+  estimatedInputTokens: number;
+  maxOutputTokens: number;
+  calls?: number;
+}
+
+export function buildBatchSubmitEstimate(
+  modelId: string,
+  perRequestEstimates: PerRequestEstimate[],
+  label?: string,
+): SubmitEstimate {
+  let estimatedInputTokens = 0;
+  let maxOutputTokens = 0;
+  for (const req of perRequestEstimates) {
+    const calls = req.calls ?? 1;
+    estimatedInputTokens += calls * req.estimatedInputTokens;
+    maxOutputTokens += calls * req.maxOutputTokens;
+  }
+  return { modelId, estimatedInputTokens, maxOutputTokens, perRequestEstimates, label };
+}
+
 export interface SubmitEstimate {
   /** Resolved Anthropic model id (e.g. 'claude-opus-4-7'). */
   modelId: string;
@@ -89,6 +110,12 @@ export interface SubmitEstimate {
   estimatedInputTokens: number;
   /** Max output tokens passed to the LLM call. Upper-bounds the output cost. */
   maxOutputTokens: number;
+  /**
+   * Optional per-request breakdown when one atomic check covers multiple
+   * separate LLM calls so `long_prompt` tiers are evaluated per request
+   * rather than against aggregate input tokens.
+   */
+  perRequestEstimates?: PerRequestEstimate[];
   /** Logical label for the submit (synthesize / verdict / drift / ...). */
   label?: string;
 }
@@ -152,15 +179,41 @@ export class BudgetMeter {
       return Number.isFinite(cost) ? cost : null;
     }
     if (LOCAL_MODEL_PROVIDERS.has(splitProviderModelId(estimate.modelId).provider ?? '')) return 0;
-    const p = canonicalLookup(estimate.modelId);
-    const raw = p
-      ? (estimate.estimatedInputTokens / 1_000_000) * p.input +
-        (estimate.maxOutputTokens      / 1_000_000) * p.output
-      : estimateMaxCostUsd(
-          estimate.modelId,
-          estimate.estimatedInputTokens,
-          estimate.maxOutputTokens,
-        );
+    const rawPricing = canonicalLookup(estimate.modelId);
+    let raw: number | null;
+    if (rawPricing) {
+      if (estimate.perRequestEstimates && estimate.perRequestEstimates.length > 0) {
+        let total = 0;
+        let valid = true;
+        for (const req of estimate.perRequestEstimates) {
+          const calls = req.calls ?? 1;
+          if (
+            !Number.isFinite(calls) || calls < 0 ||
+            !Number.isFinite(req.estimatedInputTokens) || req.estimatedInputTokens < 0 ||
+            !Number.isFinite(req.maxOutputTokens) || req.maxOutputTokens < 0
+          ) {
+            valid = false;
+            break;
+          }
+          const p = priceAtPromptSize(rawPricing, req.estimatedInputTokens);
+          total += calls * (
+            (req.estimatedInputTokens / 1_000_000) * p.input +
+            (req.maxOutputTokens      / 1_000_000) * p.output
+          );
+        }
+        raw = valid ? total : null;
+      } else {
+        const p = priceAtPromptSize(rawPricing, estimate.estimatedInputTokens);
+        raw = (estimate.estimatedInputTokens / 1_000_000) * p.input +
+          (estimate.maxOutputTokens          / 1_000_000) * p.output;
+      }
+    } else {
+      raw = estimateMaxCostUsd(
+        estimate.modelId,
+        estimate.estimatedInputTokens,
+        estimate.maxOutputTokens,
+      );
+    }
     // A non-finite estimate must not reach the accumulator. Both tables are
     // plain object literals, so a model id colliding with an inherited key
     // ('constructor', 'toString', '__proto__') resolves to a truthy

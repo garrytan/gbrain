@@ -129,6 +129,7 @@ describe('GPT-6 reasoningEffort wire preservation on the native OpenAI lane', ()
     ['gpt-6.2-sol', 'low', 2000],
     ['gpt-6-astra', 'low', 2000],
     ['gpt-6.2-astra', 'low', 2000],
+    ['gpt-6.3-astra', 'low', 2000],
     ['gpt-6-chat', undefined, 2000],
   ];
 
