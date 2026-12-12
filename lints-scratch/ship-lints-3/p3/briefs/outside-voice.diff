@@ -1,0 +1,1531 @@
+diff --git a/.github/workflows/rust-engine.yml b/.github/workflows/rust-engine.yml
+index ef065a56b5..4d7f81b9b8 100644
+--- a/.github/workflows/rust-engine.yml
++++ b/.github/workflows/rust-engine.yml
+@@ -9,6 +9,10 @@ name: Rust engine
+ #              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, no Rust
+ #              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
+ #              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
++#              The text-rule ratchet (rust/scripts/check-text-rule-ratchet.mjs, plain Node) fails when a
++#              gbrain-store file adds `.trim()`, `.to_lowercase()` or `is_whitespace` above
++#              its ceiling in rust/scripts/text-rule-ratchet.tsv. Clippy also applies the workspace lints in
++#              rust/Cargo.toml: every `#[allow]` needs a reason and every `unsafe` block a `// SAFETY:` comment.
+ #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
+ #              that loads it as a seven-day artifact, so no other Linux job installs Rust or builds the addon.
+ #   addon      runs the Bun smoke test (rust/smoke/run.ts, including a `bun build --compile` executable) on
+@@ -304,6 +308,11 @@ jobs:
+         run: |
+           node rust/scripts/check-store-boundaries.mjs --self-test
+           node rust/scripts/check-store-boundaries.mjs
++      # Plain Node too: a hand-copied JavaScript or Postgres text rule shows before the Rust build.
++      - name: Text-rule ratchet (no new hand-copied trim, lowercase or whitespace rule)
++        run: |
++          node rust/scripts/check-text-rule-ratchet.mjs --self-test
++          node rust/scripts/check-text-rule-ratchet.mjs
+       - name: Install Bun for boundary regression tests
+         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+         with:
+@@ -346,6 +355,8 @@ jobs:
+       - name: Format
+         working-directory: rust
+         run: cargo fmt --check
++      # The workspace lints in rust/Cargo.toml apply here: an `#[allow]` without a reason and an `unsafe`
++      # block without a `// SAFETY:` comment fail with the other warnings.
+       - name: Clippy
+         working-directory: rust
+         run: cargo clippy --all-targets --locked -- -D warnings
+diff --git a/rust/Cargo.toml b/rust/Cargo.toml
+index 4e48785d1d..b4cba1a94a 100644
+--- a/rust/Cargo.toml
++++ b/rust/Cargo.toml
+@@ -10,6 +10,13 @@ license = "MIT"
+ publish = false
+ rust-version = "1.100"
+ 
++# Every crate opts in with `[lints] workspace = true`. CI runs clippy with `-D warnings`, so each of these fails the build.
++[workspace.lints.clippy]
++# An `#[allow(...)]` must say why: `#[allow(lint, reason = "...")]`.
++allow_attributes_without_reason = "warn"
++# Every `unsafe` block and `unsafe impl` needs a `// SAFETY:` comment that says why it is sound.
++undocumented_unsafe_blocks = "warn"
++
+ [profile.release]
+ # The binding turns a Rust panic into a JavaScript error with catch_unwind, which needs unwinding.
+ panic = "unwind"
+diff --git a/rust/crates/gbrain-napi/Cargo.toml b/rust/crates/gbrain-napi/Cargo.toml
+index 26ee7da360..8d80383768 100644
+--- a/rust/crates/gbrain-napi/Cargo.toml
++++ b/rust/crates/gbrain-napi/Cargo.toml
+@@ -28,3 +28,6 @@ sha2 = "0.10"
+ [build-dependencies]
+ napi-build = "2"
+ sha2 = "0.10"
++
++[lints]
++workspace = true
+diff --git a/rust/crates/gbrain-napi/src/families/connector_orphans.rs b/rust/crates/gbrain-napi/src/families/connector_orphans.rs
+index 64fc0b0ca3..c4915395d6 100644
+--- a/rust/crates/gbrain-napi/src/families/connector_orphans.rs
++++ b/rust/crates/gbrain-napi/src/families/connector_orphans.rs
+@@ -54,7 +54,10 @@ impl Brain {
+ 
+     /// `deleteOrphanConnectorCheckpoint(row, loadable, bounds)`: true when the row was deleted.
+     #[napi]
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "one parameter per argument of the JavaScript member it binds"
++    )]
+     pub fn delete_orphan_connector_checkpoint<'env>(
+         &self,
+         env: &'env Env,
+diff --git a/rust/crates/gbrain-napi/src/families/jobs.rs b/rust/crates/gbrain-napi/src/families/jobs.rs
+index 2fbb4bf113..a09628a61e 100644
+--- a/rust/crates/gbrain-napi/src/families/jobs.rs
++++ b/rust/crates/gbrain-napi/src/families/jobs.rs
+@@ -198,7 +198,10 @@ impl Brain {
+ 
+     /// `failJob(id, lockToken, errorText, newStatus, backoffMs?, result?)`: the failed row, or null.
+     #[napi]
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "one parameter per argument of the JavaScript member it binds"
++    )]
+     pub fn fail_job<'env>(
+         &self,
+         env: &'env Env,
+diff --git a/rust/crates/gbrain-napi/src/families/retention_purge.rs b/rust/crates/gbrain-napi/src/families/retention_purge.rs
+index 694a7570ea..3371479f9e 100644
+--- a/rust/crates/gbrain-napi/src/families/retention_purge.rs
++++ b/rust/crates/gbrain-napi/src/families/retention_purge.rs
+@@ -65,7 +65,10 @@ impl Brain {
+ 
+     /// `recordPurgeFailureRecord(row)`: stores or bumps the failure record; resolves null.
+     #[napi]
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "one parameter per argument of the JavaScript member it binds"
++    )]
+     pub fn record_purge_failure_record<'env>(
+         &self,
+         env: &'env Env,
+diff --git a/rust/crates/gbrain-napi/src/families/seed.rs b/rust/crates/gbrain-napi/src/families/seed.rs
+index 977453a600..9575268cf7 100644
+--- a/rust/crates/gbrain-napi/src/families/seed.rs
++++ b/rust/crates/gbrain-napi/src/families/seed.rs
+@@ -92,7 +92,10 @@ impl Brain {
+     /// `replaceRelationRows(seedId, relation, generation, keys, rows, digests)`: resolves
+     /// `{ upserted, deleted, skipped_older, displaced, dropped, unmapped_columns, losses }`.
+     #[napi]
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "one parameter per argument of the JavaScript member it binds"
++    )]
+     pub fn replace_relation_rows<'env>(
+         &self,
+         env: &'env Env,
+@@ -115,7 +118,10 @@ impl Brain {
+     /// `replaceInterval(seedId, relation, generation, lo, hi, rows, digests)`: resolves the same
+     /// shape. `lo` (inclusive) and `hi` (exclusive) are hex sort keys; `null` is unbounded.
+     #[napi]
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "one parameter per argument of the JavaScript member it binds"
++    )]
+     pub fn replace_interval<'env>(
+         &self,
+         env: &'env Env,
+diff --git a/rust/crates/gbrain-napi/src/lib.rs b/rust/crates/gbrain-napi/src/lib.rs
+index 694f329e96..1a7fa593ae 100644
+--- a/rust/crates/gbrain-napi/src/lib.rs
++++ b/rust/crates/gbrain-napi/src/lib.rs
+@@ -9,18 +9,36 @@
+ //! covers them); `binding` is the thin layer that turns them into JavaScript values.
+ 
+ // The napi macros register exports at load time, so under `cargo test` they look unused.
+-#[cfg_attr(test, allow(dead_code))]
++#[cfg_attr(
++    test,
++    allow(
++        dead_code,
++        reason = "the napi macros register exports at load time, so cargo test sees no caller"
++    )
++)]
+ mod binding;
+ #[cfg(test)]
+ mod boundary_props;
+ pub mod error;
+-#[cfg_attr(test, allow(dead_code))]
++#[cfg_attr(
++    test,
++    allow(
++        dead_code,
++        reason = "the napi macros register exports at load time, so cargo test sees no caller"
++    )
++)]
+ mod families;
+ pub mod pool;
+ #[cfg(test)]
+ mod statement_panic_tests;
+ mod store_bind;
+-#[cfg_attr(test, allow(dead_code))]
++#[cfg_attr(
++    test,
++    allow(
++        dead_code,
++        reason = "the napi macros register exports at load time, so cargo test sees no caller"
++    )
++)]
+ mod store_binding;
+ 
+ /// A digest of the `rust/` sources the addon was built from. `build.rs` documents how it is
+diff --git a/rust/crates/gbrain-sim/Cargo.toml b/rust/crates/gbrain-sim/Cargo.toml
+index f763dded57..d89c672ff6 100644
+--- a/rust/crates/gbrain-sim/Cargo.toml
++++ b/rust/crates/gbrain-sim/Cargo.toml
+@@ -8,3 +8,6 @@ rust-version.workspace = true
+ description = "Deterministic simulation harness for the gbrain Rust engine: seeded scheduler, fake clock, fault-injecting disk, history checkers. No dependencies."
+ 
+ [dependencies]
++
++[lints]
++workspace = true
+diff --git a/rust/crates/gbrain-store/Cargo.toml b/rust/crates/gbrain-store/Cargo.toml
+index ac0cbfb120..e23b16ecc8 100644
+--- a/rust/crates/gbrain-store/Cargo.toml
++++ b/rust/crates/gbrain-store/Cargo.toml
+@@ -41,3 +41,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
+ [[example]]
+ name = "keyword_scale"
+ test = true
++
++[lints]
++workspace = true
+diff --git a/rust/crates/gbrain-store/examples/vector_scale.rs b/rust/crates/gbrain-store/examples/vector_scale.rs
+index a5c1ddf34c..e3ace11177 100644
+--- a/rust/crates/gbrain-store/examples/vector_scale.rs
++++ b/rust/crates/gbrain-store/examples/vector_scale.rs
+@@ -498,6 +498,7 @@ fn with_scan<T>(path: &str, f: impl FnOnce() -> T) -> T {
+     // SAFETY: the tool runs on one thread and no other thread reads the environment.
+     unsafe { std::env::set_var("GBRAIN_RUST_VECTOR_SCAN", path) };
+     let out = f();
++    // SAFETY: the tool runs on one thread and no other thread reads the environment.
+     unsafe { std::env::remove_var("GBRAIN_RUST_VECTOR_SCAN") };
+     out
+ }
+diff --git a/rust/crates/gbrain-store/src/chunks.rs b/rust/crates/gbrain-store/src/chunks.rs
+index 17f7d7e0ab..76b1c6365a 100644
+--- a/rust/crates/gbrain-store/src/chunks.rs
++++ b/rust/crates/gbrain-store/src/chunks.rs
+@@ -518,7 +518,10 @@ pub(crate) fn embedding_dimensions(read: &dyn KvRead) -> Result<usize> {
+ /// With `keep_unlisted` only the indexes in `chunks` are written: every other chunk of the page
+ /// stays as it was (PGLite's `upsertChunks` with `sealChunkerVersion`, whose caller deleted the
+ /// rows it replaces and kept the rest).
+-#[allow(clippy::too_many_arguments)]
++#[allow(
++    clippy::too_many_arguments,
++    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++)]
+ pub(crate) fn replace_chunks_at(
+     tx: &mut dyn KvWrite,
+     page: &mut PageRecord,
+@@ -1030,7 +1033,6 @@ pub(crate) fn keyed_chunks(
+ /// Writes segment chunks for `generation` after the page's highest chunk index and returns their
+ /// indexes in input order.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn append_segment_chunks(
+     tx: &mut dyn KvWrite,
+     page_id: u64,
+@@ -1127,7 +1129,6 @@ pub(crate) fn append_segment_chunks(
+ 
+ /// Records the page's new body generation and live occurrence offsets.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn publish_segment_chunks(
+     tx: &mut dyn KvWrite,
+     page_id: u64,
+@@ -1146,14 +1147,12 @@ pub(crate) fn publish_segment_chunks(
+ 
+ /// Deletes the page's segment view (a page deleted for good).
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn forget_segment_view(tx: &mut dyn KvWrite, page_id: u64) -> Result<()> {
+     tx.delete(&segment_view_key(page_id))
+ }
+ 
+ /// Number of the page's chunks that `pred` matches.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn count_chunks_matching(
+     read: &dyn KvRead,
+     page_id: u64,
+@@ -1168,7 +1167,6 @@ pub(crate) fn count_chunks_matching(
+ /// Removes the page's chunks that `pred` matches, with their postings, and calls the chunk-delete
+ /// hook once with their sorted ids. Returns those ids.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn delete_chunks_matching(
+     tx: &mut dyn KvWrite,
+     page_id: u64,
+@@ -1194,7 +1192,6 @@ pub(crate) fn delete_chunks_matching(
+ 
+ /// The segment chunks of the given occurrences, at or below `max_generation` when it is given.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn occurrence_match(
+     place: Option<SegmentPlace>,
+     occurrences: &BTreeSet<u64>,
+@@ -1208,7 +1205,6 @@ pub(crate) fn occurrence_match(
+ 
+ /// The segment chunks of `generation` whose occurrence is not in `keep`.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn generation_match(
+     place: Option<SegmentPlace>,
+     generation: u64,
+@@ -1221,7 +1217,7 @@ pub(crate) fn generation_match(
+ 
+ /// Removes the segment chunks of `occurrences` (at or below `max_generation` when given).
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
++#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
+ pub(crate) fn delete_occurrence_chunks(
+     tx: &mut dyn KvWrite,
+     page_id: u64,
+@@ -1235,7 +1231,7 @@ pub(crate) fn delete_occurrence_chunks(
+ 
+ /// Removes the segment chunks of `generation` whose occurrence is not in `keep`.
+ // The page-body family is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
++#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
+ pub(crate) fn delete_generation_chunks(
+     tx: &mut dyn KvWrite,
+     page_id: u64,
+diff --git a/rust/crates/gbrain-store/src/facts.rs b/rust/crates/gbrain-store/src/facts.rs
+index 0296ab90fb..a04b29c124 100644
+--- a/rust/crates/gbrain-store/src/facts.rs
++++ b/rust/crates/gbrain-store/src/facts.rs
+@@ -1000,7 +1000,10 @@ fn fence_row(
+ /// whose page was soft-deleted, still exist. Only a deleted row (a page re-extract, a source
+ /// delete) is gone. The caller matches the slug against `^facts/[0-9]{1,18}$` first.
+ // Called by eval_capture (lane 5) once it drops its `facts/<id>` refusal.
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "eval capture calls it once it drops its facts/<id> refusal"
++)]
+ pub(crate) fn fact_exists(read: &dyn KvRead, id: u64, source_ids: &[String]) -> Result<bool> {
+     Ok(read_fact(read, id)?
+         .is_some_and(|row| source_ids.is_empty() || source_ids.contains(&row.source_id)))
+@@ -1771,7 +1774,10 @@ pub(crate) fn ranked_time(r: &FactRecord, now: i64) -> i64 {
+ }
+ 
+ impl Store {
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++    )]
+     fn list_facts(
+         &self,
+         op: &str,
+diff --git a/rust/crates/gbrain-store/src/facts/privacy.rs b/rust/crates/gbrain-store/src/facts/privacy.rs
+index db9dcf7837..050b893f77 100644
+--- a/rust/crates/gbrain-store/src/facts/privacy.rs
++++ b/rust/crates/gbrain-store/src/facts/privacy.rs
+@@ -615,7 +615,10 @@ fn member_access_allows_by(
+ }
+ 
+ /// [`member_access_allows_by`] with the satisfied folder rules named by the caller.
+-#[allow(clippy::too_many_arguments)]
++#[allow(
++    clippy::too_many_arguments,
++    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++)]
+ fn member_access_allows_satisfying(
+     read: &dyn KvRead,
+     page: &PageRecord,
+diff --git a/rust/crates/gbrain-store/src/keyword.rs b/rust/crates/gbrain-store/src/keyword.rs
+index 57b85eda26..bad566bc27 100644
+--- a/rust/crates/gbrain-store/src/keyword.rs
++++ b/rust/crates/gbrain-store/src/keyword.rs
+@@ -93,7 +93,10 @@ pub(crate) use prefold::Hint as PrefoldHint;
+ pub use titles::{TitleAttempt, TitleAttemptKind};
+ pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
+ 
+-#[allow(unused_imports)]
++#[allow(
++    unused_imports,
++    reason = "re-exported for the families that call it; some builds use none of these names"
++)]
+ pub(crate) use rank::{ts_rank, ts_rank_cd};
+ 
+ /// The write-time half of `update_chunk_search_vector`: builds the chunk's `search_vector` and returns the error the
+@@ -102,9 +105,15 @@ pub(crate) use rank::{ts_rank, ts_rank_cd};
+ pub(crate) fn check_chunk_vector(chunk: &crate::chunks::ChunkRecord) -> crate::error::Result<()> {
+     filters::chunk_vector(chunk).map(|_| ())
+ }
+-#[allow(unused_imports)]
++#[allow(
++    unused_imports,
++    reason = "re-exported for the families that call it; some builds use none of these names"
++)]
+ pub(crate) use stem::pg_lower;
+-#[allow(unused_imports)]
++#[allow(
++    unused_imports,
++    reason = "re-exported for the families that call it; some builds use none of these names"
++)]
+ pub(crate) use tsearch::{
+     FtsConfig, TsQuery, TsVector, Weight, concat, fts_input, or_of_lexemes, phraseto_tsquery,
+     plainto_tsquery, plainto_tsquery_in, plainto_tsquery_simple, setweight, to_tsvector,
+@@ -115,7 +124,10 @@ pub(crate) use tsearch::{deep_spawns, reset_deep_spawns};
+ 
+ pub(crate) use title_fuzzy::{real_to_js, sql_ilike, sql_like};
+ 
+-#[allow(unused_imports)]
++#[allow(
++    unused_imports,
++    reason = "re-exported for the families that call it; some builds use none of these names"
++)]
+ pub(crate) use trgm::{
+     TRGM_SIMILARITY_THRESHOLD, TRGM_STRICT_WORD_SIMILARITY_THRESHOLD,
+     TRGM_WORD_SIMILARITY_THRESHOLD, trgm_similarity, trgm_strict_word_similarity,
+diff --git a/rust/crates/gbrain-store/src/keyword/parser.rs b/rust/crates/gbrain-store/src/keyword/parser.rs
+index 730435dad5..ad6b0300f0 100644
+--- a/rust/crates/gbrain-store/src/keyword/parser.rs
++++ b/rust/crates/gbrain-store/src/keyword/parser.rs
+@@ -29,7 +29,10 @@ use actions::{
+ };
+ 
+ /// The 23 token types of the default parser. Discriminants are PG's `tokid`.
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "mirrors every Postgres ts_parse token type; not all are used"
++)]
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) enum TokenType {
+     Asciiword = 1,
+@@ -57,7 +60,10 @@ pub(crate) enum TokenType {
+     Entity = 23,
+ }
+ 
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "mirrors every Postgres ts_parse token type; not all are used"
++)]
+ impl TokenType {
+     /// PG's `tokid` (the first column of `ts_parse`).
+     pub(crate) fn tokid(self) -> u8 {
+@@ -470,7 +476,10 @@ impl<'a> Parser<'a> {
+ }
+ 
+ /// The rows of `select tokid, token from ts_parse('default', $1)`, in order, blanks included.
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "mirrors every Postgres ts_parse token type; not all are used"
++)]
+ pub(crate) fn parse(text: &str) -> Vec<(TokenType, &str)> {
+     let wstr: Vec<char> = text.chars().collect();
+     let mut prs = Parser::new(text.as_bytes(), &wstr);
+diff --git a/rust/crates/gbrain-store/src/keyword/rank.rs b/rust/crates/gbrain-store/src/keyword/rank.rs
+index ef8703c4f7..7999dea490 100644
+--- a/rust/crates/gbrain-store/src/keyword/rank.rs
++++ b/rust/crates/gbrain-store/src/keyword/rank.rs
+@@ -10,7 +10,10 @@
+ // The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
+ // searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
+ // only the golden tests use them.
+-#![allow(dead_code)]
++#![allow(
++    dead_code,
++    reason = "only the golden tests use these until the keyword members call them"
++)]
+ 
+ use super::tsearch::{
+     CheckCondition, MAXENTRYPOS, PhraseData, QItem, Tern, TsQuery, TsVector, ts_execute, wep_pos,
+diff --git a/rust/crates/gbrain-store/src/keyword/stem.rs b/rust/crates/gbrain-store/src/keyword/stem.rs
+index ed8d38bd3b..9f0a1bb455 100644
+--- a/rust/crates/gbrain-store/src/keyword/stem.rs
++++ b/rust/crates/gbrain-store/src/keyword/stem.rs
+@@ -23,7 +23,8 @@
+ //! `among` tables (`find_among`, `find_among_b`).
+ //!
+ //! Nothing in this crate calls these functions yet, so the items carry `allow(dead_code)`.
+-#![allow(dead_code)]
++// diff-guard-ok: this allow already existed; the change only adds its reason string.
++#![allow(dead_code, reason = "nothing in this crate calls these functions yet")]
+ 
+ /// `english.stop` from PostgreSQL 18 (`src/backend/snowball/stopwords/english.stop`).
+ const ENGLISH_STOPWORDS: [&str; 127] = [
+diff --git a/rust/crates/gbrain-store/src/keyword/trgm.rs b/rust/crates/gbrain-store/src/keyword/trgm.rs
+index 3e795cc6db..d39aec638c 100644
+--- a/rust/crates/gbrain-store/src/keyword/trgm.rs
++++ b/rust/crates/gbrain-store/src/keyword/trgm.rs
+@@ -22,7 +22,10 @@
+ //!
+ //! Other families call these functions (searchTakes and others), so the items carry
+ //! `allow(dead_code)` until a caller in this crate uses them.
+-#![allow(dead_code)]
++#![allow(
++    dead_code,
++    reason = "other families call these; no caller in this crate uses them yet"
++)]
+ 
+ use super::parser::is_alnum_char;
+ use super::stem::pg_lower;
+diff --git a/rust/crates/gbrain-store/src/keyword/tsearch.rs b/rust/crates/gbrain-store/src/keyword/tsearch.rs
+index b5d86d8673..e697d882c0 100644
+--- a/rust/crates/gbrain-store/src/keyword/tsearch.rs
++++ b/rust/crates/gbrain-store/src/keyword/tsearch.rs
+@@ -21,7 +21,10 @@
+ // The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
+ // searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
+ // only the golden tests use them.
+-#![allow(dead_code)]
++#![allow(
++    dead_code,
++    reason = "only the golden tests use these until the keyword members call them"
++)]
+ 
+ use super::parser::{TokenType, parse};
+ use super::stem::{english_stem, pg_lower};
+@@ -135,7 +138,10 @@ fn wep_make(weight: u16, pos: u16) -> u16 {
+ }
+ 
+ /// A tsvector weight label.
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "mirrors all four Postgres tsvector weights; not all are built"
++)]
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(crate) enum Weight {
+     A = 3,
+@@ -921,7 +927,10 @@ fn mblen(s: &[u8], at: usize) -> usize {
+ 
+ // The names follow the C enum (WAITFIRSTOPERAND, WAITOPERAND, WAITOPERATOR).
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-#[allow(clippy::enum_variant_names)]
++#[allow(
++    clippy::enum_variant_names,
++    reason = "the names follow the C enum (WAITFIRSTOPERAND, WAITOPERAND, WAITOPERATOR)"
++)]
+ enum WebState {
+     WaitFirstOperand,
+     WaitOperand,
+diff --git a/rust/crates/gbrain-store/src/lib.rs b/rust/crates/gbrain-store/src/lib.rs
+index 4d82b28bbd..ee5bea1ce0 100644
+--- a/rust/crates/gbrain-store/src/lib.rs
++++ b/rust/crates/gbrain-store/src/lib.rs
+@@ -273,7 +273,8 @@ pub struct Store {
+     pub(crate) env: Arc<dyn Env>,
+     /// Decoded vectors, kept across reads (`vectors.rs`). It is fed from committed snapshots
+     /// only.
+-    #[allow(dead_code)] // the vector search family reads it
++    // diff-guard-ok: this allow already existed; the change only adds its reason string.
++    #[allow(dead_code, reason = "the vector search family reads it")]
+     pub(crate) vectors: vectors::VectorCache,
+     /// The write trust context: the transaction-local trust settings (`write_trust.rs`).
+     pub(crate) write_context: write_trust::WriteContextSlot,
+diff --git a/rust/crates/gbrain-store/src/link_queries/atom_backlog.rs b/rust/crates/gbrain-store/src/link_queries/atom_backlog.rs
+index 0a94c32a19..4aca1b6a51 100644
+--- a/rust/crates/gbrain-store/src/link_queries/atom_backlog.rs
++++ b/rust/crates/gbrain-store/src/link_queries/atom_backlog.rs
+@@ -50,7 +50,10 @@ pub struct AtomBacklogQuery {
+     pub min_chars: usize,
+     /// Accepted and unused: it bounds the partial dispositions the store never records.
+     #[serde(default)]
+-    #[allow(dead_code)]
++    #[allow(
++        dead_code,
++        reason = "accepted and unused: it bounds partial dispositions the store never records"
++    )]
+     pub max_input_chars: Option<i64>,
+     #[serde(default)]
+     pub connector_exclusion: Option<ConnectorExclusion>,
+diff --git a/rust/crates/gbrain-store/src/links.rs b/rust/crates/gbrain-store/src/links.rs
+index 07c2bd877f..336db24266 100644
+--- a/rust/crates/gbrain-store/src/links.rs
++++ b/rust/crates/gbrain-store/src/links.rs
+@@ -522,7 +522,10 @@ fn link_row(heads: &mut Heads, link: &LinkRecord, from: &PageHead, to: &PageHead
+ }
+ 
+ /// One BFS walk (`bfsWalkCtes`): `(page id, depth)` in visit order, uncapped by the row cap.
+-#[allow(clippy::too_many_arguments)]
++#[allow(
++    clippy::too_many_arguments,
++    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++)]
+ fn bfs_walk(
+     read: &dyn KvRead,
+     heads: &mut Heads,
+diff --git a/rust/crates/gbrain-store/src/ontology.rs b/rust/crates/gbrain-store/src/ontology.rs
+index 40325d557e..d8d768fecd 100644
+--- a/rust/crates/gbrain-store/src/ontology.rs
++++ b/rust/crates/gbrain-store/src/ontology.rs
+@@ -141,7 +141,10 @@ impl OntologyQuery {
+     ) -> Result<bool> {
+         // SQL binds the floor as the column's REAL type, so compare at f32: a stored 0.7 is
+         // 0.699999988 and still meets a floor of 0.7.
+-        #[allow(clippy::cast_possible_truncation)]
++        #[allow(
++            clippy::cast_possible_truncation,
++            reason = "SQL binds the floor as the REAL column type, so it is compared at f32"
++        )]
+         let floor = self.min_confidence as f32;
+         if r.confidence < floor || floor.is_nan() {
+             return Ok(false);
+diff --git a/rust/crates/gbrain-store/src/page_body/derivation_sweep.rs b/rust/crates/gbrain-store/src/page_body/derivation_sweep.rs
+index 80e86436e1..6b6eb1dbb7 100644
+--- a/rust/crates/gbrain-store/src/page_body/derivation_sweep.rs
++++ b/rust/crates/gbrain-store/src/page_body/derivation_sweep.rs
+@@ -71,7 +71,7 @@ struct Batch {
+     /// Per page: rows in scope, rows past the prefilter, rows deleted.
+     pages: PageWork,
+     /// The derivation keys the batch visited (read by the tests that bound it).
+-    #[cfg_attr(not(test), allow(dead_code))]
++    #[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
+     visited: usize,
+ }
+ 
+diff --git a/rust/crates/gbrain-store/src/page_columns.rs b/rust/crates/gbrain-store/src/page_columns.rs
+index 1780b6db45..a4e1639099 100644
+--- a/rust/crates/gbrain-store/src/page_columns.rs
++++ b/rust/crates/gbrain-store/src/page_columns.rs
+@@ -22,7 +22,10 @@ pub(crate) struct PageColumns<'a> {
+ impl PageColumns<'_> {
+     /// Adds the column `name`. Dates go as ISO strings (`env::iso`), as core writes its own; the
+     /// TypeScript decoder turns the page dates it knows into `Date`.
+-    #[allow(dead_code)] // No family adds a column yet; the first one built calls this.
++    #[allow(
++        dead_code,
++        reason = "no family adds a column yet; the first one built calls this"
++    )]
+     pub(crate) fn set(&mut self, name: &str, value: Value) {
+         // Two writers of one column is a bug in a family: tests fail on it, and a release build
+         // keeps the value written first.
+diff --git a/rust/crates/gbrain-store/src/pages.rs b/rust/crates/gbrain-store/src/pages.rs
+index 960c774a93..2286a2a3eb 100644
+--- a/rust/crates/gbrain-store/src/pages.rs
++++ b/rust/crates/gbrain-store/src/pages.rs
+@@ -62,7 +62,6 @@ pub(crate) const NEXT_VERSION_ID: &str = "next_version_id";
+ pub(crate) struct PageText(Option<String>);
+ 
+ // The page_body family is the first writer and reader of a NULL column; until it lands only the tests call these.
+-#[cfg_attr(not(test), allow(dead_code))]
+ impl PageText {
+     /// The NULL column of a segmented shell page.
+     pub(crate) fn null() -> Self {
+@@ -1520,7 +1519,6 @@ fn claim_tags<'a>(
+ /// slug, and the caller then returns the error so the transaction keeps nothing. The caller
+ /// versions the page before, and records the alias after; this moves only the page.
+ // aliases (updateSlug) is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn rename_page(
+     tx: &mut dyn KvWrite,
+     env: &dyn Env,
+@@ -2677,7 +2675,6 @@ fn search_timeline_key(page_id: u64) -> Vec<u8> {
+ 
+ /// The search timeline of page `page_id`, or `None` when no seal sent one.
+ // The keyword family (`searchTitles`) is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn search_timeline(read: &dyn KvRead, page_id: u64) -> Result<Option<SearchTimeline>> {
+     get_json(read, &search_timeline_key(page_id))
+ }
+diff --git a/rust/crates/gbrain-store/src/raw_files.rs b/rust/crates/gbrain-store/src/raw_files.rs
+index 7d568df749..fb91450bc4 100644
+--- a/rust/crates/gbrain-store/src/raw_files.rs
++++ b/rust/crates/gbrain-store/src/raw_files.rs
+@@ -531,7 +531,6 @@ pub(crate) fn source_file_count(read: &dyn KvRead, source_id: &str) -> Result<u6
+ 
+ /// Deletes this family's records keyed by a source that is deleted (`cascade::remove_source_rows`):
+ /// the files of that source, with their page index entries.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
+     let files: Vec<(Vec<u8>, FileRecord)> = collect_values(&*tx, &[keys::RAW_FILES, FILE])?;
+     for (key, file) in files {
+diff --git a/rust/crates/gbrain-store/src/seed/follow.rs b/rust/crates/gbrain-store/src/seed/follow.rs
+index ca803a02bf..93c23668ee 100644
+--- a/rust/crates/gbrain-store/src/seed/follow.rs
++++ b/rust/crates/gbrain-store/src/seed/follow.rs
+@@ -1116,7 +1116,10 @@ impl Store {
+     /// exactly `rows` with a sort key in `[lo, hi)` (`None`: unbounded). Entries in the interval that
+     /// are not among them are deleted, the rows are stored over their old versions or inserted. One
+     /// write transaction.
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++    )]
+     pub fn replace_interval(
+         &self,
+         seed_id: &str,
+diff --git a/rust/crates/gbrain-store/src/timeline.rs b/rust/crates/gbrain-store/src/timeline.rs
+index ed6dd1897d..b4be687a40 100644
+--- a/rust/crates/gbrain-store/src/timeline.rs
++++ b/rust/crates/gbrain-store/src/timeline.rs
+@@ -251,14 +251,12 @@ pub(crate) fn remove_entry_by_id(
+ 
+ /// The next timeline entry id, from the same counter `addTimelineEntry` uses (the `serial`).
+ // timeline_queries (upsertEventProjection) is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn next_entry_id(tx: &mut dyn KvWrite) -> Result<u64> {
+     next_id(tx, NEXT_TIMELINE_ID)
+ }
+ 
+ /// The entry at `E page_id date id`, if there is one.
+ // timeline_queries (upsertEventProjection) is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn read_entry(
+     read: &dyn KvRead,
+     page_id: u64,
+@@ -278,7 +276,6 @@ pub(crate) fn read_entry(
+ /// resets `G` to the newest `created_at` of the rows left, or deletes it when no row is left. On a
+ /// refusal the caller returns the error, so the write transaction keeps nothing.
+ // timeline_queries (upsertEventProjection) is the first caller.
+-#[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn put_entry(
+     tx: &mut dyn KvWrite,
+     old: Option<&TimelineRecord>,
+diff --git a/rust/crates/gbrain-store/src/timeline_queries/event_rows.rs b/rust/crates/gbrain-store/src/timeline_queries/event_rows.rs
+index f21f2f03f2..82a1106e0d 100644
+--- a/rust/crates/gbrain-store/src/timeline_queries/event_rows.rs
++++ b/rust/crates/gbrain-store/src/timeline_queries/event_rows.rs
+@@ -90,7 +90,10 @@ fn projections_of(
+ /// or, when the event index names a stored projection, updates its page, source, summary and
+ /// detail and keeps its id and `created_at` (`ON CONFLICT (event_page_id, date) DO UPDATE`).
+ /// `date` is already parsed. Shared by `upsertEventProjection` and `restoreEventProjection`.
+-#[allow(clippy::too_many_arguments)]
++#[allow(
++    clippy::too_many_arguments,
++    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
++)]
+ pub(super) fn put_event_projection(
+     tx: &mut dyn KvWrite,
+     depth_id: u64,
+diff --git a/rust/crates/gbrain-store/src/trust.rs b/rust/crates/gbrain-store/src/trust.rs
+index 88db8eb28b..3c2eceedb8 100644
+--- a/rust/crates/gbrain-store/src/trust.rs
++++ b/rust/crates/gbrain-store/src/trust.rs
+@@ -45,7 +45,10 @@
+ // `pages::snapshot_in`) and the takes and timeline writers (through `row_trust::stamp_row`) call it.
+ // The rest of the TS contract it mirrors (`content_columns`, the exported constants) is read only
+ // by its tests.
+-#[allow(dead_code)]
++#[allow(
++    dead_code,
++    reason = "parts of the TypeScript contract it mirrors are read only by its tests"
++)]
+ mod stamp;
+ 
+ pub mod allow_rules;
+diff --git a/rust/crates/gbrain-store/src/wanted_links.rs b/rust/crates/gbrain-store/src/wanted_links.rs
+index e548bf64ec..f9be8744c2 100644
+--- a/rust/crates/gbrain-store/src/wanted_links.rs
++++ b/rust/crates/gbrain-store/src/wanted_links.rs
+@@ -230,7 +230,7 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
+ /// Deletes the wanted records whose origin is in a source that is deleted. The link_queries
+ /// family's `remove_source_rows` deletes these keys with the rest of `q <source> \0`; this is for
+ /// a caller that removes only this family's records.
+-#[cfg_attr(not(test), allow(dead_code))]
++#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
+ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
+     let mut prefix = source_prefix(source_id);
+     prefix.push(WANTED);
+diff --git a/rust/crates/gbrain-store/tests/cli_reads_doctor_terminal.rs b/rust/crates/gbrain-store/tests/cli_reads_doctor_terminal.rs
+index 1268fb96ad..95c1257b22 100644
+--- a/rust/crates/gbrain-store/tests/cli_reads_doctor_terminal.rs
++++ b/rust/crates/gbrain-store/tests/cli_reads_doctor_terminal.rs
+@@ -104,7 +104,10 @@ impl Seed {
+     }
+ 
+     /// Admits a request and returns its row id and request id.
+-    #[allow(clippy::too_many_arguments)]
++    #[allow(
++        clippy::too_many_arguments,
++        reason = "a test helper that takes every field of the row it builds"
++    )]
+     fn admit(
+         &mut self,
+         s: &Store,
+diff --git a/rust/crates/gbrain-store/tests/common/mod.rs b/rust/crates/gbrain-store/tests/common/mod.rs
+index f73a662a76..d7f0c4b705 100644
+--- a/rust/crates/gbrain-store/tests/common/mod.rs
++++ b/rust/crates/gbrain-store/tests/common/mod.rs
+@@ -1,4 +1,7 @@
+-#![allow(dead_code)]
++#![allow(
++    dead_code,
++    reason = "shared by many test files; each uses only some of the helpers"
++)]
+ //! Shared helpers for the integration tests.
+ 
+ use gbrain_store::{OpenOptions, Store};
+diff --git a/rust/crates/gbrain-store/tests/follow_apply_memory.rs b/rust/crates/gbrain-store/tests/follow_apply_memory.rs
+index 14c80ac0c1..faa51e6897 100644
+--- a/rust/crates/gbrain-store/tests/follow_apply_memory.rs
++++ b/rust/crates/gbrain-store/tests/follow_apply_memory.rs
+@@ -24,15 +24,18 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
+ /// Every allocation, to compare how much work two calls did.
+ static CALLS: AtomicUsize = AtomicUsize::new(0);
+ 
++// SAFETY: every method forwards to `System` with the caller's own pointer and layout, so the `GlobalAlloc` contract holds as it does for `System`; the counters are atomics.
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         CALLS.fetch_add(1, Ordering::SeqCst);
+         let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+         PEAK.fetch_max(live, Ordering::SeqCst);
++        // SAFETY: forwards the caller's layout unchanged; `GlobalAlloc::alloc` gives the same guarantees.
+         unsafe { System.alloc(layout) }
+     }
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+         LIVE.fetch_sub(layout.size(), Ordering::SeqCst);
++        // SAFETY: `ptr` came from this allocator, which got it from `System`, with this same layout.
+         unsafe { System.dealloc(ptr, layout) }
+     }
+     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+@@ -42,6 +45,7 @@ unsafe impl GlobalAlloc for Counting {
+             LIVE.fetch_sub(layout.size() - new_size, Ordering::SeqCst) - (layout.size() - new_size)
+         };
+         PEAK.fetch_max(live, Ordering::SeqCst);
++        // SAFETY: `ptr` came from `System` through this allocator with `layout`; the caller upholds the rest.
+         unsafe { System.realloc(ptr, layout, new_size) }
+     }
+ }
+diff --git a/rust/crates/gbrain-store/tests/jobs_filtered_reads_memory.rs b/rust/crates/gbrain-store/tests/jobs_filtered_reads_memory.rs
+index f418acbc60..a9cffb7a81 100644
+--- a/rust/crates/gbrain-store/tests/jobs_filtered_reads_memory.rs
++++ b/rust/crates/gbrain-store/tests/jobs_filtered_reads_memory.rs
+@@ -16,14 +16,17 @@ struct Counting;
+ static CURRENT: AtomicUsize = AtomicUsize::new(0);
+ static PEAK: AtomicUsize = AtomicUsize::new(0);
+ 
++// SAFETY: every method forwards to `System` with the caller's own pointer and layout, so the `GlobalAlloc` contract holds as it does for `System`; the counters are atomics.
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         let now = CURRENT.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+         PEAK.fetch_max(now, Ordering::SeqCst);
++        // SAFETY: forwards the caller's layout unchanged; `GlobalAlloc::alloc` gives the same guarantees.
+         unsafe { System.alloc(layout) }
+     }
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+         CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
++        // SAFETY: `ptr` came from this allocator, which got it from `System`, with this same layout.
+         unsafe { System.dealloc(ptr, layout) }
+     }
+     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+@@ -34,6 +37,7 @@ unsafe impl GlobalAlloc for Counting {
+         } else {
+             CURRENT.fetch_sub(layout.size() - new_size, Ordering::SeqCst);
+         }
++        // SAFETY: `ptr` came from `System` through this allocator with `layout`; the caller upholds the rest.
+         unsafe { System.realloc(ptr, layout, new_size) }
+     }
+ }
+diff --git a/rust/crates/gbrain-store/tests/memory_env/mod.rs b/rust/crates/gbrain-store/tests/memory_env/mod.rs
+index 6c5aeb8cd7..1abe6b4919 100644
+--- a/rust/crates/gbrain-store/tests/memory_env/mod.rs
++++ b/rust/crates/gbrain-store/tests/memory_env/mod.rs
+@@ -1,4 +1,7 @@
+-#![allow(dead_code)]
++#![allow(
++    dead_code,
++    reason = "shared by many test files; each uses only some of the helpers"
++)]
+ //! A store on a clock the test moves, for the memory-record families (dream, contradictions,
+ //! facts, ontology, raw_files, stats). `GBRAIN_RUST_CONCURRENT_WRITES=1` puts it on the
+ //! concurrent-write record file (`OccKv`), as `common::open` does, so the gate checks both modes.
+diff --git a/rust/crates/gbrain-store/tests/persistence.rs b/rust/crates/gbrain-store/tests/persistence.rs
+index 9e9ba2cf26..0c0817c6e4 100644
+--- a/rust/crates/gbrain-store/tests/persistence.rs
++++ b/rust/crates/gbrain-store/tests/persistence.rs
+@@ -1644,7 +1644,10 @@ fn attribution_backfill_targets_the_rows_exactly_one_committed_request_proves()
+ }
+ 
+ /// A request on `slug` settled `state` with `code` and `message`, as the consumer leaves one.
+-#[allow(clippy::too_many_arguments)]
++#[allow(
++    clippy::too_many_arguments,
++    reason = "a test helper that takes every field of the row it builds"
++)]
+ fn settled_with(
+     store: &Store,
+     request: &str,
+diff --git a/rust/crates/gbrain-store/tests/relation_digest_memory.rs b/rust/crates/gbrain-store/tests/relation_digest_memory.rs
+index fcafffa6e7..c0e7b2d25d 100644
+--- a/rust/crates/gbrain-store/tests/relation_digest_memory.rs
++++ b/rust/crates/gbrain-store/tests/relation_digest_memory.rs
+@@ -13,14 +13,17 @@ struct Counting;
+ static LIVE: AtomicUsize = AtomicUsize::new(0);
+ static PEAK: AtomicUsize = AtomicUsize::new(0);
+ 
++// SAFETY: every method forwards to `System` with the caller's own pointer and layout, so the `GlobalAlloc` contract holds as it does for `System`; the counters are atomics.
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+         PEAK.fetch_max(live, Ordering::SeqCst);
++        // SAFETY: forwards the caller's layout unchanged; `GlobalAlloc::alloc` gives the same guarantees.
+         unsafe { System.alloc(layout) }
+     }
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+         LIVE.fetch_sub(layout.size(), Ordering::SeqCst);
++        // SAFETY: `ptr` came from this allocator, which got it from `System`, with this same layout.
+         unsafe { System.dealloc(ptr, layout) }
+     }
+ }
+diff --git a/rust/crates/gbrain-store/tests/relation_digest_stream.rs b/rust/crates/gbrain-store/tests/relation_digest_stream.rs
+index 3d309768b1..0e09b3f545 100644
+--- a/rust/crates/gbrain-store/tests/relation_digest_stream.rs
++++ b/rust/crates/gbrain-store/tests/relation_digest_stream.rs
+@@ -12,14 +12,17 @@ struct Counting;
+ static LIVE: AtomicUsize = AtomicUsize::new(0);
+ static PEAK: AtomicUsize = AtomicUsize::new(0);
+ 
++// SAFETY: every method forwards to `System` with the caller's own pointer and layout, so the `GlobalAlloc` contract holds as it does for `System`; the counters are atomics.
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+         PEAK.fetch_max(live, Ordering::SeqCst);
++        // SAFETY: forwards the caller's layout unchanged; `GlobalAlloc::alloc` gives the same guarantees.
+         unsafe { System.alloc(layout) }
+     }
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+         LIVE.fetch_sub(layout.size(), Ordering::SeqCst);
++        // SAFETY: `ptr` came from this allocator, which got it from `System`, with this same layout.
+         unsafe { System.dealloc(ptr, layout) }
+     }
+ }
+diff --git a/rust/crates/gbrain-store/tests/transaction_scan_memory.rs b/rust/crates/gbrain-store/tests/transaction_scan_memory.rs
+index 2674d0d2b0..292493fa95 100644
+--- a/rust/crates/gbrain-store/tests/transaction_scan_memory.rs
++++ b/rust/crates/gbrain-store/tests/transaction_scan_memory.rs
+@@ -15,14 +15,17 @@ struct Counting;
+ static LIVE: AtomicUsize = AtomicUsize::new(0);
+ static PEAK: AtomicUsize = AtomicUsize::new(0);
+ 
++// SAFETY: every method forwards to `System` with the caller's own pointer and layout, so the `GlobalAlloc` contract holds as it does for `System`; the counters are atomics.
+ unsafe impl GlobalAlloc for Counting {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         let live = LIVE.fetch_add(layout.size(), Ordering::SeqCst) + layout.size();
+         PEAK.fetch_max(live, Ordering::SeqCst);
++        // SAFETY: forwards the caller's layout unchanged; `GlobalAlloc::alloc` gives the same guarantees.
+         unsafe { System.alloc(layout) }
+     }
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+         LIVE.fetch_sub(layout.size(), Ordering::SeqCst);
++        // SAFETY: `ptr` came from this allocator, which got it from `System`, with this same layout.
+         unsafe { System.dealloc(ptr, layout) }
+     }
+ }
+diff --git a/rust/scripts/check-text-rule-ratchet.mjs b/rust/scripts/check-text-rule-ratchet.mjs
+new file mode 100644
+index 0000000000..b47312e78e
+--- /dev/null
++++ b/rust/scripts/check-text-rule-ratchet.mjs
+@@ -0,0 +1,448 @@
++#!/usr/bin/env node
++// Keeps hand-written copies of JavaScript and Postgres text rules in the Rust store from growing.
++//
++// The Rust engine must answer exactly like the TypeScript engines. Plain Rust text calls differ from
++// JavaScript and Postgres at the edges: `str::trim` removes U+0085 and keeps U+FEFF (JavaScript does
++// the opposite), `to_lowercase` follows the Rust toolchain's Unicode tables, `char::is_whitespace`
++// uses Unicode White_Space.
++//
++// This check counts those calls in each file of rust/crates/gbrain-store/src (comments and string
++// literals do not count) and compares each count with the ceiling in
++// rust/scripts/text-rule-ratchet.tsv. A count above its ceiling fails. A file the table does not list
++// may have none. A count below its ceiling passes and prints a note: run with --write to lower the
++// ceilings (rows noted `in-flight` hold room for code not yet on master and are kept). Counts only go down unless a reviewer accepts a raised ceiling in the table.
++//
++// Rules (exact text matches, so a call spelled another way, such as a raw identifier, is not seen):
++//   str-trim          `.trim()`
++//   to-lowercase      `.to_lowercase()`
++//   is-whitespace     any use of `is_whitespace` (method call or `char::is_whitespace` path)
++// Float printing is not counted here: a text match cannot tell a float from an integer reliably.
++// A symbolic link under src, or a linked ceiling table, is an error (exit 2): a linked module is still
++// compiled, so it must not go uncounted, and `--write` must not write through a link.
++// Usage:
++//   node rust/scripts/check-text-rule-ratchet.mjs              check (exit 0 ok, 1 over a ceiling, 2 setup error)
++//   node rust/scripts/check-text-rule-ratchet.mjs --write      lower ceilings to their counts (never raises or adds a row)
++//   node rust/scripts/check-text-rule-ratchet.mjs --counts     print every nonzero count as TSV
++//   node rust/scripts/check-text-rule-ratchet.mjs --self-test  run the built-in good and bad cases
++// The root can also come from GBRAIN_GUARD_ROOT or --root <dir>.
++
++import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
++import { randomBytes } from 'node:crypto';
++import { tmpdir } from 'node:os';
++import { dirname, join, relative, resolve } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { stripRust } from './check-store-boundaries.mjs';
++
++const SCRIPT = fileURLToPath(import.meta.url);
++const SRC_REL = 'rust/crates/gbrain-store/src';
++const TABLE_REL = 'rust/scripts/text-rule-ratchet.tsv';
++export const RULES = ['str-trim', 'to-lowercase', 'is-whitespace'];
++const HEADER = [
++  '# Ceilings for hand-written text-rule calls in rust/crates/gbrain-store/src (rust/scripts/check-text-rule-ratchet.mjs).',
++  '# A count may only go down. Lower a ceiling with --write; raise one only with a reviewer-visible edit and a note.',
++  'path\trule\tmax\tnote',
++];
++
++/** True when `text` (the span between a call's parentheses) holds anything but whitespace and comments. */
++function hasArgument(text) {
++  let i = 0;
++  while (i < text.length) {
++    if (/\s/.test(text[i])) {
++      i++;
++    } else if (text.startsWith('//', i)) {
++      const end = text.indexOf('\n', i);
++      if (end < 0) return false;
++      i = end;
++    } else if (text.startsWith('/*', i)) {
++      let depth = 1;
++      i += 2;
++      while (i < text.length && depth > 0) {
++        if (text.startsWith('/*', i)) { depth++; i += 2; }
++        else if (text.startsWith('*/', i)) { depth--; i += 2; }
++        else i++;
++      }
++    } else {
++      return true;
++    }
++  }
++  return false;
++}
++
++/** Counts the `.name()` method calls in `code` (comments and string literals already blanked). A dot that follows
++ * another dot is a range (`0..name()`), not a method call. A literal between the parentheses blanks to spaces, so the
++ * original text decides: `.name("x")` has an argument and is not the argument-less `str` method, while a comment
++ * between the parentheses (even one that holds a quote) is not an argument. */
++function countMethod(src, code, name) {
++  let n = 0;
++  for (const m of code.matchAll(new RegExp(`(?<!\\.)\\.\\s*${name}\\s*\\(\\s*\\)`, 'g'))) {
++    const open = m.index + m[0].indexOf('(');
++    const close = m.index + m[0].length - 1;
++    if (!hasArgument(src.slice(open + 1, close))) n++;
++  }
++  return n;
++}
++
++/** Counts each rule in one Rust source text. */
++export function countText(src) {
++  const code = stripRust(src);
++  return {
++    'str-trim': countMethod(src, code, 'trim'),
++    'to-lowercase': countMethod(src, code, 'to_lowercase'),
++    'is-whitespace': (code.match(/\bis_whitespace\b/g) ?? []).length,
++  };
++}
++
++function walk(dir, out = []) {
++  // Dirent kinds do not follow symbolic links. A link is an error, not a skip: rustc would still compile a
++  // linked module, so leaving it uncounted would let its text calls pass.
++  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
++    const p = join(dir, entry.name);
++    if (entry.isSymbolicLink()) throw new Error(`${p} is a symbolic link; the ratchet cannot count a linked module. Move the source under src.`);
++    if (entry.isDirectory()) walk(p, out);
++    else if (entry.isFile() && entry.name.endsWith('.rs')) out.push(p);
++  }
++  return out;
++}
++
++/** True when `path` is a symbolic link (false when it does not exist). */
++function isLink(path) {
++  try {
++    return lstatSync(path).isSymbolicLink();
++  } catch {
++    return false;
++  }
++}
++
++/** Nonzero counts for every file under the store's src, keyed `path\trule`, and the set of files read. */
++export function measure(root) {
++  const src = join(root, SRC_REL);
++  if (!existsSync(src)) throw new Error(`no ${SRC_REL} under ${root}`);
++  if (isLink(src)) throw new Error(`${SRC_REL} is a symbolic link; the ratchet only reads a real directory`);
++  const counts = new Map();
++  const files = new Set();
++  for (const file of walk(src)) {
++    const rel = relative(root, file).split('\\').join('/');
++    files.add(rel);
++    const c = countText(readFileSync(file, 'utf8'));
++    for (const rule of RULES) if (c[rule] > 0) counts.set(`${rel}\t${rule}`, c[rule]);
++  }
++  return Object.assign(counts, { files });
++}
++
++/** Reads the ceiling table. A linked table is refused, and a bad row is named by line number only. */
++export function readTable(path) {
++  const rows = new Map();
++  if (isLink(path)) throw new Error(`${TABLE_REL} is a symbolic link; the ratchet only reads and writes a real file`);
++  if (!existsSync(path)) return rows;
++  // Only a regular file is read: a pipe or a directory at the table path would block or fail in a confusing way.
++  if (!lstatSync(path).isFile()) throw new Error(`${TABLE_REL} is not a regular file`);
++  for (const [i, line] of readFileSync(path, 'utf8').split('\n').entries()) {
++    if (!line.trim() || line.startsWith('#') || line.startsWith('path\t')) continue;
++    // Every field after the third is the note, tabs included, so a rewrite keeps it whole.
++    const [file, rule, max, ...noteParts] = line.split('\t');
++    if (!RULES.includes(rule) || !/^\d+$/.test(max ?? '') || !Number.isSafeInteger(Number(max))) throw new Error(`${TABLE_REL}:${i + 1}: not a valid ceiling row`);
++    const key = `${file}\t${rule}`;
++    if (rows.has(key)) throw new Error(`${TABLE_REL}:${i + 1}: duplicate row (first on line ${rows.get(key).line})`);
++    rows.set(key, { max: Number(max), note: noteParts.join('\t'), line: i + 1 });
++  }
++  return rows;
++}
++
++/** Compares counts with ceilings: `over` fails, `under` is a note. */
++export function compare(counts, table) {
++  const over = [];
++  const under = [];
++  for (const [key, n] of counts) {
++    const max = table.get(key)?.max ?? 0;
++    if (n > max) over.push({ key, n, max });
++  }
++  for (const [key, { max }] of table) {
++    const n = counts.get(key) ?? 0;
++    if (n < max && !table.get(key).note.startsWith('in-flight')) under.push({ key, n, max });
++  }
++  return { over, under };
++}
++
++/** Refuses a ceiling table whose directory is reached through a link (a write there would land elsewhere). */
++function checkTableDir(root) {
++  if (realpathSync(dirname(join(root, TABLE_REL))) !== join(realpathSync(root), dirname(TABLE_REL))) {
++    throw new Error(`${dirname(TABLE_REL)} is not a real directory under the root; the ratchet will not read or write the table through a link`);
++  }
++}
++
++/** `--write`: lowers each ceiling to its count and drops rows that reach zero. It never raises or adds a row.
++ * It keeps rows whose note starts with `in-flight` (ceilings held for code that has not landed yet) and rows whose
++ * file is not present in the tree. */
++function writeTable(root, counts, table) {
++  const path = join(root, TABLE_REL);
++  if (isLink(path)) throw new Error(`${TABLE_REL} is a symbolic link; the ratchet only reads and writes a real file`);
++  checkTableDir(root);
++  const rows = [];
++  for (const [key, { max, note }] of [...table].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
++    // A row whose file is not in this tree (a sparse checkout, or a file another branch adds) is kept as it is:
++    // only a file that is present can show a lower count.
++    const absent = !counts.files.has(key.split('\t')[0]);
++    const keep = note.startsWith('in-flight') || absent ? max : Math.min(max, counts.get(key) ?? 0);
++    if (keep > 0) rows.push(`${key}\t${keep}\t${note}`);
++  }
++  // Write a new file beside the table and rename it over the table: a full disk or an interrupted run leaves the old table whole.
++  // The new file has a name only this run uses, keeps the table's access mode, and is flushed before it replaces the table.
++  const mode = existsSync(path) ? lstatSync(path).mode & 0o777 : 0o644;
++  const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
++  const fd = openSync(tmp, 'wx', mode);
++  try {
++    fchmodSync(fd, mode);
++    writeSync(fd, [...HEADER, ...rows].join('\n') + '\n');
++    fsyncSync(fd);
++    // The name must still lead to the file just written (the directory was not swapped for a link meanwhile).
++    const named = lstatSync(tmp);
++    const made = fstatSync(fd);
++    if (named.ino !== made.ino || named.dev !== made.dev) throw new Error(`${dirname(TABLE_REL)} changed while the table was written`);
++    closeSync(fd);
++    renameSync(tmp, path);
++  } catch (e) {
++    try { closeSync(fd); } catch { /* already closed */ }
++    rmSync(tmp, { force: true });
++    throw e;
++  }
++}
++
++function report(root) {
++  let counts;
++  let table;
++  try {
++    counts = measure(root);
++    table = readTable(join(root, TABLE_REL));
++  } catch (e) {
++    process.stderr.write(`check-text-rule-ratchet: ${e.message}\n`);
++    return 2;
++  }
++  const { over, under } = compare(counts, table);
++  for (const { key, n, max } of over) {
++    const [file, rule] = key.split('\t');
++    process.stdout.write(`FAIL  ${file}: ${n} ${rule} call(s), ceiling ${max}. Use the store's shared text helpers `
++      + `(for example pg_lower) instead of a new hand-written copy, or raise the ceiling in ${TABLE_REL} `
++      + `with a note a reviewer can accept.\n`);
++  }
++  for (const { key, n, max } of under) {
++    const [file, rule] = key.split('\t');
++    process.stdout.write(`note  ${file}: ${n} ${rule} call(s), ceiling ${max}; run --write to lower it.\n`);
++  }
++  const total = [...counts.values()].reduce((a, b) => a + b, 0);
++  process.stdout.write(`${over.length ? 'FAIL' : 'ok'}    text-rule ratchet: ${total} call(s) in ${new Set([...counts.keys()].map((k) => k.split('\t')[0])).size} file(s), ${over.length} over a ceiling\n`);
++  return over.length ? 1 : 0;
++}
++
++export function selfTest() {
++  const cases = [
++    ['trim and lowercase', 'fn f(s: &str) -> String { s.trim().to_lowercase() }', { 'str-trim': 1, 'to-lowercase': 1 }],
++    ['comments and strings do not count', '// s.trim()\nfn f() -> &\'static str { "x.trim() y.to_lowercase()" }', {}],
++    ['trim_matches and ascii lowercase do not count', 'fn f(s: &str) -> String { s.trim_matches(\' \').to_ascii_lowercase() }', {}],
++    ['is_whitespace path and call', 'fn f(c: char) -> bool { c.is_whitespace() || s.split(char::is_whitespace).count() > 0 }', { 'is-whitespace': 2 }],
++    ['a float print is not counted', 'fn f(x: f64) -> String { x.to_string() }', {}],
++    ['a range before a call is not a method call', 'fn f() { for _ in 0..trim() {} let _ = 1..to_lowercase(); }', {}],
++    ['a call with a literal argument is not the str method', 'fn f(w: W) { w.trim("pre"); w.to_lowercase(\'x\'); }', {}],
++    ['a comment between the parentheses is not an argument', 'fn f(s: &str) { s.trim(/* don\'t normalize */); s.to_lowercase(/* "Unicode" */); s.trim( // "x"\n ); }', { 'str-trim': 2, 'to-lowercase': 1 }],
++  ];
++  let failed = 0;
++  const report = (ok, name, detail = '') => {
++    if (!ok) failed++;
++    process.stdout.write(`${ok ? 'ok  ' : 'FAIL'}  ${name}${ok ? '' : detail}\n`);
++  };
++  for (const [name, src, want] of cases) {
++    const got = countText(src);
++    const expected = Object.fromEntries(RULES.map((r) => [r, want[r] ?? 0]));
++    report(RULES.every((r) => got[r] === expected[r]), name, `: got ${JSON.stringify(got)}, want ${JSON.stringify(expected)}`);
++  }
++  const counts = new Map([['a.rs\tstr-trim', 2], ['b.rs\tstr-trim', 1]]);
++  const table = new Map([['a.rs\tstr-trim', { max: 1, note: '' }], ['c.rs\tto-lowercase', { max: 3, note: '' }]]);
++  const { over, under } = compare(counts, table);
++  report(over.length === 2 && over.some((o) => o.key === 'a.rs\tstr-trim') && over.some((o) => o.key === 'b.rs\tstr-trim')
++    && under.length === 1 && under[0].key === 'c.rs\tto-lowercase', 'growth and unlisted files fail, a lower count is a note');
++
++  // The file-system cases run in a throwaway tree.
++  const tmp = mkdtempSync(join(tmpdir(), 'text-rule-ratchet-'));
++  const quiet = (fn) => {
++    const out = process.stdout.write;
++    const err = process.stderr.write;
++    process.stdout.write = () => true;
++    process.stderr.write = () => true;
++    try {
++      return fn();
++    } finally {
++      process.stdout.write = out;
++      process.stderr.write = err;
++    }
++  };
++  const trySymlink = (target, link) => {
++    try {
++      symlinkSync(target, link);
++      return true;
++    } catch (e) {
++      if (e.code === 'EPERM' || e.code === 'EACCES') return false; // this platform cannot create links
++      throw e;
++    }
++  };
++  try {
++    const src = join(tmp, SRC_REL);
++    mkdirSync(src, { recursive: true });
++    writeFileSync(join(src, 'real.rs'), 'fn f(s: &str) -> &str { s.trim() }\n');
++    writeFileSync(join(tmp, 'shared.rs'), 'fn g(s: &str) -> &str { s.trim() }\n');
++    const tablePath = join(tmp, TABLE_REL);
++    mkdirSync(dirname(tablePath), { recursive: true });
++
++    // --write: lowers a present file's ceiling, never raises one, keeps a row whose file is absent and an in-flight row.
++    writeFileSync(tablePath, [...HEADER,
++      `${SRC_REL}/real.rs\tstr-trim\t5\t`,
++      `${SRC_REL}/missing.rs\tstr-trim\t4\tsparse checkout`,
++      `${SRC_REL}/real.rs\tis-whitespace\t2\tin-flight: room for a branch`,
++      `${SRC_REL}/real.rs\tto-lowercase\t0\t`,
++    ].join('\n') + '\n');
++    quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
++    const written = readTable(tablePath);
++    report(written.get(`${SRC_REL}/real.rs\tstr-trim`)?.max === 1
++      && written.get(`${SRC_REL}/missing.rs\tstr-trim`)?.max === 4
++      && written.get(`${SRC_REL}/real.rs\tis-whitespace`)?.max === 2
++      && !written.has(`${SRC_REL}/real.rs\tto-lowercase`), '--write lowers a present file, keeps an absent file and an in-flight row, drops a zero row');
++
++    // A bad row is named by line number and its text is not printed.
++    writeFileSync(tablePath, `${HEADER.join('\n')}\nSECRET-TEXT\tnot-a-rule\tx\n`);
++    let msg = '';
++    try {
++      readTable(tablePath);
++    } catch (e) {
++      msg = e.message;
++    }
++    report(/:4: not a valid ceiling row/.test(msg) && !msg.includes('SECRET-TEXT'), 'a bad table row is named by line number only');
++
++    // A note keeps every field after the third; a ceiling past the safe integers and a duplicate row are named by line only.
++    writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t9\tparity\tissue 123\n`);
++    quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
++    report(readTable(tablePath).get(`${SRC_REL}/real.rs\tstr-trim`)?.note === 'parity\tissue 123' && readdirSync(dirname(tablePath)).every((f) => !f.endsWith('.tmp')),
++      '--write keeps a whole note and leaves no temporary file');
++    writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t1000000000000000000000\t\n`);
++    msg = '';
++    try {
++      readTable(tablePath);
++    } catch (e) {
++      msg = e.message;
++    }
++    report(/:4: not a valid ceiling row/.test(msg), 'a ceiling past the safe integers is refused');
++    writeFileSync(tablePath, `${HEADER.join('\n')}\nSECRET-TEXT\tstr-trim\t1\t\nSECRET-TEXT\tstr-trim\t2\t\n`);
++    msg = '';
++    try {
++      readTable(tablePath);
++    } catch (e) {
++      msg = e.message;
++    }
++    report(/:5: duplicate row \(first on line 4\)/.test(msg) && !msg.includes('SECRET-TEXT'), 'a duplicate row is named by line numbers only');
++
++    // --write keeps the table's access mode and leaves no temporary file; a directory at the table path is refused.
++    if (process.platform !== 'win32') {
++      writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t1\t\n`);
++      chmodSync(tablePath, 0o600);
++      quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
++      report((lstatSync(tablePath).mode & 0o777) === 0o600 && readdirSync(dirname(tablePath)).every((f) => !f.endsWith('.tmp')), '--write keeps the table access mode and leaves no temporary file');
++    }
++    rmSync(tablePath);
++    mkdirSync(tablePath);
++    msg = '';
++    try {
++      readTable(tablePath);
++    } catch (e) {
++      msg = e.message;
++    }
++    rmSync(tablePath, { recursive: true });
++    report(/not a regular file/.test(msg), 'a directory at the table path is refused');
++    writeFileSync(tablePath, `${HEADER.join('\n')}\n`);
++
++    // Links: a linked module and a linked table are refused.
++    writeFileSync(tablePath, `${HEADER.join('\n')}\n`);
++    const linkedModule = join(src, 'linked.rs');
++    if (trySymlink(join(tmp, 'shared.rs'), linkedModule)) {
++      let refused = false;
++      try {
++        measure(tmp);
++      } catch (e) {
++        refused = /symbolic link/.test(e.message);
++      }
++      rmSync(linkedModule);
++      report(refused, 'a symbolic link under src is refused');
++    } else {
++      process.stdout.write('ok    a symbolic link under src is refused (skipped: this platform cannot create links)\n');
++    }
++    // A linked directory on the way to the table is refused for --write, and nothing is written behind the link.
++    const elsewhere = join(tmp, 'elsewhere');
++    mkdirSync(elsewhere);
++    const scriptsDir = dirname(tablePath);
++    renameSync(scriptsDir, join(tmp, 'moved-scripts'));
++    if (trySymlink(elsewhere, scriptsDir)) {
++      let refused = false;
++      try {
++        writeTable(tmp, measure(tmp), new Map());
++      } catch (e) {
++        refused = /not a real directory/.test(e.message);
++      }
++      rmSync(scriptsDir);
++      report(refused && readdirSync(elsewhere).length === 0, 'a linked directory above the ceiling table is refused for --write, and nothing is written behind it');
++    } else {
++      process.stdout.write('ok    a linked directory above the ceiling table is refused for --write (skipped: this platform cannot create links)\n');
++    }
++    renameSync(join(tmp, 'moved-scripts'), scriptsDir);
++    const real = join(tmp, 'real-table.tsv');
++    writeFileSync(real, 'SECRET-TEXT\n');
++    rmSync(tablePath);
++    if (trySymlink(real, tablePath)) {
++      let readRefused = false;
++      let writeRefused = false;
++      try {
++        readTable(tablePath);
++      } catch (e) {
++        readRefused = /symbolic link/.test(e.message) && !e.message.includes('SECRET-TEXT');
++      }
++      try {
++        writeTable(tmp, measure(tmp), new Map());
++      } catch (e) {
++        writeRefused = /symbolic link/.test(e.message);
++      }
++      report(readRefused && writeRefused && readFileSync(real, 'utf8') === 'SECRET-TEXT\n', 'a linked ceiling table is refused for read and write, and not overwritten');
++    } else {
++      process.stdout.write('ok    a linked ceiling table is refused for read and write, and not overwritten (skipped: this platform cannot create links)\n');
++    }
++  } catch (e) {
++    report(false, 'file-system cases', `: ${e.message}`);
++  } finally {
++    rmSync(tmp, { recursive: true, force: true });
++  }
++  return failed ? 1 : 0;
++}
++
++function run() {
++  const argv = process.argv.slice(2);
++  const rootAt = argv.indexOf('--root');
++  const root = resolve(rootAt >= 0 ? argv[rootAt + 1] : process.env.GBRAIN_GUARD_ROOT || join(dirname(SCRIPT), '..', '..'));
++  if (argv.includes('--self-test')) return selfTest();
++  if (argv.includes('--counts')) {
++    for (const [key, n] of measure(root)) process.stdout.write(`${key}\t${n}\n`);
++    return 0;
++  }
++  if (argv.includes('--write')) {
++    checkTableDir(root);
++    writeTable(root, measure(root), readTable(join(root, TABLE_REL)));
++    return report(root);
++  }
++  return report(root);
++}
++
++/** A setup problem (a missing or linked path, a bad table) is exit 2 in every mode, never a stack trace. */
++function main() {
++  try {
++    return run();
++  } catch (e) {
++    process.stderr.write(`check-text-rule-ratchet: ${e.message}\n`);
++    return 2;
++  }
++}
++
++// Set the exit code and let the event loop drain: process.exit() could cut a piped stdout short.
++if (process.argv[1] && resolve(process.argv[1]) === SCRIPT) process.exitCode = main();
+diff --git a/rust/scripts/text-rule-ratchet.tsv b/rust/scripts/text-rule-ratchet.tsv
+new file mode 100644
+index 0000000000..d0c5069381
+--- /dev/null
++++ b/rust/scripts/text-rule-ratchet.tsv
+@@ -0,0 +1,143 @@
++# Ceilings for hand-written text-rule calls in rust/crates/gbrain-store/src (rust/scripts/check-text-rule-ratchet.mjs).
++# A count may only go down. Lower a ceiling with --write; raise one only with a reviewer-visible edit and a note.
++path	rule	max	note
++rust/crates/gbrain-store/src/access_members.rs	str-trim	1	
++rust/crates/gbrain-store/src/access_members.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/alias_fanout_reads.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/aliases.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/budget_ledger.rs	str-trim	1	
++rust/crates/gbrain-store/src/chunks.rs	is-whitespace	1	
++rust/crates/gbrain-store/src/chunks.rs	str-trim	4	
++rust/crates/gbrain-store/src/chunks.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs	str-trim	1	
++rust/crates/gbrain-store/src/cli_reads/doctor_search.rs	str-trim	1	
++rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	str-trim	1	
++rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	to-lowercase	8	
++rust/crates/gbrain-store/src/cli_reads/entities.rs	str-trim	1	
++rust/crates/gbrain-store/src/cli_reads/entities.rs	to-lowercase	3	in-flight: room for the parts 8-9 copy; lower after part 9 lands
++rust/crates/gbrain-store/src/cli_reads/export.rs	str-trim	1	
++rust/crates/gbrain-store/src/concept_rebuild.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/dream_reads.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/drift_conflicts.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/embedding_catalog.rs	str-trim	4	
++rust/crates/gbrain-store/src/facts.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/facts/conversation_reads.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/facts/embed_backfill.rs	str-trim	2	
++rust/crates/gbrain-store/src/facts/embedding.rs	str-trim	5	
++rust/crates/gbrain-store/src/facts/generations.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/held_moves.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/held_moves.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/facts/ontology_repair.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/page_purge_journal.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/page_purge_reads.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/page_purges.rs	to-lowercase	5	
++rust/crates/gbrain-store/src/facts/purge_journal.rs	to-lowercase	7	
++rust/crates/gbrain-store/src/facts/purge_ledger.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/facts/relevance_mentions.rs	is-whitespace	1	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/facts/take_purges.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/facts/withdrawal_discovery.rs	str-trim	1	
++rust/crates/gbrain-store/src/facts/write_path.rs	str-trim	2	
++rust/crates/gbrain-store/src/follower.rs	str-trim	1	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/generations/needs_rederive.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/git_gap_census.rs	str-trim	1	
++rust/crates/gbrain-store/src/identity_auto.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/identity_reviews.rs	str-trim	1	
++rust/crates/gbrain-store/src/import_members.rs	str-trim	1	
++rust/crates/gbrain-store/src/import_members.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/jobs.rs	to-lowercase	7	
++rust/crates/gbrain-store/src/jobs/checks.rs	str-trim	1	
++rust/crates/gbrain-store/src/jobs/drain_lease.rs	to-lowercase	1	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/jobs/wake.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/journal.rs	to-lowercase	9	
++rust/crates/gbrain-store/src/keyed_index.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/keyed_index/tests.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/keyspaces.rs	str-trim	1	
++rust/crates/gbrain-store/src/keyword/cjk.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/keyword/filters.rs	str-trim	1	
++rust/crates/gbrain-store/src/keyword/index/tests.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/keyword/page_search.rs	str-trim	1	
++rust/crates/gbrain-store/src/keyword/prefold/tests.rs	str-trim	2	
++rust/crates/gbrain-store/src/keyword/stem.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/link_queries.rs	str-trim	2	
++rust/crates/gbrain-store/src/link_queries.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/link_queries/link_temporal.rs	str-trim	2	
++rust/crates/gbrain-store/src/meeting_pages.rs	str-trim	2	in-flight: room for the parts 8-9 copy; lower after part 9 lands
++rust/crates/gbrain-store/src/mention_state.rs	str-trim	2	
++rust/crates/gbrain-store/src/ontology.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/page_body/purge_probe.rs	str-trim	1	
++rust/crates/gbrain-store/src/page_body/purge_sweep.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/page_body/purge_sweep/tests/upgrade.rs	str-trim	2	
++rust/crates/gbrain-store/src/page_ops.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/pages.rs	str-trim	3	in-flight: room for the parts 8-9 copy; lower after part 9 lands
++rust/crates/gbrain-store/src/pages.rs	to-lowercase	13	
++rust/crates/gbrain-store/src/persistence.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence.rs	to-lowercase	10	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/persistence/binding_reads.rs	to-lowercase	7	
++rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/persistence/claim_fence_tests.rs	to-lowercase	1	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/dream_reads.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/dream_reads.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/effect_scans.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/effect_worker.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/effect_worker.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/git_durability.rs	str-trim	3	
++rust/crates/gbrain-store/src/persistence/git_durability.rs	to-lowercase	4	
++rust/crates/gbrain-store/src/persistence/git_effects.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/group_publish_store.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/group_publish_store.rs	to-lowercase	7	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/persistence/head_blocker.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/persistence/housekeeping.rs	str-trim	2	
++rust/crates/gbrain-store/src/persistence/housekeeping.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/image_seal.rs	to-lowercase	4	
++rust/crates/gbrain-store/src/persistence/journal_redaction.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/lane_head.rs	to-lowercase	4	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/persistence/managed_connector_store.rs	to-lowercase	6	
++rust/crates/gbrain-store/src/persistence/managed_sync_run_store.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/managed_sync_status.rs	str-trim	2	
++rust/crates/gbrain-store/src/persistence/managed_sync_status.rs	to-lowercase	7	
++rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	str-trim	10	
++rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	to-lowercase	19	
++rust/crates/gbrain-store/src/persistence/noop_settle.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/op_checkpoint.rs	str-trim	4	
++rust/crates/gbrain-store/src/persistence/owner_scans.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/pass_blockers.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/projection_queue.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/projection_queue.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/publication.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/purge_effects.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/receipt_compaction.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/receipt_list.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/refresh_store.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/refresh_store.rs	to-lowercase	9	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/persistence/retention_purge.rs	str-trim	2	
++rust/crates/gbrain-store/src/persistence/sync_pass_pages.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/sync_run_reads.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/topology_store.rs	to-lowercase	6	
++rust/crates/gbrain-store/src/persistence/upkeep.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/upkeep.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/persistence/worktree_admission.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/worktree_rows.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/worktrees.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/persistence/write_claim_terms.rs	str-trim	1	
++rust/crates/gbrain-store/src/persistence/writer_status_queue.rs	str-trim	2	
++rust/crates/gbrain-store/src/persistence/writer_status_queue.rs	to-lowercase	8	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/remote_links.rs	str-trim	1	
++rust/crates/gbrain-store/src/repair_fence_scans.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/replica.rs	str-trim	2	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/restore.rs	to-lowercase	3	
++rust/crates/gbrain-store/src/seed/decode.rs	str-trim	2	
++rust/crates/gbrain-store/src/seed/state.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/sources.rs	to-lowercase	4	
++rust/crates/gbrain-store/src/stats.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/takes/prepare.rs	str-trim	1	
++rust/crates/gbrain-store/src/takes/resolved_at.rs	str-trim	1	
++rust/crates/gbrain-store/src/timeline.rs	str-trim	1	
++rust/crates/gbrain-store/src/trust/belief_events.rs	to-lowercase	1	
++rust/crates/gbrain-store/src/trust/belief_history/table.rs	is-whitespace	1	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/trust/belief_history/table.rs	str-trim	3	in-flight: room for the multi-user branch copy; lower after it lands
++rust/crates/gbrain-store/src/trust/fingerprint.rs	to-lowercase	2	
++rust/crates/gbrain-store/src/version_prune.rs	str-trim	1	

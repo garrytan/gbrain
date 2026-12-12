@@ -1,0 +1,13 @@
+diff --git a/test/engine-parity/edge-inputs.test.ts b/test/engine-parity/edge-inputs.test.ts
+index 6baf943d8e..72673cdd29 100644
+--- a/test/engine-parity/edge-inputs.test.ts
++++ b/test/engine-parity/edge-inputs.test.ts
+@@ -121,7 +121,7 @@ describe('engine parity: edge inputs', () => {
+   }
+ 
+   // Page text comes back unchanged (titles, body, timeline), or every arm refuses it.
+-  for (const [label, text] of PAGE_TEXTS) {
++  for (const [label, text] of EDGE_TEXTS) {
+     parityTest(
+       `page text round-trips: ${label}`,
+       { methods: ['putPage', 'getPage'] },

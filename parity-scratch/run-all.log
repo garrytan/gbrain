@@ -1,0 +1,370 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [302.91ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [175.16ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [163.59ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [146.97ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [111.49ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [109.27ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [156.06ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [171.47ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [164.73ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [121.34ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "body": "73 74 61 72 74",
++     "body": "feff 73 74 61 72 74",
+      "content_hash": "68df4a2d6ecf197163b0d4155a455b9c1f0de6e4f608dbbbaf9f3d5a036e5bbf",
+      "slug": "notes/edge-text",
+      "timeline": "2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 feff 73 74 61 72 74",
+-     "title": "73 74 61 72 74",
++     "title": "feff 73 74 61 72 74",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > page text round-trips: leading BOM [108.62ms]
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [98.93ms]
+(pass) engine parity: edge inputs > page text round-trips: NEL [95.71ms]
+(pass) engine parity: edge inputs > page text round-trips: no-break space [101.79ms]
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [97.77ms]
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [89.24ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "body": "68 61 6c 66 20 fffd 20 70 61 69 72",
+-     "content_hash": "a4bb455e4522ed85023217c2075078c051de23d383f561afb10ccf09dfa6f233",
++     "content_hash": "cd074f524825d2a9bc83ceaeafdc8ce43cbf2c2ae58b37f9449fb9c25f883903",
+      "slug": "notes/edge-text",
+      "timeline": "2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72",
+      "title": "68 61 6c 66 20 fffd 20 70 61 69 72",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > page text round-trips: lone high surrogate [90.63ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "body": "68 61 6c 66 20 fffd 20 70 61 69 72",
+-     "content_hash": "ded831335991fdaec0519ed9cfcdd78018128dce37d5af5b531e1d8d983b204a",
++     "content_hash": "cd074f524825d2a9bc83ceaeafdc8ce43cbf2c2ae58b37f9449fb9c25f883903",
+      "slug": "notes/edge-text",
+      "timeline": "2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72",
+      "title": "68 61 6c 66 20 fffd 20 70 61 69 72",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > page text round-trips: lone low surrogate [90.45ms]
+(pass) engine parity: edge inputs > page text round-trips: NFC [82.03ms]
+(pass) engine parity: edge inputs > page text round-trips: NFD [85.23ms]
+544 | 
+545 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+546 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+547 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+                                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "getPage",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:549:62)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm [79.94ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "results": {
+        "Kelvin sign": undefined,
+        "NEL": undefined,
+        "NFC": undefined,
+        "NFD": undefined,
+        "dotted capital I": undefined,
+        "leading BOM": undefined,
+        "lone high surrogate": undefined,
+        "lone low surrogate": undefined,
+        "no-break space": undefined,
+        "trailing BOM": undefined,
+      },
+      "tags": [
+        "49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c",
+        "63 61 66 65 301",
+        "63 61 66 e9",
+        "65 6e 64 feff",
+        "68 61 6c 66 20 fffd 20 70 61 69 72",
+        "6f 6e 65 85 74 77 6f",
+        "6f 6e 65 a0 74 77 6f a0",
+        "212a 65 6c 76 69 6e",
+-       "73 74 61 72 74",
++       "feff 73 74 61 72 74",
+      ],
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [128.69ms]
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [162.90ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "contexts": [
+        [
+          "notes/edge-to-0",
+-         "73 74 61 72 74",
++         "feff 73 74 61 72 74",
+        ],
+        [
+          "notes/edge-to-1",
+          "65 6e 64 feff",
+        ],
+        [
+          "notes/edge-to-2",
+          "6f 6e 65 85 74 77 6f",
+        ],
+        [
+          "notes/edge-to-3",
+          "6f 6e 65 a0 74 77 6f a0",
+        ],
+        [
+          "notes/edge-to-4",
+          "49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c",
+        ],
+        [
+          "notes/edge-to-5",
+          "212a 65 6c 76 69 6e",
+        ],
+        [
+          "notes/edge-to-6",
+          "68 61 6c 66 20 fffd 20 70 61 69 72",
+        ],
+        [
+          "notes/edge-to-7",
+          "68 61 6c 66 20 fffd 20 70 61 69 72",
+        ],
+        [
+          "notes/edge-to-8",
+          "63 61 66 e9",
+        ],
+        [
+          "notes/edge-to-9",
+          "63 61 66 65 301",
+        ],
+      ],
+      "results": {
+        "Kelvin sign": undefined,
+        "NEL": undefined,
+        "NFC": undefined,
+        "NFD": undefined,
+        "dotted capital I": undefined,
+        "leading BOM": undefined,
+        "lone high surrogate": undefined,
+        "lone low surrogate": undefined,
+        "no-break space": undefined,
+        "trailing BOM": undefined,
+      },
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > link context with edge text is stored the same on every arm [227.90ms]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [143.49ms]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [141.63ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [125.69ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [119.29ms]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [115.87ms]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [116.79ms]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [120.25ms]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [113.34ms]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [120.39ms]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [118.71ms]
+(pass) engine parity: edge inputs > slug with BOM [99.85ms]
+447 |         } finally {
+448 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+449 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+450 |         }
+451 |         const missing = opts.methods.filter((m) => !calls.has(m));
+452 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "getPage",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:452:73)
+(fail) engine parity: edge inputs > slug with NEL [43.87ms]
+(pass) engine parity: edge inputs > slug with no-break space [94.75ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": null,
++   "value": "6e 6f 74 65 73 2f 69 307 65 64 67 65",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with dotted capital I [92.22ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": null,
++   "value": "6e 6f 74 65 73 2f 6b 65 64 67 65",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with Kelvin sign [88.48ms]
+(pass) engine parity: edge inputs > slug with lone surrogate [84.45ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": null,
++   "value": "6e 6f 74 65 73 2f 63 61 66 e9",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with NFD [85.02ms]
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [133.33ms]
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [141.71ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 42 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 42 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 31 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+10 tests failed:
+(fail) engine parity: edge inputs > page text round-trips: leading BOM [108.62ms]
+(fail) engine parity: edge inputs > page text round-trips: lone high surrogate [90.63ms]
+(fail) engine parity: edge inputs > page text round-trips: lone low surrogate [90.45ms]
+(fail) engine parity: edge inputs > frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm [79.94ms]
+(fail) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [128.69ms]
+(fail) engine parity: edge inputs > link context with edge text is stored the same on every arm [227.90ms]
+(fail) engine parity: edge inputs > slug with NEL [43.87ms]
+(fail) engine parity: edge inputs > slug with dotted capital I [92.22ms]
+(fail) engine parity: edge inputs > slug with Kelvin sign [88.48ms]
+(fail) engine parity: edge inputs > slug with NFD [85.02ms]
+
+ 33 pass
+ 10 fail
+ 310 expect() calls
+Ran 43 tests across 1 file. [9.01s]

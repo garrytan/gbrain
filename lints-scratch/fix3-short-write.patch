@@ -1,0 +1,22 @@
+diff --git a/rust/scripts/check-text-rule-ratchet.mjs b/rust/scripts/check-text-rule-ratchet.mjs
+index b47312e78e..a096485f91 100644
+--- a/rust/scripts/check-text-rule-ratchet.mjs
++++ b/rust/scripts/check-text-rule-ratchet.mjs
+@@ -26,7 +26,7 @@
+ //   node rust/scripts/check-text-rule-ratchet.mjs --self-test  run the built-in good and bad cases
+ // The root can also come from GBRAIN_GUARD_ROOT or --root <dir>.
+ 
+-import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
++import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+ import { randomBytes } from 'node:crypto';
+ import { tmpdir } from 'node:os';
+ import { dirname, join, relative, resolve } from 'node:path';
+@@ -192,7 +192,7 @@ function writeTable(root, counts, table) {
+   const fd = openSync(tmp, 'wx', mode);
+   try {
+     fchmodSync(fd, mode);
+-    writeSync(fd, [...HEADER, ...rows].join('\n') + '\n');
++    writeFileSync(fd, [...HEADER, ...rows].join('\n') + '\n'); // writes every byte or throws; a bare write may stop short
+     fsyncSync(fd);
+     // The name must still lead to the file just written (the directory was not swapped for a link meanwhile).
+     const named = lstatSync(tmp);

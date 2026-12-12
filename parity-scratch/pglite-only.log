@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [200.55ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [111.79ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [108.89ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [95.97ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [83.87ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [87.87ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [129.58ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [127.78ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [131.08ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [93.76ms]
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [74.64ms]
+(pass) engine parity: edge inputs > page text round-trips: NEL [71.44ms]
+(pass) engine parity: edge inputs > page text round-trips: no-break space [73.59ms]
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [75.17ms]
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [73.99ms]
+(pass) engine parity: edge inputs > page text round-trips: NFC [72.46ms]
+(pass) engine parity: edge inputs > page text round-trips: NFD [71.83ms]
+(pass) engine parity: edge inputs > leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it) [92.90ms]
+(pass) engine parity: edge inputs > frontmatter keeps integer-like and odd text keys the same on every arm [71.74ms]
+(pass) engine parity: edge inputs > frontmatter -0 is stored the same on every arm [73.24ms]
+(pass) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [98.39ms]
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [104.94ms]
+(pass) engine parity: edge inputs > link context with edge text is stored the same on every arm [118.83ms]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [101.52ms]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [89.10ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [86.25ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [83.99ms]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [86.88ms]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [85.62ms]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [84.69ms]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [83.99ms]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [86.37ms]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [91.13ms]
+(pass) engine parity: edge inputs > slug with BOM [77.75ms]
+(pass) engine parity: edge inputs > slug with NEL [62.79ms]
+(pass) engine parity: edge inputs > slug with no-break space [69.13ms]
+(pass) engine parity: edge inputs > slug with lone surrogate [52.94ms]
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [74.69ms]
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [72.89ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 39 served, 0 typed refusals, 0 capability exclusions
+
+ 39 pass
+ 0 fail
+ 92 expect() calls
+Ran 39 tests across 1 file. [6.58s]

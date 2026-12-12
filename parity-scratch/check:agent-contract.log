@@ -1,0 +1,2 @@
+$ bun scripts/check-agent-contract.ts
+check-agent-contract: OK (326 baselined hits, 11773ms)

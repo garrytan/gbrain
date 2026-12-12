@@ -1,0 +1,15 @@
+diff --git a/test/engine-parity/edge-inputs.test.ts b/test/engine-parity/edge-inputs.test.ts
+index 6baf943d8e..074186fda6 100644
+--- a/test/engine-parity/edge-inputs.test.ts
++++ b/test/engine-parity/edge-inputs.test.ts
+@@ -235,6 +235,10 @@ describe('engine parity: edge inputs', () => {
+ 
+   // Slugs with odd characters are accepted or refused the same way.
+   const slugs: Array<[string, string]> = [
++    ['ASCII capitals', 'notes/Edge-Upper'],
++    ['dotted capital I', `notes/${DOTTED_CAPITAL_I}edge`],
++    ['Kelvin sign', `notes/${KELVIN}edge`],
++    ['NFD', `notes/${NFD}`],
+     ['BOM', `notes/${BOM}edge`],
+     ['NEL', `notes/edge${NEL}x`],
+     ['no-break space', `notes/edge${NBSP}x`],

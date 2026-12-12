@@ -1,0 +1,1 @@
+cd /var/tmp/ra/wt-textfix && GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ENGINE_ADDON=/var/tmp/ra/wt-textfix/rust/target/addon/gbrain_engine.linux-x64-glibc.node bun test --timeout=60000 test/engine-parity/search.test.ts test/engine-parity/facts.test.ts test/js-number-fixture.test.ts

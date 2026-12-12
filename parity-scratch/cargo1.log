@@ -1,0 +1,65 @@
+    Blocking waiting for file lock on package cache
+   Compiling version_check v0.9.5
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.5
+   Compiling rand_core v0.10.1
+   Compiling typenum v1.20.1
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling autocfg v1.5.1
+   Compiling getrandom v0.4.3
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling num-traits v0.2.19
+   Compiling generic-array v0.14.7
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling cpufeatures v0.3.1
+   Compiling serde v1.0.230
+   Compiling redb v4.6.0
+   Compiling hashbrown v0.17.1
+   Compiling getrandom v0.3.4
+   Compiling syn v3.0.10
+   Compiling chacha20 v0.10.2
+   Compiling rand v0.10.4
+   Compiling indexmap v2.14.2
+   Compiling rand_xorshift v0.5.0
+   Compiling unarray v0.1.4
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling bitflags v2.13.2
+   Compiling core_detect v1.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling cpufeatures v0.2.17
+   Compiling foldhash v0.2.0
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling tinyvec v1.13.3
+   Compiling digest v0.10.7
+   Compiling unicode-normalization v0.1.26
+   Compiling sha2 v0.10.9
+   Compiling gbrain-sim v0.0.0 (/var/tmp/ra/wt-parity-edge-inputs/rust/crates/gbrain-sim)
+   Compiling proptest v1.12.0
+   Compiling serde_derive v1.0.230
+   Compiling gbrain-store v0.0.0 (/var/tmp/ra/wt-parity-edge-inputs/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 54s
+     Running unittests src/lib.rs (/var/tmp/ra/target-parity/debug/build/gbrain-store/2f9e0da2b73341db/out/gbrain_store-2f9e0da2b73341db)
+
+running 13 tests
+test link_queries::link_temporal::tests::dates_are_checked ... ok
+test link_queries::link_temporal::tests::a_malformed_multirange_is_refused_never_a_panic ... ok
+test link_queries::edge_filter::tests::ranges_answer_contains_and_overlaps ... ok
+test link_queries::link_temporal::tests::containment_is_half_open ... ok
+test link_queries::link_temporal::tests::multiranges_are_canonical ... ok
+test link_queries::relationship_refresh::tests::invalid_or_caller_widened_context_refuses ... ok
+test link_queries::relationship_refresh::tests::reference_types_and_mentions_have_no_state ... ok
+test link_queries::retrieval_coverage::tests::a_word_matches_only_as_a_whole_token ... ok
+test link_queries::tests::js_trim_removes_exactly_the_javascript_whitespace_set ... ok
+test link_queries::tests::scope_follows_page_read_filter ... ok
+test link_queries::tests::attendance_origin_trims_and_lowercases_like_javascript ... ok
+test link_queries::tests::remove_source_rows_deletes_only_that_source ... ok
+test link_queries::relationship_refresh::tests::builder_matches_typescript_bytes_for_state_event_and_scope_matrix ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1738 filtered out; finished in 0.04s
+

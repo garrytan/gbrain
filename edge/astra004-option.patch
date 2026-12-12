@@ -1,0 +1,13 @@
+diff --git a/src/core/search/read-enrichment.ts b/src/core/search/read-enrichment.ts
+index 726338a0f1..ad7c50c9da 100644
+--- a/src/core/search/read-enrichment.ts
++++ b/src/core/search/read-enrichment.ts
+@@ -75,7 +75,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
+       (array_agg(array_to_string(n.path, chr(9)) ORDER BY n.depth ASC,
+         array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS path_str,
+       (array_agg(array_to_string(n.edges, chr(9)) ORDER BY n.depth ASC,
+-        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS edges_str,
++        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC, array_to_string(n.edges, chr(9)) ASC))[1] AS edges_str,
+       (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', chunkManifest)}
+         ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
+         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id

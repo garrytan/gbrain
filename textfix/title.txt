@@ -1,0 +1,1 @@
+Print numbers the way JavaScript does in Rust brain messages, and refuse vector-search offsets the way PGLite and Postgres do (Astra audit fixes)

@@ -1,0 +1,89 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+25 | import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
+26 | 
+27 | describe('engine parity coverage list', () => {
+28 |   test('coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write)', () => {
+29 |     const report = buildCoverage();
+30 |     expect(readFileSync(COVERAGE_FILE, 'utf8')).toBe(report.text);
+                                                     ^
+error: expect(received).toBe(expected)
+
+@@ -940,15 +940,15 @@
+  holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
+  transaction	lifecycle	yes	35	no	yes	yes	serves
+  transactionDirect	lifecycle	yes	1	no	yes	yes	serves
+  registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
+  withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
+- getPage	pages	yes	91	yes	yes	yes	serves
++ getPage	pages	yes	90	yes	yes	yes	serves
+  readPageSnapshot	pages	yes	38	no	yes	yes	serves
+  readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
+  lockPageKeys	pages	yes	1	no	yes	yes	serves
+- putPage	pages	yes	324	yes	yes	yes	serves
++ putPage	pages	yes	323	yes	yes	yes	serves
+  findDuplicatePage	pages	yes	1	no	yes	yes	serves
+  findDuplicatePages	pages	yes	1	no	yes	yes	serves
+  deletePage	pages	yes	22	yes	yes	yes	serves
+  deletePages	pages	yes	3	yes	yes	yes	serves
+  resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
+@@ -1045,17 +1045,17 @@
+  markPagesExtractedBatch	extraction	yes	4	yes	yes	yes	serves
+  markPagesAttendanceBlocked	extraction	yes	1	no	yes	yes	serves
+  countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
+  listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
+  stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
+- addLink	links	yes	43	yes	yes	yes	serves
++ addLink	links	yes	42	yes	yes	yes	serves
+  addLinksBatch	links	yes	3	yes	yes	yes	serves
+  replaceDerivedLinks	links	yes	8	no	yes	yes	serves
+  replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
+  removeLink	links	yes	3	no	yes	yes	serves
+  removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
+- getLinks	links	yes	18	yes	yes	yes	serves
++ getLinks	links	yes	17	yes	yes	yes	serves
+  getBacklinks	links	yes	10	yes	yes	yes	serves
+  listLinkSources	links	yes	1	yes	yes	yes	serves
+  findByTitleFuzzy	links	yes	5	no	yes	yes	serves
+  traverseGraph	links	yes	4	yes	yes	yes	serves
+  traversePaths	links	yes	3	yes	yes	yes	serves
+@@ -1080,15 +1080,15 @@
+  staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
+  removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
+  edgeValidityCounts	links	yes	1	no	yes	yes	serves
+  listPageStatusByRef	links	yes	3	no	yes	yes	serves
+  readPageReferenceDate	links	yes	1	no	yes	yes	serves
+- addTag	tags	yes	12	yes	yes	yes	serves
++ addTag	tags	yes	11	yes	yes	yes	serves
+  removeTag	tags	yes	1	no	yes	yes	serves
+  pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
+  addPageTagsById	tags	yes	1	no	yes	yes	serves
+- getTags	tags	yes	6	yes	yes	yes	serves
++ getTags	tags	yes	5	yes	yes	yes	serves
+  sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
+  sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
+  readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
+  listStoredTimelineRowsOrdered	timeline	yes	2	no	yes	yes	refuses:timeline
+  deleteTimelineRows	timeline	yes	2	no	yes	yes	refuses:timeline
+
+- Expected  - 6
++ Received  + 6
+
+      at <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/coverage.test.ts:30:49)
+(fail) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [482.77ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [333.50ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [15.27ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [17.07ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [14.52ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [18.54ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [16.07ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [163.95ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [3.51ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.20ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.24ms]
+
+ 10 pass
+ 1 fail
+ 2697 expect() calls
+Ran 11 tests across 1 file. [1.58s]

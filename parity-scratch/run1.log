@@ -1,0 +1,104 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [307.14ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [174.17ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": "accepted {"created":1,"removed":0}",
++   "value": "refused: Canonical attendance requires a meeting origin and revision-bound person endpoints",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > attendance origin: source subtype leading BOM [274.20ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": "accepted {"created":1,"removed":0}",
++   "value": "refused: Canonical attendance requires a meeting origin and revision-bound person endpoints",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > attendance origin: source subtype trailing BOM [167.07ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": "refused: Canonical attendance requires a meeting origin and revision-bound person endpoints",
++   "value": "accepted {"created":1,"removed":0}",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > attendance origin: source subtype leading NEL [139.90ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": "refused: Canonical attendance requires a meeting origin and revision-bound person endpoints",
++   "value": "accepted {"created":1,"removed":0}",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > attendance origin: source subtype trailing NEL [121.83ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [148.97ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [146.89ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [148.89ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [118.88ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 4 fail
+ 96 expect() calls
+Ran 10 tests across 1 file. [6.78s]

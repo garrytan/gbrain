@@ -1,0 +1,2 @@
+$ bash scripts/check-search-path.sh
+error: script "check:search-path" was terminated by signal SIGTERM (Polite quit request)

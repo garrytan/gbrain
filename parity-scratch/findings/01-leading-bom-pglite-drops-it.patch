@@ -1,0 +1,12 @@
+diff --git a/test/engine-parity/edge-inputs.test.ts b/test/engine-parity/edge-inputs.test.ts
+index 6baf943d8e..8a415d5019 100644
+--- a/test/engine-parity/edge-inputs.test.ts
++++ b/test/engine-parity/edge-inputs.test.ts
+@@ -41,6 +41,7 @@ const NFD = 'cafe' + ch(0x301);
+ 
+ /** Edge texts that every arm stores and reads back unchanged, used in titles, bodies, timelines, tags, fact text and link context. */
+ const PAGE_TEXTS: Array<[string, string]> = [
++  ['leading BOM', `${BOM}start`],
+   ['trailing BOM', `end${BOM}`],
+   ['NEL', `one${NEL}two`],
+   ['no-break space', `one${NBSP}two${NBSP}`],

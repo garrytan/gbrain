@@ -1,0 +1,158 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [691.54ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [444.86ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [351.96ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [329.93ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [223.27ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [263.19ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [372.45ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [317.03ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [302.91ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [221.89ms]
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [174.75ms]
+(pass) engine parity: edge inputs > page text round-trips: NEL [179.96ms]
+(pass) engine parity: edge inputs > page text round-trips: no-break space [189.28ms]
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [159.45ms]
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [194.68ms]
+(pass) engine parity: edge inputs > page text round-trips: NFC [179.11ms]
+(pass) engine parity: edge inputs > page text round-trips: NFD [159.65ms]
+(pass) engine parity: edge inputs > frontmatter keeps integer-like and odd text keys the same on every arm [172.87ms]
+(pass) engine parity: edge inputs > frontmatter -0 is stored the same on every arm [204.16ms]
+(pass) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [339.42ms]
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [375.83ms]
+(pass) engine parity: edge inputs > link context with edge text is stored the same on every arm [437.69ms]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [217.26ms]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [208.34ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [207.76ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [208.25ms]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [218.58ms]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [198.15ms]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [238.27ms]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [201.24ms]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [250.79ms]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [240.11ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "byOriginal": null,
++     "byOriginal": "6e 6f 74 65 73 2f 65 64 67 65 2d 75 70 70 65 72",
+      "byStored": "6e 6f 74 65 73 2f 65 64 67 65 2d 75 70 70 65 72",
+      "stored": "6e 6f 74 65 73 2f 65 64 67 65 2d 75 70 70 65 72",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with ASCII capitals [188.09ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "byOriginal": null,
++     "byOriginal": "6e 6f 74 65 73 2f 69 307 65 64 67 65",
+      "byStored": "6e 6f 74 65 73 2f 69 307 65 64 67 65",
+      "stored": "6e 6f 74 65 73 2f 69 307 65 64 67 65",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with dotted capital I [192.78ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "byOriginal": null,
++     "byOriginal": "6e 6f 74 65 73 2f 6b 65 64 67 65",
+      "byStored": "6e 6f 74 65 73 2f 6b 65 64 67 65",
+      "stored": "6e 6f 74 65 73 2f 6b 65 64 67 65",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with Kelvin sign [172.94ms]
+548 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+549 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+550 |   const reference = c.reference!;
+551 |   let same = true;
+552 |   try {
+553 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+-     "byOriginal": null,
++     "byOriginal": "6e 6f 74 65 73 2f 63 61 66 e9",
+      "byStored": "6e 6f 74 65 73 2f 63 61 66 e9",
+      "stored": "6e 6f 74 65 73 2f 63 61 66 e9",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:553:55)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > slug with NFD [180.16ms]
+(pass) engine parity: edge inputs > slug with BOM [185.28ms]
+(pass) engine parity: edge inputs > slug with NEL [137.35ms]
+(pass) engine parity: edge inputs > slug with no-break space [194.73ms]
+(pass) engine parity: edge inputs > slug with lone surrogate [185.57ms]
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [272.11ms]
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [280.70ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 42 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 42 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 38 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+4 tests failed:
+(fail) engine parity: edge inputs > slug with ASCII capitals [188.09ms]
+(fail) engine parity: edge inputs > slug with dotted capital I [192.78ms]
+(fail) engine parity: edge inputs > slug with Kelvin sign [172.94ms]
+(fail) engine parity: edge inputs > slug with NFD [180.16ms]
+
+ 38 pass
+ 4 fail
+ 320 expect() calls
+Ran 42 tests across 1 file. [19.77s]

@@ -1,0 +1,27 @@
+# RESUME: parity-gate process items ASTRA-01..04 (paused by ruling EMBER-text-rules-landing-1)
+
+Base: origin/master ffab42f2bb. Worktrees (left in place): /var/tmp/ra/wt-gates-01, /var/tmp/ra/wt-gates-234 (both `bun install` done).
+Rules: briefs /var/tmp/ra/briefs/{process-astra,common,ship}.md. No PRs, no comments, no messages. Plain merge only.
+/var/tmp/ra/target-gates was removed; the addon build was killed part-way (only the cargo cache is lost).
+Postgres on 55433 was not touched (not started by this worker).
+
+## Branch heads (pushed with a plain push, no /ship run)
+- rust-engine/addon-pr-head-checkout = ff55f2858c8693b1beb12a05bd1c1fed2542abda
+    0b34a53e0b  RED: test that the required addon check tests the PR head (6 of 6 new tests fail; checked again with the fix reverted: 0 pass, 6 fail)
+    ff55f2858c  FIX: both checkouts get `ref: ${{ github.event.pull_request.head.sha || github.sha }}`, plus a step that fails when `git rev-parse HEAD` differs
+- rust-engine/parity-gate-tightening = ffab42f2bb99736068296e6851e0315d537d35cb (no commits yet, equals origin/master)
+
+## 01 (ASTRA-01): CONFIRMED (.github/workflows/rust-addon-required.yml:61,68 had no ref). Code and test done.
+Done: red commit, fix commit; new test/scripts/rust-addon-required-checkout.test.ts + checkout-stall-workflow, part5-required-native-lanes, ci-pr-scope tests pass (34 pass at fix, new file 6 pass).
+Next: `bun run typecheck`, `bun run check:regen-all`, `bun run verify` at head; run fresh /ship with run id ship-gates-01 (changelog.d fragment, pregate omitted or --timeout 3600; if the pregate test stage cannot finish omit --pregate and say CI is the one full run); gstack-ship-release push; write /var/tmp/ra/ship-gates-01/{title.txt,body.md,receipt-cmds.sh} (Ember line, "owner go-ahead, Dec 11 2026", "an outside Astra 6.3 audit"). Run the name check (`git diff origin/master | grep -nwiE 'ember|g[a]rry|c[a]py|m[i]nder|sl[a]ck'`, found nothing so far). Merge origin/master first if it moved. Read /memory/knowledge/gstack/when-running-gstack-ship-on-vorflux.md again.
+
+## 02/03/04 (parity-gate-tightening): no code written. Verified from reading only: all three CONFIRMED.
+- 02 CONFIRMED: test/engine-parity/harness.ts:521 `reached` = calls + declared; refusal return at :541; declared-not-called check at :549 only on the returned path.
+- 03 CONFIRMED: test/rust-cli-parity.serial.test.ts:115-130 sorts keys, :141-151 1e-6 on every non-integer.
+- 04 CONFIRMED: :283-290 no-engine returns; refusedMember :160-167 returns 'unknown member'.
+Design worked out (not built):
+- Local addon: rust:build ignores CARGO_TARGET_DIR (forces rust/target). Use /var/tmp/ra/gates-build.sh (cargo build --release -p gbrain-napi -j 4 --target x86_64-unknown-linux-gnu with CARGO_TARGET_DIR=/var/tmp/ra/target-gates), then copy libgbrain_napi.so to <worktree>/rust/target/addon/gbrain_engine.linux-x64-glibc.node (rust-cli-parity reads that path; the parity arm reads GBRAIN_TEST_RUST_ENGINE_ADDON). The build took >1 min of compiling when killed; load average was ~22. Use own DB gbrain_test_gates on port 55433.
+- 02: in checkRustArm build `capabilities` from c.calls (not declared) on the refusal path; record never-called declared methods as `notCompared` in the tally (add an additive `cases` array to RustTally; test/rust-arm-harness.test.ts builds `{compared,refused,diverged}` by hand, keep it valid). Put a pure function (e.g. test/engine-parity/method-proof.ts) that, per file, lists served methods (rustRefusal(m)===null) declared by any run case with no equal/diverged case and no refusing case whose `opts.requires` names a capability armHas('rust', ...) lacks (the documented unsupported-option row). Call it in parityArms afterAll when a Rust arm ran (each parity file is its own CI lane/process). Confirm an afterAll throw exits non-zero in bun. Red fixtures: (a) declared method only behind an early refusal, (b) two cases swapping equal/refused with same totals, (c) unsupported option beside a successful case must pass. Then run the whole parity suite with GBRAIN_TEST_RUST_ARM=1; if any existing file turns red, STOP and report DECISION (count, names, diff) and leave the red state on a separate commit.
+- 03: new comparator module (e.g. test/rust-cli-parity-compare.ts) comparing exit code and raw stdout; replace volatile values inside the raw text with a JSON-aware scanner (uuid, instants, timestamp keys, clock keys, ids, temp paths); drift 1e-6 only on named clock-decayed keys (find real key names in `salience`/`whoknows` output); unit test with negative controls: reordered keys, extra whitespace, trailing newline, 1 vs 1.0, 0.5 vs 0.5000001 on a non-clock key, \u00e9 escape vs literal, omitted vs null. Not in the brief: successful-command stderr is still not compared.
+- 04: engineMissing on any command fails; refusal must name a known member (no 'unknown member') that is in the documented unsupported list (rustRefusal(member) !== null; a served member means a claimed command is newly refused). Apply the same classification to setup rows. Red fixtures: setup ok then no-engine, unknown member, claimed command newly refused. Keep it in a helper module so it is unit-testable without the addon.
+- Then: revert each fix and confirm red, `bun run typecheck`, `check:regen-all`, `verify`, fresh /ship with run id ship-gates-234, files under /var/tmp/ra/ship-gates-234/. Remove /var/tmp/ra/target-gates when done.

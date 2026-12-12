@@ -1,0 +1,228 @@
+{
+ "version": 1,
+ "pass": "p3",
+ "out": "/var/tmp/ra/ship-lints/ship-lints-3/p3",
+ "ledger": "/var/tmp/ra/ship-lints/ship-lints-3/p3/review-ledger.jsonl",
+ "merged": "/var/tmp/ra/ship-lints/ship-lints-3/p3/merged.jsonl",
+ "base": "master",
+ "diff_base": "58c3720a4be336d59f52d26f26e7821240fbde82",
+ "stack": "node",
+ "test_fw": "unknown",
+ "learnings": null,
+ "checklist_root": "/home/ubuntu/.local/share/gstack",
+ "next": "full",
+ "plan_lines": [
+  "REVIEW_CLASS: gate (code: .github/workflows/rust-engine.yml; gate scan tagged 28 hunk(s); gate path: .github/workflows/rust-engine.yml)",
+  "REVIEW_DEPTH: full runtime_lines=668 rules=81dbe6d226e4212a reasons=gate-class,risk:security,risk:data,runtime=668 codes=none",
+  "GATE_SCAN: tagged=28 head=e201ba16328f961d2dd16eeaa7832f5a70f74fe8",
+  "REVIEW_BASE: origin/master 28174606db06",
+  "TARGETED: classes=gate rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=e679a7a0f0ec465bc3dbbf262e944369dafe0efe reasons=gate scan tagged 28 hunk(s)",
+  "REVIEW_EXCLUDE: patterns=0/6 excluded=0 bytes=0 kept=0 content=none source=origin/master@28174606db06 digest=1533489df8eada48e5e606d612ee4a2c16ff346866d41c01fa40a2fa5fdf4432 unmatched=docs/**,rust/docs/**,test/fixtures/goldens/**,rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json",
+  "READERS: default (fetch rule only)",
+  "REVIEW_MODE: panel panel=all reader_model=lane platform=off",
+  "FIX_RANGE: runtime_lines=87 base=22df41653502e610123fb97efd5702e5388a5edc",
+  "REVIEW_PLAN: class=gate pass=3 next=full dispatches=5 numbers=no fingerprint=none reason=\"read-only final review (R51): fixes changed code after the last round, so the final head gets one full review of the whole PR diff (the dispatcher stages it on the merge base) with no fix round (GST-3562 A)\"",
+  "NEXT: full (read-only final review (R51): fixes changed code after the last round, so the final head gets one full review of the whole PR diff (the dispatcher stages it on the merge base) with no fix round (GST-3562 A))",
+  "PASS_COUNT: finished=2 next_pass=3 (after pass 3 finishes, plan again with --pass 3 --last full)",
+  "DISPATCH: specialist batched effort=medium checklists=testing,security,state-machines",
+  "DIFF_CMD: batched git diff <diff-base>",
+  "DIFF_EXCLUDE: batched none",
+  "DISPATCH: red-team red-team effort=full",
+  "DIFF_CMD: red-team git diff <diff-base>",
+  "DIFF_EXCLUDE: red-team none",
+  "DISPATCH: outside-voice outside-voice effort=host",
+  "DIFF_CMD: outside-voice git diff <diff-base>",
+  "DIFF_EXCLUDE: outside-voice none",
+  "DISPATCH: adversarial-native adversarial effort=full",
+  "DIFF_CMD: adversarial git diff <diff-base>",
+  "DIFF_EXCLUDE: adversarial none",
+  "DISPATCH: targeted targeted effort=full",
+  "DIFF_CMD: targeted git diff <diff-base>",
+  "DIFF_EXCLUDE: targeted none",
+  "SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)",
+  "AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)",
+  "READ_ONLY: the final review reads the whole PR diff from the merge base; no fix round follows it"
+ ],
+ "readers": [
+  {
+   "reader": "specialist-batched",
+   "stage": "specialists",
+   "title": "ship p3 specialist-batched",
+   "state": "collected",
+   "role": "specialist-batched",
+   "effort": "medium",
+   "checklists": [
+    "testing",
+    "security",
+    "state-machines"
+   ],
+   "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/briefs/specialist-batched.prompt.md",
+   "sha256": "6a481459a2b834a2d31a083e82c41caeaf5d026461a445b79c9a694da0e79d39",
+   "bytes": 4844,
+   "chunks": 1,
+   "tree": "239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet",
+   "state_at": "2026-12-12T03:43:05.027Z",
+   "path": "l3p3-specialist",
+   "output": "/var/tmp/ra/ship-lints/ship-lints-3/p3/specialist-batched.reply.txt"
+  },
+  {
+   "reader": "red-team",
+   "stage": "red-team",
+   "title": "ship p3 red-team",
+   "state": "collected",
+   "role": "red-team",
+   "effort": "full",
+   "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/briefs/red-team.prompt.md",
+   "sha256": "d8a98776e51a6cd18a33488cb9a2a2f271cb040d4726dfef04a86048c28fa2fb",
+   "bytes": 4561,
+   "chunks": 1,
+   "tree": "239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet",
+   "findings_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "state_at": "2026-12-12T03:44:39.544Z",
+   "path": "l3p3-redteam",
+   "output": "/var/tmp/ra/ship-lints/ship-lints-3/p3/red-team.reply.txt"
+  },
+  {
+   "reader": "outside-voice",
+   "stage": "voices",
+   "title": "ship p3 outside-voice",
+   "state": "collected",
+   "role": "outside-voice",
+   "effort": "host",
+   "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/briefs/outside-voice.prompt.md",
+   "sha256": "6d49d9e1d20f54e81eae87da39e6d16fb7a11b11e5770240dd9ffa75d51c66db",
+   "bytes": 4668,
+   "chunks": 1,
+   "tree": "239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet",
+   "state_at": "2026-12-12T03:43:22.145Z",
+   "path": "codex-job-74796272",
+   "output": "/var/tmp/ra/ship-lints/ship-lints-3/p3/outside-voice.reply.txt"
+  },
+  {
+   "reader": "adversarial-native",
+   "stage": "voices",
+   "title": "ship p3 adversarial-native",
+   "state": "collected",
+   "role": "adversarial-native",
+   "effort": "full",
+   "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/briefs/adversarial-native.prompt.md",
+   "sha256": "8c2387c346cdf24ee08349c8ebf28dd5cef72a2a788ce46575995e0f84d9b0b9",
+   "bytes": 5367,
+   "chunks": 1,
+   "tree": "239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet",
+   "state_at": "2026-12-12T03:43:21.986Z",
+   "path": "l3p3-adversarial",
+   "output": "/var/tmp/ra/ship-lints/ship-lints-3/p3/adversarial-native.reply.txt"
+  },
+  {
+   "reader": "targeted",
+   "stage": "voices",
+   "title": "ship p3 targeted",
+   "state": "collected",
+   "role": "targeted",
+   "effort": "full",
+   "classes": [
+    "gate"
+   ],
+   "diff_base": "58c3720a4be336d59f52d26f26e7821240fbde82",
+   "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/briefs/targeted.prompt.md",
+   "sha256": "1eddb458044b23ff3a788abb4df3fe39697b06efa6c09be151a686dde08e13b6",
+   "bytes": 6374,
+   "chunks": 1,
+   "tree": "239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet",
+   "state_at": "2026-12-12T03:43:22.065Z",
+   "path": "l3p3-targeted",
+   "output": "/var/tmp/ra/ship-lints/ship-lints-3/p3/targeted.reply.txt"
+  }
+ ],
+ "review_exclude": {
+  "state": "active",
+  "source": "origin/master@28174606db06",
+  "patterns": [
+   "docs/**",
+   "rust/docs/**",
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "applied": [],
+  "unmatched": [
+   "docs/**",
+   "rust/docs/**",
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "excluded": 0,
+  "excluded_bytes": 0,
+  "kept": 0,
+  "gate_tagged": [],
+  "patterns_sha256": "e4a9dfe0e9af98e9f3fb4f2d9d13b8844a380f3ea2b8fd4d1cd94f6e4c57b297",
+  "list_sha256": "58d496709dc81f0053419b834fdb12657262a221009af9f9eb2e379a525acadb",
+  "digest": "1533489df8eada48e5e606d612ee4a2c16ff346866d41c01fa40a2fa5fdf4432",
+  "specs": [],
+  "keep": [],
+  "excerpt": [],
+  "content": {
+   "binary": 0,
+   "data": 0,
+   "docs": 0,
+   "log": 0,
+   "declared": 0,
+   "vendored": 0,
+   "built": 0
+  }
+ },
+ "disclosure": "Excluded by base policy origin/master@28174606db06 (selection 1533489df8eada48e5e606d612ee4a2c16ff346866d41c01fa40a2fa5fdf4432): 0 files, 0 bytes on this branch matching no applied pattern. They are not in your diff; do not report on their absence. Kept despite a match: 0 files (listed in the plan).",
+ "fetch_policy": {
+  "forbid_fetch": [],
+  "forbid_paths": [],
+  "brief_note": null,
+  "digest": "480a259fda90",
+  "base_entries": 0,
+  "head_added": []
+ },
+ "log_starts": {
+  "review": "d0fe4ae5-b02e-4da0-8522-0a90d54afb1a"
+ },
+ "sweeps": {
+  "specialists": {
+   "attempt": 1,
+   "start": {
+    "at": "2026-12-12T03:38:05.263Z",
+    "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/sweep/specialists-1-start.json"
+   },
+   "end": {
+    "at": "2026-12-12T03:43:05.563Z",
+    "verdict": "clean",
+    "found": []
+   }
+  },
+  "voices": {
+   "attempt": 1,
+   "start": {
+    "at": "2026-12-12T03:38:06.023Z",
+    "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/sweep/voices-1-start.json"
+   },
+   "end": {
+    "at": "2026-12-12T03:43:22.675Z",
+    "verdict": "clean",
+    "found": []
+   }
+  },
+  "red-team": {
+   "attempt": 1,
+   "start": {
+    "at": "2026-12-12T03:43:09.936Z",
+    "file": "/var/tmp/ra/ship-lints/ship-lints-3/p3/sweep/red-team-1-start.json"
+   },
+   "end": {
+    "at": "2026-12-12T03:44:40.081Z",
+    "verdict": "clean",
+    "found": []
+   }
+  }
+ }
+}

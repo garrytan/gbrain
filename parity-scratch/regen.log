@@ -1,0 +1,3 @@
+$ bun scripts/regen-all.ts --check
+regen:all --check: all 26 generated artifacts fresh.
+rg=0

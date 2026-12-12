@@ -1,0 +1,37 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/tmp/gbrain-verify-q7PsTr)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 121s, check:test-placeholders 121s, check:postgres-lanes 121s, check:search-path 120s, check:agent-contract 120s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 5/112 checks did not pass
+Failed: typecheck check:agent-contract check:test-placeholders check:postgres-lanes check:search-path
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- typecheck (TIMED OUT after 120s) ---
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+error: script "typecheck" was terminated by signal SIGTERM (Polite quit request)
+
+--- check:agent-contract (TIMED OUT after 120s) ---
+$ bun scripts/check-agent-contract.ts
+error: script "check:agent-contract" was terminated by signal SIGTERM (Polite quit request)
+
+--- check:test-placeholders (TIMED OUT after 120s) ---
+$ node scripts/check-test-placeholders.mjs
+error: script "check:test-placeholders" was terminated by signal SIGTERM (Polite quit request)
+
+--- check:postgres-lanes (TIMED OUT after 120s) ---
+$ bun scripts/check-postgres-lane-coverage.ts
+error: script "check:postgres-lanes" was terminated by signal SIGTERM (Polite quit request)
+
+--- check:search-path (TIMED OUT after 120s) ---
+$ bash scripts/check-search-path.sh
+error: script "check:search-path" was terminated by signal SIGTERM (Polite quit request)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=241s | pass=106 fail=5 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-q7PsTr (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
+vf=1

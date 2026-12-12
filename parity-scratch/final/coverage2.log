@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [553.19ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [376.36ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [29.48ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [29.21ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [34.96ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [24.88ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [36.38ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [157.29ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [2.61ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.17ms]
+
+ 11 pass
+ 0 fail
+ 2697 expect() calls
+Ran 11 tests across 1 file. [1.90s]

@@ -1,0 +1,22 @@
+diff --git a/test/engine-parity/edge-inputs.test.ts b/test/engine-parity/edge-inputs.test.ts
+index 6baf943d8e..a66e42c831 100644
+--- a/test/engine-parity/edge-inputs.test.ts
++++ b/test/engine-parity/edge-inputs.test.ts
+@@ -158,6 +158,17 @@ describe('engine parity: edge inputs', () => {
+       return { text: JSON.stringify(read.frontmatter), hash: read.content_hash };
+     },
+   );
++  parityTest(
++    'frontmatter NaN is stored the same on every arm',
++    { methods: ['putPage', 'getPage'] },
++    async (engine) => {
++      const written = await settle(() => engine.putPage('notes/edge-nan', page('Not a number', { frontmatter: { not_a_number: NaN, list: [NaN, 1] } })));
++      const read = await engine.getPage('notes/edge-nan');
++      if (typeof written === 'string' || !read) return { written: typeof written === 'string' ? written : 'ok', read: read && 'found' };
++      return { text: JSON.stringify(read.frontmatter), hash: read.content_hash };
++    },
++  );
++
+   // Tags are stored, deduplicated and listed with the same text.
+   parityTest(
+     'tags with edge text are stored and listed the same on every arm',

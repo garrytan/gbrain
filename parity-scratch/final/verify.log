@@ -1,0 +1,7 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/tmp/gbrain-verify-k7H01t)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 70s, typecheck 67s, check:module-size 50s, check:newlines 49s, check:test-placeholders 27s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+[verify-parallel] elapsed=98s | pass=111 fail=0 skip=1 | all checks green

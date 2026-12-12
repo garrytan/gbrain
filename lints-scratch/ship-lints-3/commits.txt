@@ -1,0 +1,11 @@
+b55218c7ee Merge remote-tracking branch 'origin/master' into rust-engine/lint-ratchet
+75ba316052 The text-rule ratchet drops its float and str:: path rules and guards its own files
+064f75f0b2 Merge remote-tracking branch 'origin/master' into rust-engine/lint-ratchet
+d658dff659 The text-rule ratchet errs toward counting and refuses linked modules
+ad6867a9c6 The text-rule ratchet now sees float constants, grouped receivers and str:: paths, and skips links
+894236e342 Merge remote-tracking branch 'origin/master' into rust-engine/lint-ratchet
+4ab3c37d47 Merge remote-tracking branch 'origin/master' into rust-engine/lint-ratchet
+786a3a8175 Note why two existing dead-code allows only gained a reason string
+f92a3b391a Hold text-rule ceilings for the multi-user branch so it lands without edits
+b21c95e9c4 CI stops new hand-copied text rules in the Rust store from growing
+d61679baac Rust store code must say why it silences a lint and why each unsafe block is sound

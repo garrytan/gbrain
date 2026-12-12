@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [382.91ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [220.14ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [225.99ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [212.06ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [161.44ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [142.58ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [195.40ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [194.54ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [189.82ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [134.93ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 100 expect() calls
+Ran 10 tests across 1 file. [9.65s]

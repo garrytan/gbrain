@@ -1,0 +1,186 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-edge-debug.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+DBG	attendance origin: source subtype plain	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype plain	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype plain	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [323.64ms]
+DBG	attendance origin: source subtype padded with ASCII spaces	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype padded with ASCII spaces	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype padded with ASCII spaces	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [203.20ms]
+DBG	attendance origin: source subtype leading BOM	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype leading BOM	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype leading BOM	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [193.89ms]
+DBG	attendance origin: source subtype trailing BOM	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype trailing BOM	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype trailing BOM	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [170.69ms]
+DBG	attendance origin: source subtype leading NEL	pglite	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype leading NEL	postgres	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype leading NEL	rust	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [125.90ms]
+DBG	attendance origin: source subtype trailing NEL	pglite	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype trailing NEL	postgres	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype trailing NEL	rust	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [121.82ms]
+DBG	attendance origin: source subtype leading no-break space	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype leading no-break space	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype leading no-break space	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [168.69ms]
+DBG	attendance origin: source subtype trailing line separator	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype trailing line separator	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype trailing line separator	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [172.60ms]
+DBG	attendance origin: source subtype ideographic space	pglite	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype ideographic space	postgres	"accepted {\"created\":1,\"removed\":0}"
+DBG	attendance origin: source subtype ideographic space	rust	"accepted {\"created\":1,\"removed\":0}"
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [191.68ms]
+DBG	attendance origin: source subtype dotted capital I inside	pglite	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype dotted capital I inside	postgres	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+DBG	attendance origin: source subtype dotted capital I inside	rust	"refused: Canonical attendance requires a meeting origin and revision-bound person endpoints"
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [142.26ms]
+DBG	page text round-trips: leading BOM	pglite	{"slug":"notes/edge-text","content_hash":"68df4a2d6ecf197163b0d4155a455b9c1f0de6e4f608dbbbaf9f3d5a036e5bbf","title":"73 74 61 72 74","body":"73 74 61 72 74","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 feff 73 74 61 72 74"}
+DBG	page text round-trips: leading BOM	postgres	{"slug":"notes/edge-text","content_hash":"68df4a2d6ecf197163b0d4155a455b9c1f0de6e4f608dbbbaf9f3d5a036e5bbf","title":"feff 73 74 61 72 74","body":"feff 73 74 61 72 74","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 feff 73 74 61 72 74"}
+DBG	page text round-trips: leading BOM	rust	{"slug":"notes/edge-text","content_hash":"68df4a2d6ecf197163b0d4155a455b9c1f0de6e4f608dbbbaf9f3d5a036e5bbf","title":"feff 73 74 61 72 74","body":"feff 73 74 61 72 74","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 feff 73 74 61 72 74"}
+(pass) engine parity: edge inputs > page text round-trips: leading BOM [100.97ms]
+DBG	page text round-trips: trailing BOM	pglite	{"slug":"notes/edge-text","content_hash":"0873e81f0fbafbc755fa6a5bc29b54afe8d72502135d9b42eff523fa51073721","title":"65 6e 64 feff","body":"65 6e 64 feff","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 65 6e 64 feff"}
+DBG	page text round-trips: trailing BOM	postgres	{"slug":"notes/edge-text","content_hash":"0873e81f0fbafbc755fa6a5bc29b54afe8d72502135d9b42eff523fa51073721","title":"65 6e 64 feff","body":"65 6e 64 feff","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 65 6e 64 feff"}
+DBG	page text round-trips: trailing BOM	rust	{"slug":"notes/edge-text","content_hash":"0873e81f0fbafbc755fa6a5bc29b54afe8d72502135d9b42eff523fa51073721","title":"65 6e 64 feff","body":"65 6e 64 feff","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 65 6e 64 feff"}
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [99.10ms]
+DBG	page text round-trips: NEL	pglite	{"slug":"notes/edge-text","content_hash":"5cb0fdf5ceb7a928af05213a05cee6cbe9d75c6543dc399aef15968768cedeb8","title":"6f 6e 65 85 74 77 6f","body":"6f 6e 65 85 74 77 6f","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 85 74 77 6f"}
+DBG	page text round-trips: NEL	postgres	{"slug":"notes/edge-text","content_hash":"5cb0fdf5ceb7a928af05213a05cee6cbe9d75c6543dc399aef15968768cedeb8","title":"6f 6e 65 85 74 77 6f","body":"6f 6e 65 85 74 77 6f","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 85 74 77 6f"}
+DBG	page text round-trips: NEL	rust	{"slug":"notes/edge-text","content_hash":"5cb0fdf5ceb7a928af05213a05cee6cbe9d75c6543dc399aef15968768cedeb8","title":"6f 6e 65 85 74 77 6f","body":"6f 6e 65 85 74 77 6f","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 85 74 77 6f"}
+(pass) engine parity: edge inputs > page text round-trips: NEL [99.77ms]
+DBG	page text round-trips: no-break space	pglite	{"slug":"notes/edge-text","content_hash":"3091c7d33f59ecee6c44cf906d73eb965789933ec04ed39cb5ffa976044e3a0d","title":"6f 6e 65 a0 74 77 6f a0","body":"6f 6e 65 a0 74 77 6f a0","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 a0 74 77 6f a0"}
+DBG	page text round-trips: no-break space	postgres	{"slug":"notes/edge-text","content_hash":"3091c7d33f59ecee6c44cf906d73eb965789933ec04ed39cb5ffa976044e3a0d","title":"6f 6e 65 a0 74 77 6f a0","body":"6f 6e 65 a0 74 77 6f a0","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 a0 74 77 6f a0"}
+DBG	page text round-trips: no-break space	rust	{"slug":"notes/edge-text","content_hash":"3091c7d33f59ecee6c44cf906d73eb965789933ec04ed39cb5ffa976044e3a0d","title":"6f 6e 65 a0 74 77 6f a0","body":"6f 6e 65 a0 74 77 6f a0","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 6f 6e 65 a0 74 77 6f a0"}
+(pass) engine parity: edge inputs > page text round-trips: no-break space [109.36ms]
+DBG	page text round-trips: dotted capital I	pglite	{"slug":"notes/edge-text","content_hash":"049d7b1c988018dac7db67f639be15a83b738734bb57b3d259dd4cadcf54bb0d","title":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","body":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"}
+DBG	page text round-trips: dotted capital I	postgres	{"slug":"notes/edge-text","content_hash":"049d7b1c988018dac7db67f639be15a83b738734bb57b3d259dd4cadcf54bb0d","title":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","body":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"}
+DBG	page text round-trips: dotted capital I	rust	{"slug":"notes/edge-text","content_hash":"049d7b1c988018dac7db67f639be15a83b738734bb57b3d259dd4cadcf54bb0d","title":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","body":"49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"}
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [108.75ms]
+DBG	page text round-trips: Kelvin sign	pglite	{"slug":"notes/edge-text","content_hash":"ceb4f52f3c7249ad87773a35e86f48235e9597ec0828ca6c8ec04bf51c4aae56","title":"212a 65 6c 76 69 6e","body":"212a 65 6c 76 69 6e","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 212a 65 6c 76 69 6e"}
+DBG	page text round-trips: Kelvin sign	postgres	{"slug":"notes/edge-text","content_hash":"ceb4f52f3c7249ad87773a35e86f48235e9597ec0828ca6c8ec04bf51c4aae56","title":"212a 65 6c 76 69 6e","body":"212a 65 6c 76 69 6e","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 212a 65 6c 76 69 6e"}
+DBG	page text round-trips: Kelvin sign	rust	{"slug":"notes/edge-text","content_hash":"ceb4f52f3c7249ad87773a35e86f48235e9597ec0828ca6c8ec04bf51c4aae56","title":"212a 65 6c 76 69 6e","body":"212a 65 6c 76 69 6e","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 212a 65 6c 76 69 6e"}
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [110.09ms]
+DBG	page text round-trips: lone high surrogate	pglite	{"slug":"notes/edge-text","content_hash":"a4bb455e4522ed85023217c2075078c051de23d383f561afb10ccf09dfa6f233","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+DBG	page text round-trips: lone high surrogate	postgres	{"slug":"notes/edge-text","content_hash":"a4bb455e4522ed85023217c2075078c051de23d383f561afb10ccf09dfa6f233","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+DBG	page text round-trips: lone high surrogate	rust	{"slug":"notes/edge-text","content_hash":"cd074f524825d2a9bc83ceaeafdc8ce43cbf2c2ae58b37f9449fb9c25f883903","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+(pass) engine parity: edge inputs > page text round-trips: lone high surrogate [109.99ms]
+DBG	page text round-trips: lone low surrogate	pglite	{"slug":"notes/edge-text","content_hash":"ded831335991fdaec0519ed9cfcdd78018128dce37d5af5b531e1d8d983b204a","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+DBG	page text round-trips: lone low surrogate	postgres	{"slug":"notes/edge-text","content_hash":"ded831335991fdaec0519ed9cfcdd78018128dce37d5af5b531e1d8d983b204a","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+DBG	page text round-trips: lone low surrogate	rust	{"slug":"notes/edge-text","content_hash":"cd074f524825d2a9bc83ceaeafdc8ce43cbf2c2ae58b37f9449fb9c25f883903","title":"68 61 6c 66 20 fffd 20 70 61 69 72","body":"68 61 6c 66 20 fffd 20 70 61 69 72","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 68 61 6c 66 20 fffd 20 70 61 69 72"}
+(pass) engine parity: edge inputs > page text round-trips: lone low surrogate [111.86ms]
+DBG	page text round-trips: NFC	pglite	{"slug":"notes/edge-text","content_hash":"8028c72295a857acabd5603dae8653a8a221037bb6d3b84d17a633f7af857dd1","title":"63 61 66 e9","body":"63 61 66 e9","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 e9"}
+DBG	page text round-trips: NFC	postgres	{"slug":"notes/edge-text","content_hash":"8028c72295a857acabd5603dae8653a8a221037bb6d3b84d17a633f7af857dd1","title":"63 61 66 e9","body":"63 61 66 e9","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 e9"}
+DBG	page text round-trips: NFC	rust	{"slug":"notes/edge-text","content_hash":"8028c72295a857acabd5603dae8653a8a221037bb6d3b84d17a633f7af857dd1","title":"63 61 66 e9","body":"63 61 66 e9","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 e9"}
+(pass) engine parity: edge inputs > page text round-trips: NFC [100.09ms]
+DBG	page text round-trips: NFD	pglite	{"slug":"notes/edge-text","content_hash":"7ba839991e93b7d1377d0a600cc9e13f6af516eae3c3c92f623ecd81211f4a30","title":"63 61 66 65 301","body":"63 61 66 65 301","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 65 301"}
+DBG	page text round-trips: NFD	postgres	{"slug":"notes/edge-text","content_hash":"7ba839991e93b7d1377d0a600cc9e13f6af516eae3c3c92f623ecd81211f4a30","title":"63 61 66 65 301","body":"63 61 66 65 301","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 65 301"}
+DBG	page text round-trips: NFD	rust	{"slug":"notes/edge-text","content_hash":"7ba839991e93b7d1377d0a600cc9e13f6af516eae3c3c92f623ecd81211f4a30","title":"63 61 66 65 301","body":"63 61 66 65 301","timeline":"2d 20 32 30 32 36 2d 30 31 2d 30 31 20 7c 20 63 61 66 65 301"}
+(pass) engine parity: edge inputs > page text round-trips: NFD [117.65ms]
+DBG	frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm	pglite	{"keys":["32","31 30","62","6b 85","212a","6c 69 73 74","feff 6b 65 79","6e 65 67 5f 7a 65 72 6f","6e 6f 74 5f 61 5f 6e 75 6d 62 65 72"],"text":"{\"2\":\"two\",\"10\":\"ten\",\"b\":\"bee\",\"k\":\"nel key\",\"K\":\"kelvin key\",\"list\":[0,null,\"10\"],\"﻿key\":\"bom key\",\"neg_zero\":0,\"not_a_number\":null}","negZeroIsNegative":false,"hash":"4b6174d921289e4f811eafb92707be561ce98fbb9a1f125c5ea78a26eedb6709"}
+DBG	frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm	postgres	{"keys":["32","31 30","62","6b 85","212a","6c 69 73 74","feff 6b 65 79","6e 65 67 5f 7a 65 72 6f","6e 6f 74 5f 61 5f 6e 75 6d 62 65 72"],"text":"{\"2\":\"two\",\"10\":\"ten\",\"b\":\"bee\",\"k\":\"nel key\",\"K\":\"kelvin key\",\"list\":[0,null,\"10\"],\"﻿key\":\"bom key\",\"neg_zero\":0,\"not_a_number\":null}","negZeroIsNegative":false,"hash":"4b6174d921289e4f811eafb92707be561ce98fbb9a1f125c5ea78a26eedb6709"}
+DBG	frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm	rust	"refused: Failed to convert js number to serde_json::Number"
+(pass) engine parity: edge inputs > frontmatter keeps integer-like keys, -0, NaN and odd text keys the same on every arm [97.84ms]
+DBG	tags with edge text are stored and listed the same on every arm	pglite	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"tags":["49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","63 61 66 65 301","63 61 66 e9","65 6e 64 feff","68 61 6c 66 20 fffd 20 70 61 69 72","6f 6e 65 85 74 77 6f","6f 6e 65 a0 74 77 6f a0","212a 65 6c 76 69 6e","73 74 61 72 74"]}
+DBG	tags with edge text are stored and listed the same on every arm	postgres	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"tags":["63 61 66 65 301","63 61 66 e9","65 6e 64 feff","68 61 6c 66 20 fffd 20 70 61 69 72","49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","212a 65 6c 76 69 6e","6f 6e 65 85 74 77 6f","6f 6e 65 a0 74 77 6f a0","feff 73 74 61 72 74"]}
+DBG	tags with edge text are stored and listed the same on every arm	rust	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"tags":["49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","63 61 66 65 301","63 61 66 e9","65 6e 64 feff","68 61 6c 66 20 fffd 20 70 61 69 72","6f 6e 65 85 74 77 6f","6f 6e 65 a0 74 77 6f a0","212a 65 6c 76 69 6e","feff 73 74 61 72 74"]}
+(pass) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [154.80ms]
+DBG	fact text and confidence edge values read back the same on every arm	pglite	{"inserted":{"leading BOM":"inserted","trailing BOM":"inserted","NEL":"inserted","no-break space":"inserted","dotted capital I":"inserted","Kelvin sign":"inserted","lone high surrogate":"inserted","lone low surrogate":"inserted","NFC":"inserted","NFD":"inserted","confidence negative zero":"inserted","confidence NaN":"refused: new row for relation \"facts\" violates check constraint \"facts_confidence_check\""},"rows":[{"fact":"63 6f 6e 66 69 64 65 6e 63 65 20 6e 65 67 61 74 69 76 65 20 7a 65 72 6f","confidence":"0"},{"fact":"66 61 63 74 20 212a 65 6c 76 69 6e","confidence":"1"},{"fact":"66 61 63 74 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 65 301","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 e9","confidence":"1"},{"fact":"66 61 63 74 20 65 6e 64 feff","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 85 74 77 6f","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 a0 74 77 6f a0","confidence":"1"},{"fact":"66 61 63 74 20 feff 73 74 61 72 74","confidence":"1"}]}
+DBG	fact text and confidence edge values read back the same on every arm	postgres	{"inserted":{"leading BOM":"inserted","trailing BOM":"inserted","NEL":"inserted","no-break space":"inserted","dotted capital I":"inserted","Kelvin sign":"inserted","lone high surrogate":"inserted","lone low surrogate":"inserted","NFC":"inserted","NFD":"inserted","confidence negative zero":"inserted","confidence NaN":"refused: new row for relation \"facts\" violates check constraint \"facts_confidence_check\""},"rows":[{"fact":"63 6f 6e 66 69 64 65 6e 63 65 20 6e 65 67 61 74 69 76 65 20 7a 65 72 6f","confidence":"0"},{"fact":"66 61 63 74 20 212a 65 6c 76 69 6e","confidence":"1"},{"fact":"66 61 63 74 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 65 301","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 e9","confidence":"1"},{"fact":"66 61 63 74 20 65 6e 64 feff","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 85 74 77 6f","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 a0 74 77 6f a0","confidence":"1"},{"fact":"66 61 63 74 20 feff 73 74 61 72 74","confidence":"1"}]}
+DBG	fact text and confidence edge values read back the same on every arm	rust	{"inserted":{"leading BOM":"inserted","trailing BOM":"inserted","NEL":"inserted","no-break space":"inserted","dotted capital I":"inserted","Kelvin sign":"inserted","lone high surrogate":"inserted","lone low surrogate":"inserted","NFC":"inserted","NFD":"inserted","confidence negative zero":"inserted","confidence NaN":"refused: new row for relation \"facts\" violates check constraint \"facts_confidence_check\""},"rows":[{"fact":"63 6f 6e 66 69 64 65 6e 63 65 20 6e 65 67 61 74 69 76 65 20 7a 65 72 6f","confidence":"0"},{"fact":"66 61 63 74 20 212a 65 6c 76 69 6e","confidence":"1"},{"fact":"66 61 63 74 20 49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 65 301","confidence":"1"},{"fact":"66 61 63 74 20 63 61 66 e9","confidence":"1"},{"fact":"66 61 63 74 20 65 6e 64 feff","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 68 61 6c 66 20 fffd 20 70 61 69 72","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 85 74 77 6f","confidence":"1"},{"fact":"66 61 63 74 20 6f 6e 65 a0 74 77 6f a0","confidence":"1"},{"fact":"66 61 63 74 20 feff 73 74 61 72 74","confidence":"1"}]}
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [192.11ms]
+DBG	link context with edge text is stored the same on every arm	pglite	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"contexts":[["notes/edge-to-0","73 74 61 72 74"],["notes/edge-to-1","65 6e 64 feff"],["notes/edge-to-2","6f 6e 65 85 74 77 6f"],["notes/edge-to-3","6f 6e 65 a0 74 77 6f a0"],["notes/edge-to-4","49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"],["notes/edge-to-5","212a 65 6c 76 69 6e"],["notes/edge-to-6","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-7","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-8","63 61 66 e9"],["notes/edge-to-9","63 61 66 65 301"]]}
+DBG	link context with edge text is stored the same on every arm	postgres	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"contexts":[["notes/edge-to-0","feff 73 74 61 72 74"],["notes/edge-to-1","65 6e 64 feff"],["notes/edge-to-2","6f 6e 65 85 74 77 6f"],["notes/edge-to-3","6f 6e 65 a0 74 77 6f a0"],["notes/edge-to-4","49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"],["notes/edge-to-5","212a 65 6c 76 69 6e"],["notes/edge-to-6","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-7","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-8","63 61 66 e9"],["notes/edge-to-9","63 61 66 65 301"]]}
+DBG	link context with edge text is stored the same on every arm	rust	{"results":{"leading BOM":"__undefined__","trailing BOM":"__undefined__","NEL":"__undefined__","no-break space":"__undefined__","dotted capital I":"__undefined__","Kelvin sign":"__undefined__","lone high surrogate":"__undefined__","lone low surrogate":"__undefined__","NFC":"__undefined__","NFD":"__undefined__"},"contexts":[["notes/edge-to-0","feff 73 74 61 72 74"],["notes/edge-to-1","65 6e 64 feff"],["notes/edge-to-2","6f 6e 65 85 74 77 6f"],["notes/edge-to-3","6f 6e 65 a0 74 77 6f a0"],["notes/edge-to-4","49 73 74 61 6e 62 75 6c 20 130 73 74 61 6e 62 75 6c"],["notes/edge-to-5","212a 65 6c 76 69 6e"],["notes/edge-to-6","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-7","68 61 6c 66 20 fffd 20 70 61 69 72"],["notes/edge-to-8","63 61 66 e9"],["notes/edge-to-9","63 61 66 65 301"]]}
+(pass) engine parity: edge inputs > link context with edge text is stored the same on every arm [240.25ms]
+DBG	keyword search: Kelvin sign in the page, ASCII k in the query	pglite	[["notes/edge-search","212a 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+DBG	keyword search: Kelvin sign in the page, ASCII k in the query	postgres	[["notes/edge-search","212a 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+DBG	keyword search: Kelvin sign in the page, ASCII k in the query	rust	[["notes/edge-search","212a 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [151.31ms]
+DBG	keyword search: ASCII k in the page, Kelvin sign in the query	pglite	[["notes/edge-search","6b 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+DBG	keyword search: ASCII k in the page, Kelvin sign in the query	postgres	[["notes/edge-search","6b 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+DBG	keyword search: ASCII k in the page, Kelvin sign in the query	rust	[["notes/edge-search","6b 65 6c 76 69 6e 20 73 63 61 6c 65"]]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [156.24ms]
+DBG	keyword search: dotted capital I in the page	pglite	[["notes/edge-search","130 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+DBG	keyword search: dotted capital I in the page	postgres	[["notes/edge-search","130 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+DBG	keyword search: dotted capital I in the page	rust	[["notes/edge-search","130 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [138.31ms]
+DBG	keyword search: dotted capital I in the query	pglite	[["notes/edge-search","69 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+DBG	keyword search: dotted capital I in the query	postgres	[["notes/edge-search","69 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+DBG	keyword search: dotted capital I in the query	rust	[["notes/edge-search","69 73 74 61 6e 62 75 6c 20 67 75 69 64 65"]]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [120.29ms]
+DBG	keyword search: NFC page, NFD query	pglite	[]
+DBG	keyword search: NFC page, NFD query	postgres	[]
+DBG	keyword search: NFC page, NFD query	rust	[]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [118.10ms]
+DBG	keyword search: NFD page, NFC query	pglite	[]
+DBG	keyword search: NFD page, NFC query	postgres	[]
+DBG	keyword search: NFD page, NFC query	rust	[]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [120.14ms]
+DBG	keyword search: BOM before the query word	pglite	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: BOM before the query word	postgres	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: BOM before the query word	rust	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [117.19ms]
+DBG	keyword search: no-break space between query words	pglite	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: no-break space between query words	postgres	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: no-break space between query words	rust	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [122.10ms]
+DBG	keyword search: next-line between query words	pglite	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: next-line between query words	postgres	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: next-line between query words	rust	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [128.21ms]
+DBG	keyword search: lone surrogate in the query	pglite	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: lone surrogate in the query	postgres	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+DBG	keyword search: lone surrogate in the query	rust	[["notes/edge-search","70 6c 61 69 6e 20 77 6f 72 64 20 6c 69 73 74"]]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [125.47ms]
+DBG	slug with BOM	pglite	"6e 6f 74 65 73 2f feff 65 64 67 65"
+DBG	slug with BOM	postgres	"6e 6f 74 65 73 2f feff 65 64 67 65"
+DBG	slug with BOM	rust	"6e 6f 74 65 73 2f feff 65 64 67 65"
+(pass) engine parity: edge inputs > slug with BOM [97.34ms]
+DBG	slug with NEL	pglite	"refused: Invalid slug: \"notes/edgex\". Slugs cannot contain control characters."
+DBG	slug with NEL	postgres	"refused: Invalid slug: \"notes/edgex\". Slugs cannot contain control characters."
+DBG	slug with NEL	rust	"refused: Invalid slug: \"notes/edgex\". Slugs cannot contain control characters."
+(pass) engine parity: edge inputs > slug with NEL [83.65ms]
+DBG	slug with no-break space	pglite	"6e 6f 74 65 73 2f 65 64 67 65 a0 78"
+DBG	slug with no-break space	postgres	"6e 6f 74 65 73 2f 65 64 67 65 a0 78"
+DBG	slug with no-break space	rust	"6e 6f 74 65 73 2f 65 64 67 65 a0 78"
+(pass) engine parity: edge inputs > slug with no-break space [112.57ms]
+DBG	slug with dotted capital I	pglite	null
+DBG	slug with dotted capital I	postgres	null
+DBG	slug with dotted capital I	rust	"6e 6f 74 65 73 2f 69 307 65 64 67 65"
+(pass) engine parity: edge inputs > slug with dotted capital I [104.48ms]
+DBG	slug with Kelvin sign	pglite	null
+DBG	slug with Kelvin sign	postgres	null
+DBG	slug with Kelvin sign	rust	"6e 6f 74 65 73 2f 6b 65 64 67 65"
+(pass) engine parity: edge inputs > slug with Kelvin sign [95.65ms]
+DBG	slug with lone surrogate	pglite	"6e 6f 74 65 73 2f 65 64 67 65 fffd"
+DBG	slug with lone surrogate	postgres	"6e 6f 74 65 73 2f 65 64 67 65 fffd"
+DBG	slug with lone surrogate	rust	"6e 6f 74 65 73 2f 65 64 67 65 fffd"
+(pass) engine parity: edge inputs > slug with lone surrogate [96.17ms]
+DBG	slug with NFD	pglite	null
+DBG	slug with NFD	postgres	null
+DBG	slug with NFD	rust	"6e 6f 74 65 73 2f 63 61 66 e9"
+(pass) engine parity: edge inputs > slug with NFD [101.87ms]
+DBG	body at the limit of the 1 MiB inline limit	pglite	{"stored":1048576,"storage":"inline","bytes":null}
+DBG	body at the limit of the 1 MiB inline limit	postgres	{"stored":1048576,"storage":"inline","bytes":null}
+DBG	body at the limit of the 1 MiB inline limit	rust	THROWN This brain's engine does not support readStoredBodyBytes yet (it needs the raw_sql capability), so nothing ran.
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [173.39ms]
+DBG	body one byte over of the 1 MiB inline limit	pglite	{"stored":1048577,"storage":"inline","bytes":null}
+DBG	body one byte over of the 1 MiB inline limit	postgres	{"stored":1048577,"storage":"inline","bytes":null}
+DBG	body one byte over of the 1 MiB inline limit	rust	THROWN This brain's engine does not support readStoredBodyBytes yet (it needs the raw_sql capability), so nothing ran.
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [156.28ms]
+[pglite arm] test/engine-parity/zz-edge-debug.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-edge-debug.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-edge-debug.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 43 pass
+ 0 fail
+ 30 expect() calls
+Ran 43 tests across 1 file. [10.17s]

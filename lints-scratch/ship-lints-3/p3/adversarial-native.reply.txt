@@ -1,0 +1,8 @@
+REVIEWED_TREE: 239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet
+REVIEW_VERDICT: blocking=1 at=rust/scripts/check-text-rule-ratchet.mjs:195
+
+1. FIXABLE — Handle short writes before replacing the ceiling table (`rust/scripts/check-text-rule-ratchet.mjs:195`). `writeSync` can return fewer bytes than requested when storage, quota, or file-size limits are reached. Its return value is ignored, so `--write` can flush and rename a truncated temporary file over the intact table. A subsequent validation failure cannot recover the lost rows. Use `writeFileSync(fd, Buffer)` or loop until every byte is written before flushing and renaming. Severity: Medium. Blocks: yes.
+
+Fixtures/tests were reviewed in summary mode only: nine files covering memory allocation, persistence, and streaming integration. No tests were run.
+
+Recommendation: Fix the unchecked short write at rust/scripts/check-text-rule-ratchet.mjs:195 because it can replace the intact ceiling table with truncated data.

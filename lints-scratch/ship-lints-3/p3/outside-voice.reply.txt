@@ -1,0 +1,45 @@
+REVIEWED_TREE: 239d09d5505ebdf21eac61c11edd830979cecd7f /var/tmp/ra/wt-lint-ratchet
+REVIEW_VERDICT: blocking=9 at=rust/scripts/check-text-rule-ratchet.mjs:195,rust/scripts/check-text-rule-ratchet.mjs:202,rust/scripts/check-text-rule-ratchet.mjs:192,rust/scripts/check-text-rule-ratchet.mjs:120,rust/scripts/check-text-rule-ratchet.mjs:136,rust/scripts/check-text-rule-ratchet.mjs:124,rust/scripts/check-text-rule-ratchet.mjs:77,rust/scripts/check-text-rule-ratchet.mjs:448,rust/scripts/check-text-rule-ratchet.mjs:140
+
+1. **A short write can replace the complete ceiling table with a valid prefix.** `writeSync` returns the number of bytes written. The script ignores it, flushes the prefix, and renames it over the original. In an in-memory fault test, the omitted final row belonged to a file absent from the checkout. The ratchet lost that ceiling and its note and exited 0. Write the complete buffer before renaming. [Line 195](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:195)  
+   Severity: High  
+   Blocks: yes
+
+2. **`--write` silently overwrites concurrent edits.** The inode check verifies the temporary file. Nothing checks whether the destination table changed after `readTable`. In an in-memory test, a reviewer’s note saved between the read and rename disappeared, and the command exited 0. Serialize updates or reject a conflicting destination change. [Line 202](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:202)  
+   Severity: Medium  
+   Blocks: yes
+
+3. **A directory replacement can redirect `--write` outside the selected root.** `checkTableDir` validates the directory before `openSync`. If the directory becomes a link before the temporary file opens, both subsequent inode checks identify the same file in the replacement directory. The final rename can then overwrite a ceiling table there. Anchor creation and publication to the validated directory. [Line 192](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:192)  
+   Severity: High  
+   Blocks: yes
+
+4. **Check mode accepts linked ancestors of both inputs.** `measure` checks the final `src` entry, so a linked `gbrain-store` parent can direct the scan into another checkout. Likewise, `report` reads the TSV without calling `checkTableDir`, so `--root` can select a tree whose ceilings come from elsewhere. Validate both resolved input paths before reporting a verdict. [Source check](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:120) · [Table read](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:215)  
+   Severity: Medium  
+   Blocks: yes
+
+5. **A missing ceiling table can produce a clean verdict.** `readTable` returns an empty map when the file is absent. I verified that a source tree with zero matching calls then exits 0. A tree with matches instead reports ceiling violations, obscuring the same setup failure. Return the documented setup status 2 when the required table is missing. [Line 136](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:136)  
+   Severity: Medium  
+   Blocks: yes
+
+6. **Distinct POSIX source files can overwrite each other’s counts.** Replacing every backslash with `/` gives a literal filename such as `a\b.rs` the same key as the nested file `a/b.rs`. The later `Map.set` can replace an over-ceiling count with a smaller one and let CI pass. Normalize only the platform’s path separator. [Line 124](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:124)  
+   Severity: Medium  
+   Blocks: yes
+
+7. **The counter disagrees with Rust on Unicode token boundaries.** A valid `.trim()` with U+0085 between its parentheses counted as zero. Conversely, declaring and reading the unrelated identifier `éis_whitespace` counted as two whitespace-rule uses. Use Rust’s whitespace and identifier rules for both matches. [Method matching](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:77) · [Identifier matching](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:91)  
+   Severity: Medium  
+   Blocks: yes
+
+8. **Invoking the CLI through a symlink can exit 0 without running the check.** Node normally resolves the main module’s URL to its physical path. `resolve(process.argv[1])` retains the symlink spelling, so the entry-point comparison can skip `main()` entirely. Compare canonical paths when deciding whether to run the CLI. [Line 448](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:448)  
+   Severity: Medium  
+   Blocks: yes
+
+9. **An ordinary `--write` deletes maintainer comments.** The reader accepts `#` comment lines but discards them, and the writer reconstructs the file from its fixed header and parsed rows. An in-memory rewrite with unchanged counts erased a standalone maintainer comment and exited 0. Preserve comments when lowering ceilings. [Line 140](/var/tmp/ra/wt-lint-ratchet/rust/scripts/check-text-rule-ratchet.mjs:140)  
+   Severity: Low  
+   Blocks: yes
+
+10. **Several new lint reasons contradict production callers.** The module-wide exemption in `stem.rs` says nothing in the crate calls its functions, but `tsearch.rs` calls `english_stem` during token processing. Similarly, the exemption on `PageColumns::set` says no family adds columns, while `salience.rs` sets two. Narrow the exemptions to the items that still need them and give the actual reason. [Stem exemption](/var/tmp/ra/wt-lint-ratchet/rust/crates/gbrain-store/src/keyword/stem.rs:27) · [Token processing](/var/tmp/ra/wt-lint-ratchet/rust/crates/gbrain-store/src/keyword/tsearch.rs:318) · [Column exemption](/var/tmp/ra/wt-lint-ratchet/rust/crates/gbrain-store/src/page_columns.rs:27) · [Salience caller](/var/tmp/ra/wt-lint-ratchet/rust/crates/gbrain-store/src/salience.rs:95)  
+    Severity: Low  
+    Blocks: no
+
+Recommendation: Hold the merge because `--write` can publish a truncated ceiling table, lose policy rows, and report success.
+VERDICT: FINDINGS

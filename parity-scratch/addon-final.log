@@ -1,0 +1,8 @@
+$ bun rust/scripts/build.ts
+    Finished `release` profile [optimized] target(s) in 0.17s
+
+Built /var/tmp/ra/wt-parity-edge-inputs/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+Point gbrain at it with:
+
+  export GBRAIN_RUST_ENGINE_ADDON=/var/tmp/ra/wt-parity-edge-inputs/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+exit 0

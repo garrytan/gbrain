@@ -1,0 +1,8 @@
+(todo) people-promotion receipts: deletePages and purgeDeletedPages receipt cleanup not wired; lands with the part that owns the purge lifecycle (part 7 purge cut or parts 8/9 purge-path members)
+
+ 1400 pass
+ 1 todo
+ 0 fail
+ 25374 expect() calls
+Ran 1401 tests across 280 files. [1918.21s]
+exit=0

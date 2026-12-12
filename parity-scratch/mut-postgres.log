@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+163 |       expect(links).toHaveLength(1);
+164 |       const tags = await engine.getTags('notes/edge-leading-bom');
+165 |       expect(tags).toHaveLength(1);
+166 |       // The stored text comes back as this arm's own pinned answer.
+167 |       expect({ backend, title: units(read!.title), body: units(read!.compiled_truth), tag: units(tags[0]), context: units(links[0]!.context) })
+168 |         .toEqual({ backend, title: LEADING_BOM_PINS[backend], body: LEADING_BOM_PINS[backend], tag: LEADING_BOM_PINS[backend], context: LEADING_BOM_PINS[backend] });
+               ^
+error: [postgres] expect(received).toEqual(expected)
+
+  {
+    "backend": "postgres",
+-   "body": "73 74 61 72 74",
+-   "context": "73 74 61 72 74",
+-   "tag": "73 74 61 72 74",
+-   "title": "73 74 61 72 74",
++   "body": "feff 73 74 61 72 74",
++   "context": "feff 73 74 61 72 74",
++   "tag": "feff 73 74 61 72 74",
++   "title": "feff 73 74 61 72 74",
+  }
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/edge-inputs.test.ts:168:10)
+      at async <anonymous> (/var/tmp/ra/wt-parity-edge-inputs/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: edge inputs > leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it) [217.77ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 38 filtered out
+ 1 fail
+ 10 expect() calls
+Ran 1 test across 1 file. [3.96s]

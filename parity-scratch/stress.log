@@ -1,0 +1,8 @@
+test:stress: 1 file(s) × 2 iteration(s) at 312b21dd5bec on Bun 1.4.5
+  unit         test/engine-parity/edge-inputs.test.ts
+  note: test/engine-parity/edge-inputs.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  setup 11.9s
+  ✓ test/engine-parity/edge-inputs.test.ts iteration 1 (seed 867897) 21.2s, 38 executed
+  ✓ test/engine-parity/edge-inputs.test.ts iteration 2 (seed 867898) 23.0s, 38 executed
+
+test:stress: 1 passed, 0 failed, 0 not stressed (setup 11.9s, run 49.3s). Manifest: .context/test-stress/stress-manifest.json

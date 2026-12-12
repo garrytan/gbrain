@@ -1,0 +1,7 @@
+coverage exit 1
+postgres-lanes exit 0
+typecheck exit 0
+regen-all exit 0
+stress exit 0
+verify exit 0
+done
