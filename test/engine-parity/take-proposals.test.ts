@@ -24,7 +24,7 @@ import { runPhaseProposeTakes, type ProposeTakesExtractor } from '../../src/core
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { persistenceConsumerConfig } from '../../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, persistenceConsumerConfig } from '../../src/core/persistence/service.ts';
 import { createSource, parityArms, type ParityBackend, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -35,6 +35,7 @@ const arms = parityArms(testBackends());
 // and can deadlock the next case's Postgres reset (`DELETE FROM sources`). No consumer may outlive its case.
 const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parityTest(name, opts, async (engine, ...rest) => {
   try { return await scenario(engine, ...rest); } finally {
+    await disposePersistenceConsumer(engine);
     expect({ case: name, consumerOutlivesCase: persistenceConsumerConfig(engine) !== undefined }).toEqual({ case: name, consumerOutlivesCase: false });
   }
 });
