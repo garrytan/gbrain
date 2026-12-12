@@ -12,14 +12,15 @@ import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
-import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate } from '../facts/single-prepare.ts';
+import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { authorizeWrite } from './authority.ts';
-import { authorizePageVisibility } from './page-visibility.ts';
+import { authorizePageVisibility, storedOwnerSpeaksForItself } from './page-visibility.ts';
+import { findUnrestrictedOriginalDuplicate, originAccessRestricted } from '../facts/visibility.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -67,6 +68,61 @@ function thawFact(fact: FrozenExtractedFact): NewFact & { entity_slug: string | 
     embedding: fact.embedding ? new Float32Array(fact.embedding) : null };
 }
 
+async function canReadManagedOriginalPrivate(tx: BrainEngine, authority: WriteRequest['authority']): Promise<boolean> {
+  const remote = authority.remote === true;
+  return !remote ? (authority.excludePrivate ?? false) !== true : await storedOwnerSpeaksForItself(tx, authority);
+}
+
+async function checkManagedOriginalDuplicate(
+  tx: BrainEngine,
+  row: WriteRequest,
+  fact: ReturnType<typeof thawFact> & { embedding_model: string | null },
+  originalSubject: string | null,
+  opts: { canReadPrivate: boolean; dedupVetoMode: Awaited<ReturnType<typeof readDedupVetoMode>>; onVeto?: () => void; restrictedCache?: Map<string, boolean>; lockKeys?: { keys: Array<{ sourceId: string; slug: string }>; seen: Set<string> } },
+): Promise<number | null> {
+  if (!originalSubject || originalSubject === fact.entity_slug) return null;
+  if (fact.visibility === 'private' && !opts.canReadPrivate) return null;
+  if (opts.restrictedCache) {
+    let restricted = opts.restrictedCache.get(originalSubject);
+    if (restricted === undefined) {
+      restricted = await originAccessRestricted(tx, row.source_id, originalSubject);
+      opts.restrictedCache.set(originalSubject, restricted);
+    }
+    if (restricted) return null;
+  }
+  if (opts.lockKeys && originalSubject !== row.slug) {
+    const lockKey = `${row.source_id}\0${originalSubject}`;
+    if (!opts.lockKeys.seen.has(lockKey)) {
+      opts.lockKeys.seen.add(lockKey);
+      opts.lockKeys.keys.push({ sourceId: row.source_id, slug: originalSubject });
+    }
+  }
+  const remote = row.authority.remote === true;
+  return findUnrestrictedOriginalDuplicate(tx, row.source_id, fact, originalSubject, {
+    embedding: dedupEmbedding(fact),
+    embeddingModel: fact.embedding_model,
+    lane: fact.source,
+    remote,
+    excludePrivate: row.authority.excludePrivate ?? remote,
+    canReadPrivateFacts: opts.canReadPrivate,
+    dedupVetoMode: opts.dedupVetoMode,
+    onVeto: opts.onVeto,
+  });
+}
+
+async function managedWithdrawal(engine: BrainEngine, sourceId: string, fact: SingleFactIntent, originalSubject: string | null,
+  policy: ManagedFactIntent['withdrawn']): Promise<SingleFactIntent | null> {
+  const subjects = originalSubject && originalSubject !== fact.entity_slug ? [fact, { ...fact, entity_slug: originalSubject }] : [fact];
+  if (policy === 'skip' || subjects.length > 1) {
+    for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
+  }
+  for (const subject of subjects) {
+    if (policy !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);
+    else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return subject;
+  }
+  return null;
+}
+
 /**
  * #5575 I2: extracted facts publish at the extraction's declared taint, never
  * above the source page's current tier (an intent queued before tiers derives
@@ -108,7 +164,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       'Managed fact extraction runs only for an extract_facts intent under an unconfined writer, and this request is limited to slug prefixes, a restricted namespace or a delegation, or carries another intent.',
       'record single facts with remember instead, or ask the user to run the extraction from a writer whose grant is not confined.');
   }
-  refuseRuleFactTarget(row.slug, ...(p.facts ?? []).map(fact => fact.entity_slug));
+  if (p.facts?.some(f => f.original_entity_slug != null && typeof f.original_entity_slug !== 'string')) {
+    throw factsRefusal('invalid_params', 'Invalid original fact subject.', row, 'The original subject must be a page slug or null.');
+  }
+  refuseRuleFactTarget(row.slug, ...(p.facts ?? []).flatMap(fact => [fact.entity_slug, fact.original_entity_slug]));
   const embedded = p.facts?.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   const validate = async (tx: BrainEngine, lock = false) => {
     if (embedded) {
@@ -171,7 +230,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     throw factsRefusal('revision_conflict', FACTS_ENTITY_CHANGED_MESSAGE, row,
       `Entity page ${row.slug} changed or was deleted after these facts were admitted, so none were published.`);
   }
-  const facts = (p.facts ?? []).map(fact => ({ ...thawFact(fact), embedding_model: fact.embedding ? p.embedding?.model ?? null : null }));
+  const facts = (p.facts ?? []).map(({ original_entity_slug, ...frozen }) => ({
+    fact: { ...thawFact(frozen), embedding_model: frozen.embedding ? p.embedding?.model ?? null : null },
+    originalSubject: original_entity_slug ?? null,
+  }));
   // writeSingleFact's opt-in: an unattributed row keeps its fallback entity slug, database-only.
   const fallback = (fact: { entity_slug: string | null }) => p.attribute_fallback === true && isHoldingSlug(row.slug)
     && fact.entity_slug !== null && fact.entity_slug !== row.slug;
@@ -188,7 +250,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     if (home && 'refused' in home && fallback(fact)) await refuseUnheldFact(engine, row.source_id, fact.entity_slug!, home.refused, false);
     return home !== null && 'slug' in home && home.slug === row.slug;
   };
-  if (!facts.length || facts.some(fact => !fallback(fact) && (fact.entity_slug !== null && fact.entity_slug !== row.slug || fact.entity_slug !== null && !stored))) {
+  if (!facts.length || facts.some(({ fact }) => !fallback(fact) && (fact.entity_slug !== null && fact.entity_slug !== row.slug || fact.entity_slug !== null && !stored))) {
     throw factsRefusal('invalid_params', 'The prepared facts do not match their entity.', row,
       `The request holds no facts, or facts attributed to a page other than ${row.slug}, so none were published.`);
   }
@@ -206,7 +268,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
   let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
-  const entries: Array<{ fact: typeof facts[number]; duplicateId: number | null; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
+  const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
   // held rows are recorded at publication, rejected rows are counted and skipped.
@@ -221,22 +283,27 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   let dedupVetoed = 0;
   const dedupVetoMode = await readDedupVetoMode(engine);
   const dropOnly = p.supersede !== true;
+  const hasOriginalSubjects = facts.some(item => item.originalSubject && item.originalSubject !== item.fact.entity_slug);
+  const canReadPrivatePrepare = hasOriginalSubjects ? await canReadManagedOriginalPrivate(engine, row.authority) : false;
+  const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
+  const restrictedCache = new Map<string, boolean>();
   // #10288: a filed fact with no event date keeps an empty cell and is indexed at the page's fact date, as its projection is.
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
-  for (const fact of facts) {
-    if (p.withdrawn === 'skip') {
-      await assertFactNotPurged(engine, row.source_id, fact);
-      if (await isFactWithdrawn(engine, row.source_id, null, fact.fact, fact.entity_slug)) { withdrawnSkipped++; continue; }
-    } else await assertFactNotWithdrawn(engine, row.source_id, fact);
+  for (const { fact, originalSubject } of facts) {
+    if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
     const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
-    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to));
-    if (earlier !== undefined) { entries.push({ fact, duplicateId: null, duplicateOf: earlier }); continue; }
+    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
+      && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
+    if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
     const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
-    const shadow = decision.candidate ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
+    const originalDuplicateId = decision.candidate ? null
+      : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
+    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
     if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
     const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
-    if (decision.candidate && !supersedes) { entries.push({ fact, duplicateId: decision.candidate.id }); continue; }
+    if (decision.candidate && !supersedes) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
+    if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
     const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
@@ -256,7 +323,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
       fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined);
     }
-    entries.push({ fact: filed, duplicateId: null, rowNum, supersedes, gate });
+    entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
@@ -289,24 +356,24 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     additionalPageKeys, validate: async tx => {
       await validate(tx, true);
       const validateVetoMode = await readDedupVetoMode(tx);
+      const canReadPrivateValidate = hasOriginalSubjects ? await canReadManagedOriginalPrivate(tx, row.authority) : false;
       for (const entry of entries) {
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
         // terminal revision_conflict whose detail names the withdrawal (the fence body is already rendered, and an
         // extract_facts request is never re-prepared); an input-keyed batch recovers through its follow-up batch.
-        if (p.withdrawn !== 'skip') await assertFactNotWithdrawn(tx, row.source_id, entry.fact);
-        else {
-          await assertFactNotPurged(tx, row.source_id, entry.fact);
-          if (await isFactWithdrawn(tx, row.source_id, null, entry.fact.fact, entry.fact.entity_slug)) {
-            const refusal = factsRefusal('revision_conflict', 'A claim was forgotten after these facts were prepared.', row,
-              `A claim in this group was forgotten in source ${row.source_id} after the facts were prepared, so none of these facts were published; the forgotten claim stays withdrawn.`);
-            refusal.withdrawn = (await factWithdrawnRefusal(tx, row.source_id, entry.fact)).withdrawn
-              ?? (await factWithdrawnRefusal(tx, row.source_id, { ...entry.fact, visibility: entry.fact.visibility === 'world' ? 'private' : 'world' })).withdrawn;
-            throw refusal;
-          }
+        const withdrawn = await managedWithdrawal(tx, row.source_id, entry.fact, entry.originalSubject, p.withdrawn);
+        if (withdrawn) {
+          const refusal = factsRefusal('revision_conflict', 'A claim was forgotten after these facts were prepared.', row,
+            `A claim in this group was forgotten in source ${row.source_id} after the facts were prepared, so none of these facts were published; the forgotten claim stays withdrawn.`);
+          refusal.withdrawn = (await factWithdrawnRefusal(tx, row.source_id, withdrawn)).withdrawn
+            ?? (await factWithdrawnRefusal(tx, row.source_id, { ...withdrawn, visibility: withdrawn.visibility === 'world' ? 'private' : 'world' })).withdrawn;
+          throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
         const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
-        if ((current.candidate?.id ?? null) !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
+        const currentMatchId = current.candidate?.id
+          ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
+        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
           `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       }
       await page?.validate?.(tx);
