@@ -12,7 +12,16 @@
  * only the Rust store's digest RPC is a stub, answering with the digest a faithful or a damaged store would return.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import postgres from '#postgres';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { eligibleRunGate } from '../src/commands/engine-swap-world/eligibility.ts';
+import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
+import { installFenceTriggers } from '../src/core/engine-sql/graduation-fence.ts';
+import { noSeedGaps, readinessReadyFor } from './helpers/swap-ready-status.ts';
+import { withEnv } from './helpers/with-env.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
@@ -25,6 +34,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 const URL_ = process.env.DATABASE_URL;
 const d = URL_ ? describe : describe.skip;
 const RUN = '00000000-0000-4000-8000-000000000a02';
+const RUN_FOREIGN = '00000000-0000-4000-8000-000000000a03';
 const CONFIG = { engine: 'postgres' } as unknown as GBrainConfig;
 const PLAN = { relations: [{ relation: 'part_parent', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] } as unknown as SeedPlan;
 
@@ -87,5 +97,102 @@ d('a swap run on a Postgres primary with a partitioned table', () => {
     const rpc: Rpc = async () => { throw new Error('no digest should be asked for'); };
     const plan = { ...PLAN, relations: [{ relation: 'not_on_this_primary', key: ['id'] }] } as unknown as SeedPlan;
     expect(await compareRelationDigests({ reads, rpc }, plan)).toEqual([]);
+  }, 60_000);
+});
+
+/**
+ * Authoring gate (docs/TESTING.md) for the cross-schema leaf: (1) protects a Postgres brain whose partitioned gbrain table has
+ * a leaf in another schema: the fence and its status cover the current schema only, yet the parent's reads (and the final
+ * digest) include that leaf, so a direct write to it would land behind the fence. The plan lists `unsupported_partition_layout`,
+ * a run refuses it before anything is fenced, the fence install fails closed and the fence status reports the leaf unfenced.
+ * (2) Fails when the plan shows no such blocker, a run starts a fence, the install passes the leaf silently, or the status
+ * counts only the current schema; also when a same-schema partitioned table is refused. (3) The tests above cover
+ * same-schema leaves only. (4) Real Postgres (DATABASE_URL-gated); no stubs but the shadow status and the addon check.
+ */
+d('a swap of a Postgres brain whose partitioned table has a leaf in another schema', () => {
+  const READY_AT = new Date('2026-12-01T00:00:00Z');
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let home: string;
+  beforeAll(async () => {
+    ({ engine, close } = await isolatedPersistencePostgres(URL_!));
+    home = mkdtempSync(join(tmpdir(), 'gbrain-swap-foreign-leaf-'));
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain.pglite') }));
+    await engine.executeRaw(`CREATE TABLE fl_parent (id int NOT NULL, body text) PARTITION BY RANGE (id)`);
+    await engine.executeRaw(`CREATE TABLE fl_leaf_here PARTITION OF fl_parent FOR VALUES FROM (0) TO (10)`);
+  }, 120_000);
+  afterAll(async () => { rmSync(home, { recursive: true, force: true }); await close(); });
+
+  async function swap(args: string[]) {
+    let stdout = '';
+    let error = '';
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => runEngineSwap(args, {
+      openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
+      env: { HOME: home }, home, dataDir: home, resolveBrain: () => 'host', cliBrain: null, now: READY_AT,
+      readShadowStatus: async () => readinessReadyFor(), readGapEvidence: noSeedGaps,
+      out: t => { stdout += t; }, err: () => undefined,
+      writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
+      run: { brainInUse: () => false, addonCheck: async () => null },
+      rustServes: new Set(['access_control']) as never,
+    } as Partial<EngineSwapCliDeps> as EngineSwapCliDeps));
+    return { stdout, error };
+  }
+  const plan = async () => JSON.parse((await swap(['--to', 'rust', '--plan', '--json'])).stdout);
+
+  test('a partitioned table whose leaves are all in the current schema stays eligible', async () => {
+    const p = await plan();
+    expect(p.blockers).toEqual([]);
+    expect((await graduationFenceStatus(engine)).unfenced).toEqual(expect.arrayContaining(['fl_parent', 'fl_leaf_here']));
+    await installFenceTriggers(engine);
+    expect(await graduationFenceStatus(engine)).toMatchObject({ unfenced: [] });
+    await engine.executeRaw(`DO $drop$ DECLARE r record; BEGIN FOR r IN SELECT c.oid, c.relname FROM pg_class c JOIN pg_trigger t ON t.tgrelid = c.oid
+      WHERE t.tgname = 'gbrain_graduation_fence' LOOP EXECUTE format('DROP TRIGGER gbrain_graduation_fence ON %I', r.relname); END LOOP; END $drop$`);
+  }, 60_000);
+
+  describe('with fl_other.fl_leaf_away attached to fl_parent', () => {
+    beforeAll(async () => {
+      await engine.executeRaw(`CREATE SCHEMA fl_other`);
+      await engine.executeRaw(`CREATE TABLE fl_other.fl_leaf_away PARTITION OF fl_parent FOR VALUES FROM (10) TO (20)`);
+    }, 60_000);
+
+    test('the plan lists the blocker, naming the leaf and no row data', async () => {
+      const p = await plan();
+      expect(p.blockers.map((b: { reason: string }) => b.reason)).toEqual(['unsupported_partition_layout']);
+      expect(p.blockers[0].detail).toBe('1 partition leaf(s) outside the current schema (names only): fl_other.fl_leaf_away');
+    }, 60_000);
+
+    test('a run refuses before anything is fenced or recorded', async () => {
+      const p = await plan();
+      const run = await swap(['--to', 'rust', '--yes', '--expect', p.plan_hash, '--json']);
+      expect(JSON.parse(run.error)).toMatchObject({ code: 'engine_swap_refused', reason: 'unsupported_partition_layout' });
+      expect(existsSync(join(home, '.gbrain', 'engine-swap'))).toBe(false);
+      const [row] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM persistence_graduation');
+      expect(row!.n).toBe(0);
+      expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+    }, 60_000);
+
+    test('the fence transaction refuses the same layout before it drains or installs anything', async () => {
+      const gate = eligibleRunGate(async () => undefined, () => ({ remoteMcpConfigured: false, rustServes: new Set(['access_control']) as never }));
+      await expect(fencePrimary(engine, RUN_FOREIGN, { hostId: '00000000-0000-4000-8000-0000000000b3', config: CONFIG, gate }))
+        .rejects.toMatchObject({ reason: 'unsupported_partition_layout' });
+      expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+    }, 60_000);
+
+    test('the fence install fails closed instead of skipping the leaf', async () => {
+      await expect(installFenceTriggers(engine)).rejects.toThrow(/fl_other\.fl_leaf_away/);
+      expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+    }, 60_000);
+
+    test('the fence status reports the leaf as unfenced', async () => {
+      expect((await graduationFenceStatus(engine)).unfenced).toContain('fl_other.fl_leaf_away');
+    }, 60_000);
+  });
+
+  test('moving the leaf into the current schema lifts the blocker', async () => {
+    await engine.executeRaw(`ALTER TABLE fl_other.fl_leaf_away SET SCHEMA public`);
+    expect((await plan()).blockers).toEqual([]);
+    await installFenceTriggers(engine);
+    expect((await graduationFenceStatus(engine)).unfenced).toEqual([]);
   }, 60_000);
 });
