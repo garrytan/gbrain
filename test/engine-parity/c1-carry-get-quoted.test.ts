@@ -19,6 +19,10 @@
  * Rust stop, pinned: on the Rust arm every get_page still ends in a typed `engine_capability_missing` on
  * readPageTrustRows (the `pages` capability; the addon does not serve it yet). The Rust text is checked to be exactly
  * that refusal, so this pin goes red the day the addon serves the read, and the Rust text must then join the compare.
+ *
+ * Rust case, compared: the typed reads under get_page that the Rust store serves (the stored page with its frontmatter
+ * scalars, its tags, and the carry's hidden-page check `pageAwaitsRederive`) answer the same on every arm, with no
+ * typed refusal; the last case checks the Rust arm compared it.
  */
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -26,11 +30,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
-import { parityArms, resetArm } from './harness.ts';
+import { parityArms, resetArm, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const { arms } = parityArms(testBackends());
+const { arms, parityTest } = parityArms(testBackends());
 
 /** Per-arm write facts inside the tool's JSON text, masked in place so every other byte is compared as returned. */
 const PER_ARM = /"(id|created_at|updated_at|revision|knowledge_revision)":("[^"]*"|\d+)/g;
@@ -101,4 +106,27 @@ describe('C1 carry: get on a quoted page', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  parityTest('the stored quoted page, its tags and the hidden-page check under get_page read the same on every arm', {
+    methods: ['putPage', 'addTag', 'getPage', 'getTags', 'pageAwaitsRederive'],
+  }, async (engine) => {
+    await seed(engine);
+    const read = async (slug: string) => {
+      const page = (await engine.getPage(slug))!;
+      return { slug: page.slug, type: page.type, title: page.title, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter,
+        tags: await engine.getTags(slug), awaitsRederive: await engine.pageAwaitsRederive(Number(page.id)) };
+    };
+    const answers = [await read('chats/standup-example'), await read('notes/control-example')];
+    expect(answers.map(a => ({ slug: a.slug, tags: a.tags, awaitsRederive: a.awaitsRederive, count: (a.frontmatter as Record<string, unknown>).message_count ?? a.frontmatter.count })))
+      .toEqual([{ slug: 'chats/standup-example', tags: ['standup'], awaitsRederive: false, count: 12 },
+        { slug: 'notes/control-example', tags: [], awaitsRederive: false, count: 3 }]);
+    return answers;
+  });
+});
+
+// The typed reads case is served by the Rust store: the Rust arm compares it and refuses none.
+test('the Rust arm compares the typed reads case of this file', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-get-quoted.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
 });

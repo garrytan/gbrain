@@ -1415,11 +1415,11 @@ transaction	lifecycle	yes	112	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	121	yes	yes	yes	serves
+getPage	pages	yes	122	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	544	yes	yes	yes	serves
+putPage	pages	yes	545	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1564,11 +1564,11 @@ removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 edgeValidityCounts	links	yes	2	no	yes	yes	serves
 listPageStatusByRef	links	yes	3	no	yes	yes	serves
 readPageReferenceDate	links	yes	1	no	yes	yes	serves
-addTag	tags	yes	12	yes	yes	yes	serves
+addTag	tags	yes	13	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
-getTags	tags	yes	7	yes	yes	yes	serves
+getTags	tags	yes	8	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
@@ -1853,7 +1853,7 @@ pickValidTimeEdition	trust_tier_reads	yes	2	no	yes	yes	refuses:pages
 listAmendmentsNotApplied	trust_tier_reads	no	0	no	-	-	-
 readPageVersionEdition	trust_tier_reads	no	0	no	-	-	-
 readCursorEdition	trust_tier_reads	no	0	no	-	-	-
-pageAwaitsRederive	trust_tier_reads	yes	2	no	yes	yes	serves
+pageAwaitsRederive	trust_tier_reads	yes	3	no	yes	yes	serves
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
 listCoveredSources	belief_reads	yes	1	no	yes	yes	serves
 countSearchVectorRows	search_vector	no	0	no	-	-	-
