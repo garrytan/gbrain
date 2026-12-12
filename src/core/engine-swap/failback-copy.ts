@@ -18,7 +18,7 @@ import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import { withTrustBackfill, withTrustKeep, withTrustPromotion } from '../persistence/context.ts';
 import {
   deleteFactsById, deleteFilesNotIn, deleteLinksFromPage, deleteOpenLoopsById, deleteRawDataOfPage, deleteTagsOfPage, deleteTakesNotIn,
-  deleteTimelineOfPage, embeddingColumnUdt, listOpenLoopColumns, livePageId, setFactSupersededBy, setPageTimestamps, setRawDataFetchedAt,
+  deleteTimelineOfPage, embeddingColumnUdt, listOpenLoopColumns, livePageId, setFactSupersededBy, setPageDeletedAt, setPageTimestamps, setRawDataFetchedAt,
   setTakeSupersededBy, upsertRowsById, upsertSourceRow,
 } from '../engine-sql/failback-copy.ts';
 import {
@@ -128,12 +128,17 @@ const jsonText = (v: unknown): string | null => (v === null || v === undefined ?
 async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   const ref = d.ref;
   const scope = { sourceId: ref.source_id };
+  // Absent on Rust, soft-deleted form included (a purge): the only case the primary's page is deleted outright. Its page
+  // versions go with the row (page_versions cascades), so none is saved first.
   if (!d.rust) { await tx.deletePage(ref.slug, scope); return; }
   const img = d.rust;
   // The plan promises one version of the old primary page for all its Rust-side edits: save it before anything overwrites it
   // (a page the primary does not have has nothing to keep).
   if (d.primary) await tx.createVersion(ref.slug, scope);
   const parts = new Set<PagePart>(d.primary ? d.parts : PAGE_PARTS);
+  // The dependent writes find the page by its live row: a page deleted on either side is put first (the put revives it; a
+  // page deleted on Rust is soft-deleted again at the end of the copy, `copyBack`).
+  if (img.deleted || d.primary?.deleted) parts.add('page');
   const p = img.parts.page as Record<string, unknown>;
   if (parts.has('page')) {
     await tx.putPage(ref.slug, {
@@ -199,7 +204,8 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
 }
 
 async function writeLinks(tx: BrainEngine, d: PageDiff): Promise<void> {
-  if (!d.rust) return;
+  // No Rust read call returns the links of a soft-deleted page, so there is nothing to copy: its links stay as they were.
+  if (!d.rust || d.rust.deleted) return;
   const pageId = await pageIdOn(tx, d.ref);
   await deleteLinksFromPage(tx, pageId);
   for (const l of d.rust.parts.links as Array<Record<string, string | null>>) {
@@ -239,12 +245,16 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
     await run(tx => writePage(tx, d));
     if (++done % 100 === 0) progress?.(`failback: ${done}/${diff.pages.length} pages written`);
   }
-  for (const d of diff.pages) if (d.rust && (!d.primary || d.parts.includes('links'))) await run(tx => writeLinks(tx, d));
+  for (const d of diff.pages) if (d.rust && !d.rust.deleted && (!d.primary || d.parts.includes('links'))) await run(tx => writeLinks(tx, d));
   for (const d of diff.pages) {
     if (!d.rust) continue;
     const p = d.rust.parts.page as Record<string, unknown>;
     await run(tx => setPageTimestamps(tx, { created_at: p.created_at ?? null, updated_at: p.updated_at ?? null, ingested_at: p.ingested_at ?? null },
       d.ref.slug, d.ref.source_id));
+  }
+  // A page soft-deleted on Rust is soft-deleted on the primary at the Rust engine's instant, once everything else is written.
+  for (const d of diff.pages) {
+    if (d.rust?.deleted) await run(tx => setPageDeletedAt(tx, (d.rust!.parts.page as Record<string, unknown>).deleted_at, d.ref.slug, d.ref.source_id));
   }
   if (diff.facts.add.length || diff.facts.change.length || diff.facts.remove.length) {
     const vt = await vectorType(primary, 'facts');

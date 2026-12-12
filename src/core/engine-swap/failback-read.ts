@@ -21,6 +21,8 @@ export interface PageImage {
   ref: PageRef;
   /** This engine's row id: ids of pages created after the swap differ between the engines (an accepted loss). */
   id: number;
+  /** The page is soft-deleted (`pages.deleted_at` set; the page part then carries it as `deleted_at`). */
+  deleted: boolean;
   sealed: boolean;
   parts: {
     page: Record<string, Plain>;
@@ -219,17 +221,23 @@ async function takesOf(engine: BrainEngine, pageId: number): Promise<Plain[]> {
   return sorted(out);
 }
 
-/** One live page and every dependent row, from read calls only. Null when the page is absent or soft-deleted. */
+/**
+ * One page and every dependent row, from read calls only. Null when the page is absent, its soft-deleted form included
+ * (a purged page). A soft-deleted page is an image of its own: its page part carries `deleted_at` (only a deleted page has the
+ * key, so a live page's image is the same as before), and the reads that hide a deleted page's rows are asked for them. No
+ * read call returns the links of a soft-deleted page, so its `links` part is empty and never compared (`differingParts`).
+ */
 export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<PageImage | null> {
   const scope = { sourceId: ref.source_id };
-  const page = await engine.getPage(ref.slug, scope);
-  if (!page || page.deleted_at) return null;
+  const page = await engine.getPage(ref.slug, { ...scope, includeDeleted: true });
+  if (!page) return null;
+  const deleted = Boolean(page.deleted_at);
   const [tags, links, timeline, chunks, raw, files] = await Promise.all([
     engine.getTags(ref.slug, scope),
-    engine.getLinks(ref.slug, scope),
+    deleted ? Promise.resolve([]) : engine.getLinks(ref.slug, scope),
     engine.getTimeline(ref.slug, { ...scope, limit: 2_147_483_647 }),
     engine.getChunksWithEmbeddings(ref.slug, { ...scope, includeUnsealed: true }),
-    engine.getRawData(ref.slug, undefined, scope),
+    engine.getRawData(ref.slug, undefined, { ...scope, includeDeleted: true }),
     engine.listFilesForPage(Number(page.id)),
   ]);
   const takes = await takesOf(engine, Number(page.id));
@@ -238,10 +246,14 @@ export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<
   return {
     ref,
     id: Number(page.id),
+    deleted,
     sealed: page.knowledge_revision != null && String(page.text_projection_revision) === String(page.knowledge_revision),
     parts: {
       // A page stored in segments has no one-string body (its getters throw); content_hash still covers its body.
-      page: segmented ? { ...pick(page, PAGE_FIELDS.filter(f => !BODY_FIELDS.has(f))), segmented: true } : pick(page, PAGE_FIELDS),
+      page: {
+        ...(segmented ? { ...pick(page, PAGE_FIELDS.filter(f => !BODY_FIELDS.has(f))), segmented: true } : pick(page, PAGE_FIELDS)),
+        ...(deleted ? { deleted_at: instant(page.deleted_at) } : {}),
+      },
       tags: [...tags].sort(),
       links: sorted(links.map(l => pick({ ...l, to_source_id: l.to_source_id ?? ref.source_id }, LINK_FIELDS))),
       timeline: sorted(timeline.map(t => pick(t, ['date', 'source', 'summary', 'detail']))),
@@ -258,7 +270,8 @@ export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<
 export function differingParts(a: PageImage | null, b: PageImage | null): PagePart[] {
   if (!a || !b) return a || b ? [...PAGE_PARTS] : [];
   const segmented = isSegmented(a) || isSegmented(b);
-  const out = PAGE_PARTS.filter(p => (p === 'page' && segmented
+  const linksUnread = a.deleted || b.deleted;
+  const out = PAGE_PARTS.filter(p => !(p === 'links' && linksUnread) && (p === 'page' && segmented
     ? canonical(withoutBody(a.parts.page)) !== canonical(withoutBody(b.parts.page))
     : canonical(a.parts[p]) !== canonical(b.parts[p])));
   // Chunk projection freshness (sealed: the page's text projection is current) decides whether ordinary reads see its chunks, so

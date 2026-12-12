@@ -151,7 +151,9 @@ function planOf(record: SwapRecord, diff: FailbackDiff, losses: FailbackLosses):
     losses: {
       accepted: [
         { name: 'page_version_collapse', count: diff.counts.changed,
-          detail: 'A page changed on Rust gets one new version on the old primary for all its Rust-side edits; the versions the Rust engine recorded are not copied.' },
+          detail: 'A page changed on Rust gets one new version on the old primary for all its Rust-side edits, saved before the copy overwrites the page; the versions the Rust engine recorded are not copied. '
+            + 'A page soft-deleted on Rust is soft-deleted on the old primary with the same deleted_at and can be restored there (no Rust read call returns the links of a soft-deleted page, so its links stay as they were); '
+            + 'only a page absent on Rust, its soft-deleted form included, is deleted from the old primary, with its versions.' },
         { name: 'new_row_ids', count: diff.counts.added, detail: 'A page created on Rust after the swap gets a new row id on the old primary (facts, takes and files keep theirs).' },
       ],
       ...losses,

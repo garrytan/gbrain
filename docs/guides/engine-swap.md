@@ -215,8 +215,12 @@ The plan shows, before anything is written:
 - how many pages changed, were added or were removed on Rust, and the same counts for facts, open loops, config keys
   and sources;
 - the two accepted losses with their counts: `page_version_collapse` (a page changed on Rust gets one new version on
-  the old primary for all its Rust-side edits) and `new_row_ids` (a page created on Rust gets a new row id; facts,
-  takes and files keep theirs);
+  the old primary for all its Rust-side edits, saved before the copy overwrites the page) and `new_row_ids` (a page
+  created on Rust gets a new row id; facts, takes and files keep theirs);
+- what a delete on Rust becomes: a page soft-deleted on Rust is soft-deleted on the old primary with the same `deleted_at` and the rest of its rows, so `restore_page` brings it
+  back there; only a page that is absent on Rust, its soft-deleted form included (purged), is deleted from the old
+  primary, and its versions go with it. No Rust read call returns the links of a soft-deleted page, so those links
+  keep the state they had on the old primary;
 - the closed list of what failback does not carry: every table of the old primary no Rust read call returns (its
   rows stay as they were at the swap) and every column of a carried table no read call returns;
 - the known limits: the shadow digests above; files with no page, which no Rust read call lists; and a fact's fence

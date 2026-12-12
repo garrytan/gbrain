@@ -146,6 +146,17 @@ export async function setPageTimestamps(
   await exec.executeRaw(SET_PAGE_TIMESTAMPS_SQL, [t.created_at, t.updated_at, t.ingested_at, slug, sourceId]);
 }
 
+const SET_PAGE_DELETED_AT_SQL = 'UPDATE pages SET deleted_at = $1::timestamptz WHERE slug = $2 AND source_id = $3';
+
+/**
+ * Soft-deletes the page at the instant the Rust engine recorded (`softDeletePage` stamps now(), which would not be the delete the
+ * Rust engine made). Soft delete sets nothing else on the row. The copy runs it last: every other write finds the page by its
+ * live row, and a put sets deleted_at back to NULL.
+ */
+export async function setPageDeletedAt(exec: FailbackExec, deletedAt: unknown, slug: string, sourceId: string): Promise<void> {
+  await exec.executeRaw(SET_PAGE_DELETED_AT_SQL, [deletedAt, slug, sourceId]);
+}
+
 const DELETE_FACTS_BY_ID_SQL = 'DELETE FROM facts WHERE id = ANY($1::bigint[])';
 const SET_FACT_SUPERSEDED_BY_SQL = 'UPDATE facts SET superseded_by = $1 WHERE id = $2';
 const OPEN_LOOP_COLUMNS_SQL = `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'open_loops' ORDER BY ordinal_position`;
