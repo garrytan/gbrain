@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 // @ts-expect-error -- plain ESM script with no type declarations
 import { analyzeCrate, crossDomainEdges, loadData, stripRust } from '../rust/scripts/check-store-boundaries.mjs';
+// @ts-expect-error -- plain ESM script with no type declarations
+import { itemsCell, render as renderBoundaryDoc } from '../rust/scripts/render-store-boundaries-doc.mjs';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const SCRIPT = join(REPO_ROOT, 'rust', 'scripts', 'check-store-boundaries.mjs');
@@ -1603,4 +1605,44 @@ return finalSixCases;
     expect(r.stdout).toContain(shape === 'inside-fifo' ? '[source_not_file]' : '[source_outside_rust]');
   });
 
+});
+
+describe('render-store-boundaries-doc.mjs', () => {
+  const RENDER = join(REPO_ROOT, 'rust', 'scripts', 'render-store-boundaries-doc.mjs');
+
+  it('the boundary design document is exactly a redraw from the live imports, with no empty items cell', () => {
+    const r = runStoreBoundaryTest(RENDER, '--check');
+    expect(r.stderr).toBe('');
+    expect(r.stdout).toBe('ok: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md matches the live imports\n');
+    expect(r.code).toBe(0);
+    const appendix = readFileSync(join(REPO_ROOT, 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'), 'utf8').split('## Appendix A:')[1];
+    const rows = [...appendix.matchAll(/^\| `([^`]+)` \| `([^`]+)` \| ([^|]*) \| (.*) \| ([^|]*) \|$/gm)];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter(m => m[4].trim() === '').map(m => `${m[1]} -> ${m[2]}`)).toEqual([]);
+  });
+
+  it('redraws every row from the full item list, not the six the edge list prints, and names a blank cell', () => {
+    const items = ['*', 'a::one', 'b::two', 'c::three', 'd::four', 'e::five', 'f::six', 'g::seven'];
+    const pairs = new Map([['cli_reads\tfacts', { from: 'cli_reads', to: 'facts', fromDomain: 'pages', toDomain: 'facts', sites: 36, prod: 30, items }]]);
+    const doc = [
+      'head **1 module pairs** with\n**36 resolved import sites**', '## Appendix A: x', '',
+      '### pages → facts (9 module pairs, against the target order)', '',
+      '| From module | To module | Sites | Imported items (first 4) | Lands in |', '|---|---|---:|---|---|',
+      '| `cli_reads` | `facts` | 36 |  | facade (calls) |', '',
+    ].join('\n');
+    const out = renderBoundaryDoc(doc, pairs);
+    expect(out.blank).toEqual(['cli_reads -> facts']);
+    expect(out.doc).toContain('| `cli_reads` | `facts` | 36 | `*`, `a::one`, `b::two`, `c::three`, +4 | facade (calls) |');
+    expect(out.doc).toContain('### pages → facts (1 module pairs, against the target order)');
+    expect(out.doc).toContain('head **1 module pairs** with\n**36 resolved import sites**');
+    expect(itemsCell(['x'])).toBe('`x`');
+    // A row whose counts already match is redrawn too: stale items text does not survive.
+    const stale = doc.replace('| 36 |  |', '| 36 | `old::item` |');
+    expect(renderBoundaryDoc(stale, pairs).doc).not.toContain('old::item');
+    expect(renderBoundaryDoc(stale, pairs).blank).toEqual([]);
+    // Section 2.1 lists every module domains.tsv gives the domain, sorted, so a new module cannot go unlisted.
+    const owns = '| pages | Pages. | `aliases`, `pages` |\n' + doc;
+    const modules = new Map([['pages', ['aliases', 'pages', 'repair_page_reads']]]);
+    expect(renderBoundaryDoc(owns, pairs, modules).doc).toContain('| pages | Pages. | `aliases`, `pages`, `repair_page_reads` |');
+  });
 });
