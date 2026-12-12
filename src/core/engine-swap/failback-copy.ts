@@ -130,6 +130,9 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   const scope = { sourceId: ref.source_id };
   if (!d.rust) { await tx.deletePage(ref.slug, scope); return; }
   const img = d.rust;
+  // The plan promises one version of the old primary page for all its Rust-side edits: save it before anything overwrites it
+  // (a page the primary does not have has nothing to keep).
+  if (d.primary) await tx.createVersion(ref.slug, scope);
   const parts = new Set<PagePart>(d.primary ? d.parts : PAGE_PARTS);
   const p = img.parts.page as Record<string, unknown>;
   if (parts.has('page')) {
