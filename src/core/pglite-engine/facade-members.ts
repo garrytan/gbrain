@@ -1024,6 +1024,7 @@ export interface PgliteFacadeMembers extends BrainEngine {}
 
 // Receipt delegates are installed before the engine copies this facade's descriptors.
 import * as peoplePromotions from '../engine-sql/people-promotions.ts';
+import * as graduationCatalog from '../engine-sql/graduation-catalog.ts';
 Object.assign(PgliteFacadeMembers.prototype, {
   readPeoplePromotionReceipt(this: BrainEngine, q: peoplePromotions.PeoplePromotionQuery) { return peoplePromotions.readPeoplePromotionReceipt(this.executeRaw.bind(this), q); },
   listPendingPeoplePromotions(this: BrainEngine, sourceIds?: readonly string[]) { return peoplePromotions.listPendingPeoplePromotions(this.executeRaw.bind(this), sourceIds); },
@@ -1031,6 +1032,10 @@ Object.assign(PgliteFacadeMembers.prototype, {
   patchPeoplePromotionReceipt(this: BrainEngine, id: string, patch: peoplePromotions.PeoplePromotionPatch) { return peoplePromotions.patchPeoplePromotionReceipt(this.executeRaw.bind(this), id, patch); },
   acquirePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.acquirePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
   releasePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.releasePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
+
+  // The graduation catalog's relation set and recorded schema version (SQL in engine-sql/graduation-catalog.ts).
+  listCatalogRelations(this: BrainEngine) { return graduationCatalog.listCatalogRelations(this); },
+  readCatalogSchemaVersion(this: BrainEngine) { return graduationCatalog.readCatalogSchemaVersion(this); },
 
   readChronicleBackfillBatch(this: BrainEngine, q: chronicleReadsImpl.ChronicleBackfillBatchQuery) { return chronicleReadsImpl.readChronicleBackfillBatch(this, q); },
   async setTakeSupersededBy(this: BrainEngine, pageId: number, rowNum: number, supersededBy: number | null) { return takesReads.setTakeSupersededBy(this, pageId, rowNum, supersededBy); },
