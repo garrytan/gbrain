@@ -30,7 +30,7 @@ import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts'
 import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
-import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
+import { WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -531,9 +531,10 @@ interface FakeOptions { config?: Array<[key: string, value: string]>; facts?: Ro
  * `failFrom` makes every read from that many reads on fail. Each check is two reads (the check, then its own settings
  * read, opened after the activity read), so 2 is the second check of a confirmation.
  */
-function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityParams: unknown[][] } {
+function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityParams: unknown[][]; evidenceParams: unknown[][] } {
   const sql: string[] = [];
   const activityParams: unknown[][] = [];
+  const evidenceParams: unknown[][] = [];
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
@@ -542,8 +543,7 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
       : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
       : q.includes('AS uncovered_roles')
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
-        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
+      ? (evidenceParams.push(params), evidenceBindingError(params) ?? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }])
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {
@@ -558,7 +558,7 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
     throw new Error(`unexpected query: ${q.slice(0, 40)}`);
   };
   return {
-    sql, activityParams, pauseMs: 0, close: async () => undefined,
+    sql, activityParams, evidenceParams, pauseMs: 0, close: async () => undefined,
     read: async <T,>(fn: (tx: never, query: (q: string, p?: unknown[]) => Promise<Rows[]>) => Promise<T>): Promise<T> => {
       const n = reads++;
       if (o.fail || (o.failFrom !== undefined && n >= o.failFrom)) throw new Error('connection refused');
@@ -566,6 +566,18 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
       return fn(tx as never, async (q, p) => { sql.push(q); return answer(q, p); });
     },
   } as never;
+}
+type Raw = { executeRaw: (q: string, p: unknown[]) => Promise<Rows[]> };
+/**
+ * The writer evidence read binds five values, in this order (writer-observations.ts EVIDENCE_SQL): $1 the window start and
+ * $5 the legacy-writer start (both ISO timestamps), $2 whether hooks are expected, $3 the evidence tables, $4 the trigger
+ * name. The fake refuses any other binding, so routing by the SQL alias alone cannot hand a wrong binding a good answer.
+ */
+function evidenceBindingError(p: unknown): null {
+  const iso = (v: unknown): boolean => typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v);
+  const ok = Array.isArray(p) && p.length === 5 && iso(p[0]) && typeof p[1] === 'boolean' && Array.isArray(p[2]) && p[2].every((t) => typeof t === 'string') && typeof p[3] === 'string' && iso(p[4]);
+  if (!ok) throw new Error(`writer evidence read bound the wrong shape: ${JSON.stringify(p)}`);
+  return null;
 }
 const FACTS = { version: 160016, track_counts: 'on', counts_role_off: false, app: 'gbrain-1-abc', stats_reset: '1700000000.5', postmaster: '1700000000.25' };
 const ACTIVITY = { writing: 0, prepared: 0, live: 0, recent: 0, unseen: 0, gaps: 0, gaps_max: '' };
@@ -604,6 +616,29 @@ describe('seal.ts: the primary\'s change token', () => {
     const since = fakeReads();
     expect(await quietSince({ dir, reads: since, postgres: true }, (sealedMark as { token: string }).token)).toEqual({ ok: true });
     expect(since.sql[0]).toBe('SET LOCAL row_security = off');
+  });
+
+  test('the writer evidence read binds the five values the production statement expects, in order, and the fake refuses any other binding', async () => {
+    const dir = hooked();
+    const reads = fakeReads();
+    const before = Date.now();
+    expect(await sealMark({ dir, reads, postgres: true }, mark)).toEqual({ token: mark });
+    expect(reads.evidenceParams).toHaveLength(1);
+    const [since, expected, tables, trigger, legacySince] = reads.evidenceParams[0]!;
+    expect(reads.evidenceParams[0]).toHaveLength(5);
+    expect(Date.parse(since as string)).toBeGreaterThanOrEqual(before - 1_000);
+    expect(Date.parse(since as string)).toBeLessThanOrEqual(Date.now() + 1_000);
+    expect(expected).toBe(true);
+    expect(tables).toEqual([...WRITER_EVIDENCE_TABLES]);
+    expect(trigger).toBe(WRITER_HOOK_TRIGGER);
+    expect(legacySince).toBe(since); // no separate legacy start: the seal passes the window start for both
+    // Control: the same statement with a bad binding is refused by the fake (planted: dropped, reordered, retyped or extra values).
+    const evidence = 'SELECT 1 AS uncovered_roles';
+    const good = reads.evidenceParams[0]!;
+    for (const bad of [good.slice(0, 4), [...good, 'x'], [good[1], good[0], ...good.slice(2)], [good[0], 'true', ...good.slice(2)], [good[0], good[1], 'pages', good[3], good[4]], [good[0], good[1], good[2], 42, good[4]], [good[0], good[1], good[2], good[3], 'not a date']]) {
+      await expect(fakeReads().read(async (tx) => (tx as unknown as Raw).executeRaw(evidence, bad))).rejects.toThrow('wrong shape');
+    }
+    await expect(fakeReads().read(async (tx) => (tx as unknown as Raw).executeRaw(evidence, good))).resolves.toHaveLength(1);
   });
 
   test('no mark for any doubt, each with its reason: the server or its counters, who is writing or connected, a copied relation gone, a role that cannot record, the hooks, the seed, the read', async () => {
