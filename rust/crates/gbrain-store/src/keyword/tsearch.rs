@@ -18,13 +18,6 @@
 //!
 //! Positions and weights are stored as PG stores a `WordEntryPos`: a `u16` whose low 14 bits are
 //! the position and whose high 2 bits are the weight (3 = A, 2 = B, 1 = C, 0 = D).
-// Some items here (such as `to_text`, `quote_lexeme`, `plainto_tsquery`, `infix`) have no caller outside the
-// tests yet; the keyword members (countKeywordPages, searchKeywordPages, searchTitles,
-// searchKeywordChunks) and lane 4's findCandidateDuplicates call them next.
-#![allow(
-    dead_code,
-    reason = "some items have no caller outside the tests until the keyword members use them"
-)]
 
 use super::parser::{TokenType, parse};
 use super::stem::{english_stem, pg_lower};
@@ -143,6 +136,11 @@ pub(crate) enum Weight {
     A = 3,
     B = 2,
     C = 1,
+    // diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+    #[allow(
+        dead_code,
+        reason = "no lexeme is built at weight D yet; only tests name it"
+    )]
     D = 0,
 }
 
@@ -195,6 +193,11 @@ impl TsVector {
     }
 
     /// `tsvectorout`.
+    // diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+    #[allow(
+        dead_code,
+        reason = "TsVector::to_text has no caller outside the tests yet"
+    )]
     pub(crate) fn to_text(&self) -> String {
         let mut out = String::new();
         for (i, e) in self.entries.iter().enumerate() {
@@ -223,6 +226,11 @@ impl TsVector {
 }
 
 /// The quoting `tsvectorout` and the tsquery `infix` share: `'` and `\` are doubled.
+// diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+#[allow(
+    dead_code,
+    reason = "only TsVector::to_text calls it, and only tests call that"
+)]
 fn quote_lexeme(out: &mut String, lexeme: &str) {
     out.push('\'');
     for c in lexeme.chars() {
@@ -852,6 +860,11 @@ fn cleanup_stopwords(query: &TsQuery) -> TsQuery {
 }
 
 /// `plainto_tsquery('english', text)`.
+// diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+#[allow(
+    dead_code,
+    reason = "no family calls the default-config form yet; they call plainto_tsquery_in"
+)]
 pub(crate) fn plainto_tsquery(text: &str) -> Result<TsQuery> {
     let mut b = QueryBuilder::new();
     if !text.is_empty() {
@@ -1183,6 +1196,11 @@ pub(crate) fn ts_filter(v: &TsVector, weights: &[Weight]) -> TsVector {
 
 impl TsQuery {
     /// `tsqueryout` (`infix`).
+    // diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+    #[allow(
+        dead_code,
+        reason = "TsQuery::to_text has no caller outside the tests yet"
+    )]
     pub(crate) fn to_text(&self) -> String {
         let mut out = String::new();
         if !self.items.is_empty() {
@@ -1194,6 +1212,11 @@ impl TsQuery {
 }
 
 /// `infix`.
+// diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
+#[allow(
+    dead_code,
+    reason = "only TsQuery::to_text calls it, and only tests call that"
+)]
 fn infix(
     items: &[QItem],
     at: &mut usize,
