@@ -845,12 +845,13 @@ export async function maybeDispatchConnectorSyncs(
       );
     } catch (err) {
       if (!isEngineCapabilityRefusal(err instanceof Error ? err.cause : undefined)) throw err;
+      const fallbackSlot = `connector-sync:${provider}:${sourceId}:${opts.slot}`;
       job = await queue.add(
         'connector-sync',
         payload,
         {
           queue: 'default',
-          idempotency_key: `connector-sync:${provider}:${sourceId}:${opts.slot}`,
+          idempotency_key: fallbackSlot,
           maxPending: 1,
           max_attempts: 2,
           timeout_ms: opts.timeoutMs,
