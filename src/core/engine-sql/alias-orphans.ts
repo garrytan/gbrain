@@ -18,7 +18,7 @@ export interface AliasTarget {
 
 /**
  * Every alias target of `sourceIds` (every source when null) whose page is missing or soft-deleted, by source then
- * slug in byte order. A live page's target is not listed.
+ * slug in the SQL engine's text order (master's `ORDER BY source_id, slug`; the Rust engine sorts bytes). A live page's target is not listed.
  */
 export async function listAliasTargets(exec: LegacyUnscopedRead, sourceIds: readonly string[] | null): Promise<AliasTarget[]> {
   const rows = await exec.executeRaw<AliasTarget>(
@@ -28,7 +28,7 @@ export async function listAliasTargets(exec: LegacyUnscopedRead, sourceIds: read
          UNION ALL SELECT sa.source_id,sa.canonical_slug,0,1 FROM slug_aliases sa WHERE $1::text[] IS NULL OR sa.source_id=ANY($1::text[])
        ) o LEFT JOIN pages p ON p.source_id=o.source_id AND p.slug=o.slug
      WHERE p.slug IS NULL OR p.deleted_at IS NOT NULL
-     GROUP BY o.source_id,o.slug,p.slug IS NULL ORDER BY o.source_id COLLATE "C",o.slug COLLATE "C"`,
+     GROUP BY o.source_id,o.slug,p.slug IS NULL ORDER BY o.source_id,o.slug`,
     [sourceIds === null ? null : [...sourceIds]]);
   return rows.map(row => ({ source_id: row.source_id, slug: row.slug, page: row.page,
     page_aliases: Number(row.page_aliases), slug_redirects: Number(row.slug_redirects) }));

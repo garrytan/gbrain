@@ -3,7 +3,7 @@
  * publication records with its batch (`recordActivation`), the flip to `activated` inside the activation request, the
  * member gate (`assertMemberPending`), the settle of a member's pending mark (`settleMember`), and the two operator
  * lists (`listPendingMembers`, `listOrphanCandidates`). One SQL implementation for both engines; each statement is the
- * text managed.ts sent through `executeRaw`, with the same parameters and a total row order that sorts text by bytes (`COLLATE "C"`, as PGLite and the Rust engine sort it), on the engine's own `executeRaw`.
+ * text managed.ts sent through `executeRaw`, with the same parameters and the same row order (the SQL engine's text order: PGLite sorts bytes, Postgres its collation; the Rust engine sorts bytes), on the engine's own `executeRaw`.
  * The generation key lock is `lockGenerationKey` (engine-sql/fence-holds.ts), the same statement. These are ledger
  * reads, not page reads, so they take no page read policy. The Rust engine serves them from its
  * `derived_generation_activations` rows (rust/crates/gbrain-store/src/generations/activations.rs).
@@ -50,7 +50,7 @@ const SETTLE_MEMBER_SQL = `UPDATE derived_generation_items SET pending=false
 
 const PENDING_MEMBERS_SQL = `SELECT g.source_id, g.kind, g.owner_key, g.id AS generation_id, g.activation_id, i.item_key AS slug, i.action AS item_action, i.identity_hash AS identity
        FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE i.pending AND g.state='live' AND g.source_id=ANY($1::text[]) AND ($2::text IS NULL OR g.kind=$2) ORDER BY g.source_id COLLATE "C", g.kind COLLATE "C", g.owner_key COLLATE "C", (i.action='retired') ASC, i.item_key COLLATE "C"`;
+      WHERE i.pending AND g.state='live' AND g.source_id=ANY($1::text[]) AND ($2::text IS NULL OR g.kind=$2) ORDER BY g.source_id, g.kind, g.owner_key, (i.action='retired') ASC, i.item_key`;
 
 const ORPHAN_CANDIDATES_SQL = `SELECT a.source_id, a.kind, a.owner_key, a.id AS activation_id, m->>'slug' AS slug, a.created_at::text AS created_at
        FROM derived_generation_activations a CROSS JOIN LATERAL jsonb_array_elements(a.members) m
@@ -59,7 +59,7 @@ const ORPHAN_CANDIDATES_SQL = `SELECT a.source_id, a.kind, a.owner_key, a.id AS 
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id AND p.slug=m->>'slug' AND p.deleted_at IS NULL)
         AND NOT EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
           WHERE g.source_id=a.source_id AND g.kind=a.kind AND g.state='live' AND i.item_key=m->>'slug' AND i.action<>'retired')
-      ORDER BY a.source_id COLLATE "C", a.kind COLLATE "C", a.owner_key COLLATE "C", (m->>'slug') COLLATE "C", a.id COLLATE "C"`;
+      ORDER BY a.source_id, a.kind, a.owner_key, slug, a.id`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

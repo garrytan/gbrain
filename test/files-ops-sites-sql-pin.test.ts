@@ -11,11 +11,11 @@
  * renumbers a placeholder, re-indents a statement or binds a value differently. No database: the engine runs on the
  * recording fake. The expected texts below are copied from the call sites at 5e22f0c134.
  *
- * Main join (da99c637a7): the cli-members line's call sites at de72811022 sorted in bytes: commands/files.ts:499
- * `ORDER BY storage_path COLLATE "C" LIMIT 1000`, ops/files.ts:45 `page_slug COLLATE "C", filename COLLATE "C", id` and
- * `filename COLLATE "C", id`, and ops/files.ts:363 `ORDER BY storage_path COLLATE "C"`. The join kept main's members and
- * re-applied that byte order and the `id` tie-break, so the verify and list pins below carry them; nothing else in those
- * texts differs from 5e22f0c134.
+ * Text order (ruling A1): the file reads send master's ORDER BY text without COLLATE (the file_list lists add an `id` tie-break
+ * master lacks, so a limit over tied names cuts the same rows on every engine): commands/files.ts:511
+ * `ORDER BY storage_path LIMIT 1000`, ops/files.ts:45 `page_slug, filename, id` and `filename, id`, and ops/files.ts:369
+ * `ORDER BY storage_path`. A `COLLATE "C"` here would sort a Postgres brain with a locale collation differently from master;
+ * the Rust engine keeps byte order and RUST_ENGINE_INTERFACES.md "Text order" names these lists.
  *
  * Master sync 18 (913e459414, files follow their page, v336): the two upload upserts of commands/files.ts and the
  * file_upload upsert of ops/files.ts changed on master, and the pins carry master's text: the commands read the page id
@@ -112,7 +112,7 @@ const PINS: Pin[] = [
   {
     from: 'src/commands/files.ts:505 verifyFiles',
     run: e => e.listFileRowsForVerify(),
-    sent: [{ text: 'SELECT * FROM files ORDER BY storage_path COLLATE "C" LIMIT 1000', params: [] }],
+    sent: [{ text: 'SELECT * FROM files ORDER BY storage_path LIMIT 1000', params: [] }],
   },
   {
     from: 'src/commands/files.ts:550 gitRootFor',
@@ -170,14 +170,14 @@ const PINS: Pin[] = [
       run: (e: PostgresEngine) => e.listReadableFileRows(undefined, exclude),
       sent: [{ text: `SELECT id, page_slug, filename, storage_path, mime_type, size_bytes, content_hash, created_at
       FROM files f WHERE (${'TRUE'}) AND ${readable(exclude)}
-      ORDER BY ${'page_slug COLLATE "C", filename COLLATE "C", id'} LIMIT $1`, params: [100] }],
+      ORDER BY ${'page_slug, filename, id'} LIMIT $1`, params: [100] }],
     },
     {
       from: `src/core/ops/files.ts:45 file_list (one page, excludePrivate ${exclude})`,
       run: (e: PostgresEngine) => e.listReadableFileRows('notes/plan', exclude),
       sent: [{ text: `SELECT id, page_slug, filename, storage_path, mime_type, size_bytes, content_hash, created_at
       FROM files f WHERE (${'f.page_slug = $2'}) AND ${readable(exclude)}
-      ORDER BY ${'filename COLLATE "C", id'} LIMIT $1`, params: [100, 'notes/plan'] }],
+      ORDER BY ${'filename, id'} LIMIT $1`, params: [100, 'notes/plan'] }],
     },
     {
       from: `src/core/ops/files.ts:204 file_url (excludePrivate ${exclude})`,
@@ -205,13 +205,13 @@ const PINS: Pin[] = [
       from: `src/core/ops/files.ts:362 file_verify (all pages, excludePrivate ${exclude})`,
       run: (e: PostgresEngine) => e.listReadableFilePaths(undefined, exclude),
       sent: [{ text: `SELECT storage_path, page_slug FROM files f
-      WHERE (${'TRUE'}) AND ${readable(exclude)} ORDER BY storage_path COLLATE "C" LIMIT $1`, params: [100] }],
+      WHERE (${'TRUE'}) AND ${readable(exclude)} ORDER BY storage_path LIMIT $1`, params: [100] }],
     },
     {
       from: `src/core/ops/files.ts:362 file_verify (one page, excludePrivate ${exclude})`,
       run: (e: PostgresEngine) => e.listReadableFilePaths('notes/plan', exclude),
       sent: [{ text: `SELECT storage_path, page_slug FROM files f
-      WHERE (${'f.page_slug = $2'}) AND ${readable(exclude)} ORDER BY storage_path COLLATE "C" LIMIT $1`, params: [100, 'notes/plan'] }],
+      WHERE (${'f.page_slug = $2'}) AND ${readable(exclude)} ORDER BY storage_path LIMIT $1`, params: [100, 'notes/plan'] }],
     },
   ]),
   {

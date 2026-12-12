@@ -10,7 +10,7 @@ export interface HeldGenerationListRow {
 /** A source id and its incarnation as text. */
 export interface SourceIncarnationListRow { id: string; incarnation: string }
 
-const SOURCE_INCARNATIONS_SQL = 'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id COLLATE "C"';
+const SOURCE_INCARNATIONS_SQL = 'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id';
 
 const NO_FILTER = sqlFragment``;
 

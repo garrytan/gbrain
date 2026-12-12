@@ -6,8 +6,10 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each case gives the same answer on PGLite, Postgres (en_US collation) and the Rust engine, and the Rust arm
- *    serves every member (the closing pin fails on a typed refusal). Source ids `a-z` and `ab` sort `a-z` first in byte order
- *    and `ab` first under en_US, so a statement that orders by the database collation answers differently on Postgres.
+ *    serves every member (the closing pin fails on a typed refusal). Master's statements order text by the
+ *    database collation (the publish walk's item keys by bytes), and the Rust engine sorts bytes (RUST_ENGINE_INTERFACES.md "Text order"),
+ *    so the source ids, owner keys and slugs of the incarnation and activation lists are plain ASCII letters that sort the
+ *    same under byte order and en_US: no `-`, `_`, case or punctuation ties. Only the publish walk's item keys keep `a-z`.
  *  - Regression: these statements were `executeRaw` calls, which the Rust engine refuses (`raw_sql`), so a Rust brain stopped
  *    at its first ledger read of a publication; the activation lists and the scrubs ordered or matched differently there.
  *  - Why existing coverage misses it: test/engine-parity/generation-reads-direct.test.ts covers the four reads that landed
@@ -26,6 +28,9 @@ const { parityTest } = parityArms(testBackends());
 /** Item keys whose heap order (as written) is neither their byte order (`a-z, ab, b`) nor their en_US order (`ab, a-z, b`). */
 const KEYS = ['b', 'ab', 'a-z'];
 const BYTE_ORDER = ['a-z', 'ab', 'b'];
+/** The same shape for the lists master orders by the database collation: letters only, so byte order and en_US agree. */
+const PLAIN_KEYS = ['b', 'ab', 'az'];
+const PLAIN_ORDER = ['ab', 'az', 'b'];
 
 /** 'ok', or the part of the refusal message `pattern` matches (the whole message when it does not match). */
 async function outcome<T>(run: () => Promise<T>, pattern: RegExp): Promise<T | string> {
@@ -44,13 +49,13 @@ const ledger = (keys: readonly string[], pending = false) =>
 const held = (holdId: string, context: string, proposal: string | null, inputPin: string | null = holdId) => ({ holdId, runId: null, inputPin, inputSize: 1,
   setHash: 'h', reason: 'no_proof', context, proposal, proposalBytes: 2 });
 
-parityTest('listGenerationSourceIncarnations lists the source ids in byte order', {
+parityTest('listGenerationSourceIncarnations lists the source ids in id order', {
   methods: ['listGenerationSourceIncarnations'],
 }, async (engine, backend) => {
   await createSource(engine, backend, 'ab');
-  await createSource(engine, backend, 'a-z');
-  const rows = await engine.listGenerationSourceIncarnations(['ab', 'default', 'a-z', 'missing', 'ab']);
-  expect(rows.map(row => row.id)).toEqual(['a-z', 'ab', 'default']);
+  await createSource(engine, backend, 'az');
+  const rows = await engine.listGenerationSourceIncarnations(['ab', 'default', 'az', 'missing', 'ab']);
+  expect(rows.map(row => row.id)).toEqual(['ab', 'az', 'default']);
   for (const row of rows) expect(row.incarnation).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   expect(await engine.listGenerationSourceIncarnations([])).toEqual([]);
   return rows.map(row => row.id);
@@ -112,7 +117,7 @@ parityTest('the publish walk: replay, activation, held rows of one input, attemp
   return answers;
 });
 
-parityTest('the managed activation records, flips, gates and settles a member, and the lists order in byte order', {
+parityTest('the managed activation records, flips, gates and settles a member, and the lists order by the engine text order', {
   methods: ['transaction', 'putPage', 'activateGenerationRows', 'recordGenerationActivation', 'markGenerationActivated',
     'readGenerationActivationState', 'settleGenerationMember', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates'],
 }, async (engine) => {
@@ -145,12 +150,12 @@ parityTest('the managed activation records, flips, gates and settles a member, a
   const settled = await engine.readGenerationActivationState(activationId, 'notes/m1', 'default');
   const pendingAfter = (await engine.listPendingGenerationMembers(['default'], 'managed_walk')).map(row => row.slug);
   // The orphan candidates: a pending activation whose `create` member page exists and no live generation owns.
-  for (const slug of KEYS) await engine.putPage(`notes/${slug}`, { type: 'note', title: slug, compiled_truth: `${slug} body` });
+  for (const slug of PLAIN_KEYS) await engine.putPage(`notes/${slug}`, { type: 'note', title: slug, compiled_truth: `${slug} body` });
   const record = (ownerKey: string, id: string) => engine.transaction(tx => tx.recordGenerationActivation(
     { sourceId: 'default', kind: 'orphan_walk', ownerKey },
-    { activationId: id, expectedGeneration: 0, inputPin: 'p', setHash: 'h', members: KEYS.map(k => ({ slug: `notes/${k}`, action: 'create', identity: `id-${k}`, before: null })) }));
+    { activationId: id, expectedGeneration: 0, inputPin: 'p', setHash: 'h', members: PLAIN_KEYS.map(k => ({ slug: `notes/${k}`, action: 'create', identity: `id-${k}`, before: null })) }));
   await record('input:ab', '00000000-0000-8000-a000-0000000000b1');
-  await record('input:a-z', '00000000-0000-8000-a000-0000000000a2');
+  await record('input:az', '00000000-0000-8000-a000-0000000000a2');
   const orphans = (await engine.listGenerationOrphanCandidates(['default'], 'orphan_walk')).map(row => `${row.owner_key} ${row.slug} ${row.activation_id.slice(-2)}`);
   const orphanOtherKind = await engine.listGenerationOrphanCandidates(['default'], 'managed_walk');
   const answers = { states, pendingBefore, allKinds, noSource, settled, pendingAfter, orphans, orphanOtherKind };
@@ -163,7 +168,7 @@ parityTest('the managed activation records, flips, gates and settles a member, a
   expect(pendingBefore).toEqual([`notes/m1 published ${activationId}`, `notes/m2 retired ${activationId}`]);
   expect(settled).toEqual({ state: 'activated', generation_state: 'live', pending: false });
   expect(pendingAfter).toEqual(['notes/m2']);
-  expect(orphans).toEqual([...BYTE_ORDER.map(k => `input:a-z notes/${k} a2`), ...BYTE_ORDER.map(k => `input:ab notes/${k} b1`)]);
+  expect(orphans).toEqual([...PLAIN_ORDER.map(k => `input:ab notes/${k} b1`), ...PLAIN_ORDER.map(k => `input:az notes/${k} a2`)]);
   expect(orphanOtherKind).toEqual([]);
   return answers;
 });

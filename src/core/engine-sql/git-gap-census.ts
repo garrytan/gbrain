@@ -106,19 +106,19 @@ export interface GitGapSourceRows {
 /**
  * The census's source-wide counts, in its order: unfenced live facts, fenced facts on a missing page, the links of live
  * pages whose provenance is not one of `derivedLinkSources` by provenance, the current-incarnation hold records by code,
- * and each effect's parked targets by kind and error code; every list by byte order of its keys.
+ * and each effect's parked targets by kind and error code; every list in the SQL engine's text order of its keys (the Rust engine sorts bytes).
  */
 export async function readGitGapSourceRows(tx: Raw, sourceId: string, derivedLinkSources: readonly string[], holdOp: string): Promise<GitGapSourceRows> {
   const unfenced = await count(tx, sqlFragment`SELECT count(*)::int AS n FROM facts WHERE source_id=${sourceId} AND row_num IS NULL AND expired_at IS NULL`);
   const fencePageMissing = await count(tx, sqlFragment`SELECT count(*)::int AS n FROM facts f WHERE f.source_id=${sourceId} AND f.row_num IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL)`);
-  const links = await query<{ link_source: string; n: number }>(tx, sqlFragment`SELECT COALESCE(l.link_source, '(none)') COLLATE "C" AS link_source, count(*)::int AS n
+  const links = await query<{ link_source: string; n: number }>(tx, sqlFragment`SELECT COALESCE(l.link_source, '(none)') AS link_source, count(*)::int AS n
     FROM links l JOIN pages p ON p.id=l.from_page_id WHERE p.source_id=${sourceId} AND p.deleted_at IS NULL AND (l.link_source IS NULL OR NOT (l.link_source = ANY(${[...derivedLinkSources]}::text[])))
     GROUP BY 1 ORDER BY 1`);
-  const holds = await query<{ code: string | null; n: number }>(tx, sqlFragment`SELECT h.completed_keys->0->>'code' COLLATE "C" AS code, count(*)::int AS n FROM op_checkpoints h
+  const holds = await query<{ code: string | null; n: number }>(tx, sqlFragment`SELECT h.completed_keys->0->>'code' AS code, count(*)::int AS n FROM op_checkpoints h
     JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
     WHERE h.op=${holdOp} AND s.id=${sourceId} GROUP BY 1 ORDER BY 1`);
-  const parked = await query<{ kind: string; code: string | null; targets: number }>(tx, sqlFragment`SELECT e.kind COLLATE "C" AS kind, p->>'error_code' COLLATE "C" AS code, count(*)::int AS targets
+  const parked = await query<{ kind: string; code: string | null; targets: number }>(tx, sqlFragment`SELECT e.kind, p->>'error_code' AS code, count(*)::int AS targets
     FROM persistence_effects e CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.data->'parked')='array' THEN e.data->'parked' ELSE '[]'::jsonb END) p
     WHERE e.source_id=${sourceId} GROUP BY 1, 2 ORDER BY 1, 2`);
   return { unfenced, fencePageMissing, links, holds, parked };
