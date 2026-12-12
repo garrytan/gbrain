@@ -31,7 +31,7 @@ import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { VERSION } from '../version.ts';
 import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
-import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, rewriteBridgePendingResult, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
+import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeDrainExpiredLine, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, rewriteBridgePendingResult, writeBridgeTrace, type BridgeCallMeta, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
@@ -585,7 +585,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   });
 
   let inFlight = 0;
-  const writes = new Map<number, { tool: string; requestId?: string }>();
+  const writes = new Map<number, { tool: string } & BridgeCallMeta>();
   let nextCall = 0;
   const track = async <T>(work: () => Promise<T>): Promise<T> => {
     inFlight++;
@@ -654,7 +654,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         ? (sent.items as unknown[]).length
         : undefined;
     const id = nextCall++;
-    if (!op || op.mutating) writes.set(id, { tool: name, ...(sentRequestId ? { requestId: sentRequestId } : {}) });
+    if (!op || op.mutating) writes.set(id, { tool: name, ...(sentRequestId ? { sentRequestId } : {}), ...(batchKind ? { batchKind, batchSize } : {}) });
     let result: CallToolResult;
     try {
       result = await forward(cfg, name, sent, {
@@ -755,7 +755,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     onDrainExpired: () => {
       for (const w of writes.values()) {
         exitCode = 1;
-        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${w.requestId ? ` request_id=${w.requestId} fix="gbrain write-request -- ${w.requestId}"` : ' fix="ask the brain host owner whether it took effect before resending"'}`);
+        log(bridgeDrainExpiredLine(w));
       }
     },
   });

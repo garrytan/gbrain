@@ -1073,10 +1073,13 @@ describe('Round-2 regressions (six verified defects + strict wait_ms verificatio
         forward: (async (_c: unknown, _name: string, args: Record<string, unknown>) => {
           const root = String(args.request_id);
           const mixed = (args.items as Array<{ fact: string }>).length > 1;
+          // Mirror real dispatch.ts:1470,1204 toolErrorResult framing: mixed failed+pending batches carry status:'error' AND isError:true!
           return {
+            ...(mixed ? { isError: true } : {}),
             content: [{
               type: 'text',
               text: JSON.stringify({
+                ...(mixed ? { status: 'error', error: 'worktree_refreshing', code: 'worktree_refreshing', message: '1 of 2 item(s) failed; 0 saved, 1 pending.' } : {}),
                 protocol_version: 1,
                 request_id: parseWriteRequestId(root),
                 client_request_id: root,
@@ -1107,22 +1110,90 @@ describe('Round-2 regressions (six verified defects + strict wait_ms verificatio
       expect(b1.next).not.toContain('get_write_request');
       expect(b1.next).toContain('BatchCase-42');
 
-      // Mixed failed+pending on verbs bridge: coherent reconcile-first path, no get_write_request
+      // Realistic mixed failed+pending (isError: true, status: 'error') on verbs bridge: preserves error flag + exact root ID, coherent reconcile-first path, no get_write_request
       const r2 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }, { fact: 'F2', provenance: 't' }], request_id: 'BatchMixed-7' } }) as CallToolResult;
+      expect(r2.isError).toBe(true);
       const b2 = JSON.parse((r2.content[0] as { text: string }).text);
+      expect(b2.status).toBe('error');
       expect(b2.next).not.toContain('get_write_request');
       expect(b2.next).not.toContain('then send only the failed items in a new remember call with a new request_id');
       expect(b2.next).toContain('BatchMixed-7');
+      expect(b2.next.toLowerCase()).toContain('reconcile');
 
-      // Secret-bearing root ID on verbs bridge: never exposes secret or redacted wrong key in rewritten next
+      // Secret-bearing root ID on verbs bridge (both pending-only and mixed isError:true): never exposes secret or redacted wrong key in rewritten next
       const r3 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }], request_id: 'https://user:s3cret@example.test/b?seq=5' } }) as CallToolResult;
       const b3 = JSON.parse((r3.content[0] as { text: string }).text);
       expect(b3.next).not.toContain('get_write_request');
       expect(b3.next).not.toContain('s3cret');
       expect(b3.next).not.toContain('?seq=5');
       expect(b3.next).not.toContain('https://example.test/b');
+
+      const r4 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }, { fact: 'F2', provenance: 't' }], request_id: 'https://user:s3cret@example.test/bm?seq=8' } }) as CallToolResult;
+      expect(r4.isError).toBe(true);
+      const b4 = JSON.parse((r4.content[0] as { text: string }).text);
+      expect(b4.status).toBe('error');
+      expect(b4.next).not.toContain('get_write_request');
+      expect(b4.next).not.toContain('s3cret');
+      expect(b4.next).not.toContain('?seq=8');
+      expect(b4.next).not.toContain('https://example.test/bm');
       await client.close().catch(() => {});
     } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('R2-eof-drain: stdin EOF drain-expired logs use safe equivalent recovery identity and never emit sensitive raw IDs or unjournaled batch roots', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-r2-eof-'));
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const logs: string[] = [];
+    const exits: number[] = [];
+    const stdin = Object.assign(new EventEmitter(), { isTTY: false });
+    let releaseCalls!: () => void;
+    const gate = new Promise<void>(r => { releaseCalls = r; });
+    try {
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 25, surface: 'full',
+        transport: () => serverSide,
+        lifecycle: { stdin: stdin as never, signals: new EventEmitter() as never, log: (m: string) => { logs.push(m); }, exit: (c?: number) => { exits.push(c ?? 0); }, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => fullTools) as never,
+        forward: (async () => { await gate; return { content: [{ type: 'text', text: '{}' }] } as CallToolResult; }) as never,
+      }));
+      const client = new Client({ name: 'r2-eof-client', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      await client.listTools();
+
+      const p1 = client.callTool({ name: 'append_page', arguments: { slug: 'notes/eof', text: 'x', request_id: 'https://example.test/event?seq=42' } }).catch(() => {});
+      const p2 = client.callTool({ name: 'remember', arguments: { items: [{ fact: 'EOF batch', provenance: 't' }], request_id: 'EofBatch-Case-9' } }).catch(() => {});
+      const p3 = client.callTool({ name: 'put_pages', arguments: { pages: [{ slug: 'notes/p', content: '# P' }], request_id: 'EofPages-Case-3' } }).catch(() => {});
+      const p4 = client.callTool({ name: 'put_skill', arguments: { name: 's', pack_id: 'p', expected_revision: null, files: [], request_id: 'https://user:s3cret@example.test/skill?k=1' } }).catch(() => {});
+      // Let all 4 calls enter in-flight writes map before triggering EOF
+      // gstack-timing-ok: yields event loop so in-memory transport delivers the 4 calls into the bridge writes map before stdin EOF
+      await new Promise(r => setTimeout(r, 30));
+      stdin.emit('end');
+      // gstack-timing-ok: bounded wait for 25ms eofDrainMs expiration to invoke onDrainExpired
+      await new Promise(r => setTimeout(r, 120));
+      releaseCalls();
+      await Promise.allSettled([p1, p2, p3, p4]);
+      await client.close().catch(() => {});
+
+      const joined = logs.join('\n');
+      expect(joined).toContain('code=write_outcome_unknown');
+      // 1. append_page secret-query ID: never raw ?seq=42 or stripped wrong URL; emits canonical journal UUID
+      expect(joined).not.toContain('?seq=42');
+      expect(joined).not.toContain('https://example.test/event');
+      expect(joined).toContain(parseWriteRequestId('https://example.test/event?seq=42')!);
+      // 2. remember(items): never gbrain write-request on unjournaled batch root; uses recorded child UUID
+      expect(joined).not.toContain('gbrain write-request -- EofBatch-Case-9');
+      expect(joined).toContain(childRequestId('EofBatch-Case-9', 0));
+      // 3. put_pages: never gbrain write-request on unjournaled batch root; uses put_pages or child UUID
+      expect(joined).not.toContain('gbrain write-request -- EofPages-Case-3');
+      expect(joined).toContain(pageBatchChildRequestId(parseWriteRequestId('EofPages-Case-3')!, 0));
+      // 4. put_skill secret-bearing non-UUID: never leaks s3cret, ?k=1, or stripped wrong URL
+      expect(joined).not.toContain('s3cret');
+      expect(joined).not.toContain('?k=1');
+      expect(joined).not.toContain('https://example.test/skill');
+    } finally {
+      releaseCalls();
       rmSync(home, { recursive: true, force: true });
     }
   });

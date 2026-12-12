@@ -329,7 +329,7 @@ export function rewriteBridgePendingResult<T extends { isError?: boolean; conten
       };
       changed = true;
     }
-  } else if (!result.isError && name === 'remember' && Array.isArray(body.items) && typeof body.pending === 'number' && body.pending > 0 && opts.narrowed && !canReadReceipt) {
+  } else if (name === 'remember' && Array.isArray(body.items) && typeof body.pending === 'number' && body.pending > 0 && opts.narrowed && !canReadReceipt) {
     const rawRoot = opts.sentRequestId ?? (typeof body.client_request_id === 'string' ? body.client_request_id : undefined) ?? (typeof body.request_id === 'string' ? body.request_id : undefined);
     const rewritten = rememberBatchNext({
       failed: typeof body.failed === 'number' ? body.failed : 0,
@@ -341,6 +341,36 @@ export function rewriteBridgePendingResult<T extends { isError?: boolean; conten
   }
   if (!changed) return result;
   return { ...result, content: [{ ...first, text: JSON.stringify(body) }, ...result.content.slice(1)] };
+}
+
+/** One secret-free stderr line when stdin EOF drain expires with an in-flight mutation: uses only journal-proven safe identity, never raw sensitive IDs or unjournaled batch roots. */
+export function bridgeDrainExpiredLine(w: { tool: string; sentRequestId?: string; batchKind?: 'remember_items' | 'put_pages'; batchSize?: number }): string {
+  const raw = w.sentRequestId;
+  const redacted = raw !== undefined && stripUrlSecrets(raw) !== raw;
+  const batchKind = w.batchKind ?? (w.tool === 'put_pages' ? 'put_pages' : undefined);
+  const head = `${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown`;
+  if (isPersistenceIpcMutation(w.tool)) {
+    if (raw && batchKind === 'put_pages') {
+      const canonical = tryCanonicalWriteUuid(raw);
+      const safeBatchId = !redacted ? raw : canonical;
+      const firstChild = canonical && w.batchSize ? pageBatchChildRequestIds(canonical, 1)[0] : undefined;
+      if (safeBatchId) {
+        return stripUrlSecrets(`${head} request_id=${safeBatchId}${firstChild ? ` child_request_id=${firstChild}` : ''} fix="put_pages {request_id: '${safeBatchId}'}${firstChild ? ` or gbrain write-request -- ${firstChild}` : ''}"`);
+      }
+      return `${head} fix="reconcile your original put_pages request_id privately or ask the brain host owner to check gbrain write-requests before resending"`;
+    }
+    if (raw && batchKind === 'remember_items') {
+      const firstChild = w.batchSize ? childRequestId(raw, 0) : undefined;
+      return stripUrlSecrets(`${head}${!redacted ? ` request_id=${raw}` : ''}${firstChild ? ` child_request_id=${firstChild} fix="gbrain write-request -- ${firstChild}"` : ' fix="reconcile your original remember batch privately or ask the brain host owner to check gbrain write-requests before resending"'}`);
+    }
+    if (raw && !batchKind) {
+      const safeId = !redacted ? raw : (CANONICAL_SINGLE_WRITE_ID_OPS.has(w.tool) ? tryCanonicalWriteUuid(raw) : undefined);
+      if (safeId) return stripUrlSecrets(`${head} request_id=${safeId} fix="gbrain write-request -- ${safeId}"`);
+      return `${head} fix="reconcile your original request privately or ask the brain host owner to check gbrain write-requests before resending"`;
+    }
+    return `${head} fix="ask the brain host owner to check gbrain write-requests before resending"`;
+  }
+  return stripUrlSecrets(`${head}${!redacted && raw ? ` request_id=${raw}` : ''} fix="ask the brain host owner whether it took effect before resending"`);
 }
 
 /** The stage a `tools/list` failure stopped at. */
