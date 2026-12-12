@@ -30,7 +30,7 @@ cursor, D1 `sync_brain` refused under `--as`). Round 5 robustness fixes (Astra M
 transactions answer with typed errors instead of panics, silent cuts or live transactions.
 
 ## Items matrix
-`matrix.md`: 66 rows, one per (item, test file). Red = test present, fix absent (at the fix's parent); green = at the
+`matrix.md`: 68 rows, one per (item, test file). Red = test present, fix absent (at the fix's parent); green = at the
 fix; revert = the fix's src/scripts hunks reversed at the fix. Parity files ran on 5 arms (pglite, pg, embedded,
 served env, served config); other files ran on pglite and pg. Every row: red < green and revert == red, except:
 - The A1 checkout pin (e57884dd91), E2 chat-chain pin (c6ef2d730f) and E2 collectors pin (5b8fca5c09) were added after
