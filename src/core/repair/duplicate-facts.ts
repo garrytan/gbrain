@@ -248,14 +248,14 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
   if (!(await unchanged(engine, group, [group.kept])).length) return { retired: [], segmented: [], repeatedFence: [] };
   const live = await unchanged(engine, group, group.retire);
   const retired: number[] = [];
-  const dbOnly = live.filter(r => r.fence_page === null);
-  if (dbOnly.length) {
-    const keys = [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])];
+  const liveDbOnly = live.filter(r => r.fence_page === null);
+  if (liveDbOnly.length) {
+    const keys = [...new Set([entry.slug, ...liveDbOnly.map(r => r.entity_slug ?? entry.slug)])];
     retired.push(...await databaseWrite(ctx, group, keys, async tx => {
       if (!(await unchanged(tx, group, [group.kept], true)).length) return [];
-      const stillLive = await unchanged(tx, group, dbOnly, true);
-      if (!stillLive.length) return [];
-      return tx.supersedeDuplicateFacts(group.source_id, stillLive.map(r => r.id), group.kept.id, group.visibility, group.fingerprint);
+      const dbOnly = await unchanged(tx, group, liveDbOnly, true);
+      if (!dbOnly.length) return [];
+      return tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint);
     }));
   }
   const fenced = live.filter(r => r.fence_page !== null);

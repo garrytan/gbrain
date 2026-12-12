@@ -304,7 +304,7 @@
       "content_origin": "Where the fact came from: `user_said` (user personally stated it), `tool_output` (external untrusted source), or `inferred` (derived). On `starter`, only `inferred` and `tool_output` are accepted (`user_said` is refused off-surface so starter callers can only lower trust tier).",
       "fact": "The fact to remember, one claim per call.",
       "provenance": "Where this fact came from (REQUIRED, free text, max 500 chars). Examples: \"conversation 2026-06-12\", \"user said in chat\", \"import: meeting-notes.md\".",
-      "ttl": "Optional expiry: duration shorthand (\"30d\", \"12h\", \"45m\") or absolute ISO 8601 timestamp (\"2026-07-12T00:00:00Z\"). NOT ISO-8601 durations (\"P30D\" is rejected). Omit = never expires.",
+      "ttl": "Optional expiry: duration shorthand (\"30d\", \"12h\", \"45m\") or absolute ISO 8601 timestamp (\"2026-07-12T00:00:00Z\"). NOT ISO-8601 durations (\"P30D\" is rejected). Omit = never expires unless an automatic link keeps an existing deadline.",
       "entity": "Person/company/project this fact is about (name or slug; canonicalized server-side). Set it whenever the fact has a subject — entity-scoped recall misses unattributed facts.",
       "infer_entity": "Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: \"mention\"`); pass false to save it unattributed.",
       "kind": "Fact kind: event | preference | commitment | belief | fact (default).",

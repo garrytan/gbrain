@@ -39,8 +39,8 @@ from its last line; never raise the cap.
 | [Core Ai (continued)](key-files/core-ai-continued.md) | `src/core/ai/providers/*`, `recipes/*`, `voyage-gateway.ts` |
 | [Core Decide](key-files/core-decide.md) | `src/core/ai/decide/*`, `src/core/search/decide-stage.ts`, `gbrain decide`, `decide_health` (System One) |
 | [Core Questions](key-files/core-questions.md) | Pinned questions: `src/core/questions/*`, `gbrain questions`, `standing_questions` |
-| [Core Cycle](key-files/core-cycle.md) | `cycle/anomaly.ts` through `unindexed-files.ts`: atoms, facts, drains, probes, phase scope |
-| [Core Cycle (continued)](key-files/core-cycle-continued.md) | synthesis postprocess |
+| [Core Cycle](key-files/core-cycle.md) | `anomaly.ts`–`content-repair.ts`: atoms, facts, drains, scope |
+| [Core Cycle (continued)](key-files/core-cycle-continued.md) | `unindexed-files.ts`, synthesis postprocess |
 | [Core Cycle (patterns)](key-files/core-cycle-patterns.md) | patterns, drift, synthesis |
 | [Core Minions (1/2)](key-files/core-minions-1.md) | `src/core/minions/` through `src/core/minions/protected-names.ts` |
 | [Core Minions (2/2)](key-files/core-minions-2.md) | `minions/queue.ts` to `worker.ts`; [Wakeshift](key-files/wakeshift.md) |

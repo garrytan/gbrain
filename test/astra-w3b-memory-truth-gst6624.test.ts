@@ -469,7 +469,7 @@ for (const kind of testBackends()) {
           id, source_id: src, entity_slug: ACME, fact: monthly.fact, kind: 'fact' as const,
           visibility: 'world' as const, notability: 'medium' as const, confidence: 1, context: null,
           source: 'ledger', valid_from: day ? new Date(day) : null, valid_until: null, expired_at: null,
-          claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null,
+          claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null, page_exists: true,
         });
         const planned = await planFence(engine, src, ACME, '# Acme Example\n', [
           mkRow('101', '2026-01-13T00:00:00Z'),
@@ -560,7 +560,7 @@ for (const kind of testBackends()) {
             id, source_id: src, entity_slug: ACME, fact: monthly.fact, kind: 'fact' as const,
             visibility: 'world' as const, notability: 'medium' as const, confidence: 1, context: null,
             source: 'ledger', valid_from: new Date(day), valid_until: null, expired_at: null,
-            claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null,
+            claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null, page_exists: true,
           });
           await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, claim_metric, claim_value, claim_unit, claim_period)
             VALUES ($1, $2, $3, 'fact', 'world', 'ledger', $2, 1, '2026-02-01T04:00:00Z', 'mrr', 40000, 'USD', 'monthly')`, [src, ACME, monthly.fact]);
