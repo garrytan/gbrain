@@ -502,9 +502,11 @@ fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
 }
 
 /// How Postgres reads the text JavaScript gives a number as the integer type `kind` (bounds `min..=max`): `Ok` for
-/// the value, else the refusal it raises. Postgres reads the digits until the value overflows the type and only then
-/// looks at what follows, so a whole part past the type is `out of range` even when a fraction trails it, and text that
-/// is not digits (`1e+21`, `Infinity`) or has a fraction that fits is `invalid input syntax`.
+/// the value, else the refusal it raises. Postgres adds the digits one at a time and refuses `out of range` as soon as
+/// the next digit would overflow the type's 10-based accumulator (the value so far is past `-min / 10`); it then looks at
+/// what follows the digits, so text that is not digits (`1e+21`, `Infinity`) or has a fraction is `invalid input syntax`
+/// even when the whole part is one or two past the type; only after that does it compare the whole value with the
+/// type's own bound, which is the `out of range` of a whole part such as `-2147483649` with nothing after it.
 fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
     let text = js_number(value);
     let (negative, unsigned) = match text.strip_prefix('-') {
@@ -514,22 +516,26 @@ fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
     let whole_len = unsigned.bytes().take_while(u8::is_ascii_digit).count();
     let out_of_range =
         || StoreError::invalid(format!("value \"{text}\" is out of range for type {kind}"));
+    let invalid_syntax =
+        || StoreError::invalid(format!("invalid input syntax for type {kind}: \"{text}\""));
     if whole_len == 0 {
-        return Err(StoreError::invalid(format!(
-            "invalid input syntax for type {kind}: \"{text}\""
-        )));
+        return Err(invalid_syntax());
     }
-    // JavaScript prints at most 21 digits before it switches to an exponent, so the whole part fits an i128.
-    let whole = unsigned[..whole_len]
-        .parse::<i128>()
-        .map(|n| if negative { -n } else { n })
-        .ok()
-        .filter(|n| (min..=max).contains(n))
-        .ok_or_else(out_of_range)?;
+    // `tmp > -(min / 10)` before each digit: the same test for int4 (214748364) and int8 (922337203685477580).
+    let overflow_before_a_digit = -(min / 10);
+    let mut accumulated: i128 = 0;
+    for digit in unsigned[..whole_len].bytes().map(|b| i128::from(b - b'0')) {
+        if accumulated > overflow_before_a_digit {
+            return Err(out_of_range());
+        }
+        accumulated = accumulated * 10 + digit;
+    }
     if whole_len < unsigned.len() {
-        return Err(StoreError::invalid(format!(
-            "invalid input syntax for type {kind}: \"{text}\""
-        )));
+        return Err(invalid_syntax());
+    }
+    let whole = if negative { -accumulated } else { accumulated };
+    if !(min..=max).contains(&whole) {
+        return Err(out_of_range());
     }
     Ok(whole)
 }

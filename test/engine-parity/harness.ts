@@ -587,7 +587,11 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
-  const reference = c.reference!;
+  const reference = c.reference;
+  if (reference === undefined) {
+    // Every SQL arm was skipped (an old pgvector, with no PGLite arm in the run), so the value has nothing to be compared with.
+    throw new Error(`[rust] "${c.name}": no SQL arm answered this case, so its value has nothing to compare with; run it with the PGLite arm or a Postgres with pgvector 0.8 or newer`);
+  }
   let same = true;
   try {
     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
