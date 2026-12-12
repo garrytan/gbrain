@@ -29,7 +29,7 @@ import { embeddedSettingsRecord, isEmbeddedEngine } from './embedded-engine.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from './engine-scope.ts';
 import { engineGatewayInput } from './ai/engine-gateway.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
-import { RECIPES } from './ai/recipes/index.ts';
+import { getRecipe, RECIPES } from './ai/recipes/index.ts';
 import { latestOpenAITiers, rankOpenAIChatModels } from './ai/openai-latest.ts';
 
 export type ModelTier = 'utility' | 'reasoning' | 'deep' | 'subagent';
@@ -331,6 +331,7 @@ function resolveEffectiveModelForTier(
     const fullPin = rawPin === 'gpt'
       ? discoveredOrStaticOpenAITier('deep')
       : DEFAULT_ALIASES[rawPin] ?? rawPin;
+    if (fullPin.match(/[:/]/)?.[0] === '/' && !getRecipe(splitProviderModelId(fullPin).provider ?? '')) return { model: fullPin, source: 'file_pin' };
     if (providerKeyReady(fullPin, merged)) return { model: fullPin, source: 'file_pin' };
     if (!_unservablePinWarningsEmitted.has(fullPin)) {
       _unservablePinWarningsEmitted.add(fullPin);
