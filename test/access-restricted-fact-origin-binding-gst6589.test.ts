@@ -785,6 +785,7 @@ for (const kind of testBackends()) {
       const rdrCanary = 'canary6589rawonlyrdr';
       const covCanary = 'canary6589rawonlycov';
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+      const priorVis = await engine.getConfig('facts.default_visibility');
       await engine.setConfig('facts.default_visibility', 'world');
       try {
         await engine.putPage(TARGET, { type: 'person', title: 'Target Example', compiled_truth: 'Target profile.', timeline: '', frontmatter: {} }, { sourceId });
@@ -801,15 +802,15 @@ for (const kind of testBackends()) {
         const tokens = await seedMembersAndTokens(engine, sourceId);
 
         stubFacts([{ fact: `Target Example raw-only shareable fact ${rawCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const rawRes = await runFactsPipeline(`Raw transcript note about Target Example (${rawCanary}).`, { engine, sourceId, sourceSlug: rawSlug, source: 'mcp:extract_facts' });
+        const rawRes = await runFactsPipeline(`Raw transcript note about Target Example (${rawCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: rawSlug, source: 'mcp:extract_facts' });
         expect(rawRes.inserted).toBe(1);
 
         stubFacts([{ fact: `Target Example reader-restricted fact ${rdrCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const rdrRes = await runFactsPipeline(`Reader transcript note about Target Example (${rdrCanary}).`, { engine, sourceId, sourceSlug: rdrSlug, source: 'mcp:extract_facts' });
+        const rdrRes = await runFactsPipeline(`Reader transcript note about Target Example (${rdrCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: rdrSlug, source: 'mcp:extract_facts' });
         expect(rdrRes.inserted).toBe(1);
 
         stubFacts([{ fact: `Target Example overlapping covering-rule fact ${covCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const covRes = await runFactsPipeline(`Covered transcript note about Target Example (${covCanary}).`, { engine, sourceId, sourceSlug: covSlug, source: 'mcp:extract_facts' });
+        const covRes = await runFactsPipeline(`Covered transcript note about Target Example (${covCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: covSlug, source: 'mcp:extract_facts' });
         expect(covRes.inserted).toBe(1);
 
         const rows = await engine.executeRaw<{ entity_slug: string | null; visibility: string; fact: string }>(
@@ -823,7 +824,8 @@ for (const kind of testBackends()) {
         expect(ownerRead).not.toContain(rdrCanary);
         expect(ownerRead).not.toContain(covCanary);
       } finally {
-        await engine.setConfig('facts.default_visibility', 'private');
+        if (priorVis === null) await engine.executeRaw("DELETE FROM config WHERE key = 'facts.default_visibility'");
+        else await engine.setConfig('facts.default_visibility', priorVis);
       }
     }, 120_000);
   });
