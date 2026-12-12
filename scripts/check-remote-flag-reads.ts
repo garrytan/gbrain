@@ -104,7 +104,8 @@
  *      file, a version that removes `# ceiling-ops:` once the file had it (a
  *      remove-then-re-add would pass for the one-time widening), and a checkout
  *      whose history cannot be read (a shallow clone). SCANNER_VERSION may
- *      never decrease across the history of this script. Only a scope change
+ *      never decrease across the history of this script, and this script is
+ *      never deleted or renamed (in a commit or the working tree). Only a scope change
  *      may raise the whole ceiling and add rows; nothing ever raises
  *      ceiling-ops. A `# scope-change:` line that is neither the pinned sha nor
  *      a well-formed marker fails.                        -> FAIL
@@ -144,7 +145,8 @@
  * merge (a squash is one step from the old file to the new, and a marker chain
  * covers several widenings in it). A marker is honoured only where, in the step
  * that adds it, (1) the SCANNER_VERSION of this file after the step is the
- * marker's `scanner` and above the version before the step and above every
+ * marker's `scanner` and above the version before the step (the highest this
+ * script declared up to the previous baseline version) and above every
  * marker already in the file (several new markers need strictly rising
  * versions), (2) `from` is the ceiling before the step,
  * each next `from` is the previous `to`, and the last `to` is the ceiling after
@@ -635,7 +637,7 @@ const classFix = `a row keeps its class: only an OPEN row may be classed, and an
  * edited or removed scope-change marker. A scope change (see the header)
  * excuses the rises of the whole ceiling and of rows, never `ceiling-ops`.
  */
-function step(before: string, after: string, scripts: { before: string | null; after: string | null }, where: string): string[] {
+function step(before: string, after: string, scripts: { floor: number; after: string | null }, where: string): string[] {
   const was = parseBaseline(before);
   const now = parseBaseline(after);
   const a = ceilingsOf(before);
@@ -648,7 +650,8 @@ function step(before: string, after: string, scripts: { before: string | null; a
   // A scope change: new markers that chain from the old ceiling to the new one, each for a scanner version this very step introduced.
   const fresh = kept ? now.markers.filter((m) => m.index >= was.scopeLines.length) : [];
   const problems: string[] = [];
-  const svBefore = scannerVersionOf(scripts.before);
+  // The highest version the script declared up to the previous baseline version (scannerFloorAt), never a missing script's 0.
+  const svBefore = scripts.floor;
   const svAfter = scannerVersionOf(scripts.after);
   let from = a.all;
   // Marker versions strictly rise across the file: a new one is above the script before the step and above every marker already committed.
@@ -702,25 +705,53 @@ function step(before: string, after: string, scripts: { before: string | null; a
   return out;
 }
 
+/** The script's versions along the first-parent history (null where a commit deleted or renamed it), oldest first. */
+interface ScriptStep { sha: string; version: number | null }
+function scriptHistory(root: string): ScriptStep[] {
+  return [...new Set(gitOut(root, ['log', '--first-parent', '--full-history', '-m', '--reverse', '--format=%H', '--', SCRIPT_REL]).split('\n').filter(Boolean))]
+    .map((sha) => { const text = blobAt(root, sha, SCRIPT_REL); return { sha, version: text === null ? null : scannerVersionOf(text) }; });
+}
+
+/**
+ * The highest SCANNER_VERSION the script declared at or before `rev` on the first-parent line: the version a step that
+ * starts from `rev` is judged against. A commit that deleted, renamed or lowered the script never lowers it, so restoring the
+ * script at the same version with a marker is no widening.
+ */
+function scannerFloorAt(root: string, history: ScriptStep[], order: Map<string, number>, rev: string): number {
+  const at = order.get(gitOut(root, ['rev-parse', '--verify', `${rev}^{commit}`]).trim());
+  if (at === undefined) throw new HistoryError(`commit ${rev} is not on the first-parent line of HEAD`);
+  let max = 0;
+  for (const s of history) {
+    const i = order.get(s.sha);
+    if (i !== undefined && i <= at && s.version !== null) max = Math.max(max, s.version);
+  }
+  return max;
+}
+
 /**
  * SCANNER_VERSION never goes down across the history of the script itself: a
  * commit that lowers it (and a later one that restores it) would hand the
- * restoring commit a marker the version before it never allowed. Same walk as
- * the allowlist's (first parent, merges kept), then the working tree.
+ * restoring commit a marker the version before it never allowed. The script is
+ * never deleted or renamed either, in a commit or in the working tree: a step
+ * whose script is missing would start from no version at all. Same walk as the
+ * allowlist's (first parent, merges kept), then the working tree.
  */
-function scannerVersionViolations(root: string): string[] {
+function scannerVersionViolations(root: string, history: ScriptStep[]): string[] {
   const out: string[] = [];
   let last: number | null = null;
-  for (const sha of new Set(gitOut(root, ['log', '--first-parent', '--full-history', '-m', '--reverse', '--format=%H', '--', SCRIPT_REL]).split('\n').filter(Boolean))) {
-    const text = blobAt(root, sha, SCRIPT_REL);
-    if (text === null) continue;
-    const version = scannerVersionOf(text);
+  for (const { sha, version } of history) {
+    if (version === null) {
+      if (last !== null) out.push(`FAIL: ${SCRIPT_REL}:1 commit ${sha} deleted or renamed ${SCRIPT_REL}\n      Fix:  the scanner script is never deleted or renamed (the next marker step would start from no scanner version); restore it at its path`);
+      continue;
+    }
     if (last !== null && version < last) out.push(`FAIL: ${SCRIPT_REL}:1 SCANNER_VERSION decreased from ${last} to ${version} in commit ${sha}\n      Fix:  the scanner version only goes up (a marker is honoured only above the version before it); restore the number`);
     last = version;
   }
   const disk = join(root, SCRIPT_REL);
   const head = blobAt(root, 'HEAD', SCRIPT_REL);
-  if (head !== null && existsSync(disk)) {
+  if (head !== null && !existsSync(disk)) {
+    out.push(`FAIL: ${SCRIPT_REL}:1 the working tree deleted or renamed ${SCRIPT_REL}\n      Fix:  git checkout ${SCRIPT_REL}`);
+  } else if (head !== null) {
     const now = scannerVersionOf(readFileSync(disk, 'utf8'));
     if (now < scannerVersionOf(head)) out.push(`FAIL: ${SCRIPT_REL}:1 SCANNER_VERSION decreased from ${scannerVersionOf(head)} to ${now} in the working tree\n      Fix:  the scanner version only goes up; restore the number`);
   }
@@ -751,6 +782,8 @@ export function historyViolations(root: string, text: string | null): string[] {
       return [unreadable('this is a shallow clone, so the commits before its cut-off are missing and a deleted, re-created or raised allowlist could hide there')];
     }
     const out: string[] = [];
+    const history = scriptHistory(root);
+    const order = new Map(gitOut(root, ['rev-list', '--first-parent', '--reverse', 'HEAD']).split('\n').filter(Boolean).map((sha, i) => [sha, i] as const));
     let prior: string | null = null;
     // The commit that gave `prior` its bytes: the script a step starts from is the script as of that commit, not as of the first parent of the commit that changes the file next.
     let priorSha: string | null = null;
@@ -761,7 +794,7 @@ export function historyViolations(root: string, text: string | null): string[] {
         continue;
       }
       if (prior !== null && priorSha !== null) {
-        out.push(...step(prior, after, { before: blobAt(root, priorSha, SCRIPT_REL), after: blobAt(root, sha, SCRIPT_REL) }, `commit ${sha}`));
+        out.push(...step(prior, after, { floor: scannerFloorAt(root, history, order, priorSha), after: blobAt(root, sha, SCRIPT_REL) }, `commit ${sha}`));
       }
       prior = after;
       priorSha = sha;
@@ -770,9 +803,9 @@ export function historyViolations(root: string, text: string | null): string[] {
     if (head !== null && text === null) out.push(`FAIL: ${BASELINE_REL}:1 the working tree deleted ${BASELINE_REL}\n      Fix:  git checkout ${BASELINE_REL}`);
     else if (head !== null && text !== null && head !== text) {
       const disk = join(root, SCRIPT_REL);
-      out.push(...step(head, text, { before: blobAt(root, priorSha ?? 'HEAD', SCRIPT_REL), after: existsSync(disk) ? readFileSync(disk, 'utf8') : null }, 'the working tree'));
+      out.push(...step(head, text, { floor: scannerFloorAt(root, history, order, priorSha ?? 'HEAD'), after: existsSync(disk) ? readFileSync(disk, 'utf8') : null }, 'the working tree'));
     }
-    out.push(...scannerVersionViolations(root));
+    out.push(...scannerVersionViolations(root, history));
     return out;
   } catch (e) {
     if (e instanceof HistoryError) return [unreadable(e.message)];
