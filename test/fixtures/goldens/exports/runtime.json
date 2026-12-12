@@ -2561,6 +2561,7 @@
         "defaultMaxOutputTokens",
         "defaultResolveAuth",
         "diagnoseEmbedding",
+        "discoverBeforeOpenAICall",
         "embed",
         "embedMultimodal",
         "embedMultimodalSafe",
