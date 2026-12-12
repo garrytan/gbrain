@@ -1,6 +1,7 @@
 /** Take grade listings and wave undo preserve other waves and manual resolutions on every engine. */
-import { expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { expect, test } from 'bun:test';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -52,4 +53,11 @@ parityTest('grade listings and wave undo keep later manual resolutions and other
   expect(await engine.unapplyWaveTakeGrades({ waveVersion: 'target-wave', dryRun: false })).toBe(2);
   expect(await engine.listWaveAppliedTakeIds('target-wave')).toEqual([]);
   expect(await engine.listWaveAppliedTakeIds('other-wave')).toEqual([ids[2]]);
+});
+
+// Part 8.6 pin: every case is served on the Rust engine; a typed refusal there is the regression, not a pass.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/take-wave-surface.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
 });

@@ -12,9 +12,10 @@
  *    (deletePurgedSlugStoreRows) is checked as a member call, not through the deletes that run it.
  *  - Seam: none. Real engines, typed members only.
  */
-import { expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -80,4 +81,11 @@ parityTest('purgeDeletedPages removes the take proposals and open loops filed un
   const after = await slugRows(engine);
   expect(after).toEqual({ proposals: AFTER, loops: AFTER });
   return { count: purged.count, after };
+});
+
+// Part 8.6 pin: every case is served on the Rust engine; a typed refusal there is the regression, not a pass.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/page-delete-slug-stores.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

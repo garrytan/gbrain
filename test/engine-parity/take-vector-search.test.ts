@@ -21,9 +21,10 @@
  *    write paths do. Ids are sequence values, so they are compared only as relations. Every take sits at its own angle
  *    from the query, so no two hits tie on distance.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
-import { basisEmbedding, createSource, parityArms } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -177,4 +178,11 @@ describe('engine parity: take vector search', () => {
     expect(refused).toBe(true);
     return { refused };
   });
+});
+
+// Part 8.6 pin: the fixture writes a write-gate receipt (upsertWriteGateReceipt, part 8.5). A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 0 cases and stops on a typed refusal in 3', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/take-vector-search.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 0, refused: 3, diverged: 0 });
 });

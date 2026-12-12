@@ -18,9 +18,10 @@
  *    against PGLite on one scenario.
  *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine, Take, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
-import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, pick, sorted, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -805,4 +806,11 @@ describe('engine parity: dream verdict cache', () => {
       return { miss, hit: strip(hit), replaced: strip(replaced), backoff: strip(backoff), otherHash, otherFile, swept, afterSweep: strip(afterSweep) };
     },
   );
+});
+
+// Part 8.6 pin: the eligibility case calls markNeedsRederive (part 7.3's member), not a takes member. A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 19 cases and stops on a typed refusal in 1', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/takes.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 19, refused: 1, diverged: 0 });
 });

@@ -16,7 +16,7 @@
  *  - Seam: the commands are called in process with `process.exit` and output captured; the extractor is the cycle
  *    step's own injection point. Proposal ids and times never compare across arms.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { runTakes } from '../../src/commands/takes.ts';
 import { AIConfigError } from '../../src/core/ai/errors.ts';
 import { loadFailureLedger } from '../../src/core/cycle/propose-takes-failures.ts';
@@ -24,7 +24,8 @@ import { runPhaseProposeTakes, type ProposeTakesExtractor } from '../../src/core
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, type ParityBackend, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -379,6 +380,48 @@ describe('engine parity: the take proposal members called directly', () => {
     expect(got).toEqual({ infinite: 3, negative: 1, fraction: 2, zero: 1, nan: 'invalid input syntax for type bigint: "NaN"' });
     return got;
   });
+
+  parityTest('supersedeStaleTakeProposals supersedes the pending claims of an older body, restores them when the body returns and leaves a claim an operator rejected', {
+    methods: ['putPage', 'insertTakeProposal', 'supersedeStaleTakeProposals', 'readTakeProposal', 'rejectTakeProposal'],
+  }, async (engine) => {
+    await putPages(engine, [{ slug: 'notes/s-a', body: 'A.' }, { slug: 'notes/s-b', body: 'B.' }, { slug: 'notes/s-c', body: 'C.' }]);
+    const ins = async (pageSlug: string, contentHash: string, claimText: string, promptVersion = 'parity-v1') =>
+      (await engine.insertTakeProposal({
+        sourceId: 'default', pageSlug, contentHash, promptVersion, proposalRunId: 'run-s', claimText, kind: 'take', holder: 'brain', weight: 0.4,
+        domain: null, dedupAgainst: [], modelId: 'parity-model',
+      }))!;
+    const alpha = await ins('notes/s-a', 'h1', 'Alpha');
+    const beta = await ins('notes/s-a', 'h1', 'Beta');
+    const gamma = await ins('notes/s-a', 'h2', 'Gamma');
+    const other = await ins('notes/s-b', 'h1', 'Other');
+    const epsilon = await ins('notes/s-c', 'h1', 'Epsilon');
+    const twin = await ins('notes/s-c', 'h2', ' EPSILON');
+    const ids = { alpha, beta, gamma, other, epsilon, twin };
+    const status = async () => Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => [name, (await engine.readTakeProposal(id))?.status])));
+    const sweep = async (pageSlug: string, currentKeys: string[], restorePromptVersion?: string) => ({
+      count: await engine.supersedeStaleTakeProposals({ sourceId: 'default', pageSlug, currentKeys, ...(restorePromptVersion !== undefined ? { restorePromptVersion } : {}) }),
+      status: await status(),
+    });
+    expect(await engine.rejectTakeProposal(twin, 'operator')).toBe(true);
+    const steps = {
+      // The page is on h2: its h1 claims are stale, another page's are not.
+      stale: await sweep('notes/s-a', ['h2']),
+      again: await sweep('notes/s-a', ['h2']),
+      // Back on h1 under another prompt version: nothing returns, and h2's claim is stale.
+      revertOtherPrompt: await sweep('notes/s-a', ['h1'], 'parity-v2'),
+      // Under the prompt that made them, the h1 claims return.
+      revert: await sweep('notes/s-a', ['h1'], 'parity-v1'),
+      // A claim an operator rejected under another body is not proposed again.
+      blocked: await sweep('notes/s-c', ['h2']),
+      blockedRevert: await sweep('notes/s-c', ['h1'], 'parity-v1'),
+      noKeyLeftBehind: await sweep('notes/s-b', ['h1']),
+    };
+    expect(steps.stale.count).toBe(2);
+    expect(steps.again.count).toBe(0);
+    expect(steps.revert.status).toMatchObject({ alpha: 'pending', beta: 'pending', gamma: 'superseded', other: 'pending' });
+    expect(steps.blockedRevert.status).toMatchObject({ epsilon: 'superseded', twin: 'rejected' });
+    return steps;
+  });
 });
 
 const tooLong = () => Object.assign(new AIConfigError('[chat(anthropic:claude-example)] prompt is too long: 250000 tokens > 200000 maximum'), { status: 400 });
@@ -478,4 +521,11 @@ describe('engine parity: a nudge at a take proposal', () => {
     });
     return got;
   }));
+});
+
+// Part 8.6 pin: every cycle and command case stops in the extract receipt and rollup writers (part 8.1: writePageExtractionReceipt, upsertExtractRollupDay) or the journal's topology probe (assertPageRequestIdentity), never in a take proposal member; the three direct member cases compare. A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 3 cases and stops on a typed refusal in 7', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/take-proposals.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 7, diverged: 0 });
 });

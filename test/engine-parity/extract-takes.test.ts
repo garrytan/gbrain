@@ -17,14 +17,15 @@
  *  - Seam: `withWriteTrustSettings` stamps the operator-curated take (the transaction-local `gbrain.write_trust_tier`
  *    every arm sets with `applyTransactionSettings`). The FS path reads a markdown checkout in a temp directory.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { extractTakesFromDb, extractTakesFromFs } from '../../src/core/cycle/extract-takes.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../../src/core/takes-fence.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -130,4 +131,11 @@ describe('engine parity: the takes re-extract write', () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+});
+
+// Part 8.6 pin: extractTakesFromDb stops at listCoveredSources (the persistence journal, not an 8.6 member) and extractTakesFromFs at the raw SQL of cycle/extract-takes.ts that part 7's caller conversion owns. A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 0 cases and stops on a typed refusal in 2', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/extract-takes.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 0, refused: 2, diverged: 0 });
 });

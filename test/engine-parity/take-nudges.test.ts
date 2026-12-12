@@ -1,6 +1,7 @@
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { TakeNudgeFilter } from '../../src/core/engine-sql/takes-reads.ts';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -60,4 +61,11 @@ describe('engine parity: populated take nudges', () => {
       return result;
     },
   );
+});
+
+// Part 8.6 pin: every case is served on the Rust engine; a typed refusal there is the regression, not a pass.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/take-nudges.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

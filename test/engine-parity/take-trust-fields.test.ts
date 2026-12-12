@@ -16,9 +16,10 @@
  *    applyTransactionSettings inside a transaction, as the write paths do. Take and proposal ids are sequence values,
  *    so they are used for lookups and compared only as relations.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine, Take, TakeBatchInput } from '../../src/core/engine.ts';
-import { basisEmbedding, parityArms } from './harness.ts';
+import { basisEmbedding, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { trustRaiseRefusal } from '../../src/core/trust/confirm.ts';
 
@@ -218,4 +219,11 @@ describe('engine parity: take trust fields', () => {
     expect(keys).toEqual([[], []]);
     return keys;
   });
+});
+
+// Part 8.6 pin: the refused cases read the tier through readRowTrustRows (part 8.3) or write through upsertWriteGateReceipt and insertTrustProposal (part 8.5). A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 2 cases and stops on a typed refusal in 5', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/take-trust-fields.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 5, diverged: 0 });
 });

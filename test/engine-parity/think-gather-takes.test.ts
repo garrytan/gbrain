@@ -16,10 +16,11 @@
  *  - Caller policy: the last read runs as a member whose identity one page's readers name.
  *  - Seam: none. Real engines; gather runs as think runs it, keyless (no embedding, so no vector stream).
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runGather } from '../../src/core/think/gather.ts';
-import { createSource, parityArms, sorted } from './harness.ts';
+import { createSource, parityArms, sorted, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -86,4 +87,11 @@ describe('engine parity: think gather reads takes under a remote read policy', (
       return { remote, scoped, nobody, member };
     },
   );
+});
+
+// Part 8.6 pin: every case is served on the Rust engine; a typed refusal there is the regression, not a pass.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/think-gather-takes.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
 });

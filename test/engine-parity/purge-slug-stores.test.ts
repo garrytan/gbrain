@@ -16,8 +16,9 @@
  *  - Seam: the first case seeds through typed members only. Stores with no typed writer (core edit notices, slug
  *    aliases, rename history, secret store) are seeded through `executeRaw` in the raw_sql case.
  */
-import { describe, expect } from 'bun:test';
-import { createSource, parityArms } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 
@@ -239,4 +240,11 @@ describe('engine parity: purge slug stores', () => {
       return out;
     },
   );
+});
+
+// Part 8.6 pin: every case seeds a write-gate hold or reads an alias row, members whose Rust store is part 8.5's (upsertWriteGateHold, readPageAliasRows) or raw SQL. A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 0 cases and stops on a typed refusal in 4', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/purge-slug-stores.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 0, refused: 4, diverged: 0 });
 });
