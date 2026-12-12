@@ -306,8 +306,15 @@ test('an unchanged re-import screens its files with one read of each batch-share
       counted.set('readSourceIncarnation', (counted.get('readSourceIncarnation') ?? 0) + 1);
       return incarnation.apply(this, args);
     };
+    // The knowledge guard's shared skillpack roots read moved off executeRaw onto the typed listSharedSkillPackRoots, so it is
+    // counted at the typed member under the key its statement had.
+    const packs = brain.engine.listSharedSkillPackRoots;
+    brain.engine.listSharedSkillPackRoots = function(this: BrainEngine, ...args: Parameters<BrainEngine['listSharedSkillPackRoots']>) {
+      counted.set('FROM shared_skill_packs', (counted.get('FROM shared_skill_packs') ?? 0) + 1);
+      return packs.apply(this, args);
+    };
     let again: PromiseSettledResult<unknown>[];
-    try { again = await importManagedFiles(brain.engine, files, { sourceId, noEmbed: true }); } finally { brain.engine.executeRaw = original; brain.engine.readLocalWriterRow = writer; brain.engine.hasCompanyBrainReceipt = receipt; brain.engine.readSourceIncarnation = incarnation; }
+    try { again = await importManagedFiles(brain.engine, files, { sourceId, noEmbed: true }); } finally { brain.engine.executeRaw = original; brain.engine.readLocalWriterRow = writer; brain.engine.hasCompanyBrainReceipt = receipt; brain.engine.readSourceIncarnation = incarnation; brain.engine.listSharedSkillPackRoots = packs; }
     expect(again.map(r => r.status === 'fulfilled' && (r.value as { status: string }).status)).toEqual(files.map(() => 'skipped'));
     // A per-file screen would read each of these at least once per file (12 here).
     for (const key of counted.keys()) expect({ key, perBatch: counted.get(key)! <= 4 }).toEqual({ key, perBatch: true });
