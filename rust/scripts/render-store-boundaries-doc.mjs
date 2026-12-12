@@ -94,7 +94,7 @@ export function render(doc, pairs, modules = null) {
     appendix[i] = `| \`${m[1]}\` | \`${m[2]}\` | ${sitesCell(g)} | ${itemsCell(g.items)} | ${m[5].trim()} |`;
   }
   const missing = [...pairs.keys()].filter((k) => !seen.has(k));
-  if (missing.length) throw new Error(`live pairs with no Appendix A row: ${missing.map((k) => k.replace('\t', ' -> ')).join(', ')}`);
+  if (missing.length) throw new Error(`live pairs with no Appendix A row: ${missing.map((k) => k.replaceAll('\t', ' -> ')).join(', ')}`);
   // Each domain heading counts the module pairs of its two domains, the corrected owner pairs listed apart included.
   for (let i = 0; i < appendix.length; i++) {
     const h = /^(### (\S+) → (\S+) \()\d+( module pairs, .*\))$/.exec(appendix[i]);
