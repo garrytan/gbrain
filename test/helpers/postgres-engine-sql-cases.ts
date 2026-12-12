@@ -1022,6 +1022,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'setPurgeProbeTimeout': OOS.factsPurgeSites,
   'settlePageEmbeddingReservation': OOS.pageEmbeddingBudget,
   'shareLockWriteCredential': OOS.journal,
+  'readWriteCredentialMember': OOS.journal,
+  'readOAuthClientTakeHolders': OOS.journal,
   'stampWriteClaim': OOS.journal,
   'takePageEmbeddingLease': OOS.cycleLocks,
   'upsertPagePurges': OOS.factsPurge,

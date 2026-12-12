@@ -45,7 +45,7 @@ export async function coordinatedDatabaseWrite<T>(ctx: OperationContext, operati
         `Source ${sourceId} was archived or recreated before this ${operation} committed, so it rolled back and nothing was written. Check the source, then submit the write again against its current registration.`,
         { fix: readFix('Lists sources with their archived state, read-only.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } }) });
     }
-    await authorizeWrite(tx, authority, operation, authoritySlug, true);
+    await authorizeWrite(tx, authority, operation, authoritySlug, true, true);
     await tx.lockPageKeys(lockSlugs.map(slug => ({ sourceId, slug })));
     // W1 finalization contract (docs/designs/BELIEF_LEDGER.md 5.1): the database-only rows this write changes are recorded under the keys it holds.
     return withBeliefBatch(tx, { sourceId, slugs: lockSlugs, publicationId, op: operation, remote: ctx.remote !== false, report }, () => write(tx, sourceId));

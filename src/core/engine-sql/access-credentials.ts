@@ -609,3 +609,38 @@ export async function readOauthCodeChallenge(tx: Raw, codeHash: string, clientId
   const [row] = await tx.executeRaw<{ code_challenge: string }>(OAUTH_CODE_SQL.challenge, [codeHash, clientId, nowEpochSeconds]);
   return row ? row.code_challenge : null;
 }
+
+/**
+ * The member binding a write's credential names now (persistence/authority.ts `assertStoredMemberLive`). The column is
+ * read through the row's JSON, so a credential table older than its `member_id` column reads as unbound and the
+ * result is always one named text column (a prepared `SELECT *` cached before a migration fails 0A000, GST-2314).
+ * No lock of its own: under a publication lock the caller's grant read already holds the row `FOR SHARE`.
+ */
+export const WRITE_CREDENTIAL_MEMBER_SQL = {
+  legacy_token: "SELECT to_jsonb(t)->>'member_id' AS member_id FROM access_tokens t WHERE id=$1",
+  oauth_client: "SELECT to_jsonb(c)->>'member_id' AS member_id FROM oauth_clients c WHERE client_id=$1",
+} as const;
+
+/** `readWriteCredentialMember(kind, id)`: the member the credential is bound to, or null when it is unbound or gone. */
+export async function readWriteCredentialMember(tx: Raw, kind: 'oauth_client' | 'legacy_token', id: string): Promise<string | null> {
+  const [row] = await tx.executeRaw<{ member_id: unknown }>(WRITE_CREDENTIAL_MEMBER_SQL[kind], [id]);
+  return typeof row?.member_id === 'string' ? row.member_id : null;
+}
+
+/** The take-holders grant of the OAuth client that owns a write (persistence/authority.ts `authorizeTakeHolder`). */
+export type OAuthClientTakeHolders = { deleted_at: unknown; takes_holders?: unknown };
+/**
+ * `deleted_at` is a named column and `takes_holders` comes through the row's JSON, so the result is always the same
+ * three columns (a prepared `SELECT *` cached before a migration added an `oauth_clients` column fails 0A000, GST-2314),
+ * and a table older than its `takes_holders` column still answers: the row then has no `takes_holders` key, and the
+ * caller's `requireOauthClientColumns` refuses it as `readOauthClient` did.
+ */
+export const OAUTH_CLIENT_TAKE_HOLDERS_SQL =
+  "SELECT deleted_at, to_jsonb(c)->'takes_holders' AS takes_holders, to_jsonb(c) ? 'takes_holders' AS has_takes_holders FROM oauth_clients c WHERE client_id=$1";
+
+/** `readOAuthClientTakeHolders(clientId)`: the client's `deleted_at` and `takes_holders` (absent on an older table), or null for no such client. */
+export async function readOAuthClientTakeHolders(tx: Raw, clientId: string): Promise<OAuthClientTakeHolders | null> {
+  const [row] = await tx.executeRaw<{ deleted_at: unknown; takes_holders: unknown; has_takes_holders: unknown }>(OAUTH_CLIENT_TAKE_HOLDERS_SQL, [clientId]);
+  if (!row) return null;
+  return row.has_takes_holders === true ? { deleted_at: row.deleted_at, takes_holders: row.takes_holders } : { deleted_at: row.deleted_at };
+}

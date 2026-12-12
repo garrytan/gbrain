@@ -285,6 +285,7 @@ test/engine-parity/next-live-page-direct.test.ts
 test/engine-parity/oauth-authorization-direct.test.ts
 test/engine-parity/oauth-client-reads-direct.test.ts
 test/engine-parity/oauth-client-state-direct.test.ts
+test/engine-parity/oauth-client-take-holders-direct.test.ts
 test/engine-parity/oauth-codes-direct.test.ts
 test/engine-parity/oauth-refresh-direct.test.ts
 test/engine-parity/oauth-revokes-direct.test.ts
@@ -439,6 +440,7 @@ test/engine-parity/withdrawal-discovery-reads.test.ts
 test/engine-parity/withdrawal-match-direct.test.ts
 test/engine-parity/withdrawal-move-direct.test.ts
 test/engine-parity/worktree-admission-direct.test.ts
+test/engine-parity/write-credential-member-direct.test.ts
 test/engine-parity/writer-release-direct.test.ts
 test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
@@ -767,6 +769,7 @@ test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
 test/notifier-sync-disabled-gst2515.test.ts
 test/ns-read-move-parity.test.ts
+test/oauth-client-take-holders.test.ts
 test/oauth-refresh-grace-9364.test.ts
 test/on-commit-embedding.serial.test.ts
 test/onboarding-ops.test.ts
@@ -1123,6 +1126,8 @@ test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts
 test/speaker-owner-trust.test.ts
 test/st-write-move-parity.test.ts
+test/stale-member-publication.test.ts
+test/stale-member-rebind-writes.test.ts
 test/stale-plan-heal.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
