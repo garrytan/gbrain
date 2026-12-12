@@ -837,10 +837,14 @@ entry docs pinned to `INSTALL_REF` and refuse `latest-stable` there.
 Because it moves ONLY after binaries + provenance attestation have fully
 published, a half-built release never advances it. If the tag-advance step
 alone fails, re-advance by hand only after verifying the release is still
-at or above the live floor (a full workflow re-run skips complete releases):
+at or above the live floor (a full workflow re-run skips complete releases).
+Prefer a conditional `--force-with-lease` push using the current raw OID from
+`git ls-remote origin refs/tags/latest-stable` (matching the workflow; unlike
+the automated step, a bare `+` refspec is an unconditional manual override
+that bypasses the lease check):
 
 ```bash
-git push origin "+refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
+git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
 ```
 
 ### Which release GitHub calls Latest
@@ -1206,14 +1210,19 @@ cell.
 
 ### The `publish-template` job
 
-After the release job, a `publish-template` job force-pushes the rendered
+After the release job, a `publish-template` job updates the rendered
 agent-workspace template repo (the GitHub "Use this template" door,
 `vars.TEMPLATE_REPO`, default `garrytan/gbrain-agent-template`) from CI only —
 no human pushes it by hand, so what adopters clone is exactly what this repo
-reviewed. It is guarded three ways: the release above fully published; the
-vendored tree `templates/bootstrap/template-repo/` exists (skip, never fail,
-if not); and the `TEMPLATE_REPO_PAT` secret is configured (skip if not).
-Before pushing, it regenerates the template tree
+reviewed — using a conditional `--force-with-lease` push against the observed
+`refs/heads/main` OID (must-be-absent only during verified bootstrap). It is
+guarded four ways: the release above fully published; the vendored tree
+`templates/bootstrap/template-repo/` exists (skip, never fail, if not); the
+`TEMPLATE_REPO_PAT` secret is configured (skip if not); and `pointer-gate`
+(`scripts/release-pointer-guard.ts`) confirms the release is at or above
+`max(latest-stable, stable, $TEMPLATE_REPO:main)` (skipping older repairs and
+failing closed on API, unreadable-version, or commit-subject/stamp mismatch
+errors). Before pushing, it regenerates the template tree
 (`bun run scripts/generate-template-repo.ts`) and byte-diffs it against the
 vendored copy — a mismatch fails the job; regenerate + commit the vendored
 tree (`scripts/check-bootstrap-templates.sh` runs the same diff offline in
