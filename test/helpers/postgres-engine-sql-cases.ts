@@ -234,7 +234,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-7375
   // part7b-74
   // part8-83
-  'advanceSourcePurgeEpoch': 'sources',
+  'advanceSourcePurgeEpoch': 'out-of-scope:sources (member=advanceSourcePurgeEpoch; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
   '_part56c83Raw': OOS.part8_83,
   '_part56c83Sql': OOS.part8_83,
   '_part56c83Timed': OOS.part8_83,
@@ -264,15 +264,15 @@ export const DOMAIN_OF: Record<string, string> = {
   'listQualifiedSymbolNames': OOS.part8_83,
   'listReadableFilePaths': OOS.part8_83,
   'listReadableFileRows': OOS.part8_83,
-  'listSourcePathPages': 'sources',
-  'listSourcePathRows': 'sources',
+  'listSourcePathPages': 'out-of-scope:sources (member=listSourcePathPages; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
+  'listSourcePathRows': 'out-of-scope:sources (member=listSourcePathRows; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
   'listSupportedChunkIds': OOS.part8_83,
   'listSymbolLanguages': OOS.part8_83,
   'markTransactionReadOnly': OOS.part8_83,
   'probeSlugSources': OOS.part8_83,
   'readCanonicalTwin': OOS.part8_83,
   'readFileOwner': OOS.part8_83,
-  'readFirstSourceId': 'sources',
+  'readFirstSourceId': 'out-of-scope:sources (member=readFirstSourceId; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
   'readGitGapPageBatch': OOS.part8_83,
   'readGitGapSourceRow': OOS.part8_83,
   'readGitGapSourceRows': OOS.part8_83,
@@ -287,7 +287,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readRecoveringHeadRow': OOS.part8_83,
   'readRetiredChunkVectors': OOS.part8_83,
   'readSourceLocalPathForVerify': OOS.part8_83,
-  'readSourcesNotReadable': 'sources',
+  'readSourcesNotReadable': 'out-of-scope:sources (member=readSourcesNotReadable; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
   'readTextMentionPages': OOS.part8_83,
   'registerFileRow': OOS.part8_83,
   'sourceIdExists': OOS.part8_83,
@@ -297,7 +297,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'upsertSyncFileRow': OOS.part8_83,
   'writeConnectorDbCursor': OOS.part8_83,
   'writeOpCheckpointRecord': OOS.part8_83,
-  'writeSourceSyncHeartbeat': 'sources',
+  'writeSourceSyncHeartbeat': 'out-of-scope:sources (member=writeSourceSyncHeartbeat; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)',
   // part7b-76
   'deleteTakeHorizon': 'out-of-scope:takes (member=deleteTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'listHorizonScanRows': 'out-of-scope:takes (member=listHorizonScanRows; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
@@ -1827,15 +1827,6 @@ export const SQL_CASES: SqlCase[] = [
   ...variants('sampleDefaultHashTwinSlugs', [['default', (e) => e.sampleDefaultHashTwinSlugs(SRC)]]),
   ...variants('listActiveSourceConfigs', [['default', (e) => e.listActiveSourceConfigs()]]),
   ...variants('markSourceSynced', [['default', (e) => e.markSourceSynced(SRC)]]),
-  ...variants('listSourcePathRows', [['default', (e) => e.listSourcePathRows()]]),
-  ...variants('listSourcePathPages', [['default', (e) => e.listSourcePathPages(SRC)]]),
-  ...variants('readFirstSourceId', [['default', (e) => e.readFirstSourceId()]]),
-  ...variants('readSourcesNotReadable', [
-    ['default', (e) => e.readSourcesNotReadable([SRC], { facts: false, excludePrivate: false })],
-    ['factsFloor', (e) => e.readSourcesNotReadable([SRC, 'other'], { facts: true, excludePrivate: true })],
-  ]),
-  ...variants('writeSourceSyncHeartbeat', [['default', (e) => e.writeSourceSyncHeartbeat(SRC)]]),
-  ...variants('advanceSourcePurgeEpoch', [['default', (e) => e.advanceSourcePurgeEpoch(SRC)]]),
 
   // ── files ──
   ...variants('upsertFile', [
