@@ -226,3 +226,74 @@ describe('a refusal must be attributed to the call that raised it', () => {
     }), tally())).rejects.toThrow();
   });
 });
+
+describe('a refusal needs a recorded origin, and every form of refusal is recorded', () => {
+  const capability = rustMemberCapability(SERVED)!;
+  const envelopeOnly = (member: string) => ({
+    message: 'refused', envelope: { code: 'engine_capability_missing', detail: { code: 'engine_capability_missing', reason: capability } },
+    detail: `member=${member} capability=${capability} outcome=none written=nothing`,
+  });
+  const run = (engine: Record<string, unknown>, body: (e: any) => Promise<unknown>, over: Partial<RustCase<unknown>> = {}) => {
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    const recorded = recordingEngine(engine as never, calls, refusals);
+    return checkRustArm(rustCase({ calls, refusals, run: () => body(recorded), reference: { backend: 'pglite', value: 'ok' }, ...over }), tally());
+  };
+
+  test('NEGATIVE: a refusal the case threw itself, naming a member it called and got an answer from, earns that member nothing', async () => {
+    const t = tally();
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    const engine = recordingEngine({ getPage: async () => 'row' } as never, calls, refusals);
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED] as never, declines: [{ member: SERVED, option: '(none)' }] }, calls, refusals,
+      run: async () => { await engine.getPage('a'); throw refusal(capability, SERVED); },
+    }), t)).rejects.toThrow();
+    expect(t.refused).toBe(0);
+  });
+
+  test('a refusal the case threw itself is listed under the case, and then it passes', async () => {
+    const t = tally();
+    await checkRustArm(rustCase({
+      opts: { methods: [SERVED] as never, declines: [{ member: CASE_RAISED, option: '(none)' }] },
+      run: async () => { throw refusal(capability, SERVED); },
+    }), t);
+    expect(t.refused).toBe(1);
+  });
+
+  test('NEGATIVE: a refusal thrown synchronously and caught by the case is recorded, so a returned value does not pass', async () => {
+    await expect(run({ getPage: () => { throw refusal(capability, SERVED); } }, async (e) => {
+      try { e.getPage('a'); } catch { /* the case carries on */ }
+      return 'ok';
+    })).rejects.toThrow();
+  });
+
+  test('NEGATIVE: a refusal that only carries a structured envelope is recorded, so a returned value does not pass', async () => {
+    await expect(run({ getPage: async () => { throw envelopeOnly(SERVED); } }, async (e) => {
+      await e.getPage('a').catch(() => undefined);
+      return 'ok';
+    })).rejects.toThrow();
+  });
+
+  test('NEGATIVE: a refusal raised by a store handle the engine returned is recorded, so a returned value does not pass', async () => {
+    const store = { nextScanSlug: async () => { throw refusal(capability, 'nextScanSlug'); } };
+    await expect(run({ persistenceUpkeepStore: async () => store }, async (e) => {
+      const held = await e.persistenceUpkeepStore();
+      await held.nextScanSlug('default', null).catch(() => undefined);
+      return 'ok';
+    })).rejects.toThrow();
+  });
+
+  test('a store handle refusal that ends the case and is listed under its own member still passes', async () => {
+    const store = { nextScanSlug: async () => { throw refusal('managed_persistence', 'nextScanSlug'); } };
+    const t = tally();
+    const calls = new Set<string>(['persistenceUpkeepStore']);
+    const refusals: unknown[] = [];
+    const engine = recordingEngine({ persistenceUpkeepStore: async () => store } as never, calls, refusals) as any;
+    await checkRustArm(rustCase({
+      opts: { methods: ['persistenceUpkeepStore'] as never, declines: [{ member: 'nextScanSlug', option: '(none)' }] }, calls, refusals,
+      run: async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null),
+    }), t);
+    expect(t.refused).toBe(1);
+  });
+});
