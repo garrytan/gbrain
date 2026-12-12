@@ -21,6 +21,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
+use crate::families::takes::whole;
 use crate::store_binding::{Brain, arg, required};
 use gbrain_store::timeline_queries;
 
@@ -105,7 +106,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::TimelineRowRemoval> =
                 required(rows, "removeTimelineRows rows")?;
-            s.remove_timeline_rows(page_id as i64, &rows)
+            s.remove_timeline_rows(whole(page_id, "pageId")?, &rows)
         })
     }
 
@@ -120,7 +121,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::TimelineDetailRefresh> =
                 required(rows, "updateTimelineDetails rows")?;
-            s.update_timeline_details(page_id as i64, &rows)
+            s.update_timeline_details(whole(page_id, "pageId")?, &rows)
         })
     }
 
@@ -135,7 +136,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::CanonicalTimelineRow> =
                 required(rows, "insertCanonicalTimelineRows rows")?;
-            s.insert_canonical_timeline_rows(page_id as i64, &rows)
+            s.insert_canonical_timeline_rows(whole(page_id, "pageId")?, &rows)
         })
     }
 
@@ -277,7 +278,7 @@ impl Brain {
         version_id: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_timeline_version_body(page_id as i64, version_id as i64)
+            s.read_timeline_version_body(whole(page_id, "pageId")?, whole(version_id, "versionId")?)
         })
     }
 
@@ -320,7 +321,7 @@ impl Brain {
         self.run(env, move |s| {
             let row: timeline_queries::TimelineRowRewrite =
                 required(row, "rewriteTimelineRow row")?;
-            s.rewrite_timeline_row(page_id as i64, &row)
+            s.rewrite_timeline_row(whole(page_id, "pageId")?, &row)
         })
     }
 
