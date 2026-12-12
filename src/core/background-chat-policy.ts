@@ -1,4 +1,3 @@
-import './ai/invocation-guard.ts';
 import { markAIInvocationRefused, withScopedAIInvocationPreflight } from './ai/invocation-guard-scope.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import type { BrainEngine } from './engine.ts';

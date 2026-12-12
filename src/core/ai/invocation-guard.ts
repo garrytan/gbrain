@@ -2,11 +2,11 @@ import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   getGuardStore,
+  invocationGuardRuntime,
   markAIInvocationRefused,
-  registerInvocationGuardRuntime,
   runAIInvocationPreflight,
   runWithGuardStore,
-} from './invocation-guard-scope.ts';
+} from './invocation-guard-state.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -51,7 +51,7 @@ export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPerm
 const invocationScope = new AsyncLocalStorage<Record<symbol, unknown>>();
 const refused = new WeakSet<object>();
 
-registerInvocationGuardRuntime({
+invocationGuardRuntime.current = {
   getScope: () => invocationScope.getStore(),
   runScope: <T>(key: symbol, value: unknown, run: () => T): T =>
     invocationScope.run({ ...invocationScope.getStore(), [key]: value }, run),
@@ -60,7 +60,7 @@ registerInvocationGuardRuntime({
   },
   isRefused: (error: unknown): boolean =>
     typeof error === 'object' && error !== null && refused.has(error),
-});
+};
 
 /** Preserve admission refusals through provider fallback/error normalization. */
 export function isAIInvocationPolicyError(error: unknown): boolean {
