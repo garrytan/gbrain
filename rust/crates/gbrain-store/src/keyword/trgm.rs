@@ -19,6 +19,14 @@
 //! that ctype (`parser::is_alnum_char`, `stem::pg_lower`), not Rust's Unicode classes, which differ on
 //! code points such as `\u{b2}` (a separator there, a letter-or-digit to Rust). A database with the `C`
 //! ctype would treat every non-ASCII character as a separator.
+//!
+//! `trigrams`, `trgm_strict_word_similarity` and `TRGM_STRICT_WORD_SIMILARITY_THRESHOLD` have no
+//! caller outside the tests yet, so the module carries `allow(dead_code)`.
+// diff-guard-ok: this allow already existed; the change only adds its reason string.
+#![allow(
+    dead_code,
+    reason = "trigrams, trgm_strict_word_similarity and its threshold have no caller outside the tests yet"
+)]
 
 use super::parser::is_alnum_char;
 use super::stem::pg_lower;
@@ -29,7 +37,6 @@ pub(crate) const TRGM_SIMILARITY_THRESHOLD: f64 = 0.3;
 /// `pg_trgm.word_similarity_threshold` default (`<%`).
 pub(crate) const TRGM_WORD_SIMILARITY_THRESHOLD: f64 = 0.6;
 /// `pg_trgm.strict_word_similarity_threshold` default (`<<%`).
-#[allow(dead_code, reason = "only the tests use this; no family calls it yet")]
 pub(crate) const TRGM_STRICT_WORD_SIMILARITY_THRESHOLD: f64 = 0.5;
 
 type Trgm = [u8; 3];
@@ -137,7 +144,6 @@ pub(crate) fn trigram_bytes(text: &str) -> Vec<[u8; 3]> {
 
 /// `show_trgm(text)`: the sorted, unique trigrams, printed as text when every byte is an ASCII
 /// alphanumeric or a space, else as `0x` and six hex digits.
-#[allow(dead_code, reason = "only the tests use this; no family calls it yet")]
 pub(crate) fn trigrams(text: &str) -> Vec<String> {
     trigram_set(text)
         .iter()
@@ -188,7 +194,6 @@ pub(crate) fn trgm_word_similarity(a: &str, b: &str) -> f32 {
 
 /// `strict_word_similarity(a, b)`: as `trgm_word_similarity`, with the extent's ends on word
 /// bounds of `b`.
-#[allow(dead_code, reason = "only the tests use this; no family calls it yet")]
 pub(crate) fn trgm_strict_word_similarity(a: &str, b: &str) -> f32 {
     word_similarity(a, b, true)
 }
