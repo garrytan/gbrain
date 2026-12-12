@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,881 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,866 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,413 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,408 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,871 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,861 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -426,7 +426,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cascade` | `mention_state` | 2 | `mention_state::remove_page_rows`, `mention_state::remove_source_rows` | facade (call moves up) |
 | `cascade` | `wanted_links` | 1 | `wanted_links::remove_page_rows` | facade (call moves up) |
 | `extract_bookkeeping` | `links` | 4 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
-| `generations` | `links` | 71 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `generations` | `links` | 67 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
 | `label_door` | `links` | 6 | `in_links`, `links::in_links`, `links::no_nul`, `no_nul` | facade (call moves up) |
 | `list_reads` | `link_queries` | 4 | `*`, `all_links`, `link_queries::all_links` | facade (call moves up) |
 | `meeting_pages` | `links` | 4 | `links::no_nul`, `no_nul` | facade (call moves up) |
@@ -583,7 +583,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `guest_sources` | `links` | 4 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
 | `owner_only_marks` | `links` | 5 | `*`, `AddLinkOptions`, `in_links`, `links::AddLinkOptions`, +1 | facade (call moves up) |
 | `trust` | `link_queries` | 8 | `*`, `all_links`, `link_queries::all_links`, `link_queries::link_temporal::transitions_owned_by`, +3 | facade (call moves up) |
-| `trust` | `links` | 96 | `*`, `LinkRecord`, `links::LinkRecord`, `links::no_nul`, +3 | facade (call moves up) |
+| `trust` | `links` | 90 | `*`, `LinkRecord`, `links::LinkRecord`, `links::no_nul`, +3 | facade (call moves up) |
 
 ### access → search (3 module pairs, against the target order)
 
@@ -832,10 +832,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `alias_fanout_reads` | 2 | `alias_fanout_reads::alias_row_exists`, `alias_row_exists` | dep facts → pages |
 | `facts` | `aliases` | 21 | `*`, `aliases::contextual_retrieval_mode`, `aliases::count_alias_rows`, `aliases::page_alias_rows`, +7 | dep facts → pages |
 | `facts` | `cascade` | 5 (test) | `cascade::remove_source_rows`, `cascade::rename_slug_rows` | dev-dep facts → pages |
-| `facts` | `generations` | 51 | `*`, `ActivationInput`, `GenerationKey`, `GenerationView`, +22 | dep facts → pages |
+| `facts` | `generations` | 39 | `*`, `ActivationInput`, `GenerationKey`, `GenerationView`, +20 | dep facts → pages |
 | `facts` | `page_body` | 32 | `body_storage_columns`, `generation_carries`, `live_facts_slot_rows`, `page_body::body_storage_columns`, +21 | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 446 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +21 | dep facts → pages |
+| `facts` | `pages` | 442 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +21 | dep facts → pages |
 | `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of`, +1 | dep facts → pages |
 | `facts` | `sources` | 106 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +9 | dep facts → pages |
 | `handover_reads` | `pages` | 10 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
@@ -906,7 +906,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `contradictions` | `links` | 4 | `links::no_nul`, `links::out_links`, `no_nul` | dep facts → links |
 | `dream_config` | `links` | 4 | `links::no_nul`, `no_nul` | dep facts → links |
 | `dream` | `links` | 4 | `links::no_nul`, `no_nul` | dep facts → links |
-| `facts` | `links` | 413 | `*`, `LinkRecord`, `in_links`, `links::LinkRecord`, +7 | dep facts → links |
+| `facts` | `links` | 390 | `*`, `LinkRecord`, `in_links`, `links::LinkRecord`, +7 | dep facts → links |
 | `facts` | `mention_state` | 4 | `body_storage`, `mention_state::body_storage`, `mention_state::count_for_target`, `mention_state::purge_probe_rows` | dep facts → links |
 | `facts` | `wanted_links` | 2 | `wanted_links`, `wanted_links::all_records` | dep facts → links |
 | `memory_mutation_reads` | `links` | 17 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
@@ -1085,11 +1085,11 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `jobs` | `sources` | 13 | `*`, `read_source`, `source_key`, `sources::all_sources`, +2 | dep ops → pages |
 | `persistence` | `aliases` | 6 | `aliases::contextual_retrieval_mode`, `aliases::corpus_generation`, `aliases::page_alias_rows`, `page_alias_rows` | dep ops → pages |
 | `persistence` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep ops → pages |
-| `persistence` | `generations` | 1 | `generations::needs_rederive::marked_at` | dep ops → pages |
+| `persistence` | `generations` | 13 | `ActivationInput`, `GenerationKey`, `LedgerItemInput`, `RepairFilter::default`, +5 | dep ops → pages |
 | `persistence` | `label_door` | 5 | `*`, `is_origin`, `label_door::is_origin` | dep ops → pages |
 | `persistence` | `page_body` | 3 | `page_body::body_key`, `page_body::read_body_state`, `page_body::truth_lead` | dep ops → pages |
 | `persistence` | `page_ops` | 4 | `*`, `PurgeHolds`, `PurgeHolds::read`, `page_ops::PurgeHolds` | dep ops → pages |
-| `persistence` | `pages` | 204 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +15 | dep ops → pages |
+| `persistence` | `pages` | 208 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +15 | dep ops → pages |
 | `persistence` | `raw_files` | 2 | `jsonb_order`, `raw_files::jsonb_order` | dep ops → pages |
 | `persistence` | `sources` | 156 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +19 | dep ops → pages |
 | `repair_attribution` | `pages` | 17 | `PageInput`, `PageRecord`, `PutPageOptions`, `ReadScope`, +12 | dep ops → pages |
@@ -1191,9 +1191,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `jobs` | `dream` | 10 | `*`, `dream::jsonb`, `dream::jsonb_check`, `jsonb`, +1 | dep ops → facts |
 | `jobs` | `facts` | 66 | `EDGE_SPACE`, `ProbeCell::Bytes`, `ProbeCell::Null`, `ProbeCell::jsonb`, +16 | dep ops → facts |
 | `jobs` | `timeline_queries` | 94 | `*`, `jsonb_field_text`, `jsonb_text`, `timeline_queries::jsonb_field_text`, +3 | dep ops → facts |
-| `persistence` | `facts` | 29 | `*`, `EachRow`, `ProbeCell::jsonb`, `ProbeCell::opt_jsonb`, +15 | dep ops → facts |
+| `persistence` | `facts` | 42 | `*`, `DuplicateRowsArgs`, `EachRow`, `ExpireFactArgs`, +27 | dep ops → facts |
 | `persistence` | `timeline` | 3 | `TimelineRecord`, `timeline::TimelineRecord` | dep ops → facts |
-| `persistence` | `timeline_queries` | 4 | `jsonb_text`, `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
+| `persistence` | `timeline_queries` | 9 | `ConnectorFenceInput`, `TimelineHistoryInput`, `jsonb_text`, `timeline_queries::ConnectorFenceInput`, +3 | dep ops → facts |
 | `repair_attribution` | `facts` | 7 | `facts::read_fact`, `facts::source_rows`, `facts::store_fact_attribution`, `read_fact`, +2 | dep ops → facts |
 | `repair_scans` | `facts` | 12 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::md5_hex`, `facts::privacy::page_guarded`, +6 | dep ops → facts |
 | `repair_scans` | `timeline` | 3 | `TimelineRecord`, `timeline::TimelineRecord` | dep ops → facts |
