@@ -1810,6 +1810,13 @@ impl Brain {
         })
     }
 
+    /// `readJournalLimitRows()`: the journal's limit config rows by key, then `{ key: null, value }`
+    /// with the largest segmented page size as text (or null).
+    #[napi]
+    pub fn read_journal_limit_rows<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_journal_limit_rows())
+    }
+
     /// `readTopologyChange(principalId, requestId)`: the row, or null.
     #[napi]
     pub fn read_topology_change<'env>(

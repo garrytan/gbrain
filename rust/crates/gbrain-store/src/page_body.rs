@@ -756,6 +756,17 @@ pub(crate) fn truth_lead(read: &dyn KvRead, page_id: u64) -> Result<Option<Strin
     Ok(read_body_state(read, page_id)?.and_then(|state| state.truth_lead))
 }
 
+/// The largest `body_bytes` of any segmented page (soft-deleted ones included, as PGLite's
+/// `max(body_bytes) FROM pages WHERE body_storage = 'segmented'` counts them), or `None` when no
+/// segmented page holds a non-NULL size. The journal limits read takes it for the page recovery room.
+pub(crate) fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>> {
+    Ok(collect::<BodyState>(read, &kind_key(BODY))?
+        .into_iter()
+        .filter(|(_, state)| state.body_storage == "segmented")
+        .filter_map(|(_, state)| state.body_bytes)
+        .max())
+}
+
 /// The `body_bytes` of segmented page `page_id`: the size a flip published, `Some(0)` for a shell no flip has
 /// published, `None` for an inline page, a missing page or a segmented page whose column is NULL (PGLite's NULL
 /// column). The chunk_queries family reads it for its `body_storage = 'segmented' AND body_bytes > 0` test.

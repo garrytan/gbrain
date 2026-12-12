@@ -1,0 +1,19 @@
+/**
+ * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request: the
+ * journal's limit config rows. Each native store member is in gbrain-store; these adapters expose them.
+ *
+ * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
+ * module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
+ */
+import type { BrainEngine } from '../../engine.ts';
+import { storeCall, type StoreMember } from './common.ts';
+
+type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+/**
+ * The journal's limit config rows by key, then the largest page stored in segments as text (key null; value null
+ * when there is none), as JOURNAL_LIMITS_SQL reads them. The store keeps no size index that can be invalid, so the
+ * last value is never 'unindexed'.
+ */
+export const readJournalLimitRows: Member<'readJournalLimitRows'> = async (brain) =>
+  await storeCall({ member: 'readJournalLimitRows' }, () => brain.readJournalLimitRows()) as Array<{ key: string | null; value: string | null }>;

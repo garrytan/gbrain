@@ -19,6 +19,20 @@ pub struct ConfigValueRow {
     pub value: String,
 }
 
+/// One row of `readJournalLimitRows`: a config row, or the last row (key `None`) with the largest
+/// segmented page size as text (`None` when there is none).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalLimitRow {
+    pub key: Option<String>,
+    pub value: Option<String>,
+}
+
+/// `config` keys `LIKE 'persistence.limits.%'`: the prefix, then anything.
+const JOURNAL_LIMITS_PREFIX: &str = "persistence.limits.";
+/// The page body keys the journal limits read beside its own (`PAGE_BODY_CONFIG_KEYS.segmentedStorage`,
+/// `.maxBytes`).
+const JOURNAL_PAGE_KEYS: [&str; 2] = ["pages.max_bytes", "pages.segmented_storage"];
+
 pub(crate) fn config_key(key: &str) -> Result<Vec<u8>> {
     if key.contains('\0') {
         return Err(StoreError::invalid("a config key cannot contain NUL"));
@@ -204,6 +218,36 @@ impl Store {
                 });
             }
         }
+        Ok(out)
+    }
+
+    /// `readJournalLimitRows()`: the `persistence.limits.*` and page body limit config rows by key,
+    /// then one row with key `None` whose value is the largest segmented page's `body_bytes` as text
+    /// (`None` when no segmented page has one). Mirrors `JOURNAL_LIMITS_SQL`; the store has no
+    /// size index that can be invalid, so its value is never `'unindexed'`.
+    pub fn read_journal_limit_rows(&self) -> Result<Vec<JournalLimitRow>> {
+        let read = self.read()?;
+        let mut rows = self.scan_config(&*read, JOURNAL_LIMITS_PREFIX, None)?;
+        for key in JOURNAL_PAGE_KEYS {
+            let stored = read_config(&*read, key)?;
+            if let Some(value) = crate::access_flag::assumed_config(self.flag_assumed, key, stored)
+            {
+                rows.push((key.to_string(), value));
+            }
+        }
+        rows.sort();
+        let largest = crate::page_body::max_segmented_body_bytes(&*read)?;
+        let mut out: Vec<JournalLimitRow> = rows
+            .into_iter()
+            .map(|(key, value)| JournalLimitRow {
+                key: Some(key),
+                value: Some(value),
+            })
+            .collect();
+        out.push(JournalLimitRow {
+            key: None,
+            value: largest.map(|bytes| bytes.to_string()),
+        });
         Ok(out)
     }
 

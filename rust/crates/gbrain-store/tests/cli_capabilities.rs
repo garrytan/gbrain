@@ -139,6 +139,47 @@ fn config_values_are_the_stored_keys_once_each_in_key_order() {
     );
 }
 
+/// `readJournalLimitRows`: the persistence limit keys and the two page body keys by key, then the
+/// largest segmented page size (null with none; a shell no flip published counts as 0), as
+/// JOURNAL_LIMITS_SQL reads them.
+#[test]
+fn journal_limit_rows_are_the_limit_keys_then_the_largest_segmented_size() {
+    let dir = TempDir::new("cap-journal-limits");
+    let store = open(&dir);
+    let rows =
+        |store: &Store| serde_json::to_value(store.read_journal_limit_rows().unwrap()).unwrap();
+    assert_eq!(rows(&store), json!([{"key": null, "value": null}]));
+    store
+        .set_config("persistence.limits.principal_outstanding", "8")
+        .unwrap();
+    store
+        .set_config("persistence.limits.brain_outstanding", "64")
+        .unwrap();
+    store.set_config("pages.max_bytes", "1048576").unwrap();
+    store.set_config("pages.segmented_storage", "on").unwrap();
+    store
+        .set_config("pages.flip_retire_max_rows", "10")
+        .unwrap();
+    store.set_config("persistence.limitsx", "no").unwrap();
+    assert_eq!(
+        rows(&store),
+        json!([
+            {"key": "pages.max_bytes", "value": "1048576"},
+            {"key": "pages.segmented_storage", "value": "on"},
+            {"key": "persistence.limits.brain_outstanding", "value": "64"},
+            {"key": "persistence.limits.principal_outstanding", "value": "8"},
+            {"key": null, "value": null},
+        ])
+    );
+    let meta: gbrain_store::page_body::SegmentedPageMeta =
+        serde_json::from_value(json!({ "type": "note", "title": "big" })).unwrap();
+    let opts = serde_json::from_value(json!({ "sourceId": "default" })).unwrap();
+    store
+        .create_segmented_page_shell("notes/big", &meta, &opts)
+        .unwrap();
+    assert_eq!(rows(&store)[4], json!({"key": null, "value": "0"}));
+}
+
 #[test]
 fn tag_claims_follow_pglite_and_prune_removes_only_import_owned_tags() {
     let dir = TempDir::new("cap-tags");
