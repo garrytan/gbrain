@@ -71,8 +71,16 @@ export const CJK_CLAUSE_DELIMITERS = ['；', '：', '，', '、']; // ；：，�
  */
 export const CJK_DENSITY_THRESHOLD = 0.30;
 
+/**
+ * Other scripts written without spaces (Thai, Lao, Burmese, Khmer): the
+ * whitespace-token parser keeps a whole phrase as one token, so these need the
+ * same substring fallback. Search routing only; slug and density ranges stay
+ * CJK-only.
+ */
+const SPACELESS_SCRIPT_REGEX = /[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
+
 export function hasCJK(s: string): boolean {
-  return CJK_RANGES_REGEX.test(s);
+  return CJK_RANGES_REGEX.test(s) || SPACELESS_SCRIPT_REGEX.test(s);
 }
 
 /**
