@@ -6,7 +6,7 @@ Generated page. Run `bun run build:rust-engine-status` after changing `src/core/
 [status-inputs.json](status-inputs.json); `bun run verify` fails when this page is stale. Why the port
 exists and when it stops: [thesis.md](thesis.md).
 
-Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The member counts come from the tree this page was generated from.
+Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-12. The member counts come from the tree this page was generated from.
 
 ## BrainEngine members served
 
@@ -74,24 +74,36 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 | Part | Pull request | State | Date | What |
 |---|---|---|---|---|
 | 1 of 9 | #10877 | merged (53933ccc45ff) | 2026-12-02 | Rust store core brought up to date |
-| 2 to 4 of 9 | #10934 | open | - | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
+| 2 to 4 of 9 | #10934 | merged (5c655c04178a) | 2026-12-05 | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
+| 5 of 9 | #11311 | merged (e36cf723f53e) | 2026-12-09 | Typed storage operations and explicit Rust capability boundaries |
+| fix, no part number | #11324 | merged (74678105be67) | 2026-12-10 | Rust temporal relationships stay current when links change (its PR body names no part) |
+| 6a of 9 | #11343 | merged (dc7d00abb86f) | 2026-12-10 | Rust serves diagnostics and source maintenance (builds on part 5; its PR body leaves remote MCP access to part 6b) |
+| 6b of 9 | #11378 | merged (d61ec4d5f38a) | 2026-12-11 | Remote MCP callers can use a Rust brain, with the same access rules as Postgres |
+| 7a of 9 | #11384 | merged (141cf550acd2) | 2026-12-11 | Rust serves the fact and repair members with the same answers as PGLite and Postgres |
+| 7b of 9 | #11510 | open | - | Rust answers fact, repair, purge and write-journal requests the same way PGLite and Postgres do |
 
 ## Latest eval gate file
 
 - File: `garrytan/gbrain-evals` `eval/results/engine-bench/eval-gates/v0.60.777.0/8e36959c52cf4f327d1a20f634cde2e20b9069ae.json` (FINAL, generated 2026-11-27, build v0.60.777.0 (d8eb3576))
 - Verdicts: E1 FAIL, E2 FAIL, E3 FAIL; swap criterion 8 (speed) not_run
-- Headline: Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24
+- Headline: Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest gate file in garrytan/gbrain-evals on 2026-12-12
 
 ## Open must-fix items
 
 | Item | Source | Must be fixed | State |
 |---|---|---|---|
-| Vector search memory on ties: a small result limit does not bound memory when many chunks share one embedding | PR 10877 named deferrals | before any opt-in engine swap | open on master |
-| Page-body purge memory: a purge reads every text record of a source into memory, once per purged chunk | PR 10877 named deferrals | before any opt-in engine swap | open on master |
+| Vector search memory on ties: a small result limit does not bound memory when many chunks share one embedding | PR 10877 named deferrals | before any opt-in engine swap | fixed on master by PR 11087 (merged 2026-12-05) |
+| Page-body purge memory: a purge reads every text record of a source into memory, once per purged chunk | PR 10877 named deferrals | before any opt-in engine swap | fixed on master by PR 11109 (merged 2026-12-06) |
+| Must-fix findings on the open Rust PRs (label rust-engine: 11505, 11507, 11508, 11510, 11554) | their PR bodies, read 2026-12-12 | before each PR lands | none named open; the Gemini carbon and neon review result for part 7b (PR 11510) is not in its PR body: not checked |
 
 ## Open review findings
 
 | Source | Open | Summary |
 |---|---:|---|
-| PR 10877 (merged) | 5 | Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore |
-| PR 10934 (open) | 116 | Pre-landing review: 126 issues, 116 need a fix the PR does not hold yet, 10 below the blocking bar; fixes are to arrive through one refresh |
+| PR 10877 (merged) | 5 | Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore; whether later PRs fixed them: not checked |
+| PR 10934 (merged) | 7 | Final review: 0 blocking findings on the PR's own diff; 7 blocking-labelled findings in master files the PR did not change were deferred to their owners, plus 6 noted; whether later PRs fixed them: not checked |
+| PR 11510 (open, part 7b) | 4 | Should-fixes the PR body lists as not fixed here: F11, F12, F15, F16 |
+| PR 11507 (open) | 9 | Named follow-ups the PR body lists as not fixed here (text rules, vector stale flag, refusal order, pgvector version); its receipt shows 0 deferred |
+| PR 11508 (open) | 8 | Known differences and defects the PR body lists as not fixed here, one a master defect (tab in a link type) the outside read marked blocking and the lane ruled out of scope; its receipt shows 0 deferred |
+| PR 11554 (open) | 2 | Findings the PR body lists as not fixed here: countEmbeddingHeldPages has no Rust member; keyword search changes after addTag on every engine |
+| PR 11505 (open) | 3 | Non-blocking findings the PR body leaves as follow-ups on its final tree |

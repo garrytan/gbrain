@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "note": "Hand-kept inputs for internal/docs/designs/rust-engine/status.md. Everything else on that page is computed from src/core/rust-engine/. Edit this file, then run: bun run build:rust-engine-status",
-  "as_of": "2026-12-03",
+  "as_of": "2026-12-12",
   "watched": [
     {
       "member": "executeRaw",
@@ -53,6 +53,54 @@
       "part": "2 to 4 of 9",
       "title": "Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes)",
       "pr": 10934,
+      "state": "merged",
+      "date": "2026-12-05",
+      "commit": "5c655c04178a"
+    },
+    {
+      "part": "5 of 9",
+      "title": "Typed storage operations and explicit Rust capability boundaries",
+      "pr": 11311,
+      "state": "merged",
+      "date": "2026-12-09",
+      "commit": "e36cf723f53e"
+    },
+    {
+      "part": "fix, no part number",
+      "title": "Rust temporal relationships stay current when links change (its PR body names no part)",
+      "pr": 11324,
+      "state": "merged",
+      "date": "2026-12-10",
+      "commit": "74678105be67"
+    },
+    {
+      "part": "6a of 9",
+      "title": "Rust serves diagnostics and source maintenance (builds on part 5; its PR body leaves remote MCP access to part 6b)",
+      "pr": 11343,
+      "state": "merged",
+      "date": "2026-12-10",
+      "commit": "dc7d00abb86f"
+    },
+    {
+      "part": "6b of 9",
+      "title": "Remote MCP callers can use a Rust brain, with the same access rules as Postgres",
+      "pr": 11378,
+      "state": "merged",
+      "date": "2026-12-11",
+      "commit": "d61ec4d5f38a"
+    },
+    {
+      "part": "7a of 9",
+      "title": "Rust serves the fact and repair members with the same answers as PGLite and Postgres",
+      "pr": 11384,
+      "state": "merged",
+      "date": "2026-12-11",
+      "commit": "141cf550acd2"
+    },
+    {
+      "part": "7b of 9",
+      "title": "Rust answers fact, repair, purge and write-journal requests the same way PGLite and Postgres do",
+      "pr": 11510,
       "state": "open",
       "date": null,
       "commit": null
@@ -65,32 +113,63 @@
     "build": "v0.60.777.0 (d8eb3576)",
     "generated_at": "2026-11-27",
     "verdicts": "E1 FAIL, E2 FAIL, E3 FAIL; swap criterion 8 (speed) not_run",
-    "headline": "Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24"
+    "headline": "Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest gate file in garrytan/gbrain-evals on 2026-12-12"
   },
   "must_fix": [
     {
       "item": "Vector search memory on ties: a small result limit does not bound memory when many chunks share one embedding",
       "source": "PR 10877 named deferrals",
       "gate": "before any opt-in engine swap",
-      "state": "open on master"
+      "state": "fixed on master by PR 11087 (merged 2026-12-05)"
     },
     {
       "item": "Page-body purge memory: a purge reads every text record of a source into memory, once per purged chunk",
       "source": "PR 10877 named deferrals",
       "gate": "before any opt-in engine swap",
-      "state": "open on master"
+      "state": "fixed on master by PR 11109 (merged 2026-12-06)"
+    },
+    {
+      "item": "Must-fix findings on the open Rust PRs (label rust-engine: 11505, 11507, 11508, 11510, 11554)",
+      "source": "their PR bodies, read 2026-12-12",
+      "gate": "before each PR lands",
+      "state": "none named open; the Gemini carbon and neon review result for part 7b (PR 11510) is not in its PR body: not checked"
     }
   ],
   "open_findings": [
     {
       "source": "PR 10877 (merged)",
-      "summary": "Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore",
+      "summary": "Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore; whether later PRs fixed them: not checked",
       "count": 5
     },
     {
-      "source": "PR 10934 (open)",
-      "summary": "Pre-landing review: 126 issues, 116 need a fix the PR does not hold yet, 10 below the blocking bar; fixes are to arrive through one refresh",
-      "count": 116
+      "source": "PR 10934 (merged)",
+      "summary": "Final review: 0 blocking findings on the PR's own diff; 7 blocking-labelled findings in master files the PR did not change were deferred to their owners, plus 6 noted; whether later PRs fixed them: not checked",
+      "count": 7
+    },
+    {
+      "source": "PR 11510 (open, part 7b)",
+      "summary": "Should-fixes the PR body lists as not fixed here: F11, F12, F15, F16",
+      "count": 4
+    },
+    {
+      "source": "PR 11507 (open)",
+      "summary": "Named follow-ups the PR body lists as not fixed here (text rules, vector stale flag, refusal order, pgvector version); its receipt shows 0 deferred",
+      "count": 9
+    },
+    {
+      "source": "PR 11508 (open)",
+      "summary": "Known differences and defects the PR body lists as not fixed here, one a master defect (tab in a link type) the outside read marked blocking and the lane ruled out of scope; its receipt shows 0 deferred",
+      "count": 8
+    },
+    {
+      "source": "PR 11554 (open)",
+      "summary": "Findings the PR body lists as not fixed here: countEmbeddingHeldPages has no Rust member; keyword search changes after addTag on every engine",
+      "count": 2
+    },
+    {
+      "source": "PR 11505 (open)",
+      "summary": "Non-blocking findings the PR body leaves as follow-ups on its final tree",
+      "count": 3
     }
   ]
 }
