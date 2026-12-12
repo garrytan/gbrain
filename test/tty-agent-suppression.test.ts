@@ -247,7 +247,7 @@ describe('lossless human renderers', () => {
 
   test('projectionUpgradeNotice preserves preview-before-draining consent without markers in human mode', async () => {
     const fakeEngine = {
-      readProjectionBacklog: async () => ({ pending: 0, failed: 0, oldest_age_seconds: null, sealable: 2, sealable_with_visual: 0, reimport: 0, ocr_required: 0, protected: 0, archived: 0, as_of: '2026-12-03T00:00:00.000Z' }),
+      executeRaw: async () => [{ sealable: 2, reimport: 0, waiting: 2 }],
     } as never;
     const lines = await projectionUpgradeNotice(fakeEngine, { human: true });
     expect(lines).not.toBeNull();

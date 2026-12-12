@@ -222,9 +222,6 @@ CHECKS=(
   # and scripts/engine-kind-branches-baseline.tsv.
   "check:engine-raw-sql-ratchet"
   "check:engine-kind-branches"
-  # A raw-SQL call on the Rust-served surface (operations, search, sources/sync/import) needs a typed member, a
-  # capability test or a baseline row with a reason; baseline scripts/rust-raw-reads-baseline.tsv.
-  "check:rust-raw-reads"
   # GBRA-248 W1: world reads in src/core (loadConfig, env, fs, module state,
   # spawn, process hooks) only fall; baseline scripts/core-world-reads-baseline.tsv.
   "check:core-world-reads"

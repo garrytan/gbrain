@@ -106,11 +106,10 @@ export function unitShards(root: string, n: number = UNIT_SHARDS): string[][] {
  * (`/usr/bin/time -f %M`, 4 vCPU and 16 GB, like a test.yml runner; 2026-11-28).
  * A runner holds UNIT_SHARDS_PER_JOB shard processes in 16 GB. Packing by time
  * alone put ten of these in shards 11 and 12, and that runner was killed twice
- * (exit 143), so the unit lane spreads them over the runners first. Only unit
- * lane files belong here: test/belief-ledger-restore.serial.test.ts, also
- * memory-heavy, runs in the serial lane, which does not use this list.
+ * (exit 143), so the unit lane spreads them over the runners first.
  */
 export const MEMORY_HEAVY_UNIT_FILES: readonly string[] = [
+  "test/belief-ledger-restore.test.ts",
   "test/concept-rebuild-holds-managed-9653.test.ts",
   "test/contacts-relist-checkpoint-8906.slow.test.ts",
   "test/export-surface-golden.test.ts",

@@ -185,13 +185,11 @@ test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
-test/engine-parity/bench-save-repro.test.ts
 test/engine-parity/bound-write.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
-test/engine-parity/caller-typed-reads.test.ts
 test/engine-parity/carried-jobs-reads.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts
 test/engine-parity/chain-anchors-direct.test.ts
@@ -217,7 +215,6 @@ test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connector-attempt-direct.test.ts
-test/engine-parity/core-page-member-reads.test.ts
 test/engine-parity/credential-bindings-direct.test.ts
 test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts
@@ -235,7 +232,6 @@ test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
-test/engine-parity/effect-claim-upkeep.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/enforced-member-reads.test.ts
@@ -270,8 +266,6 @@ test/engine-parity/field-usage.test.ts
 test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/filter-pages-at-revision.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
-test/engine-parity/forget-fence-path.test.ts
-test/engine-parity/fts-german.test.ts
 test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
@@ -393,10 +387,8 @@ test/engine-parity/put-source-fork.test.ts
 test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
-test/engine-parity/reason-tombstones.test.ts
 test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
-test/engine-parity/rechunk-chunk-ids.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts
 test/engine-parity/remember-fence-numbers.test.ts

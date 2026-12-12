@@ -148,7 +148,7 @@ describe('per-operation usage', () => {
     let at = 0;
     writeManifest(dir, 'e1');
     const meter = new UsageMeter();
-    // pregate-literal: SHADOW_ADAPTER_VERSION=11 the number 11 on the next line is test data (a date, index or count), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
     meter.bind({ epoch: epochWatch(dir, () => at, 1_000), register: (epoch_id, op) => appendUsage(dir, { ts: '2026-11-23T00:00:00.000Z', epoch_id, ops: { [op]: zeroUsage() } }) });
     meter.note('getPage', 'offered');
     meter.note('getPage', 'offered'); // the same class again: not registered twice
@@ -642,16 +642,14 @@ describe('evidence epoch in the child', () => {
     await runChild(probe, [], { openEngine: engine });
     const inputs = manifest(probe).inputs; // what this child's epoch is made of, but for the comparator
     const dir = seeded();
-    // pregate-literal: SHADOW_ADAPTER_VERSION=11 the number 11 on the next line is test data (a date, index or count), not the adapter version
+    // pregate-literal: SHADOW_ADAPTER_VERSION=11 unrelated literal, not the adapter version
     const old = ensureEpoch(dir, { ...inputs, comparator_version: 2 } as never, Date.parse('2026-11-24T00:00:00Z'));
-    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     for (let i = 0; i < 30; i++) appendRecall(dir, { ts: new Date().toISOString(), epoch_id: old.epoch_id, vector: 1, primary: 1, overlap: 1, ref_size: 10 }); // thirty perfect scores of the old rule // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
     await runChild(dir, [], { openEngine: engine }); // the shadow restarts on the new build
     const now = manifest(dir);
     expect(now.epoch_id).not.toBe(old.epoch_id);
     expect(now.inputs.comparator_version).toBe(SHADOW_COMPARATOR_VERSION);
     expect(readEpochRecall(dir, now.epoch_id)).toEqual([]); // none of them counts in the new epoch
-    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     expect(readEpochRecall(dir, old.epoch_id)).toHaveLength(30); // and they are still on disk, as the first epoch's
     expect(buildEvidenceStatus({ dir }).evidence?.recall_samples ?? 0).toBe(0);
   });
@@ -823,75 +821,5 @@ describe('the rerun waiter', () => {
     await waiter.pause(5_000);
     expect(Date.now() - started).toBeLessThan(100);
     expect(waiter.closed()).toBe(true);
-  });
-});
-
-describe('a ledger append that fails is a recorded fault, never a silent loss', () => {
-  // The rows of a failed append are lost (only private relation_dirty rows are kept). A lost diff leaves no ledger row for criterion 3 to
-  // count, so the loss has to show up where criterion 9 looks: faults.jsonl.
-  const engineOf = (over: Record<string, unknown>) => ({ async connect() {}, async disconnect() {}, ...over });
-  const privateRead = (op: string, args: unknown[], result: unknown) => (at: number) => [JSON.stringify({ t: 'read', id: 1, sid: 's1', at, op, primary_ms: 2, args: encodeValue(args), result: encodeValue(result) }) + '\n'];
-  const status = (dir: string) => buildEvidenceStatus({ dir, now: new Date('2026-11-24T00:00:00Z'), epoch: { ...manifest(dir), started_at: '2026-11-23T00:00:00.000Z' } as never });
-  const criterion = (dir: string, n: number) => evaluateReadiness({ epoch_id: manifest(dir).epoch_id, epoch_started_at: '2026-11-23T00:00:00.000Z', ...status(dir) }, new Date('2026-12-30T00:00:00Z')).criteria.find((c) => c.n === n)!;
-
-  test('a flush whose day file cannot be written records a ledger_append_failed fault, and criterion 9 fails', async () => {
-    const dir = seeded();
-    mkdirSync(join(dir, 'ledger', '2026-11-23.jsonl'), { recursive: true }); // the day file is a directory: the append fails (EISDIR)
-    await runChild(dir, [read('getPage', ['a'], { slug: 'a' }, Date.parse('2026-11-23T00:00:10Z'))], { openEngine: () => engineOf({ getPage: async () => ({ slug: 'different' }) }) as never });
-    expect(ledgerRows(dir)).toEqual([]); // the diff is lost: no ledger row, so criterion 3 cannot see it
-    expect(status(dir).reads?.diverged_unexplained_7d ?? 0).toBe(0);
-    const fault = faults(dir).filter((f) => f.kind === 'ledger_append_failed');
-    expect(fault.length).toBeGreaterThan(0); // one per failed flush: the unresolved row's flush and the closing flush each failed
-    for (const f of fault) { expect(f).toMatchObject({ epoch_id: manifest(dir).epoch_id }); expect(String(f.detail)).toMatch(/^day=2026-11-23 rows=\d+ code=EISDIR$/); }
-    expect(status(dir).child?.faults).toBe(fault.length);
-    expect(criterion(dir, 9)).toMatchObject({ state: 'fail' });
-  });
-
-  test('a healthy flush records no fault, and criterion 9 passes', async () => {
-    const dir = seeded();
-    await runChild(dir, [read('getPage', ['a'], { slug: 'a' }, Date.parse('2026-11-23T00:00:10Z'))], { openEngine: () => engineOf({ getPage: async () => ({ slug: 'a' }) }) as never });
-    expect(faults(dir)).toEqual([]);
-    expect(criterion(dir, 9)).toMatchObject({ state: 'pass' });
-  });
-
-  test('a failed day is reported once, not again on every retry of a kept private relation_dirty row; the kept row is still written once the disk recovers', async () => {
-    const dir = seeded();
-    const blocked = join(dir, 'ledger', '2026-11-23.jsonl');
-    mkdirSync(blocked, { recursive: true });
-    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
-    const input = new PassThrough();
-    let recorded!: () => void;
-    const seen = new Promise<void>((r) => { recorded = r; });
-    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 10, onRow: () => { recorded(); }, openEngine: () => engineOf({ getTags: async () => ['a', 'x'] }) as never });
-    try {
-      input.write(dirty);
-      for (const l of privateRead('getTags', ['p', { excludePrivate: true }], ['a'])(Date.parse('2026-11-23T00:00:20Z'))) input.write(l);
-      await seen;
-      await new Promise((r) => setTimeout(r, 150)); // the flush timer retries the kept row several times against the blocked file
-      expect(faults(dir).filter((f) => f.kind === 'ledger_append_failed')).toHaveLength(1);
-      rmSync(blocked, { recursive: true });
-    } finally { input.end(); await done; }
-    expect(ledgerRows(dir).map((r) => [r.outcome, r.reason, r.private_read])).toEqual([['stale', 'relation_dirty', true]]);
-    expect(faults(dir).filter((f) => f.kind === 'ledger_append_failed')).toHaveLength(1);
-    expect(criterion(dir, 9)).toMatchObject({ state: 'fail' }); // the loss stays on record after the disk recovers
-  });
-
-  test('appending to a shadow directory that is gone is an error the caller sees, and brings nothing back', () => {
-    const dir = tmp();
-    rmSync(dir, { recursive: true, force: true }); // `stop --delete`
-    const row = { ts: '2026-11-23T00:00:10.000Z', op: 'getPage', outcome: 'diff', primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 } as never;
-    expect(() => appendLedgerRows(dir, [row])).toThrow(/shadow directory is gone/);
-    expect(existsSync(dir)).toBe(false);
-  });
-
-  test('a shadow directory deleted under a running child ends the run without an error, and the child brings no evidence back', async () => {
-    const dir = seeded();
-    let removed = false;
-    await runChild(dir, [read('getPage', ['a'], { slug: 'a' }, Date.parse('2026-11-23T00:00:10Z'))], {
-      onRow: () => { if (!removed) { removed = true; rmSync(dir, { recursive: true, force: true }); } },
-      openEngine: () => engineOf({ getPage: async () => ({ slug: 'different' }) }) as never,
-    });
-    expect(removed).toBe(true);
-    expect(existsSync(dir)).toBe(false);
   });
 });

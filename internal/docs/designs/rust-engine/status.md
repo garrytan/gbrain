@@ -6,7 +6,7 @@ Generated page. Run `bun run build:rust-engine-status` after changing `src/core/
 [status-inputs.json](status-inputs.json); `bun run verify` fails when this page is stale. Why the port
 exists and when it stops: [thesis.md](thesis.md).
 
-Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-04. The member counts come from the tree this page was generated from.
+Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The member counts come from the tree this page was generated from.
 
 ## BrainEngine members served
 
@@ -75,7 +75,7 @@ Capabilities with no member in the table, so never reported: `postgres_admin`, `
 | Part | Pull request | State | Date | What |
 |---|---|---|---|---|
 | 1 of 9 | #10877 | merged (53933ccc45ff) | 2026-12-02 | Rust store core brought up to date |
-| 2 to 4 of 9 | #10934 | merged (5c655c04178a) | 2026-12-04 | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
+| 2 to 4 of 9 | #10934 | open | - | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
 
 ## Latest eval gate file
 

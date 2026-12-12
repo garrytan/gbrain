@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "note": "Hand-kept inputs for internal/docs/designs/rust-engine/status.md. Everything else on that page is computed from src/core/rust-engine/. Edit this file, then run: bun run build:rust-engine-status",
-  "as_of": "2026-12-04",
+  "as_of": "2026-12-03",
   "watched": [
     {
       "member": "executeRaw",
@@ -53,9 +53,9 @@
       "part": "2 to 4 of 9",
       "title": "Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes)",
       "pr": 10934,
-      "state": "merged",
-      "date": "2026-12-04",
-      "commit": "5c655c04178a"
+      "state": "open",
+      "date": null,
+      "commit": null
     }
   ],
   "latest_gate": {
