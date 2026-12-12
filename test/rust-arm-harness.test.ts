@@ -116,6 +116,13 @@ describe('the Rust arm check', () => {
     }
   });
 
+  test('FALSE PASS 3b: another structured code is not the pinned stop, even when its message renders code: "write_pending"', async () => {
+    // The message fallback is for the scenario's own assertion, which carries no code; a structured code decides on its own.
+    const renderedOtherCode = async () => { throw Object.assign(new Error('expected committed, received { code: "write_pending" }'), { code: 'internal_error' }); };
+    await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: pendingPin }, refusals: [preimage], run: renderedOtherCode }),
+      tally())).rejects.toThrow('rustPendingStop');
+  });
+
   test('FALSE PASS 4: an extra unrelated typed refusal in the case voids the pin', async () => {
     const other = Object.assign(refusal('raw_sql'), { detail: 'member=executeRaw capability=raw_sql outcome=none' });
     for (const refusals of [[preimage, other], [other, preimage], []]) {
