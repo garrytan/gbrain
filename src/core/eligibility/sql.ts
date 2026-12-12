@@ -56,8 +56,10 @@ export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 
  */
 export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
-    return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id
-      AND elig_dp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND elig_dp.deleted_at IS NOT NULL)`;
+    return `((${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id `
+      + `AND elig_dp.slug = ${alias}.source_markdown_slug AND elig_dp.deleted_at IS NOT NULL))`
+      + ` AND (${alias}.entity_slug IS NULL OR ${alias}.entity_slug IS NOT DISTINCT FROM ${alias}.source_markdown_slug `
+      + `OR NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${alias}.entity_slug AND elig_dp.deleted_at IS NOT NULL)))`;
   }
   return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
 }
