@@ -1,7 +1,9 @@
 //! Each read below answers from one snapshot: the test counts the snapshots a call opens (`BEFORE_SNAPSHOT`), so a
 //! read that checks its arguments, lists its rows or looks up what it joins under a second snapshot fails here.
 
+use crate::error::INVALID_BYTE_SEQUENCE;
 use crate::facts::generations::UnwithdrawnArgs;
+use crate::facts::held_moves::HeldAgeArgs;
 use crate::facts::repair_previews::{DuplicateRowsArgs, SourcesArgs};
 use crate::facts::{ExpireFactArgs, InsertFactsArgs};
 use crate::generations::{ActivationInput, GenerationKey, LedgerItemInput, RepairFilter};
@@ -76,6 +78,26 @@ fn retired(fact_id: u64) -> LedgerItemInput {
     }
 }
 
+/// What Postgres answers for a text with a NUL byte: the server's own error, not a store-specific argument error.
+const NUL: (&str, &str) = (
+    INVALID_BYTE_SEQUENCE,
+    "invalid byte sequence for encoding \"UTF8\": 0x00",
+);
+
+#[test]
+fn the_held_fact_list_refuses_a_nul_byte_in_its_source_or_days_as_the_server_does() {
+    let store = crate::test_support::store();
+    for (source, days) in [("bad\0src", "30"), ("default", "3\0")] {
+        let err = store
+            .list_held_fact_rows(&HeldAgeArgs {
+                source_id: source.into(),
+                days: days.into(),
+            })
+            .unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), NUL, "{source:?} {days:?}");
+    }
+}
+
 #[test]
 fn the_orphaned_hold_list_refuses_a_bad_argument_before_it_reads_even_with_no_kinds() {
     let store = crate::test_support::store();
@@ -85,12 +107,12 @@ fn the_orphaned_hold_list_refuses_a_bad_argument_before_it_reads_even_with_no_ki
         let err = store
             .list_orphaned_fence_hold_rows(&bad, &kinds, &filter)
             .unwrap_err();
-        assert!(err.message.contains("listOrphanedFenceHoldRows"), "{err:?}");
+        assert_eq!((err.code, err.message.as_str()), NUL, "{err:?}");
     }
     let err = store
         .list_orphaned_fence_hold_rows(&strings(&["default"]), &strings(&["bad\0kind"]), &filter)
         .unwrap_err();
-    assert!(err.message.contains("listOrphanedFenceHoldRows"), "{err:?}");
+    assert_eq!((err.code, err.message.as_str()), NUL, "{err:?}");
     let ok = one_snapshot("listOrphanedFenceHoldRows", || {
         store.list_orphaned_fence_hold_rows(
             &strings(&["default", "other"]),
