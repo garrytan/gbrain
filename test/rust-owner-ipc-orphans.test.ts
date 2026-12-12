@@ -280,6 +280,20 @@ describe('a read held behind running writes, with two or more writers taking tur
 describe('which members an orphan holds back', () => {
 });
 
+describe('which members an orphan holds back', () => {
+  // Value: protects=the hold follows the confirming read each write names; fails_when=executeRaw (whose read is a
+  // SELECT through executeRaw) holds nothing, or a write whose rerun repeats nothing holds anything; why_new=new;
+  // seam=none; no_claim=key-level precision (the hold is by member)
+  test('the confirming read members, the write itself for executeRaw, and nothing for a no-op rerun', () => {
+    expect([...membersWaitingFor('insertFact')]).toEqual(['listFactsByEntity']);
+    expect([...membersWaitingFor('executeRaw')]).toEqual(['executeRaw']);
+    expect([...membersWaitingFor('importFromContent')]).toEqual(['getPage']);
+    expect([...membersWaitingFor('importManagedFiles')]).toEqual(['getPage']);
+    expect([...membersWaitingFor('sweepSegments')]).toEqual([]);
+    expect([...membersWaitingFor('lockPageKeys')]).toEqual([]);
+  });
+});
+
 describe('operator-inspection writes still hold back the read that sees their rows', () => {
   // Value: protects=a receipt, lease or no-op settle write that keeps running after its caller stopped waiting is not
   // overtaken by the read that shows its row, as on master; fails_when=moving these writes to the operator-inspection

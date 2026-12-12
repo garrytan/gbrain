@@ -437,7 +437,26 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(WRITE_SIDE_TABLES.filter(t => WRITE_BOOKKEEPING_TABLES.includes(t))).toEqual([]);
   });
 
-  // Waiting on the donor's write bar (a new criterion 5 gate, not ported): its case that raw_sql and unmapped samples leave the bar unchanged is dropped.
+  test('classifying raw_sql and unmapped samples moves no comparable count: state, the bar part of the detail and the bar are unchanged', async () => {
+    // Run A on PG17 (575 comparable, 2,559 raw and 4,263 unmapped samples): the same totals, before and after naming them.
+    const before = { raw_sql: 2559, unmapped: 4263 };
+    const named: Record<string, number> = { timeline_entries: 600, takes: 200, wanted_links: 400, sources: 6, persistence_effects: 1000, persistence_requests: 752, persistence_counters: 685,
+      page_retrievals: 60, 'no_row:declarePersistence': 1773, 'no_row:lockEffectGuard': 600, 'pages:sealImportedPage': 200, 'unmapped:insertFactPurge': 1 };
+    const after = { ...named, raw_sql: 2559 + 4263 - Object.values(named).reduce((a, b) => a + b, 0) };
+    expect(after.raw_sql).toBeGreaterThan(0);
+    const doc = (byFamily: Record<string, number>) => ({
+      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily },
+    }) as unknown as ShadowStatus;
+    const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
+    for (const row of rows) {
+      expect(row.state).toBe('fail');
+      expect(String(row.detail).startsWith('575 of 1000 comparable write comparisons; ')).toBe(true);
+      // Only the not-verified line speaks of the comparable count or the bar, and it says none of these counts toward them.
+      expect((row.lines as string[]).filter(l => /comparable|write bar|toward/.test(l))).toEqual([NOT_VERIFIED]);
+    }
+    expect(rows[0]!.gating).toEqual(rows[1]!.gating);
+  });
+
   test('the named loss names every page and link write that is not a pilot write, and no other', () => {
     // The set the code counts as capability_missing under pages:<op> or links:<op>: the family writeFamily gives each non-pilot WRITE_MAP member.
     const fromCode = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op)).filter(f => /^(pages|links):/.test(f));
