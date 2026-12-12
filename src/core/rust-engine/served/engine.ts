@@ -25,6 +25,7 @@ import { SERVED_TXN_CONFLICT_REASON, servedTransactionContention } from './error
 import { recordHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS, STORE_RETURNING_MEMBERS, registerServedBrain, registerServedConnection, unregisterServedBrain, unregisterServedConnection } from './store-returning.ts';
+import { rollbackFailure } from '../rollback-failure.ts';
 
 export const RUST_SERVER_URL_ENV = 'GBRAIN_RUST_SERVER_URL';
 export const RUST_SERVER_TOKEN_ENV = 'GBRAIN_RUST_SERVER_TOKEN';
@@ -183,7 +184,8 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   let value: T;
   try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref) : fn(tx)); }
   catch (error) {
-    await connection.txn('rollback', { txn: ref }).catch(() => undefined);
+    // A rollback the server could not finish leaves the outcome unknown, so the call ends with it (as in process, M13).
+    try { await connection.txn('rollback', { txn: ref }); } catch (rollback) { throw rollbackFailure(rollback, error); }
     throw error;
   }
   const committedAt = await connection.txn('commit', { txn: ref });
