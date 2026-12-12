@@ -600,7 +600,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
     if (!excused) {
       if (outcome.error instanceof Error) {
-        const unlisted = servedMember && !listed
+        const unlisted = from !== null && servedMember && !listed
           ? ` (${from.member} is a member the store serves and refused ${from.option === '(none)' ? 'itself' : `its option ${from.option}`}; the case must list it in \`declines\`: { member: '${from.member}', option: '${from.option}' })`
           : '';
         outcome.error.message = `[rust] ${outcome.error.message}${unlisted}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
