@@ -92,9 +92,13 @@ impl Store {
         let permitted: BTreeSet<String> = all_sources(&*read)?
             .into_iter()
             .filter(|s| {
-                let extract_atoms_off = matches!(s.config.get("extract_atoms"), Some(Value::Bool(false)))
-                    || s.config.get("extract_atoms").and_then(Value::as_str) == Some("false");
-                let bg_permitted = matches!(s.config.get("background_chat"), None | Some(Value::Bool(true)));
+                let extract_atoms_off =
+                    matches!(s.config.get("extract_atoms"), Some(Value::Bool(false)))
+                        || s.config.get("extract_atoms").and_then(Value::as_str) == Some("false");
+                let bg_permitted = matches!(
+                    s.config.get("background_chat"),
+                    None | Some(Value::Bool(true))
+                );
                 !s.archived && bg_permitted && !extract_atoms_off
             })
             .map(|s| s.id)
