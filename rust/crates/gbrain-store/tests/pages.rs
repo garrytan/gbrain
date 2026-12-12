@@ -522,6 +522,48 @@ fn a_blank_body_over_a_page_with_content_is_refused() {
     assert_eq!(cleared["compiled_truth"], "");
 }
 
+/// "Blank" is what JavaScript `String.prototype.trim` calls empty (`isBlankBody`): a byte-order mark
+/// is blank and U+0085 is content, the opposite of Rust `str::trim`.
+#[test]
+fn a_blank_body_is_blank_by_the_javascript_rule() {
+    let dir = TempDir::new("pages-js-blank-body");
+    let store = open(&dir);
+    let body_of = |slug: &str| {
+        store
+            .read_page_snapshot(slug, &ReadScope::default())
+            .unwrap()
+            .unwrap()["page"]["compiled_truth"]
+            .clone()
+    };
+    // A body of only U+FEFF is blank: it must not replace content.
+    put(&store, "kept", "kept");
+    for blank in ["\u{feff}", " \u{feff} \n", "\u{a0}", "\u{2028}", "\u{3000}"] {
+        let err = store
+            .put_page("kept", &input("kept", blank), &PutPageOptions::default())
+            .unwrap_err();
+        assert_eq!(err.code, EMPTY_OVERWRITE, "{blank:?} is blank");
+        assert_eq!(body_of("kept"), "kept", "{blank:?} changed nothing");
+    }
+    // A body of only U+0085 is content: it replaces the page.
+    for content in ["\u{85}", "\u{200b}", "\u{180e}"] {
+        put(&store, "kept", "kept");
+        store
+            .put_page("kept", &input("kept", content), &PutPageOptions::default())
+            .unwrap();
+        assert_eq!(body_of("kept"), content, "{content:?} is content");
+    }
+    // The page that is there decides the same way: U+0085 is content worth protecting, a no-break space is not.
+    put(&store, "nel", "\u{85}");
+    let err = store
+        .put_page("nel", &input("nel", ""), &PutPageOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, EMPTY_OVERWRITE);
+    put(&store, "nbsp", "\u{a0}");
+    store
+        .put_page("nbsp", &input("nbsp", ""), &PutPageOptions::default())
+        .unwrap();
+}
+
 #[test]
 fn list_sorts_filters_and_pages() {
     let dir = TempDir::new("pages-list");
