@@ -200,13 +200,20 @@ export async function conversationGeneration(engine: BrainEngine, authority: Mai
     throw opError('revision_conflict', 'The conversation page changed before extraction started; nothing was submitted.',
       `Page ${input.slug} in source ${sourceId} changed or was replaced after it was read, so no model work ran for it. The next run extracts the current page.`);
   }
+  const key = await generationKey(engine, sourceId, authority.writer.sourceIncarnation, snapshot.page.id,
+    snapshot.revision, input.versionToken, input.slug, input.since, input.segmentLimit);
+  return { key, revision: snapshot.revision, pageId: snapshot.page.id };
+}
+
+/** The generation digest; it includes the page's newest extractor row, so a facts-only publication moves it. */
+async function generationKey(engine: BrainEngine, sourceId: string, incarnation: string, pageId: number,
+  revision: string, token: string, slug: string, since: string | null, segmentLimit: number): Promise<string> {
   const [base] = await engine.executeRaw<{ id: number | string | null }>(
     `SELECT max(id) AS id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'`,
-    [sourceId, input.slug]);
-  const key = digest(['conversation-facts', CONVERSATION_FACTS_PROTOCOL, authority.writer.sourceIncarnation, snapshot.page.id,
-    snapshot.revision, input.versionToken, CONVERSATION_EXTRACTOR_VERSION, input.since, input.segmentLimit,
+    [sourceId, slug]);
+  return digest(['conversation-facts', CONVERSATION_FACTS_PROTOCOL, incarnation, pageId,
+    revision, token, CONVERSATION_EXTRACTOR_VERSION, since, segmentLimit,
     base?.id == null ? null : Number(base.id)]);
-  return { key, revision: snapshot.revision, pageId: snapshot.page.id };
 }
 
 function batchRequestId(sourceIncarnation: string, pages: ReadonlyArray<Pick<ConversationPageEntry, 'generation' | 'attempt'>>): string {
@@ -743,6 +750,10 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   if (!page || page.id !== Number(entry.page_id)) return { ...base, status: 'skipped', reason: 'page_identity_changed' };
   const token = await versionTokenOf(tx, page);
   if (page.knowledge_revision !== entry.expected_revision || token !== entry.version_token) return { ...base, status: 'skipped', reason: 'revision_conflict' };
+  // A different batch can have published this page's facts without editing the page; its newer rows are not ours to retire.
+  const current = await generationKey(tx, row.source_id, row.source_incarnation, Number(entry.page_id), entry.expected_revision, token,
+    entry.slug, entry.selectors.since, entry.selectors.segment_limit);
+  if (current !== entry.generation) return { ...base, status: 'skipped', reason: 'revision_conflict' };
   const problem = entryProblem(entry);
   if (problem) {
     const top = await tx.maxConversationRowNum(row.source_id, entry.slug);
