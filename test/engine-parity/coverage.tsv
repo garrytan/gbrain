@@ -1047,7 +1047,7 @@ markPagesAttendanceBlocked	extraction	yes	1	no	yes	yes	serves
 countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	49	yes	yes	yes	serves
+addLink	links	yes	50	yes	yes	yes	serves
 addLinksBatch	links	yes	3	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	9	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
@@ -1060,7 +1060,7 @@ findByTitleFuzzy	links	yes	5	no	yes	yes	serves
 traverseGraph	links	yes	4	yes	yes	yes	serves
 traversePaths	links	yes	3	yes	yes	yes	serves
 traversePathsDetailed	links	yes	1	yes	yes	yes	serves
-relationalFanout	links	yes	9	yes	yes	yes	serves
+relationalFanout	links	yes	10	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
 getBacklinkCounts	links	yes	6	no	yes	yes	serves
 getAdjacencyBoosts	links	yes	6	no	yes	yes	serves
