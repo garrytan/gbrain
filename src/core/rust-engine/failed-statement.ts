@@ -16,6 +16,27 @@ export function failStatement(scope: RustTransactionScope, error: unknown): void
   scope.failure ??= { depth: scope.savepointDepth ?? 0, error };
 }
 
+/**
+ * The timeline writes that cast a caller's date text in their SQL (`$n::date`). The reads that cast one (getTimeline,
+ * readNewestTimelineEntryId) go to Postgres's read pool, outside the transaction, so they do not abort it there. The Rust store reads the date before it opens the
+ * statement, so a refusal never reaches the store's own statement handling; on PGLite and Postgres the failed cast is a failed
+ * statement that aborts the transaction.
+ */
+export const DATE_CAST_MEMBERS: ReadonlySet<string> = new Set(['addTimelineEntry', 'addTimelineEntriesBatch']);
+
+/** A refusal of the `::date` cast (`parse_date`): the syntax error (SQLSTATE 22007) or the range error (22008). */
+function isDateCastRefusal(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === 'invalid_argument' && typeof message === 'string'
+    && (message.startsWith('invalid input syntax for type date') || message.startsWith('date/time field value out of range'));
+}
+
+/** Fails `scope`'s transaction when `member` was refused for a date the cast cannot read; passes the error on either way. */
+export function failedByDateCast(scope: RustTransactionScope, member: string, error: unknown): never {
+  if (DATE_CAST_MEMBERS.has(member) && isDateCastRefusal(error) && !scope.ended) failStatement(scope, error);
+  throw error;
+}
+
 /** The error every call on a failed transaction gets: the store's aborted error (store-errors.ts `isAbortedTransaction`). */
 function abortedError(scope: RustTransactionScope): Error {
   return Object.assign(
