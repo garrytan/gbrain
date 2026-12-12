@@ -10,9 +10,10 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
-import { callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { quoteFacts } from '../search/transcript-quote.ts';
+import { SavedFactsWithheld, withoutHiddenCitationFacts } from '../search/saved-fact-citations.ts';
 import { CHANGE_KINDS, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, QUESTION_KINDS, type LearningKind } from './kinds.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import type { LiveDuplicate } from './duplicates.ts';
@@ -50,8 +51,8 @@ export interface CallerFilters { worldOnly: boolean; excludePrivate: boolean; pa
 
 export async function callerFilters(engine: BrainEngine, ctx: OperationContext): Promise<CallerFilters> {
   const excludePrivate = await resolveExcludePrivatePages(engine, ctx.remote);
-  const policy = async (alias: string) => ctx.remote !== false ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
-  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: ctx.remote === false || callerIsOwner() };
+  const policy = async (alias: string) => appliesHiddenCitationPolicy(ctx) ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
+  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: !appliesHiddenCitationPolicy(ctx) || callerIsOwner() };
 }
 
 const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -153,16 +154,40 @@ const familyOf = (kind: LearningKind): LearnedItem['family'] =>
   CHANGE_KINDS.includes(kind) ? 'change' : QUESTION_KINDS.includes(kind) ? 'question' : 'informational';
 const read = (slug: unknown) => (typeof slug === 'string' && slug ? ['gbrain', 'get', slug] : undefined);
 
+/**
+ * A reader who may not read a page a saved fact quotes (a dated citation bullet) gets the fact without that bullet; an
+ * item left with no text drops, and when the check fails every item that carries a saved fact is withheld (fail closed).
+ */
+async function withoutHiddenCitationItems(engine: BrainEngine, rows: Row[]): Promise<Row[]> {
+  const slots = rows.flatMap(r => r.kind === 'conflict_found'
+    ? [{ row: r, key: 'new_fact', fact: String(r.new_fact), source_id: r.source_id }, { row: r, key: 'old_fact', fact: String(r.old_fact), source_id: r.source_id }]
+    : r.kind === 'fact_added' || r.kind === 'you_wrote' ? [{ row: r, key: 'fact', fact: String(r.fact), source_id: r.source_id }] : []);
+  if (!slots.length) return rows;
+  let kept: typeof slots;
+  try { kept = await withoutHiddenCitationFacts(engine, slots); } catch (err) {
+    if (err instanceof SavedFactsWithheld) return rows.filter(r => !slots.some(s => s.row === r));
+    throw err;
+  }
+  return rows.flatMap(r => {
+    const mine = slots.filter(s => s.row === r);
+    if (!mine.length) return [r];
+    const left = kept.filter(s => s.row === r);
+    return left.length === mine.length ? [{ ...r, ...Object.fromEntries(left.map(s => [s.key, s.fact])) } as Row] : [];
+  });
+}
+
 /** The pointers in the window whose live target the caller can read, rendered, best first. */
 export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: CallerFilters,
   window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[] }): Promise<LearnedItem[]> {
   const params = [window.sourceIds, window.since.toISOString(), window.unseenOnly, window.limit, window.ids ?? null];
-  const rows = await withLiveDuplicates(engine, f, window.sourceIds, ctx.remote !== false, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  const untrusted = appliesHiddenCitationPolicy(ctx);
+  const listed = await withLiveDuplicates(engine, f, window.sourceIds, untrusted, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  const rows = untrusted ? await withoutHiddenCitationItems(engine, listed) : listed;
   const facts = rows.filter(r => r.kind === 'fact_added' || r.kind === 'you_wrote').map(r => ({ id: Number(r.fact_id), fact: String(r.fact), source: r.source as string | null }));
   const conflictFacts = rows.filter(r => r.kind === 'conflict_found').flatMap(r => [
     { id: Number(r.new_id), fact: String(r.new_fact), source: r.new_source as string | null },
     { id: Number(r.old_id), fact: String(r.old_fact), source: r.old_source as string | null }]);
-  const quoted = new Map((await quoteFacts(engine, [...facts, ...conflictFacts], ctx.remote !== false)).map(q => [q.id, q]));
+  const quoted = new Map((await quoteFacts(engine, [...facts, ...conflictFacts], untrusted)).map(q => [q.id, q]));
   const items = rows.map((r): Omit<LearnedItem, 'n'> => {
     const base = { id: String(r.id), kind: r.kind, family: familyOf(r.kind), state: r.state, created_at: r.created_at, shown_at: r.shown_at, source_id: r.source_id };
     if (r.kind === 'conflict_found') {
@@ -175,7 +200,7 @@ export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: C
     if (r.kind === 'promise_found') {
       return { ...base, subject: (r.counterparty_slug as string | null) ?? null, text: String(r.summary),
         evidence: [{ source_id: r.source_id, loop_id: String(r.loop_id), ...(r.page_slug ? { slug: String(r.page_slug), read: read(r.page_slug) } : {}),
-          ...(r.thread_id && ctx.remote === false ? { thread_id: String(r.thread_id) } : {}) }] };
+          ...(r.thread_id && !untrusted ? { thread_id: String(r.thread_id) } : {}) }] };
     }
     if (r.kind === 'duplicate_to_confirm') {
       const live = r.duplicate as LiveDuplicate;

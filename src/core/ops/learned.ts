@@ -7,22 +7,25 @@
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { sourceScopeOpts } from './context.ts';
+import { federatedSearchScope, sourceScopeOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { learningTablePresent } from '../learning/kinds.ts';
 import { LEARNED_DEFAULT_LIMIT, LEARNED_MAX_LIMIT, readLearned } from '../learning/read.ts';
 import { learnedStats } from '../learning/stats.ts';
 import { keepItems, parseItemIds, undoItems } from '../learning/decide.ts';
 
-/** The ledger's sources this caller reads: every source for a local caller, the resolved scope for a remote one. */
+/** The ledger's sources this caller reads: every source for a trusted local caller, the resolved scope for a remote one or a `--as` preview. */
 async function ledgerScope(ctx: OperationContext, name: string): Promise<string[] | null> {
   sqlEngineKind(ctx.engine.kind, name);
   if (!await learningTablePresent(ctx.engine)) {
     throw opError('migrations_pending', "This brain has no learning ledger yet: its schema is older than the learned view.",
       'Run gbrain apply-migrations --yes on the brain host, then let a dream cycle run.');
   }
-  const scope = sourceScopeOpts(ctx);
-  if (ctx.remote !== false && !scope.sourceId && !scope.sourceIds) {
+  const untrusted = appliesHiddenCitationPolicy(ctx);
+  // A `--as <member>` preview reads the member's own source scope, as the member's key does.
+  const scope = untrusted && ctx.remote === false ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
+  if (untrusted && !scope.sourceId && !scope.sourceIds) {
     throw opError('permission_denied', `${name}: remote callers need a resolved source scope`,
       'Pass a source this connection can read (fix lists them).',
       { fix: readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } }) });
