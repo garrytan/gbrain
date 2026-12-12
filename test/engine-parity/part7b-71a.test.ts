@@ -11,6 +11,7 @@ import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { normalizeLoweredClaim } from '../../src/core/facts/withdrawal-schema.ts';
 import { createHash } from 'node:crypto';
+import { replaceConversationFacts } from '../../src/core/facts/conversation-publication.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -281,17 +282,129 @@ parityTest('listMergedEntityAliases returns an alias whose page is gone and whos
   return view;
 }));
 
+/** The tombstone writer is another area's member: the native arm seeds it through its store handle, as the other direct cases do. */
+const seedPurge = async (e: BrainEngine, b: string, tombstone: Parameters<BrainEngine['insertFactPurge']>[0]) => {
+  if (b === 'rust') await (e as RustEngine).openStore('insertFactPurge').brain.insertFactPurge(tombstone); else await e.insertFactPurge(tombstone);
+};
+const T1 = '2026-03-01T00:00:00.000Z';
+const T2 = '2026-03-02T00:00:00.000Z';
+const claimsOf = (list: Array<{ fact: string; vis?: string; entity?: string | null; source?: string | null; from?: string | null }>) => ({
+  facts: list.map(c => c.fact), visibilities: list.map(c => c.vis ?? 'private'), entitySlugs: list.map(c => c.entity ?? null) as Array<string | null>,
+  sources: list.map(c => c.source === undefined ? CONV : c.source) as Array<string | null>, validFroms: list.map(c => c.from ?? null) as Array<string | null>,
+});
+const view = (rows: Array<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>) =>
+  rows.map(r => ({ ord: Number(r.ord), purged: r.is_purged === true, superseded: r.is_superseded === true })).sort((x, y) => x.ord - y.ord);
+
+/**
+ * A page whose rows were superseded: A (no entity, valid from T1), B (an entity, no valid_from), C (no entity, no valid_from), plus
+ * a live control row D and rows a supersede must not reach (another page, a non-conversation source). Each superseded row points at
+ * a successor on another page, so deleting that successor is the undo that clears `superseded_by`.
+ */
+async function seedSuperseded(e: BrainEngine, slug: string) {
+  const [a, b, c, d, otherPage, foreign] = await seed(e, [
+    row(slug, 1, 'Sup Claim A', { valid_from: new Date(T1) }), row(slug, 2, 'sup claim b', { entity_slug: 'people/p71a-sup-b' }), row(slug, 3, 'sup claim c'),
+    row(slug, 4, 'sup claim d', { valid_from: new Date(T1) }), row(`${slug}-other`, 1, 'sup claim other page'), row(slug, 5, 'sup claim foreign', { source: 'mcp:put_page' })]);
+  const [succA, succB, succC, succOther, succForeign] = await seed(e, [row(`${slug}-succ`, 1, 'succ a'), row(`${slug}-succ`, 2, 'succ b'), row(`${slug}-succ`, 3, 'succ c'),
+    row(`${slug}-succ`, 4, 'succ other'), row(`${slug}-succ`, 5, 'succ foreign')]);
+  for (const [old, next] of [[a, succA], [b, succB], [c, succC], [otherPage, succOther], [foreign, succForeign]] as const) await e.linkSupersededFact(old!, next!);
+  return { a: a!, b: b!, c: c!, d: d!, succ: [succA!, succB!, succC!] };
+}
+
 parityTest('listPurgeTombstoneMatches reports the claim positions that match a purge tombstone, never an outcome row', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
   const claim = 'p71a purged claim';
-  const tombstone = { sourceId: 'default', visibility: 'world', subject: 'people/p71a-subject', factHash: fingerprint(claim), requestId: null, actor: 'p71a', reason: null };
-  // The tombstone writer is another area's member: the native arm seeds it through its store handle, as the other direct cases do.
-  if (b === 'rust') await (e as RustEngine).openStore('insertFactPurge').brain.insertFactPurge(tombstone); else await e.insertFactPurge(tombstone);
-  const claims = { facts: [claim, claim, claim, 'not purged', 'EXTRACTION_COMPLETE'], visibilities: ['world', 'private', 'world', 'world', 'world'],
-    entitySlugs: ['people/p71a-subject', 'people/p71a-subject', 'people/p71a-other', 'people/p71a-subject', null] as Array<string | null>, sources: [CONV, CONV, CONV, CONV, TERMINAL] as Array<string | null> };
-  const matches = (await e.listPurgeTombstoneMatches('default', claims)).map(r => Number(r.ord)).sort((x, y) => x - y);
-  const none = await e.listPurgeTombstoneMatches('default', { facts: [], visibilities: [], entitySlugs: [], sources: [] });
-  expect(matches).toEqual([1]); expect(none).toEqual([]);
+  await seedPurge(e, b, { sourceId: 'default', visibility: 'world', subject: 'people/p71a-subject', factHash: fingerprint(claim), requestId: null, actor: 'p71a', reason: null });
+  const claims = claimsOf([{ fact: claim, vis: 'world', entity: 'people/p71a-subject' }, { fact: claim, entity: 'people/p71a-subject' }, { fact: claim, vis: 'world', entity: 'people/p71a-other' },
+    { fact: 'not purged', vis: 'world', entity: 'people/p71a-subject' }, { fact: 'EXTRACTION_COMPLETE', vis: 'world', source: TERMINAL }]);
+  const matches = view(await e.listPurgeTombstoneMatches('default', 'conversations/p71a-purge-none', claims));
+  const none = await e.listPurgeTombstoneMatches('default', 'conversations/p71a-purge-none', claimsOf([]));
+  // Every claim but the outcome marker is answered, each with both flags; only the first is purged.
+  expect(matches).toEqual([1, 2, 3, 4].map(ord => ({ ord, purged: ord === 1, superseded: false }))); expect(none).toEqual([]);
   return { matches, none };
+}));
+
+parityTest('listPurgeTombstoneMatches flags a claim superseded on the page by claim, entity and valid_from, whatever its visibility, and never a control', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-sup';
+  await seedSuperseded(e, slug);
+  const claims = claimsOf([
+    { fact: 'sup  claim a', from: T1 },                                  // 1: A again, whitespace and case folded away: superseded
+    { fact: 'sup claim a', vis: 'world', from: T1 },                     // 2: the world copy of A: visibility is not part of the match
+    { fact: 'sup claim a', from: null },                                 // 3: a null valid_from against A's T1: no match
+    { fact: 'sup claim a', from: T2 },                                   // 4: another valid_from: no match
+    { fact: 'sup claim b', entity: 'people/p71a-sup-b' },                // 5: B, a null valid_from on both sides and the same entity: superseded
+    { fact: 'sup claim b', entity: 'people/p71a-sup-b', from: T1 },      // 6: a valid_from against B's null: no match
+    { fact: 'sup claim b' },                                             // 7: no entity against B's entity: no match
+    { fact: 'sup claim c' },                                             // 8: C, null entity and null valid_from on both sides: superseded
+    { fact: 'sup claim c', entity: 'people/p71a-sup-b' },                // 9: an entity against C's null: no match
+    { fact: 'sup claim d', from: T1 },                                   // 10: the live control row: neither flag
+    { fact: 'sup claim other page', from: null },                        // 11: superseded on another page only: no match
+    { fact: 'sup claim foreign', from: null },                           // 12: superseded under a source outside the extractor: no match
+    { fact: 'sup claim a', from: T1, source: TERMINAL },                 // 13: an audit source but not an outcome claim: still read
+    { fact: 'EXTRACTION_COMPLETE', from: T1, source: TERMINAL },         // 14: an outcome marker: not answered at all
+  ]);
+  const rows = view(await e.listPurgeTombstoneMatches('default', slug, claims));
+  const want = new Set([1, 2, 5, 8, 13]);
+  expect(rows).toEqual(Array.from({ length: 13 }, (_, i) => ({ ord: i + 1, purged: false, superseded: want.has(i + 1) })));
+  return rows;
+}));
+
+parityTest('listPurgeTombstoneMatches reports a claim that is both purged and superseded with both flags, and clears the flag when the successor is gone (undo)', { methods: ['listPurgeTombstoneMatches', 'deletePurgedFacts'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-sup-both';
+  const { succ } = await seedSuperseded(e, slug);
+  await seedPurge(e, b, { sourceId: 'default', visibility: 'private', subject: '*', factHash: fingerprint('sup claim a'), requestId: null, actor: 'p71a', reason: null });
+  const claims = claimsOf([{ fact: 'sup claim a', from: T1 }, { fact: 'sup claim a', vis: 'world', from: T1 }, { fact: 'sup claim c' }]);
+  const before = view(await e.listPurgeTombstoneMatches('default', slug, claims));
+  const removed = await e.deletePurgedFacts([succ[0]!, succ[2]!], 'default');
+  const after = view(await e.listPurgeTombstoneMatches('default', slug, claims));
+  expect(before).toEqual([{ ord: 1, purged: true, superseded: true }, { ord: 2, purged: false, superseded: true }, { ord: 3, purged: false, superseded: true }]);
+  expect(removed).toBe(2);
+  expect(after).toEqual([{ ord: 1, purged: true, superseded: false }, { ord: 2, purged: false, superseded: false }, { ord: 3, purged: false, superseded: false }]);
+  return { before, after };
+}));
+
+parityTest('listPurgeTombstoneMatches reads positions past a shorter array as NULL', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-sup-shape';
+  await seedSuperseded(e, slug);
+  // Facts and visibilities name three claims; the entity, source and valid_from arrays stop early and read as NULL.
+  const short = { facts: ['sup claim c', 'sup claim c', 'sup claim a'], visibilities: ['private', 'private', 'private'], entitySlugs: [null], sources: [CONV], validFroms: [null] };
+  const rows = view(await e.listPurgeTombstoneMatches('default', slug, short));
+  expect(rows.map(r => r.superseded)).toEqual([true, true, false]);
+  return { rows };
+}));
+
+/** What the page reads as after a publication replaced it: the numbers each set holds and the active conversation rows left. */
+const outcomeOf = async (e: BrainEngine, slug: string, r: { deleted: number; inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }) => ({
+  deleted: r.deleted, inserted: r.inserted, ids: r.ids.length, purged: [...r.purged].sort((x, y) => x - y), superseded: [...r.superseded].sort((x, y) => x - y), active: await e.countPageConversationFacts('default', slug),
+});
+const fresh = (text: string, extra: Partial<NewFact> = {}) => ({ fact: text, entity_slug: null, source: CONV, kind: 'fact', visibility: 'private', attributed_to: 'user', ...extra }) as NewFact;
+
+parityTest('replaceConversationFacts skips a superseded claim, counts a purged and superseded claim as purged, and keeps the page numbering', { methods: ['listPurgeTombstoneMatches', 'maxConversationRowNum'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-replace';
+  await seedSuperseded(e, slug);
+  await seedPurge(e, b, { sourceId: 'default', visibility: 'private', subject: '*', factHash: fingerprint('sup claim c'), requestId: null, actor: 'p71a', reason: null });
+  const rows = [
+    fresh('sup claim a', { valid_from: new Date(T1) }),                       // 0: superseded
+    fresh('sup claim a', { valid_from: new Date(T1), visibility: 'world' }), // 1: the world copy of the superseded claim
+    fresh('sup claim a', { valid_from: new Date(T2) }),                       // 2: another valid_from: stored
+    fresh('sup claim c'),                                                      // 3: purged and superseded: purged only
+    fresh('sup claim c', { visibility: 'world' }),                            // 4: superseded only (the purge is private)
+    fresh('brand new claim'),                                                  // 5: stored
+    fresh('EXTRACTION_COMPLETE', { source: TERMINAL }),                        // 6: the page outcome row: stored, never matched
+  ];
+  const out = await outcomeOf(e, slug, await replaceConversationFacts(e, 'default', slug, rows, { skipRelinkCarry: true }));
+  expect(out).toMatchObject({ inserted: 3, ids: 3, purged: [3], superseded: [0, 1, 4] });
+  return out;
+}));
+
+parityTest('replaceConversationFacts stores a claim again once the fact that superseded it is gone, and a superseded world copy blocks the private replay', { methods: ['listPurgeTombstoneMatches', 'deletePurgedFacts'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-replay';
+  const { succ } = await seedSuperseded(e, slug);
+  const replay = () => [fresh('sup claim a', { valid_from: new Date(T1) }), fresh('sup claim c', { visibility: 'world' }), fresh('replay control')];
+  const blocked = await outcomeOf(e, slug, await replaceConversationFacts(e, 'default', slug, replay(), { skipRelinkCarry: true }));
+  await e.deletePurgedFacts([succ[0]!, succ[2]!], 'default');
+  const restored = await outcomeOf(e, slug, await replaceConversationFacts(e, 'default', slug, replay(), { skipRelinkCarry: true }));
+  expect(blocked).toMatchObject({ inserted: 1, purged: [], superseded: [0, 1] });
+  expect(restored).toMatchObject({ inserted: 3, purged: [], superseded: [] });
+  return { blocked, restored };
 }));
 
 parityTest('readRelinkSource reads an active source and answers null for an unknown one', { methods: ['readRelinkSource'] }, async (e, b) => strict(b, ['readRelinkSource'], async () => {

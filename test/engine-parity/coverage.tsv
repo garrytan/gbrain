@@ -298,7 +298,7 @@ listConversationRelinkPages	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listEntityHintPages	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listHeldFactSlots	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listMergedEntityAliases	part7b_71a_conversation	yes	1	no	yes	yes	serves
-listPurgeTombstoneMatches	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listPurgeTombstoneMatches	part7b_71a_conversation	yes	6	no	yes	yes	serves
 listUnbackedConversationRows	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listUnlinkedConversationRows	part7b_71a_conversation	yes	1	no	yes	yes	serves
 readConversationSlotValueHash	part7b_71a_conversation	yes	2	no	yes	yes	serves
@@ -954,7 +954,7 @@ deletePurgeOpenLoops	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgeWriteGateHolds	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgeWriteGateReceipts	fact_purge_writes	yes	1	no	yes	yes	serves
 blankPurgeCoreEditNotices	fact_purge_writes	yes	1	no	yes	yes	refuses:facts
-deletePurgedFacts	fact_purge_writes	yes	1	no	yes	yes	serves
+deletePurgedFacts	fact_purge_writes	yes	3	no	yes	yes	serves
 deletePurgedChunks	fact_purge_writes	yes	1	no	yes	yes	serves
 readWriteRequestProgress	journal_receipt_reads	yes	2	no	yes	yes	serves
 countOutstandingBySource	journal_receipt_reads	yes	2	no	yes	yes	serves
@@ -1687,7 +1687,7 @@ listStaleFactEmbeddingBatch	part7_facts_exact21	yes	5	no	yes	yes	serves
 installFactEmbeddings	part7_facts_exact21	yes	7	no	yes	yes	serves
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
-maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
+maxConversationRowNum	part7_facts_exact21	yes	3	no	yes	yes	serves
 moveConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
 narrowConversationExpiredCopies	part7_facts_exact21	yes	1	no	yes	yes	serves
 placeRelinkedFact	part7_facts_exact21	yes	2	no	yes	yes	serves
