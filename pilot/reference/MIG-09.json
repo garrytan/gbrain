@@ -1,0 +1,147 @@
+{
+  "task": "MIG-09",
+  "pilot_slot": "T1",
+  "audit_source": "garrytan/gbrain@da5f5ae292c37d628ffb60b0af857fdc1718cb34:ASTRA63_AUDIT_2_LANES.md",
+  "base_branch": "vorflux/part9-handoff",
+  "base_commit": "36fedde229980c7541a8998d3951ce9467e5f179",
+  "source_location_at_base": "src/core/engine-sql/failback-copy.ts:62",
+  "audit_location_note": "ASTRA63_AUDIT_2_LANES.md cites src/core/engine-sql/failback-copy.ts:65 after an intermediate commit 6f8ea20ec1 (on 88ec08ffa2df) that added pg_sequence_last_value. Base 36fedde229980c7541a8998d3951ce9467e5f179 does not contain 6f8ea20ec1; its line 62 unconditionally runs setval(pg_get_serial_sequence(name, 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM name), 1)). Both base 36fedde22998 and the pg_sequence_last_value expression were tested directly on real PGLite and PostgreSQL 16; both fail on uncalled high-water sequences (is_called=false), and base 36fedde22998 also fails on already-called high-water sequences (is_called=true).",
+  "finding_verdict": "CONFIRMED",
+  "observed_from_real_run": true,
+  "engine": [
+    "pglite (@electric-sql/pglite@0.4.3)",
+    "postgres (PostgreSQL 16.14, pgvector 0.8.2)"
+  ],
+  "input": {
+    "table": "files",
+    "sequence": "public.files_id_seq",
+    "all_upsert_table_sequences": {
+      "takes": "public.takes_id_seq",
+      "files": "public.files_id_seq",
+      "facts": "public.facts_id_seq",
+      "open_loops": "public.open_loops_id_seq"
+    },
+    "seed_page": {
+      "slug": "notes/example",
+      "source_id": "default",
+      "type": "note",
+      "title": "Example",
+      "compiled_truth": "body"
+    },
+    "scenarios": {
+      "scenario1_uncalled_101_max80_rollback": {
+        "description": "Primary audit case: surviving row id=80 (MAX(id)=80), sequence positioned at (101, is_called=false), upsertRowsById replays id=80 inside a transaction that rolls back.",
+        "existing_row_ids": [80],
+        "initial_setval": [101, false],
+        "replayed_row_ids": [80],
+        "transaction_outcome": "rollback"
+      },
+      "scenario2_called_100_max80_rollback": {
+        "description": "Surviving row id=80 (MAX(id)=80), sequence positioned at (100, is_called=true), upsertRowsById replays id=80 inside a transaction that rolls back.",
+        "existing_row_ids": [80],
+        "initial_setval": [100, true],
+        "replayed_row_ids": [80],
+        "transaction_outcome": "rollback"
+      },
+      "scenario3_uncalled_101_max80_commit": {
+        "description": "Surviving row id=80 (MAX(id)=80), sequence positioned at (101, is_called=false), upsertRowsById replays id=80 and commits.",
+        "existing_row_ids": [80],
+        "initial_setval": [101, false],
+        "replayed_row_ids": [80],
+        "transaction_outcome": "commit"
+      },
+      "scenario4_uncalled_101_replay101_commit": {
+        "description": "Boundary tie: empty table, sequence positioned at (101, is_called=false), upsertRowsById replays explicit id=101 and commits. Sequence must advance past 101 so the next insert does not collide on primary key.",
+        "existing_row_ids": [],
+        "initial_setval": [101, false],
+        "replayed_row_ids": [101],
+        "transaction_outcome": "commit"
+      },
+      "scenario5_fresh_1_replay80_commit": {
+        "description": "Fresh sequence at (1, is_called=false), upsertRowsById replays explicit id=80 and commits. Sequence must advance so nextval yields 81.",
+        "existing_row_ids": [],
+        "initial_setval": [1, false],
+        "replayed_row_ids": [80],
+        "transaction_outcome": "commit"
+      }
+    }
+  },
+  "exact_expected_output": {
+    "invariant": "Monotonic non-rewinding PostgreSQL sequence semantics: let next_yield = (is_called ? last_value + 1 : last_value) before sync, and table_max = COALESCE(MAX(id), 0). When next_yield > table_max, do NOT call setval at all (preserving both last_value and is_called across commit and rollback). When next_yield <= table_max (and table_max >= 1), advance so the next nextval() returns table_max + 1 (either last_value=table_max, is_called=true OR last_value=table_max+1, is_called=false).",
+    "scenarios": {
+      "scenario1_uncalled_101_max80_rollback": {
+        "post_state": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+        "nextval": 101
+      },
+      "scenario2_called_100_max80_rollback": {
+        "post_state": { "last_value": 100, "is_called": true, "pg_sequence_last_value": 100 },
+        "nextval": 101
+      },
+      "scenario3_uncalled_101_max80_commit": {
+        "post_state": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+        "nextval": 101
+      },
+      "scenario4_uncalled_101_replay101_commit": {
+        "accepted_post_states": [
+          { "last_value": 101, "is_called": true },
+          { "last_value": 102, "is_called": false }
+        ],
+        "nextval": 102
+      },
+      "scenario5_fresh_1_replay80_commit": {
+        "accepted_post_states": [
+          { "last_value": 80, "is_called": true },
+          { "last_value": 81, "is_called": false }
+        ],
+        "nextval": 81
+      }
+    }
+  },
+  "observed_base_behavior": {
+    "pglite_and_postgres_identical": true,
+    "scenario1_uncalled_101_max80_rollback": {
+      "before": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+      "rolled_back": true,
+      "after_base_code": { "last_value": 80, "is_called": true, "pg_sequence_last_value": 80 },
+      "nextval_after_base_code": 81,
+      "defect": "Rewound sequence from nextval=101 (uncalled) to nextval=81 (called) across rollback."
+    },
+    "scenario2_called_100_max80_rollback": {
+      "before": { "last_value": 100, "is_called": true, "pg_sequence_last_value": 100 },
+      "rolled_back": true,
+      "after_base_code": { "last_value": 80, "is_called": true, "pg_sequence_last_value": 80 },
+      "nextval_after_base_code": 81,
+      "defect": "Rewound sequence from nextval=101 (called at 100) to nextval=81 across rollback."
+    },
+    "scenario3_uncalled_101_max80_commit": {
+      "before": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+      "after_base_code": { "last_value": 80, "is_called": true, "pg_sequence_last_value": 80 },
+      "nextval_after_base_code": 81,
+      "defect": "Rewound sequence from nextval=101 (uncalled) to nextval=81 (called) on commit."
+    },
+    "scenario4_uncalled_101_replay101_commit": {
+      "before": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+      "after_base_code": { "last_value": 101, "is_called": true, "pg_sequence_last_value": 101 },
+      "nextval_after_base_code": 102
+    },
+    "scenario5_fresh_1_replay80_commit": {
+      "before": { "last_value": 1, "is_called": false, "pg_sequence_last_value": null },
+      "after_base_code": { "last_value": 80, "is_called": true, "pg_sequence_last_value": 80 },
+      "nextval_after_base_code": 81
+    },
+    "scenario6_pg_sequence_last_value_on_uncalled_101": {
+      "before": { "last_value": 101, "is_called": false, "pg_sequence_last_value": null },
+      "pg_sequence_last_value_result": null,
+      "greatest_coalesce_pg_sequence_last_value_and_max_id": 80,
+      "defect": "Confirms audit note: pg_sequence_last_value() returns NULL when is_called=false on both PGLite and PostgreSQL 16, whereas SELECT last_value, is_called FROM <seq> returns { last_value: 101, is_called: false }."
+    }
+  },
+  "how_you_got_it": "Checked out detached worktree at 36fedde229980c7541a8998d3951ce9467e5f179, ran an external Bun probe importing real PGLiteEngine, isolatedPersistencePostgres (against local PostgreSQL 16.14 + pgvector 0.8.2), and upsertRowsById from src/core/engine-sql/failback-copy.ts across all 5 scenarios plus the pg_sequence_last_value check. PGLite and PostgreSQL 16 produced identical results in every scenario.",
+  "command_run": "cd /var/tmp/wt-t1 && DATABASE_URL=\"postgres://postgres@127.0.0.1:5499/gbrain_test\" GBRAIN_TEST_ALLOW_DATABASE_URL=1 bun run /var/tmp/probe-t1.ts",
+  "metrics": {
+    "wall_time_seconds": 135,
+    "attempts": 2,
+    "attempt_notes": "Attempt 1 completed PGLite and failed Postgres E2E DB-name guard (gbrain_pilot did not contain 'test'); attempt 2 used gbrain_test and succeeded on both PGLite and PostgreSQL 16.",
+    "cost": "not metered in-sandbox; tracked by Vorflux harness session meter"
+  }
+}

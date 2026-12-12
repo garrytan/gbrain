@@ -1,0 +1,224 @@
+{
+  "task": "P8-G2-3",
+  "pilot_slot": "T2",
+  "audit_source": "garrytan/gbrain@da5f5ae292c37d628ffb60b0af857fdc1718cb34:ASTRA63_AUDIT_2_LANES.md",
+  "base_branch": "vorflux/part8",
+  "base_commit": "30ff4ddb989a78ea7305f2de7b708d0cb75c2c26",
+  "source_location_at_base": "src/core/engine-sql/takes-reads.ts:307",
+  "related_locations": [
+    "src/schema.sql:1805",
+    "src/core/engine-sql/part7b-76.ts:75",
+    "rust/crates/gbrain-store/src/takes/grades.rs:317",
+    "rust/crates/gbrain-store/src/takes/grades.rs:363"
+  ],
+  "finding_verdict": "CONFIRMED",
+  "observed_from_real_run": true,
+  "engine": [
+    "pglite (@electric-sql/pglite@0.4.3)",
+    "postgres (PostgreSQL 16.14, C.UTF-8 and ICU en-US collations)"
+  ],
+  "input": {
+    "seed_page": {
+      "slug": "notes/take-tie",
+      "source_id": "default",
+      "type": "note",
+      "title": "Take Tie",
+      "compiled_truth": "body"
+    },
+    "seed_take": {
+      "row_num": 1,
+      "claim": "Revenue doubles",
+      "kind": "bet",
+      "holder": "brain",
+      "weight": 0.7
+    },
+    "tied_timestamp": "2026-06-01T12:00:00.000Z",
+    "scenarios": {
+      "mixed_applied_tie": {
+        "rows": [
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-a",
+            "verdict": "correct",
+            "confidence": 0.9,
+            "applied": true,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          },
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-b",
+            "verdict": "incorrect",
+            "confidence": 0.2,
+            "applied": false,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          }
+        ],
+        "insertion_orders_tested": [
+          ["ev-a", "ev-b"],
+          ["ev-b", "ev-a"]
+        ],
+        "unfiltered_query": { "verdict": null, "minConfidence": null, "applied": null, "limit": 10 },
+        "filtered_query": { "verdict": "correct", "minConfidence": 0.7, "applied": true, "limit": 10 }
+      },
+      "equal_applied_tie": {
+        "rows": [
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-a",
+            "verdict": "correct",
+            "confidence": 0.9,
+            "applied": true,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          },
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-b",
+            "verdict": "incorrect",
+            "confidence": 0.2,
+            "applied": true,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          }
+        ],
+        "insertion_orders_tested": [
+          ["ev-a", "ev-b"],
+          ["ev-b", "ev-a"]
+        ]
+      },
+      "case_collation_tie": {
+        "rows": [
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-a",
+            "verdict": "correct",
+            "confidence": 0.9,
+            "applied": true,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          },
+          {
+            "promptVersion": "v1",
+            "judgeModelId": "judge-a",
+            "evidenceSignature": "ev-B",
+            "verdict": "partial",
+            "confidence": 0.5,
+            "applied": false,
+            "gradedAt": "2026-06-01T12:00:00.000Z"
+          }
+        ],
+        "note": "In byte / COLLATE \"C\" order (and Rust B-tree key order), 'ev-B' (0x42) < 'ev-a' (0x61). In PostgreSQL ICU en-US default collation, 'ev-a' < 'ev-B' (verified true on PostgreSQL 16 ICU en-US)."
+      }
+    }
+  },
+  "exact_expected_output": {
+    "tie_breaker_contract": "Deterministic total order matching the composite PRIMARY KEY (take_id, prompt_version, judge_model_id, evidence_signature) in ascending C/byte order (matching Rust takes/grades.rs:317,363 key-ordered scan): ORDER BY g.take_id, g.graded_at DESC, g.prompt_version COLLATE \"C\" ASC, g.judge_model_id COLLATE \"C\" ASC, g.evidence_signature COLLATE \"C\" ASC.",
+    "mixed_applied_tie_both_insertion_orders": {
+      "unfiltered_listLatestTakeGrades": [
+        {
+          "take_id": 1,
+          "source_id": "default",
+          "page_slug": "notes/take-tie",
+          "row_num": 1,
+          "claim": "Revenue doubles",
+          "holder": "brain",
+          "since_date": null,
+          "verdict": "correct",
+          "confidence": 0.9,
+          "applied": true,
+          "judge_model_id": "judge-a",
+          "prompt_version": "v1",
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        }
+      ],
+      "filtered_listLatestTakeGrades": [
+        {
+          "take_id": 1,
+          "source_id": "default",
+          "page_slug": "notes/take-tie",
+          "row_num": 1,
+          "claim": "Revenue doubles",
+          "holder": "brain",
+          "since_date": null,
+          "verdict": "correct",
+          "confidence": 0.9,
+          "applied": true,
+          "judge_model_id": "judge-a",
+          "prompt_version": "v1",
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        }
+      ]
+    },
+    "equal_applied_tie_both_insertion_orders": {
+      "winner_evidence_signature": "ev-a",
+      "winner_verdict": "correct",
+      "winner_confidence": 0.9
+    },
+    "case_collation_tie_with_collate_C": {
+      "winner_evidence_signature": "ev-B",
+      "winner_verdict": "partial",
+      "winner_confidence": 0.5,
+      "winner_applied": false,
+      "collation_note": "Requires COLLATE \"C\" on prompt_version, judge_model_id, evidence_signature so PostgreSQL ICU en-US matches PGLite, Postgres C, and Rust byte order."
+    }
+  },
+  "observed_base_behavior": {
+    "pglite_and_postgres_identical": true,
+    "mixed_applied_tie": {
+      "explain_index_chosen": "Index Scan using take_grade_cache_applied_idx on take_grade_cache g (Index Cond: (take_id = t.id))",
+      "insert_A_then_B": {
+        "listLatestTakeGrades_unfiltered_winner": {
+          "verdict": "incorrect",
+          "confidence": 0.2,
+          "applied": false,
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        },
+        "listLatestTakeGrades_filtered": [],
+        "readLatestTakeGrades_winner": {
+          "verdict": "correct",
+          "confidence": 0.9,
+          "applied": true,
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        },
+        "defect": "listLatestTakeGrades scanned take_grade_cache_applied_idx (take_id, applied), visiting applied=false ('ev-b') before applied=true ('ev-a'), dropping the take from the filtered result ([]) and disagreeing with both Rust and readLatestTakeGrades on the same database."
+      },
+      "insert_B_then_A": {
+        "listLatestTakeGrades_unfiltered_winner": {
+          "verdict": "incorrect",
+          "confidence": 0.2,
+          "applied": false,
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        },
+        "listLatestTakeGrades_filtered": [],
+        "readLatestTakeGrades_winner": {
+          "verdict": "incorrect",
+          "confidence": 0.2,
+          "applied": false,
+          "graded_at": "2026-06-01T12:00:00.000Z"
+        }
+      }
+    },
+    "equal_applied_tie": {
+      "insert_A_then_B_listLatestTakeGrades": { "verdict": "correct", "confidence": 0.9 },
+      "insert_B_then_A_listLatestTakeGrades": { "verdict": "incorrect", "confidence": 0.2 },
+      "defect": "When applied is equal, base listLatestTakeGrades flips winner purely based on row insertion order on both PGLite and PostgreSQL 16."
+    },
+    "real_postgres_16_icu_en_US_collation_check": {
+      "datlocprovider": "i",
+      "daticulocale": "en-US",
+      "default_ev_a_lt_ev_B": true,
+      "collate_C_ev_a_lt_ev_B": false
+    },
+    "additional_note_on_readLatestTakeGrades": "src/core/engine-sql/part7b-76.ts:75 (readLatestTakeGrades) also has ORDER BY take_id, graded_at DESC without PK tie-breakers and flipped from 'correct' to 'incorrect' across insertion order in the same run; note test/part7b-76-master-sql-pin.test.ts pins readLatestTakeGrades SQL text separately."
+  },
+  "how_you_got_it": "Checked out detached worktree at 30ff4ddb989a78ea7305f2de7b708d0cb75c2c26, ran Bun probes importing real PGLiteEngine, isolatedPersistencePostgres (PostgreSQL 16.14), insertTakeGrade, listLatestTakeGrades, and readLatestTakeGrades across mixed-applied ties, equal-applied ties, both insertion orders, EXPLAIN output, and deterministic COLLATE \"C\" PK tie-breaking; also verified real PostgreSQL 16 LOCALE_PROVIDER icu ICU_LOCALE 'en-US' ordering for 'ev-a' vs 'ev-B'.",
+  "command_run": "cd /var/tmp/wt-t23 && DATABASE_URL=\"postgres://postgres@127.0.0.1:5499/gbrain_test\" GBRAIN_TEST_ALLOW_DATABASE_URL=1 bun run /var/tmp/probe-t2.ts && DATABASE_URL=\"postgres://postgres@127.0.0.1:5499/gbrain_test\" GBRAIN_TEST_ALLOW_DATABASE_URL=1 bun run /var/tmp/probe-t2-extra.ts",
+  "metrics": {
+    "wall_time_seconds": 158,
+    "attempts": 1,
+    "attempt_notes": "1 primary probe run (0 failures), plus 2 targeted follow-up probes verifying equal-applied insertion-order flip and PostgreSQL 16 ICU en-US vs COLLATE \"C\" ordering.",
+    "cost": "not metered in-sandbox; tracked by Vorflux harness session meter"
+  }
+}

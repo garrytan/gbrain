@@ -1,0 +1,168 @@
+{
+  "task": "part8-193",
+  "pilot_slot": "T3",
+  "audit_source": "garrytan/gbrain@da5f5ae292c37d628ffb60b0af857fdc1718cb34:ASTRA63_AUDIT_2_LANES.md",
+  "base_branch": "vorflux/part8",
+  "base_commit": "30ff4ddb989a78ea7305f2de7b708d0cb75c2c26",
+  "source_location_at_base": "rust/crates/gbrain-store/src/alias_fanout_reads.rs:82",
+  "ts_reference_location": "src/core/engine-sql/exact-identity.ts:104",
+  "related_locations": [
+    "rust/crates/gbrain-store/src/cli_reads/reads.rs:680",
+    "src/core/rust-engine/store-errors.ts:122",
+    "test/engine-parity/rank-identity-members.test.ts:103"
+  ],
+  "finding_verdict": "CONFIRMED",
+  "observed_from_real_run": true,
+  "engine": [
+    "pglite (@electric-sql/pglite@0.4.3)",
+    "postgres (PostgreSQL 16.14, pgvector 0.8.2)"
+  ],
+  "input": {
+    "seed_page": {
+      "slug": "people/alice-example",
+      "source_id": "default",
+      "type": "person",
+      "title": "Alice Example",
+      "compiled_truth": "a person"
+    },
+    "primary_repro": {
+      "method": "listExactIdentityCandidates",
+      "args": {
+        "probes": {
+          "titleKeys": [],
+          "titleRaw": "Al\u0000ice",
+          "basenames": [],
+          "aliasKeys": [],
+          "emails": []
+        },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      }
+    },
+    "additional_nul_parameter_cases": {
+      "aliasKeys_nul": {
+        "probes": { "titleKeys": [], "titleRaw": "", "basenames": [], "aliasKeys": ["al\u0000ice"], "emails": [] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "titleKeys_nul": {
+        "probes": { "titleKeys": ["al\u0000ice"], "titleRaw": "", "basenames": [], "aliasKeys": [], "emails": [] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "basenames_nul": {
+        "probes": { "titleKeys": [], "titleRaw": "", "basenames": ["al\u0000ice"], "aliasKeys": [], "emails": [] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "emails_nul": {
+        "probes": { "titleKeys": [], "titleRaw": "", "basenames": [], "aliasKeys": [], "emails": ["al\u0000ice@example.com"] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "phones_nul": {
+        "probes": { "titleKeys": [], "titleRaw": "", "basenames": [], "aliasKeys": [], "emails": [], "phones": ["415\u0000555"] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "sourceIds_nul_with_titleRaw": {
+        "probes": { "titleKeys": [], "titleRaw": "Alice", "basenames": [], "aliasKeys": [], "emails": [] },
+        "sourceIds": ["def\u0000ault"],
+        "types": { "types": ["person"], "per_source": [] },
+        "limit": 10
+      },
+      "emailsOnly_true_titleRaw_nul": {
+        "probes": { "titleKeys": [], "titleRaw": "Al\u0000ice", "basenames": [], "aliasKeys": [], "emails": [] },
+        "sourceIds": ["default"],
+        "types": { "types": ["person"], "per_source": [] },
+        "emailsOnly": true,
+        "limit": 10
+      }
+    }
+  },
+  "exact_expected_output": {
+    "primary_repro": {
+      "threw": true,
+      "code": "22021",
+      "message": "invalid byte sequence for encoding \"UTF8\": 0x00",
+      "message_utf8_bytes_hex": "696e76616c696420627974652073657175656e636520666f7220656e636f64696e67202255544638223a2030783030",
+      "message_byte_length": 47,
+      "no_member_prefix": true
+    },
+    "all_bound_nul_cases": {
+      "cases": [
+        "repro_titleRaw_nul",
+        "aliasKeys_nul",
+        "titleKeys_nul",
+        "basenames_nul",
+        "emails_nul",
+        "phones_nul",
+        "sourceIds_nul_with_titleRaw"
+      ],
+      "threw": true,
+      "code": "22021",
+      "message": "invalid byte sequence for encoding \"UTF8\": 0x00",
+      "message_utf8_bytes_hex": "696e76616c696420627974652073657175656e636520666f7220656e636f64696e67202255544638223a2030783030"
+    },
+    "emailsOnly_true_titleRaw_nul": {
+      "threw": false,
+      "result": [],
+      "note": "Adjacent edge case observed in real PGLite and PostgreSQL 16 runs: when emailsOnly=true, exactIdentityStatement omits the title and phone SQL arms so titleRaw/phones are not bound and no 22021 error is thrown. Rust cli_reads/reads.rs:680 passes title_raw and phones to reject_nul unconditionally."
+    }
+  },
+  "observed_base_behavior": {
+    "pglite": {
+      "repro_titleRaw_nul": {
+        "threw": true,
+        "name": "error",
+        "code": "22021",
+        "message": "invalid byte sequence for encoding \"UTF8\": 0x00",
+        "severity": "ERROR",
+        "routine": "report_invalid_encoding",
+        "where": "unnamed portal parameter $3"
+      },
+      "emailsOnly_true_titleRaw_nul": { "threw": false, "result": [] }
+    },
+    "postgres": {
+      "repro_titleRaw_nul": {
+        "threw": true,
+        "name": "PostgresError",
+        "code": "22021",
+        "message": "invalid byte sequence for encoding \"UTF8\": 0x00",
+        "severity": "ERROR",
+        "severity_local": "ERROR",
+        "routine": "report_invalid_encoding_int",
+        "where": "unnamed portal parameter $3"
+      },
+      "emailsOnly_true_titleRaw_nul": { "threw": false, "result": [] }
+    },
+    "rust_code_inspection_at_base": {
+      "alias_fanout_reads_rs_82": "StoreError::invalid(format!(\"{member}: invalid byte sequence for encoding \\\"UTF8\\\": 0x00\"))",
+      "store_errors_ts_122": "Translates invalid_byte_sequence -> { code: '22021', message: detail }, but leaves invalid_argument unchanged.",
+      "resulting_rust_error": {
+        "code": "invalid_argument",
+        "message": "listExactIdentityCandidates: invalid byte sequence for encoding \"UTF8\": 0x00"
+      },
+      "other_reject_nul_callers_affected": [
+        "rust/crates/gbrain-store/src/alias_fanout_reads.rs",
+        "rust/crates/gbrain-store/src/entity_identities.rs",
+        "rust/crates/gbrain-store/src/cli_reads/reads.rs",
+        "rust/crates/gbrain-store/src/identity_reviews.rs"
+      ]
+    }
+  },
+  "how_you_got_it": "Checked out detached worktree at 30ff4ddb989a78ea7305f2de7b708d0cb75c2c26, ran an external Bun probe calling real engine.listExactIdentityCandidates(...) on both PGLiteEngine and isolatedPersistencePostgres (PostgreSQL 16.14 + pgvector 0.8.2) across the exact audit repro and 7 additional NUL-parameter cases. Both SQL engines returned identical SQLSTATE 22021 and exact 47-byte UTF-8 message.",
+  "command_run": "cd /var/tmp/wt-t23 && DATABASE_URL=\"postgres://postgres@127.0.0.1:5499/gbrain_test\" GBRAIN_TEST_ALLOW_DATABASE_URL=1 bun run /var/tmp/probe-t3.ts",
+  "metrics": {
+    "wall_time_seconds": 37,
+    "attempts": 1,
+    "attempt_notes": "Succeeded on first run across both PGLite and PostgreSQL 16.",
+    "cost": "not metered in-sandbox; tracked by Vorflux harness session meter"
+  }
+}
