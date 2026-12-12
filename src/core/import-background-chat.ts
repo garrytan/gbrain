@@ -1,4 +1,5 @@
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { runGuardrails, type GuardrailInput } from './guardrails.ts';
 import {
   BackgroundChatRefusedError,
@@ -65,5 +66,7 @@ export async function unbumpImportConfigCounter(engine: BrainEngine, key: string
   try {
     const cur = parseInt((await engine.getConfig(key)) ?? '0', 10);
     if (Number.isFinite(cur) && cur > 0) await engine.setConfig(key, String(cur - 1));
-  } catch { /* non-fatal */ }
+  } catch (err) { // silent-read-ok: best-effort rollback of diagnostic ocr_attempted counter after policy refusal
+    rethrowCapabilityRefusal(err);
+  }
 }

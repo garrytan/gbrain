@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { realpathOrResolve } from '../path-confine.ts';
+import { realpathOrResolve, resolvedPrefixContained } from '../path-confine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { NO_SOURCES } from '../source-id.ts';
 import {
   BackgroundChatRefusedError,
@@ -39,11 +40,7 @@ function addRef(map: Map<string, BackgroundChatSourceRef>, ref: BackgroundChatSo
 }
 
 function isInsideRoot(filePath: string, rootDir: string): boolean {
-  const file = realpathOrResolve(filePath);
-  const root = realpathOrResolve(rootDir);
-  if (file === root) return true;
-  const rel = path.relative(root, file);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return resolvedPrefixContained(realpathOrResolve(filePath), realpathOrResolve(rootDir), path.sep);
 }
 
 /**
@@ -58,23 +55,30 @@ export async function resolveSkillOptFileSources(
   if (!candidates.length) return [];
 
   const roots: Array<{ id: string; localPath: string; incarnation?: string }> = [];
-  try {
-    const rows = await engine.executeRaw<{ id: string; local_path: string | null; incarnation: string | null }>(
-      `SELECT id, local_path, incarnation::text AS incarnation FROM sources WHERE local_path IS NOT NULL`,
-    );
+  if (typeof engine.listLocalPathSources === 'function') {
+    const rows = await engine.listLocalPathSources();
     for (const r of rows) {
       if (r.local_path) {
-        roots.push({ id: r.id, localPath: r.local_path, ...(r.incarnation ? { incarnation: r.incarnation } : {}) });
+        const inc = typeof engine.readSourceIncarnation === 'function'
+          ? await engine.readSourceIncarnation(r.id)
+          : null;
+        roots.push({ id: r.id, localPath: r.local_path, ...(inc?.incarnation ? { incarnation: inc.incarnation } : {}) });
       }
     }
-  } catch {
-    // Fallback for minimal mock engines without a full sources table.
   }
   const hasDefaultRoot = roots.some(r => r.id === 'default');
-  if (!hasDefaultRoot) {
-    const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
+  if (!hasDefaultRoot && typeof engine.getConfig === 'function') {
+    let repoPath: string | null = null;
+    try {
+      repoPath = await engine.getConfig('sync.repo_path');
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      throw new BackgroundChatRefusedError('source_policy_lookup_failed', ['default'], err instanceof Error ? err.message : String(err));
+    }
     if (repoPath && repoPath.trim()) {
-      const inc = await engine.readSourceIncarnation?.('default').catch(() => null);
+      const inc = typeof engine.readSourceIncarnation === 'function'
+        ? await engine.readSourceIncarnation('default')
+        : null;
       roots.push({ id: 'default', localPath: repoPath.trim(), ...(inc?.incarnation ? { incarnation: inc.incarnation } : {}) });
     }
   }

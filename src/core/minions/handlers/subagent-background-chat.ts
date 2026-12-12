@@ -3,6 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef } from '../types.ts';
 import { JobDeferredError } from '../errors.ts';
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import {
   BackgroundChatRefusedError,
   checkBackgroundChatSources,
@@ -237,8 +238,12 @@ export async function runSubagentWithBackgroundChat(
     if (hasPriorReplayState && sawCompletedRead && !sawOutputProvenance) {
       hasLegacyUnprovenancedReplay = true;
     }
-  } catch {
-    // Prior tables unavailable in unit-test mocks without subagent tables; seed check still runs.
+  } catch (err) { // silent-read-ok: only minimal mock engines without subagent tables fall back to seed check; real DB errors defer fail-closed
+    rethrowCapabilityRefusal(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/no such table|does not exist|not a function/i.test(msg)) {
+      throw new JobDeferredError('source_policy_lookup_failed', `subagent replay provenance lookup failed: ${msg}`, 60_000);
+    }
   }
 
   // Verify Turn-0 seed + replay provenance before any model/lease/tool work.
@@ -304,7 +309,12 @@ export async function runSubagentWithBackgroundChat(
       if (!isExplicitBackgroundChatOptOut(err.reason)) {
         throw new JobDeferredError(err.reason, err.lookupError ?? err.message, 60_000);
       }
-      const latestMessages = await loadPriorMessages(engine, ctx.id).catch(() => priorMessages);
+      let latestMessages = priorMessages;
+      try {
+        latestMessages = await loadPriorMessages(engine, ctx.id);
+      } catch (readErr) { // silent-read-ok: fall back to turn-start priorMessages snapshot when composing skip result
+        rethrowCapabilityRefusal(readErr);
+      }
       return makeSkippedResult(err.reason, latestMessages);
     }
     throw err;

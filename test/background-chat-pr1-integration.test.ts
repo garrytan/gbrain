@@ -7,6 +7,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 import {
   BackgroundChatRefusedError,
   backgroundChatPermittedSql,
@@ -206,10 +207,8 @@ for (const backend of testBackends() as TestBackend[]) {
     });
 
     test('image OCR and embedStaleImages SQL skip OCR on source-b while preserving visual vector rebuilds', async () => {
-      const prevOcr = process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
-      process.env.GBRAIN_EMBEDDING_IMAGE_OCR = 'true';
+      await withEnv({ GBRAIN_EMBEDDING_IMAGE_OCR: 'true' }, async () => {
       let providerCalls = 0;
-      try {
         const resB = await runSourceScopedImageOcr(engine, 'source-b', async () => {
           providerCalls++;
           return 'should not run';
@@ -259,10 +258,7 @@ for (const backend of testBackends() as TestBackend[]) {
         // source-b image missing its visual vector STILL IS a candidate (embeddings stay intact!).
         expect(dryA.candidates).toBe(1);
         expect(dryB.candidates).toBe(1);
-      } finally {
-        if (prevOcr === undefined) delete process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
-        else process.env.GBRAIN_EMBEDDING_IMAGE_OCR = prevOcr;
-      }
+      });
     });
 
     test('f6-incremental, facts-absorb, and extract_facts conflictSweepTail skip source-b with zero LLM calls and defer invalid_source_config', async () => {
@@ -271,8 +267,7 @@ for (const backend of testBackends() as TestBackend[]) {
         chatCalls++;
         return { text: '{}', blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test-model', providerId: 'test' };
       });
-      const prevF6 = process.env.GBRAIN_F6;
-      process.env.GBRAIN_F6 = '1';
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
       try {
         await importFromContent(
           engine,
@@ -304,9 +299,8 @@ for (const backend of testBackends() as TestBackend[]) {
         expect(chatCalls).toBe(0);
       } finally {
         __setChatTransportForTests(null);
-        if (prevF6 === undefined) delete process.env.GBRAIN_F6;
-        else process.env.GBRAIN_F6 = prevF6;
       }
+      });
     });
 
     test('content-repair callJudgment settles $0 and leaves memo clean on unattended policy refusal', async () => {
