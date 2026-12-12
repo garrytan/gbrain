@@ -8,8 +8,9 @@
 //! of keyword search compares with the page's `updated_at`. Deleting a page removes all three.
 //!
 //! Dates: Postgres casts many spellings to `date`. This engine takes `YYYY-MM-DD` or
-//! `YYYY/MM/DD`, optionally followed by `T` or a space and a time it ignores, and refuses the
-//! rest with `invalid_argument`. A date that does not exist (`2026-02-30`) is refused too.
+//! `YYYY/MM/DD`, optionally followed by `T` or a space and a time (`HH:MM[:SS[.f]]` and an optional
+//! zone, `clock.rs`) it reads whole and then drops, and refuses the rest with `invalid_argument`.
+//! A date that does not exist (`2026-02-30`) is refused too.
 //!
 //! Write receipts and trust: every entry written through [`insert_entry`] or [`put_entry`] is
 //! stamped with the write's actor, as the PGLite attribution trigger stamps it (`receipt.rs`), and
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod clock;
 mod held;
 mod receipt;
 mod tier;
@@ -177,6 +179,15 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     if (sep != b'-' && sep != b'/') || b[7] != sep {
         return Err(syntax());
     }
+    // What follows the day is read whole, as the cast reads it: a time, then an optional zone.
+    let clock = if b.len() > 10 {
+        clock::read(b[11..].trim_ascii_start())
+    } else {
+        clock::Clock::Time
+    };
+    if clock == clock::Clock::Syntax {
+        return Err(syntax());
+    }
     let digits = |r: std::ops::Range<usize>| -> Option<u32> {
         let part = &b[r];
         part.iter()
@@ -186,7 +197,12 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10)) else {
         return Err(syntax());
     };
-    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+    if clock == clock::Clock::Range
+        || year == 0
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+    {
         return Err(StoreError::new(
             INVALID_ARGUMENT,
             format!("date/time field value out of range: \"{text}\""),
