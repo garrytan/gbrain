@@ -39,7 +39,7 @@ const GET_PAGE_AS_OF_ARGS = ['slug', 'known_as_of', 'source_id', 'include_delete
  * world-only rule (remoteMayRead).
  */
 async function ownerPageRule(ctx: OperationContext): Promise<string | null> {
-  if (ctx.remote === false || !callerIsOwner()) return null;
+  if (!appliesHiddenCitationPolicy(ctx) || !callerIsOwner()) return null;
   return await resolveExcludePrivatePages(ctx.engine, ctx.remote) ? privatePagesFilterForCaller('p') : 'TRUE';
 }
 
