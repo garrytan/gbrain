@@ -62,6 +62,8 @@ export const PAGES_MEMBERS = {
   listLiveSlugSourceIds: 'pages',
   nextLivePageAfter: 'pages',
   readDatabaseClock: 'pages',
+  listLinkPageMetadata: 'pages',
+  listLinkPageMetadataForSlugs: 'pages',
   readFreshContentDatabase: 'sources',
   readContentSetupSource: 'sources',
   listRevivalPages: 'pages',

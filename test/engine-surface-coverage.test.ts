@@ -259,7 +259,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'listTrustClaimTargets', 'listPageAccessKeys', 'moveTwinRelationships', 'insertVolunteerEvents', 'readVolunteerUsage',
   'deleteVolunteerEventsOlderThan', 'listStaleSyncSourceIds', 'readSoleSourceId', 'lockAllSourceRows', 'readSourceChunkerVersion',
   'setSourceChunkerVersion', 'writeSourceUpstreamObservation', 'hasOAuthBoundSourceColumn', 'listDanglingOAuthClients',
-  'listAttendedOriginSlugs', 'linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions',
+  'listAttendedOriginSlugs', 'listLinkPageMetadata', 'listLinkPageMetadataForSlugs', 'linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions',
   'edgeValidityCounts', 'listPageStatusByRef', 'readPageReferenceDate', 'replaceSearchVectorTriggerFunction',
   'backfillSearchVectors', 'ensureFactsKeywordIndex', 'logChatUsage', 'countOffGridTakeWeights', 'listTakeRowsForPage',
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
