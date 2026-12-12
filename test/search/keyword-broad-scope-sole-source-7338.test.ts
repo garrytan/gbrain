@@ -1,0 +1,250 @@
+/**
+ * gbrain#7338 / GST-6514: regressions in #11273's broad-scope probe on PGLite and Postgres:
+ * 1. A database with an empty seeded 'default' source and one populated source (e.g. 'bench')
+ *    failed `NOT EXISTS (SELECT 1 FROM sources ls WHERE ls.id <> $2)`, executing
+ *    `broadScopeShareSql` (OFFSET 1000 heap Seq Scan on pages + 64 PK seeks) on every search.
+ * 2. `buildKeywordPagesStatement` and `buildKeywordCountStatement` duplicated the full remote
+ *    visibility clause (2x in pages, 3x in broad-scope count, 2x in unscoped count) and evaluated
+ *    `broadScopeCheck` twice in pages, inflating cold query planning time by >2x on PGLite.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
+import type { SearchOpts } from '../../src/core/types.ts';
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  'Subplan Name'?: string;
+  'CTE Name'?: string;
+  'Function Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+};
+
+const flattenPlan = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(flattenPlan)];
+
+function referencedBinds(sql: string): number[] {
+  return [...new Set([...sql.matchAll(/\$(\d+)(?!\d)/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
+}
+
+describe('#7338: broadScopeCheck SQL shape and single-evaluation CTE', () => {
+  test('buildKeywordPagesStatement hoists broadScopeCheck into one scope_check CTE and short-circuits arm 2 first', () => {
+    const cases: Array<[string, SearchOpts]> = [
+      ['sourceId', { sourceId: 'bench', excludePrivate: true }],
+      ['sourceIds', { sourceIds: ['bench'], excludePrivate: true }],
+      ['types', { types: ['note'], excludePrivate: true }],
+      ['sourceId + types', { sourceId: 'bench', types: ['note'], excludePrivate: true }],
+    ];
+    for (const [label, opts] of cases) {
+      const stmt = buildKeywordPagesStatement('budget review', opts, { limit: 10 })!;
+      expect(stmt.sql, label).toContain('scope_check AS MATERIALIZED');
+      expect((stmt.sql.match(/generate_series\(0, 63\)/g) ?? []).length, label).toBe(1);
+      expect(stmt.sql, label).toContain('WHERE NOT (SELECT is_broad FROM scope_check) AND ');
+      expect(referencedBinds(stmt.sql), label).toEqual(stmt.params.map((_, i) => i + 1));
+    }
+  });
+
+  test('source-scoped sole-source check guards RLS/app.scopes and probes pages via ordered index lookup', () => {
+    for (const opts of [
+      { sourceId: 'bench', excludePrivate: true },
+      { sourceIds: ['bench'], excludePrivate: true },
+      { sourceId: 'bench', types: ['note'], excludePrivate: true },
+    ] as SearchOpts[]) {
+      const countStmt = buildKeywordCountStatement('budget', opts)!;
+      expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM sources ls');
+      expect(countStmt.sql).toContain("pg_catalog.row_security_active('pages')");
+      expect(countStmt.sql).toContain("current_setting('app.scopes', true)");
+      expect(countStmt.sql).toContain('ORDER BY lps.source_id, lps.slug LIMIT 1');
+      expect(referencedBinds(countStmt.sql)).toEqual(countStmt.params.map((_, i) => i + 1));
+    }
+  });
+
+  test('count and broad-scope pages embed the remote visibility LATERAL probe exactly once', () => {
+    const cases: Array<[string, SearchOpts]> = [
+      ['unscoped', { excludePrivate: true, requireSafeChunks: true }],
+      ['sourceId', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }],
+      ['sourceIds', { sourceIds: ['bench'], excludePrivate: true, requireSafeChunks: true }],
+      ['types', { types: ['note'], excludePrivate: true, requireSafeChunks: true }],
+      ['sourceId + types', { sourceId: 'bench', types: ['note'], excludePrivate: true, requireSafeChunks: true }],
+    ];
+    for (const [label, opts] of cases) {
+      const countStmt = buildKeywordCountStatement('budget review', opts)!;
+      expect((countStmt.sql.match(/gbrain_access_state_unreadable/g) ?? []).length, `count:${label}`).toBe(1);
+      expect((countStmt.sql.match(/CROSS JOIN LATERAL/g) ?? []).length, `count-lateral:${label}`).toBe(opts.sourceId || opts.sourceIds || opts.types ? 2 : 1);
+      const pagesStmt = buildKeywordPagesStatement('budget review', opts, { limit: 10 })!;
+      expect((pagesStmt.sql.match(/gbrain_access_state_unreadable/g) ?? []).length, `pages:${label}`).toBe(1);
+      expect((pagesStmt.sql.match(/CROSS JOIN LATERAL/g) ?? []).length, `pages-lateral:${label}`).toBe(opts.sourceId || opts.sourceIds || opts.types ? 2 : 1);
+    }
+  });
+});
+
+describe('#7338: PGLite broadScopeCheck execution plans and result parity', () => {
+  let engine: PGLiteEngine;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+
+    // Seeded 'default' source stays empty (0 pages); all 1,200 pages live in 'bench'.
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('bench', 'Bench', false) ON CONFLICT (id) DO NOTHING");
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+      SELECT 'bench/p-' || i, 'bench', CASE WHEN i <= 1050 THEN 'note' ELSE 'meeting' END, 'Bench ' || i, 'x',
+        '00000000-0000-4000-8000-000000000001'::uuid,
+        '00000000-0000-4000-8000-000000000001'::uuid, 4
+      FROM generate_series(1, 1200) i`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+      SELECT p.id, 0,
+        CASE
+          WHEN p.slug = 'bench/p-42' THEN 'cobaltquartz unique bench needle alpha'
+          WHEN p.id % 5 = 0 THEN 'commonbench shared report ' || p.slug
+          ELSE 'filler unrelated content ' || p.slug
+        END,
+        'compiled_truth'
+      FROM pages p WHERE p.source_id = 'bench'`);
+    await engine.executeRaw('ANALYZE pages');
+    await engine.executeRaw('ANALYZE content_chunks');
+    await engine.executeRaw('ANALYZE sources');
+  }, 180_000);
+
+  afterAll(async () => {
+    await engine?.disconnect();
+  });
+
+  async function explainExecuted(sql: string, params: unknown[]): Promise<PlanNode[]> {
+    const [row] = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+    return flattenPlan(row!['QUERY PLAN'][0]!.Plan).filter(n => (n['Actual Loops'] ?? 0) > 0);
+  }
+
+  test('sole populated non-default source skips OFFSET 1000 Seq Scan and 64-point PK sampling on PGLite', async () => {
+    const remoteOpts: SearchOpts = { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true };
+    const countStmt = buildKeywordCountStatement('zqmissingtoken', remoteOpts)!;
+    const countExec = await explainExecuted(countStmt.sql, countStmt.params);
+    expect(countExec.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'pages')).toBe(false);
+    expect(countExec.some(n => n['Function Name'] === 'generate_series')).toBe(false);
+    expect(countExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(true);
+    expect(countExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(true);
+    expect(countExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+
+    const pagesStmt = buildKeywordPagesStatement('zqmissingtoken', remoteOpts, { limit: 6, offset: 0 })!;
+    const pagesExec = await explainExecuted(pagesStmt.sql, pagesStmt.params);
+    expect(pagesExec.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'pages')).toBe(false);
+    expect(pagesExec.some(n => n['Function Name'] === 'generate_series')).toBe(false);
+    expect(pagesExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(true);
+    expect(pagesExec.some(n => n['Subplan Name'] === 'CTE scope_check')).toBe(true);
+    expect(pagesExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+
+    // Exact results on both hit and miss queries (single sourceId, sourceIds, and sourceId + types).
+    expect(await engine.countKeywordPages('zqmissingtoken', remoteOpts)).toBe(0);
+    expect(await engine.countKeywordPages('cobaltquartz', remoteOpts)).toBe(1);
+    expect(await engine.countKeywordPages('cobaltquartz', { sourceIds: ['bench'], excludePrivate: true, requireSafeChunks: true })).toBe(1);
+    expect(await engine.countKeywordPages('cobaltquartz', { sourceId: 'bench', types: ['note'], excludePrivate: true, requireSafeChunks: true })).toBe(1);
+    const hits = await engine.searchKeywordPages('cobaltquartz', remoteOpts, { limit: 6, offset: 0 });
+    expect(hits.map(r => r.slug)).toEqual(['bench/p-42']);
+  });
+
+  test('multi-source brain evaluates broadScopeShareSql exactly once in pagesStatement and keeps tiny/soft-deleted sources safe', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side', 'Side', false) ON CONFLICT (id) DO NOTHING");
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+      SELECT 'side/p-' || i, 'side', 'note', 'Side ' || i, 'x',
+        '00000000-0000-4000-8000-000000000001'::uuid,
+        '00000000-0000-4000-8000-000000000001'::uuid, 4
+      FROM generate_series(1, 3) i`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+      SELECT p.id, 0, 'commonbench sideneedle ' || p.slug, 'compiled_truth'
+      FROM pages p WHERE p.source_id = 'side'`);
+    await engine.executeRaw('ANALYZE pages');
+    await engine.executeRaw('ANALYZE content_chunks');
+    await engine.executeRaw('ANALYZE sources');
+
+    // Dominant source: broadScopeShareSql runs once (not twice) in buildKeywordPagesStatement.
+    const domStmt = buildKeywordPagesStatement('commonbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }, { limit: 6, offset: 0 })!;
+    const domExec = await explainExecuted(domStmt.sql, domStmt.params);
+    const gsRuns = domExec.filter(n => n['Function Name'] === 'generate_series').reduce((s, n) => s + (n['Actual Loops'] ?? 0), 0);
+    expect(gsRuns).toBe(1);
+    expect(domExec.some(n => n['Subplan Name'] === 'CTE scope_check')).toBe(true);
+    expect(domExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+
+    // Selective small source: broadScopeCheck is false, chunk-driven arm stays unexecuted (content_chunks scans stay tiny).
+    const sideOpts: SearchOpts = { sourceId: 'side', excludePrivate: true, requireSafeChunks: true };
+    const sideStmt = buildKeywordPagesStatement('commonbench', sideOpts, { limit: 6, offset: 0 })!;
+    const sideExec = await explainExecuted(sideStmt.sql, sideStmt.params);
+    const sideChunks = sideExec
+      .filter(n => n['Relation Name'] === 'content_chunks')
+      .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+    expect(sideChunks).toBeLessThan(20);
+    expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
+    expect((await engine.searchKeywordPages('commonbench', sideOpts, { limit: 10, offset: 0 })).map(r => r.slug).sort()).toEqual(['side/p-1', 'side/p-2', 'side/p-3']);
+
+    // Soft-deleted dominant source still retains rows in pages/content_chunks: querying 'side' must NOT skip broadScopeShareSql and scan soft-deleted chunks.
+    await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE source_id = 'bench'");
+    try {
+      const sideCountAfterDelete = buildKeywordCountStatement('commonbench', sideOpts)!;
+      const sideDelExec = await explainExecuted(sideCountAfterDelete.sql, sideCountAfterDelete.params);
+      expect(sideDelExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(false);
+      const delChunks = sideDelExec
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      expect(delChunks).toBeLessThan(20);
+      expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
+    } finally {
+      await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = 'bench'");
+    }
+  });
+
+  test('body_generation filtering and non-positive source boosts match across broad and narrow scopes', async () => {
+    // Stage one future-only page (must be invisible) and one mixed page (future + live chunk, must count once) in both broad ('bench') and narrow ('side') sources.
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
+      VALUES
+        ('bench/gen-future', 'bench', 'note', 'Future Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('bench/gen-mixed', 'bench', 'note', 'Mixed Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('side/gen-future', 'side', 'note', 'Future Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('side/gen-mixed', 'side', 'note', 'Mixed Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-future', 'side/gen-future')
+      UNION ALL
+      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-mixed', 'side/gen-mixed')
+      UNION ALL
+      SELECT id, 1, 'genboundarytoken7338', 'compiled_truth', 1 FROM pages WHERE slug IN ('bench/gen-mixed', 'side/gen-mixed')`);
+
+    for (const [sourceId, expectedSlug] of [['bench', 'bench/gen-mixed'], ['side', 'side/gen-mixed']] as const) {
+      const baseOpts: SearchOpts = { sourceId, excludePrivate: true, requireSafeChunks: true };
+      expect(await engine.countKeywordPages('genboundarytoken7338', baseOpts)).toBe(1);
+      expect((await engine.searchKeywordPages('genboundarytoken7338', baseOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
+
+      // Zero boost exercises the !allPositiveBoosts branch in pagesStatement.
+      const zeroBoostOpts: SearchOpts = { ...baseOpts, source_boosts: { 'bench/': 0, 'side/': 0 } };
+      expect((await engine.searchKeywordPages('genboundarytoken7338', zeroBoostOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
+    }
+    expect(await engine.countKeywordPages('genboundarytoken7338', { excludePrivate: true, requireSafeChunks: true })).toBe(2);
+
+    // Exercise the overflow_joined arm directly with a low sample cap (2 chunks) across 3 distinct pages:
+    // Page A (live in sample -> must not double-count), Page B (future gen=5 in sample + live gen=1 in overflow -> must rescue once),
+    // and Page C (only in overflow -> must count once).
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
+      VALUES
+        ('bench/ov-a', 'bench', 'note', 'OV A', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('bench/ov-b', 'bench', 'note', 'OV B', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('bench/ov-c', 'bench', 'note', 'OV C', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-a'
+      UNION ALL
+      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 5 FROM pages WHERE slug = 'bench/ov-b'
+      UNION ALL
+      SELECT id, 1, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-b'
+      UNION ALL
+      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-c'`);
+    for (const opts of [
+      { excludePrivate: true, requireSafeChunks: true },
+      { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true },
+    ] as SearchOpts[]) {
+      const stmt = buildKeywordCountStatement('overflowdedup7338', opts)!;
+      expect(stmt.sql).toContain('60000');
+      const [row] = await engine.executeRaw<{ n: number }>(stmt.sql.replaceAll('60000', '2'), stmt.params);
+      expect(Number(row?.n)).toBe(3);
+    }
+  });
+});

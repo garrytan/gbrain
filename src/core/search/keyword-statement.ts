@@ -67,6 +67,7 @@ interface KeywordFilterParts {
   full: string;
   chunkFilters: string;
   pageFilters: string;
+  scopeFilter: string;
   pageFiltered: boolean;
   sourceFiltered: boolean;
   broadScopeCheck?: string;
@@ -81,6 +82,7 @@ interface KeywordMatch {
   allPositiveBoosts: boolean;
   chunkFilters: string;
   pageFilters: string;
+  scopeFilter: string;
   chunkDriven: boolean;
   broadScopeCheck?: string;
   handleWhere?: string;
@@ -140,6 +142,7 @@ export function buildKeywordMatch(query: string, opts: SearchOpts | undefined, h
     allPositiveBoosts,
     chunkFilters: textParts?.chunkFilters ?? '',
     pageFilters: textParts?.pageFilters ?? '',
+    scopeFilter: textParts?.scopeFilter ?? '',
     chunkDriven: !cjk && !handlesOnly && !textParts?.pageFiltered && !textParts?.sourceFiltered,
     ...(!cjk && !handlesOnly && textParts?.broadScopeCheck ? { broadScopeCheck: textParts.broadScopeCheck } : {}),
     params,
@@ -191,19 +194,22 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   const pageFilters = `${selectivePageFilters}${extraPageFilters}${sourceFilter} ${hardExclude} ${visibility}`;
   const pageFiltered = selectivePageFilters.length > 0;
   const sourceFiltered = sourceFilter.length > 0;
+  const solePopulatedSource = (notEq: string) =>
+    `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${notEq} AND (pg_catalog.row_security_active('pages') OR COALESCE(NULLIF(current_setting('app.scopes', true), ''), '*') <> '*' OR (SELECT lps.slug FROM pages lps WHERE lps.source_id = ls.id ORDER BY lps.source_id, lps.slug LIMIT 1) IS NOT NULL))`;
   let broadScopeCheck: string | undefined;
   if (!pageFiltered && sourceScope) {
-    broadScopeCheck = `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) OR ${broadScopeShareSql(sourceScope.eq, sourceScope.sampleEq)}`;
+    broadScopeCheck = `${solePopulatedSource(sourceScope.notEq)} OR ${broadScopeShareSql(sourceScope.eq, sourceScope.sampleEq)}`;
   } else if (!otherSelective && typeScope) {
     const typeBroad = broadScopeShareSql(typeScope.eq, typeScope.sampleEq);
     broadScopeCheck = sourceScope
-      ? `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) AND ${typeBroad}`
+      ? `${solePopulatedSource(sourceScope.notEq)} AND ${typeBroad}`
       : typeBroad;
   }
   return {
     full: `${chunkFilters}${pageFilters} AND cc.modality = 'text'`,
     chunkFilters,
     pageFilters,
+    scopeFilter: `${selectivePageFilters}${sourceFilter}`,
     pageFiltered,
     sourceFiltered,
     ...(broadScopeCheck ? { broadScopeCheck } : {}),
@@ -219,46 +225,70 @@ function fencedChunkCountScan(m: KeywordMatch): string {
       OFFSET 0`;
 }
 
-function buildChunkDrivenCountExpr(m: KeywordMatch): string {
+function buildChunkDrivenCountSql(m: KeywordMatch, broadScopeCheck?: string): string {
   const fenced = fencedChunkCountScan(m);
-  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe;
+  const scopeCheckCte = broadScopeCheck
+    ? `scope_check AS MATERIALIZED (
+      SELECT (${broadScopeCheck}) AS is_broad
+    ),
+    `
+    : '';
+  const broadGuard = broadScopeCheck ? '(SELECT is_broad FROM scope_check)' : '';
+  const sampleWhere = broadGuard ? `WHERE ${broadGuard}` : '';
+  const overflowGuard = broadGuard
+    ? `CASE WHEN ${broadGuard} THEN (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE} ELSE false END`
+    : `(SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE}`;
+  // chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc') once across all candidate arms
+  const narrowArm = broadScopeCheck
+    ? `
+    UNION ALL
+    SELECT page_id, body_generation, NULL::bigint AS prior_gen, false AS had_sample FROM (
+      -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+      SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
+      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
+      ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
+    ) narrow_cc`
+    : '';
+  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied once in the LATERAL probe;
   // DISTINCT ON (page_id) ORDER BY body_generation ASC NULLS FIRST preserves (body_generation IS NULL OR body_generation <= p.body_generation) while emitting at most one row per page so LIMIT stops immediately.
-  return `(
-    WITH sample_chunks AS MATERIALIZED (
+  return `WITH ${scopeCheckCte}sample_chunks AS MATERIALIZED (
       SELECT cc.page_id, cc.body_generation
       FROM (${fenced}) cc
+      ${sampleWhere}
       LIMIT ${KEYWORD_COUNT_CHUNK_SAMPLE}
     ),
-    sample_pages AS MATERIALIZED (
-      SELECT p.id
-      FROM (
-        SELECT DISTINCT ON (page_id) page_id, body_generation
-        FROM sample_chunks
-        ORDER BY page_id, body_generation ASC NULLS FIRST
-      ) cc
-      CROSS JOIN LATERAL (
-        SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
-        WHERE p.id = cc.page_id ${m.pageFilters}
-        LIMIT 1
-      ) p
-      LIMIT ${KEYWORD_COUNT_CAP + 1}
-    )
-    SELECT CASE WHEN (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE} AND (SELECT count(*) FROM sample_pages) < ${KEYWORD_COUNT_CAP + 1} THEN (
-      SELECT count(*)::int FROM (
-        SELECT p.id FROM (
+    sample_distinct AS MATERIALIZED (
+      SELECT DISTINCT ON (page_id) page_id, body_generation
+      FROM sample_chunks
+      ORDER BY page_id, body_generation ASC NULLS FIRST
+    ),
+    cand AS (
+      SELECT page_id, body_generation, NULL::bigint AS prior_gen, false AS had_sample
+      FROM sample_distinct${broadGuard ? ` WHERE ${broadGuard}` : ''}
+      UNION ALL
+      SELECT page_id, body_generation, prior_gen, had_sample FROM (
+        SELECT overflow_cc.page_id, overflow_cc.body_generation, sd.body_generation AS prior_gen, (sd.page_id IS NOT NULL) AS had_sample
+        FROM (
           SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
           FROM (${fenced}) cc
           ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
-        ) cc
-        CROSS JOIN LATERAL (
-          SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
-          WHERE p.id = cc.page_id ${m.pageFilters}
-          LIMIT 1
-        ) p
-        LIMIT ${KEYWORD_COUNT_CAP + 1}
-      ) full_matched
-    ) ELSE (SELECT count(*)::int FROM sample_pages) END
-  )`;
+        ) overflow_cc
+        LEFT JOIN sample_distinct sd ON sd.page_id = overflow_cc.page_id
+      ) overflow_joined
+      WHERE ${overflowGuard}${narrowArm}
+    )
+    SELECT count(*)::int AS n FROM (
+      SELECT p.id
+      FROM cand cc
+      CROSS JOIN LATERAL (
+        SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
+        WHERE p.id = cc.page_id ${m.pageFilters}
+          AND (CASE WHEN NOT cc.had_sample THEN true ELSE NOT (cc.prior_gen IS NULL OR (cc.prior_gen <= p.body_generation) IS TRUE) END)
+        LIMIT 1
+      ) p
+      LIMIT ${KEYWORD_COUNT_CAP + 1}
+    ) matched`;
 }
 
 function buildFencedHandleCountSql(m: KeywordMatch): string {
@@ -294,9 +324,9 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
     }
     return { sql: pageJoinSql, params };
   }
-  if (m.chunkDriven) return { sql: `SELECT ${buildChunkDrivenCountExpr(m)}::int AS n`, params, chunkDriven: true, preferIndex: true };
+  if (m.chunkDriven) return { sql: buildChunkDrivenCountSql(m), params, chunkDriven: true, preferIndex: true };
   if (m.broadScopeCheck) {
-    return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN ${buildChunkDrivenCountExpr(m)} ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
+    return { sql: buildChunkDrivenCountSql(m, m.broadScopeCheck), params, preferIndex: true };
   }
   return { sql: pageJoinSql, params };
 }
@@ -349,13 +379,46 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
           OFFSET 0
         ) p`;
   };
+  let leadingCtes = '';
   let arms: string[];
   if (useChunkDriven) {
     arms = [buildChunkArm()];
   } else if (!handlesOnly && !m.handleWhere && m.broadScopeCheck) {
+    const fencedChunks = `-- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+          SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation
+          FROM content_chunks cc
+          WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
+          OFFSET 0`;
+    const broadCandidates = m.allPositiveBoosts
+      ? `SELECT cc.page_id, cc.chunk_id, cc.body_generation, cc.raw_score FROM (
+          SELECT DISTINCT ON (cc.page_id, cc.body_generation)
+            cc.page_id, cc.id AS chunk_id, cc.body_generation,
+            (${m.rawRank})::float8 AS raw_score
+          FROM (${fencedChunks}) cc
+          ORDER BY cc.page_id, cc.body_generation, raw_score DESC, cc.id ASC
+        ) cc WHERE (SELECT is_broad FROM scope_check)`
+      : `SELECT cc.page_id, cc.id AS chunk_id, cc.body_generation, (${m.rawRank})::float8 AS raw_score
+        FROM (${fencedChunks}) cc
+        WHERE (SELECT is_broad FROM scope_check)`;
+    leadingCtes = `scope_check AS MATERIALIZED (
+        SELECT (${m.broadScopeCheck}) AS is_broad
+      ), raw_candidates AS (
+        ${broadCandidates}
+        UNION ALL
+        -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+        SELECT cc.page_id, cc.id AS chunk_id, cc.body_generation, (${m.rawRank})::float8 AS raw_score
+        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
+      ), `;
     arms = [
-      `SELECT * FROM (${buildChunkArm()}) cd WHERE (${m.broadScopeCheck})`,
-      `SELECT cc.page_id, cc.id AS chunk_id, ${m.score} AS score FROM ${FROM} WHERE ${m.where} AND NOT (${m.broadScopeCheck})`,
+      `-- chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied once in the LATERAL page probe
+        SELECT p.id AS page_id, cc.chunk_id, (cc.raw_score * ${m.factor})::float8 AS score
+        FROM raw_candidates cc
+        CROSS JOIN LATERAL (
+          SELECT p.id, p.slug, p.frontmatter FROM pages p JOIN sources s ON s.id = p.source_id
+          WHERE p.id = cc.page_id ${m.pageFilters}
+          OFFSET 0
+        ) p`,
     ];
   } else {
     arms = [
@@ -373,7 +436,7 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
   params.push(page.limit, page.offset ?? 0);
   const messageId = `NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL`;
   return {
-    sql: `WITH matched AS (
+    sql: `WITH ${leadingCtes}matched AS (
         ${arms.join('\n        UNION ALL\n        ')}
       ), best AS (
         SELECT DISTINCT ON (page_id) page_id, chunk_id, score FROM matched ORDER BY page_id, score DESC, chunk_id ASC
