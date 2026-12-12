@@ -59,9 +59,10 @@ function mask(text: string, token: string, tokenId: string): string {
     .replace(/"([a-z_]*(?:_ms|elapsed|duration)[a-z_]*)":\s*\d+(?:\.\d+)?/gi, '"$1":<ms>');
 }
 
-async function openBrain(kind: string): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
+/** Opens one brain; the PGLite engine comes from the caller's beforeAll, as test isolation requires. */
+async function openBrain(kind: string, pglite: () => PGLiteEngine): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
   if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
-  const e = new PGLiteEngine();
+  const e = pglite();
   await e.connect({ engine: 'pglite' } as never);
   await e.initSchema();
   return { engine: e, close: () => e.disconnect() };
@@ -149,9 +150,10 @@ for (const kind of testBackends()) for (const { label, cited: CITED, decoy: DECO
     let missingAuth: Auth;
 
     beforeAll(async () => {
-      exists = await openBrain(kind);
+      const pglite = () => new PGLiteEngine();
+      exists = await openBrain(kind, pglite);
       existsAuth = await seed(exists.engine, CITED);
-      missing = await openBrain(kind);
+      missing = await openBrain(kind, pglite);
       missingAuth = await seed(missing.engine, DECOY);
     }, 180_000);
 
