@@ -22,6 +22,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { getMember } from '../access/members.ts';
+import { checkBackgroundChatSource, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
 
 export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
 export const OWNER_MENTION_UNVERIFIED_NOTE = 'owner mention unverified';
@@ -35,7 +36,7 @@ export const OWNER_MOVE_NOTE = 'owner entity moved';
  * `names` is the owner card the extractor gets on such a page: the owner's name, aliases and email addresses, so it
  * knows the owner when other speakers name them. It never proves who spoke; only the label does.
  */
-export interface ConversationOwner { entity: string; also: string[]; label: string | null; basis?: SpeakerOwnerBasis | null; names?: string[] }
+export interface ConversationOwner { entity: string; also: string[]; label: string | null; basis?: SpeakerOwnerBasis | null; names?: string[]; contributingRefs?: BackgroundChatSourceRef[] }
 
 /** Names on the owner card at most: a page's aliases list can be long, and the line rides every window. */
 export const OWNER_CARD_NAMES_CAP = 8;
@@ -76,12 +77,37 @@ const listed = (value: unknown): unknown[] => {
  * conversation's source when the owner page has none of its own), and the owner's email identifiers, each a short
  * single-line name, without the speaker label itself, at most OWNER_CARD_NAMES_CAP.
  */
-export async function ownerCardNames(engine: BrainEngine, sourceId: string, identity: OwnerIdentity, label: string): Promise<string[]> {
+export async function ownerCardWithRefs(
+  engine: BrainEngine,
+  sourceId: string,
+  identity: OwnerIdentity,
+  label: string,
+  opts: { requireBackgroundChatPermitted?: boolean } = {},
+): Promise<{ names: string[]; contributingRefs: BackgroundChatSourceRef[] }> {
   const raw: unknown[] = [];
+  const contributingRefs: BackgroundChatSourceRef[] = [];
+  const bgOnly = opts.requireBackgroundChatPermitted === true;
   if (identity.member) raw.push((await getMember(engine, identity.member))?.display_name);
-  const page = await engine.getPage(identity.entity.slug, { sourceId: identity.entity.source_id ?? sourceId });
-  if (page) raw.push(page.title, ...listed(page.frontmatter?.aliases));
-  raw.push(...identity.identifiers.filter(i => i.kind !== 'member_link').map(i => i.value));
+  const entitySourceId = identity.entity.source_id ?? sourceId;
+  let entityAllowed = true;
+  if (bgOnly) {
+    const v = await checkBackgroundChatSource(engine, entitySourceId);
+    entityAllowed = v.permitted;
+    if (v.permitted) contributingRefs.push({ sourceId: entitySourceId, expectedIncarnation: v.incarnation });
+  }
+  if (entityAllowed) {
+    const page = await engine.getPage(identity.entity.slug, { sourceId: entitySourceId });
+    if (page) raw.push(page.title, ...listed(page.frontmatter?.aliases));
+  }
+  for (const id of identity.identifiers) {
+    if (id.kind === 'member_link') continue;
+    if (bgOnly && id.source_id) {
+      const v = await checkBackgroundChatSource(engine, id.source_id);
+      if (!v.permitted) continue;
+      contributingRefs.push({ sourceId: id.source_id, expectedIncarnation: v.incarnation });
+    }
+    raw.push(id.value);
+  }
   const seen = new Set([label.toLowerCase()]);
   const names: string[] = [];
   for (const value of raw) {
@@ -91,7 +117,17 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
     names.push(name);
     if (names.length === OWNER_CARD_NAMES_CAP) break;
   }
-  return names;
+  return { names, contributingRefs };
+}
+
+export async function ownerCardNames(
+  engine: BrainEngine,
+  sourceId: string,
+  identity: OwnerIdentity,
+  label: string,
+  opts: { requireBackgroundChatPermitted?: boolean } = {},
+): Promise<string[]> {
+  return (await ownerCardWithRefs(engine, sourceId, identity, label, opts)).names;
 }
 
 const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
@@ -135,14 +171,25 @@ export function isOwnerLabelRef(owner: Pick<ConversationOwner, 'label'>, raw: st
   return trimmed !== '' && trimmed === owner.label.trim().toLowerCase();
 }
 
-export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {
+export async function conversationOwner(
+  engine: BrainEngine,
+  sourceId: string,
+  page: Pick<Page, 'slug'>,
+  opts: { requireBackgroundChatPermitted?: boolean } = {},
+): Promise<ConversationOwner> {
   const [read] = await readSpeakerOwners(engine, [{ source_id: sourceId, slug: page.slug }]);
   const identity = await sourceIdentity(engine, sourceId);
   if (read?.status !== 'trusted') return { ...ownerOf(identity, sourceId), label: null, basis: null };
   const label = read.marker!.label;
   const basis = read.marker!.basis;
-  const names = await ownerCardNames(engine, sourceId, identity, label);
-  return { ...ownerOf(identity, sourceId), label, basis, ...(names.length ? { names } : {}) };
+  const { names, contributingRefs } = await ownerCardWithRefs(engine, sourceId, identity, label, opts);
+  return {
+    ...ownerOf(identity, sourceId),
+    label,
+    basis,
+    ...(names.length ? { names } : {}),
+    ...(contributingRefs.length ? { contributingRefs } : {}),
+  };
 }
 
 /** One fact row after the guard; `inferred` marks a subject mention inference supplied. A kept owner fact goes to the owner entity. */

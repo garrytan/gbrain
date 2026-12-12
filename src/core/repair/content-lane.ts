@@ -116,6 +116,7 @@ export interface ContentLaneOptions {
    * A kind bound to its `--expect` hash is rethrown too: the operator approved that set, so a refusal answers the command. */
   signal?: AbortSignal;
   logger?: OperationContext['logger'];
+  unattended?: boolean;
 }
 
 export interface ContentLaneResult {
@@ -173,7 +174,7 @@ export async function runContentLane(engine: BrainEngine, scope: RepairScope, op
     let result: RepairResult;
     try {
       result = await runner.run(kind, scope, { explicit: true, limit: opts.limit, sourceFlag: opts.sourceFlag, only: opts.only, skip: opts.skip, noLlm: opts.noLlm,
-        maxLlmUsd: allowance(), deadline: opts.deadline, ...(expect ? { expect } : {}) });
+        maxLlmUsd: allowance(), deadline: opts.deadline, ...(opts.unattended ? { unattended: true } : {}), ...(expect ? { expect } : {}) });
       kindRun.succeed();
     } catch (error) {
       if (opts.signal?.aborted || expect) throw error;

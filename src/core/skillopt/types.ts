@@ -193,6 +193,8 @@ export interface SkillOptOpts {
   writeCapture?: boolean;
   /** F11: optional held-out test set path (validates winner before mutate). */
   heldOutPath?: string;
+  /** Unattended cycle/job run: enforce per-source `background_chat` policy across input files, rollout tools, and LLM calls. */
+  enforceBackgroundChat?: boolean;
   json: boolean;
 
   // ─── Eval-internal ablation knobs (NOT exposed on the CLI) ───────────────

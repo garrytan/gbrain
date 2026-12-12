@@ -35,6 +35,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { autoDetectSkillsDirReadOnly } from '../repo-root.ts';
+import { BackgroundChatRefusedError } from '../background-chat-policy.ts';
 import { StructuredAgentError } from '../errors.ts';
 import { buildModelsPlan, formatModelsBanner, resolveSkillOptModels, skillOptModelOpts } from './models-plan.ts';
 import { runSkillOpt } from './orchestrator.ts';
@@ -222,6 +223,7 @@ export async function runPhaseSkillopt(opts: SkilloptPhaseOpts): Promise<Skillop
         maxCostUsd: effectiveCap,
         maxRuntimeMin: 10, // shorter wall-clock cap for the nightly path
         force: false,
+        enforceBackgroundChat: true,
       };
       const result = await runSkillOpt(skillOptOpts);
       const receipt = result.receipt;
@@ -241,6 +243,10 @@ export async function runPhaseSkillopt(opts: SkilloptPhaseOpts): Promise<Skillop
       const stateKey = result.outcome === 'errored' ? 'last_error' : 'last_run';
       await engine.setConfig(`cycle.skillopt.${stateKey}.${c.name}`, String(Date.now()));
     } catch (err) {
+      if (err instanceof BackgroundChatRefusedError) {
+        results.push({ skill: c.name, outcome: 'skipped', cost_usd: 0, reason: 'source_background_chat_off' });
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (err instanceof StructuredAgentError && errorCode(err.envelope.message) === 'reservation_exceeds_cap') {
         if (effectiveCap < perSkillCap) {

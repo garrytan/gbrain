@@ -339,6 +339,22 @@ export class BudgetMeter {
     return { allowed: true, estimatedCostUsd: cost, cumulativeCostUsd: this.cumulativeUsd, budgetUsd };
   }
 
+  refundCall(estimatedCostUsd: number, label: string, reason: string): void {
+    if (!Number.isFinite(estimatedCostUsd) || estimatedCostUsd <= 0) return;
+    this.cumulativeUsd = Math.max(0, this.cumulativeUsd - estimatedCostUsd);
+    writeLedgerLine(this.auditPath, {
+      schema_version: 1,
+      phase: this.opts.phase,
+      ts: new Date().toISOString(),
+      event: 'refund',
+      label,
+      reason,
+      estimated_cost_usd: estimatedCostUsd,
+      cumulative_cost_usd: this.cumulativeUsd,
+      budget_usd: this.budgetCapUsd,
+    });
+  }
+
   /** Configured USD cap for this cycle (0 = spend nothing, Infinity = unlimited). */
   get budgetCapUsd(): number { return Math.max(0, this.opts.budgetUsd); }
 

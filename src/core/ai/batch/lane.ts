@@ -25,7 +25,8 @@ import { recordChatUsage } from '../chat-usage.ts';
 import { settle as settleSpendHold } from '../../minions/budget-meter.ts';
 import { resolveChatContextTokens } from '../model-resolver.ts';
 import { priceFor, type PricingOverrides } from '../../budget/reservation-cost.ts';
-import { BudgetExhausted, loadPricingOverrides, type BudgetTracker } from '../../budget/budget-tracker.ts';
+import { BudgetExhausted, loadPricingOverrides, type BudgetReservation, type BudgetTracker } from '../../budget/budget-tracker.ts';
+import { BackgroundChatRefusedError } from '../../background-chat-policy.ts';
 import { priceAtPromptSize, pricingForRoute } from '../../model-pricing.ts';
 import { AnthropicBatches, BatchProviderError, BatchScopeRefused, scopeFingerprint, type ProviderResultLine } from './anthropic-batches.ts';
 import { BatchLaneUnsupported, BatchQueued, batchSignalOf } from './errors.ts';
@@ -259,19 +260,25 @@ export class BatchLane {
     let cursor = 0;
     while (cursor < bounded.length) {
       const chunk: typeof bounded = [];
+      const holdIds: Array<BudgetReservation | undefined> = [];
       let bytes = 0;
       while (cursor < bounded.length && chunk.length < maxRequests && bytes + bounded[cursor]!.bytes <= MAX_BATCH_BYTES) {
         const c = bounded[cursor]!;
         if (!await recheck(c.origin)) { report.dropped_recheck++; cursor++; continue; }
-        try { this.opts.tracker?.holdUsd(c.worst, this.opts.model, 'model_batch.hold'); }
+        let holdId: BudgetReservation | undefined;
+        try { holdId = this.opts.tracker?.holdUsd(c.worst, this.opts.model, 'model_batch.hold'); }
         catch (err) { if (err instanceof BudgetExhausted) { report.budget_stopped = bounded.length - cursor; cursor = bounded.length; break; } throw err; }
-        chunk.push(c); bytes += c.bytes; cursor++;
+        chunk.push(c); holdIds.push(holdId); bytes += c.bytes; cursor++;
       }
       if (chunk.length === 0) break;
       const outcome = await this.sendChunk(chunk, incarnation, signal);
       report.submitted += outcome.submitted;
-      if (outcome.state !== 'failed') report.waiting += chunk.length;
-      report.reserved_usd += chunk.reduce((s, c) => s + c.worst, 0);
+      if (outcome.state !== 'failed') {
+        report.waiting += chunk.length;
+        report.reserved_usd += chunk.reduce((s, c) => s + c.worst, 0);
+      } else {
+        for (const holdId of holdIds) this.opts.tracker?.release(holdId);
+      }
       report.batches.push(outcome.id);
       if (outcome.state === 'unknown_submission') report.unknown_submission++;
       if (outcome.refused) { report.refused = outcome.refused; break; }
@@ -317,8 +324,11 @@ export class BatchLane {
         await ledger.setBatchState(this.engine, id, 'unknown_submission', { last_error: (err as Error).message, spend_reservations: reservations });
         return { id, state: 'unknown_submission', submitted: 0, refused: 'the batch submission did not confirm; it is held until reconciled (gbrain batch status)' };
       }
-      const reason = isAIInvocationPolicyError(err) ? `refused by the spend policy: ${(err as Error).message}` : (err as Error).message;
-      await releaseToQueue(this.engine, { id, spend_reservations: null }, reason, 0, ['unknown_submission']);
+      const isBgRefusal = err instanceof BackgroundChatRefusedError;
+      const reason = isBgRefusal
+        ? (err as Error).message
+        : isAIInvocationPolicyError(err) ? `refused by the spend policy: ${(err as Error).message}` : (err as Error).message;
+      await releaseToQueue(this.engine, { id, spend_reservations: null }, reason, 0, ['unknown_submission'], { undoAttempt: isAIInvocationPolicyError(err) });
       this.submitDisabled = reason;
       return { id, state: 'failed', submitted: 0, refused: reason };
     }
@@ -440,11 +450,11 @@ async function reconcileUnknown(engine: BrainEngine, batch: BatchRow, transport:
  * counted. Only from a state in `from`, so a batch another pickup adopted or collected meanwhile is left alone. Its
  * spend-meter holds settle at `settledUsd`. Returns whether it released.
  */
-async function releaseToQueue(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 'spend_reservations'>, reason: string, settledUsd: number, from: readonly BatchState[]): Promise<boolean> {
+async function releaseToQueue(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 'spend_reservations'>, reason: string, settledUsd: number, from: readonly BatchState[], opts?: { undoAttempt?: boolean }): Promise<boolean> {
   let released = false;
   await engine.transaction(async tx => {
     released = await ledger.setBatchState(tx, batch.id, 'failed', { last_error: reason, settled_usd: settledUsd }, from);
-    if (released) await ledger.requeueItemsOfBatch(tx, batch.id);
+    if (released) await ledger.requeueItemsOfBatch(tx, batch.id, opts);
   });
   if (released) await settleSpendHolds(engine, batch, settledUsd);
   return released;

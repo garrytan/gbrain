@@ -37,6 +37,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef, ContentBlock, OneshotFallbackReason } from '../types.ts';
 import { chat as gatewayChat, type ChatMessage, type ChatResult } from '../../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../../ai/invocation-guard.ts';
 import { parseLlmJson } from '../../llm-json.ts';
 import { PAGE_SLUG_SEG } from '../../cjk.ts';
 import { matchesSlugAllowList } from '../../ops/context.ts';
@@ -466,7 +467,7 @@ export async function runSubagentOneshot(args: OneshotArgs): Promise<OneshotOutc
         return { kind: 'fallback', reason: 'oneshot_timeout' };
       }
       // A failed re-ask (prompt_too_long from the longer context, or a transport error) keeps the first answer.
-      if (turn > 0 && !ctx.signal?.aborted) break;
+      if (turn > 0 && !ctx.signal?.aborted && !isAIInvocationPolicyError(err)) break;
       // Same terminal classification as the gateway-loop path's
       // runLoopConvertingLeaseLoss (subagent.ts): `chat()` here is the SAME
       // gateway.chat() entrypoint, so a 400 "prompt is too long" arrives

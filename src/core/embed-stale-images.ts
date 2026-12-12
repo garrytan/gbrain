@@ -31,6 +31,7 @@ import { resolveRecordedImageFile, type DirectoryListings, type RecordedImageFil
 import { importManagedFile } from './persistence/import-mutations.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { OCR_REQUIRED_ERROR, safeChunksFilter } from './search/safe-chunks.ts';
+import { backgroundChatPermittedSql } from './background-chat-policy.ts';
 import { projectionClassSql } from './page-state/projection-class.ts';
 import { serr } from './console-prefix.ts';
 import { gitChildEnv } from './git-env.ts';
@@ -82,10 +83,11 @@ export async function embedStaleImages(
   // #6803: an unsealed image is a candidate only in the reimport class; a sealed one keeps its two incompleteness arms.
   const scope = `FROM pages p JOIN sources s ON s.id = p.source_id CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS cls) k
       WHERE p.page_kind = 'image' AND p.deleted_at IS NULL${opts.sourceId ? ' AND p.source_id = $2' : ''}`;
+  const ocrAllowedSql = `($1 AND ${backgroundChatPermittedSql('s.id')})`;
   const unsealed = 'p.text_projection_revision IS DISTINCT FROM p.knowledge_revision';
   const incompleteSealed = `(NOT (${safeChunksFilter('p')})
           OR NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL)
-          OR ($1 AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
+          OR (${ocrAllowedSql} AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
   const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
     `SELECT p.slug, p.source_id, p.source_path, s.local_path ${scope}
         AND CASE WHEN ${unsealed} THEN k.cls = 'reimport' ELSE ${incompleteSealed} END
@@ -93,7 +95,7 @@ export async function embedStaleImages(
   const [counts] = await engine.executeRaw<Record<'reimport' | 'incomplete_sealed' | 'ocr_required' | 'sealable' | 'protected' | 'archived', number>>(
     `SELECT COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'reimport')::int AS reimport,
         COUNT(*) FILTER (WHERE NOT (${unsealed}) AND ${incompleteSealed})::int AS incomplete_sealed,
-        COUNT(*) FILTER (WHERE NOT $1 AND ${unsealed} AND k.cls = 'reimport' AND p.chunker_version < 0)::int AS ocr_required,
+        COUNT(*) FILTER (WHERE NOT (${ocrAllowedSql}) AND ${unsealed} AND k.cls = 'reimport' AND p.chunker_version < 0)::int AS ocr_required,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'sealable')::int AS sealable,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'protected')::int AS protected,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'archived')::int AS archived ${scope}`, params);

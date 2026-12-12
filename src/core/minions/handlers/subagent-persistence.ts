@@ -38,6 +38,8 @@ export interface PersistedToolExec {
 
 export interface PriorToolV2Row {
   stableKey: string;
+  toolName?: string;
+  input?: unknown;
   status: 'pending' | 'complete' | 'failed';
   output: unknown;
   error: string | null;
@@ -57,7 +59,7 @@ export interface PriorToolV2Row {
 export async function loadPriorToolsV2(engine: BrainEngine, jobId: number): Promise<PriorToolV2Row[]> {
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `SELECT message_idx, tool_use_id, tool_name, ordinal, gbrain_tool_use_id::text AS gbrain_tool_use_id,
-            status, output, error
+            input, status, output, error
        FROM subagent_tool_executions
       WHERE job_id = $1
       ORDER BY message_idx, COALESCE(ordinal, 0), id`,
@@ -73,6 +75,8 @@ export async function loadPriorToolsV2(engine: BrainEngine, jobId: number): Prom
       : `legacy:${jobId}:${r.message_idx}:${r.tool_use_id}:${r.tool_name}`;
     return {
       stableKey,
+      toolName: (r.tool_name as string | undefined) ?? undefined,
+      input: r.input == null ? undefined : (typeof r.input === 'string' ? (() => { try { return JSON.parse(r.input as string); } catch { return r.input; } })() : r.input),
       status: r.status as 'pending' | 'complete' | 'failed',
       output: r.output,
       error: (r.error as string | null) ?? null,
@@ -261,7 +265,7 @@ export async function finalizeWriteAccounting(
       opts.scopeToolUseIdPrefix ? [jobId, `${opts.scopeToolUseIdPrefix}%`] : [jobId],
     );
   } catch (e) {
-    if (opts.requireWrites) {
+    if (opts.requireWrites && result.stop_reason !== 'source_background_chat_off') {
       // Fail CLOSED for write-required jobs: returning the result unchanged
       // here would complete an all-writes-failed job on the exact pool
       // failure this accounting exists to survive. The rethrow is retryable
@@ -288,13 +292,13 @@ export async function finalizeWriteAccounting(
     pages_written: written,
     pages_failed: failed,
   };
-  if (opts.requireWrites && attempted > 0 && written === 0) {
+  if (opts.requireWrites && result.stop_reason !== 'source_background_chat_off' && attempted > 0 && written === 0) {
     const firstError = settled.find(r => r.status === 'failed' && r.error)?.error ?? 'unknown write error';
     throw new UnrecoverableError(
       `all ${failed} put_page write(s) failed — job produced zero pages (first error: ${firstError})`,
     );
   }
-  if (opts.requireWrites && attempted === 0 && !(await isLegitimateZeroWrite(engine, jobId, result, opts))) {
+  if (opts.requireWrites && result.stop_reason !== 'source_background_chat_off' && attempted === 0 && !(await isLegitimateZeroWrite(engine, jobId, result, opts))) {
     throw new UnrecoverableError(
       result.stop_reason === 'end_turn'
         ? 'job produced zero required put_page writes — a clean model finish does not satisfy require_writes'

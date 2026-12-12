@@ -98,6 +98,9 @@ describe('#6782 the phase memoizes a reported empty reply with a tombstone', () 
     const captured: Array<{ sql: string; params: unknown[] }> = [];
     const engine = {
       kind: 'pglite',
+    async listActiveSourceConfigs() { return [{ id: 'default', config: {}, archived: false }]; },
+    async readSourceRow(id: string) { return { id, local_path: null, config: {}, archived: false }; },
+    async readSourceIncarnation(_id: string) { return { config: {}, incarnation: 'fixture' }; },
       async executeRaw<T>(sql: string, params?: unknown[]): Promise<T[]> {
         captured.push({ sql, params: params ?? [] });
         if (sql.includes('FROM persistence_brain')) return [{ enabled: false } as unknown as T];

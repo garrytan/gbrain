@@ -36,6 +36,7 @@
  * through the gateway's chat transport seam (`__setChatTransportForTests`).
  */
 import { providerItemRefusal } from '../ai/errors.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatMessage, type ChatResult } from '../ai/gateway.ts';
 import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
@@ -287,6 +288,7 @@ export async function callTier3(req: Tier3Request, opts: Tier3CallOptions): Prom
     result = await chat({ model: opts.model, system: prompt.system, messages, maxTokens: budget.maxOutputTokens, allowFallback: false,
       thinking: 'off', purpose: 'fence_repair', ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { abortSignal: opts.signal } : {}) });
   } catch (error) {
+    if (isAIInvocationPolicyError(error)) throw error;
     return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error' };
   }
   if (result.stopReason === 'refusal' || result.stopReason === 'content_filter') return { ok: false, reason: 'llm_refused', text: result.text, result };

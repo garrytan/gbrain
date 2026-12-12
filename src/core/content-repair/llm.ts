@@ -32,6 +32,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { providerItemRefusal } from '../ai/errors.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatResult } from '../ai/gateway.ts';
 import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { mergedProviderEnv } from '../ai/provider-env.ts';
@@ -123,6 +125,7 @@ export async function askJudgment(input: JudgmentInput, opts: { model: string; t
     result = await chat({ model: opts.model, system: typeof system!.content === 'string' ? system!.content : '', messages, maxTokens: budget.maxOutputTokens, allowFallback: false,
       thinking: 'off', purpose: 'content_repair', ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.signal ? { abortSignal: opts.signal } : {}) });
   } catch (error) {
+    if (isAIInvocationPolicyError(error)) throw error;
     return { ok: false, reason: providerItemRefusal(error) ? 'llm_refused' : 'llm_unavailable', error: error instanceof Error ? error.name : 'Error' };
   }
   const parsed = parseJudgmentAnswer(result, { held: input.held.slug, named: input.named?.slug ?? null });
@@ -145,6 +148,7 @@ export interface JudgmentCallOptions {
   /** Injectable for tests; default the fence repair's ledger identity and attempt store on `engine`. */
   ledger?: DailyLedger;
   store?: AttemptStore;
+  unattended?: boolean;
 }
 
 export type JudgmentOutcome =
@@ -206,7 +210,19 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
     await store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
     return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
   }
-  const answer = await askJudgment(input, { model, timeoutMs: opts.timeoutMs });
+  const runJudge = () => askJudgment(input, { model, timeoutMs: opts.timeoutMs });
+  let answer: Awaited<ReturnType<typeof askJudgment>>;
+  try {
+    answer = opts.unattended ? await withBackgroundChatPreflight(engine, [opts.sourceId], runJudge) : await runJudge();
+  } catch (error) {
+    if (isAIInvocationPolicyError(error)) {
+      await ledger.settle(reserved.reservation.id, 0);
+      await store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
+      await store.transient(claim, 'source_background_chat_off');
+      return { ok: false, reason: 'source_background_chat_off', spentUsd: 0, message: error instanceof Error ? error.message : 'Background chat is disabled for this source.' };
+    }
+    throw error;
+  }
   const actual = answer.result ? chatCallUsd(model, { inputTokens: answer.result.usage.input_tokens, outputTokens: answer.result.usage.output_tokens }, opts.overrides).usd : estimate;
   const settle = await ledger.settle(reserved.reservation.id, actual);
   const spent = settle.settled ? settle.actualUsd : actual;

@@ -39,7 +39,14 @@ import {
   type ChronicleDropCounts, type ChronicleJudge, type ChronicleJudgeResult,
 } from './extract-events.ts';
 import { endedInviteProposal, markInviteEvents } from './invite-projection.ts';
-import { RETIRE_REASONS, reserveChronicleSlot } from './ledger.ts';
+import { RETIRE_REASONS, releaseChronicleSlot, reserveChronicleSlot } from './ledger.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import {
+  BackgroundChatRefusedError,
+  checkBackgroundChatSource,
+  isExplicitBackgroundChatOptOut,
+  withBackgroundChatPreflight,
+} from '../background-chat-policy.ts';
 import { CAMPAIGN_PRICING_POLICY, rowMaxAttempts } from './campaign.ts';
 import { CHRONICLE_RETIRED_BY, pinDepth, publishChronicleGeneration, type ChronicleDepthPin } from './publish.ts';
 import { describeMalformedProposals, diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
@@ -302,9 +309,32 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
       return done(prior.refused ? 'skipped' : 'failed', reason);
     }
   }
-  if (auto && !invite && !(await reserveChronicleSlot(engine, settings.dailyLimit, { sourceId: row.source_id, pageId: Number(row.page_id), contentHash: row.content_hash }))) {
-    await setNextAttempt(engine, row, null);
-    return { kind: 'deferred', reason: 'daily_limit' };
+  const undoAttempt = async (): Promise<number> => {
+    const [restored] = await engine.executeRaw<{ attempts: number }>(
+      `UPDATE chronicle_page_state SET attempts=GREATEST(0, attempts-1) WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,
+      [...key(row)]);
+    return restored ? Number(restored.attempts) : Math.max(0, row.attempts - 1);
+  };
+  const sourceRef = { sourceId: row.source_id, expectedIncarnation: pin.incarnation };
+  if (!invite) {
+    const bgVerdict = await checkBackgroundChatSource(engine, sourceRef);
+    if (!bgVerdict.permitted) {
+      const restoredAttempts = campaignAttempt(row) ? await undoAttempt() : row.attempts;
+      if (isExplicitBackgroundChatOptOut(bgVerdict.reason)) {
+        await finish(engine, row, restoredAttempts, { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null });
+        return done('skipped', 'source_background_chat_off');
+      }
+      await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, rowMaxAttempts(row) + 1));
+      return { kind: 'waiting', reason: bgVerdict.reason };
+    }
+  }
+  let reservationId: number | null = null;
+  if (auto && !invite) {
+    reservationId = await reserveChronicleSlot(engine, settings.dailyLimit, { sourceId: row.source_id, pageId: Number(row.page_id), contentHash: row.content_hash });
+    if (reservationId === null) {
+      await setNextAttempt(engine, row, null);
+      return { kind: 'deferred', reason: 'daily_limit' };
+    }
   }
   const attempts = campaignAttempt(row) ? row.attempts : (await engine.executeRaw<{ attempts: number }>(
     `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,
@@ -322,12 +352,24 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   let thrown: unknown = null;
   const parent = getCurrentBudgetTracker();
   try {
-    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : judge(judgeCtx.input)));
+    result = await withBudgetTracker(tracker, () => (invite
+      ? Promise.resolve({ events: [invite] })
+      : withBackgroundChatPreflight(engine, [sourceRef], () => judge(judgeCtx.input))));
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw error;
     thrown = error ?? new Error('judge failed');
   } finally {
     propagateSpend(parent, tracker);
+  }
+  if (thrown && isAIInvocationPolicyError(thrown)) {
+    if (reservationId !== null) await releaseChronicleSlot(engine, reservationId);
+    const restoredAttempts = await undoAttempt();
+    if (thrown instanceof BackgroundChatRefusedError && isExplicitBackgroundChatOptOut(thrown.reason)) {
+      await finish(engine, row, restoredAttempts, { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null });
+      return done('skipped', 'source_background_chat_off');
+    }
+    await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, maxAttempts + 1));
+    return { kind: 'waiting', reason: thrown instanceof BackgroundChatRefusedError ? thrown.reason : 'source_background_chat_off' };
   }
   const models = tracker.snapshot().models;
   const unpriced = models.some((m) => m.cost_usd === null && m.calls > 0);

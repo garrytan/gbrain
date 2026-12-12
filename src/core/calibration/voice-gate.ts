@@ -26,6 +26,7 @@
  */
 
 import { chat as gatewayChat } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import type { VoiceGateMode } from './templates.ts';
 import { resolveTierDefault } from '../model-config.ts';
 
@@ -214,6 +215,7 @@ export async function gateVoice<S>(opts: VoiceGateOpts<S>): Promise<VoiceGateRes
     try {
       candidate = await opts.generate({ attempt, feedback: lastReason });
     } catch (err) {
+      if (isAIInvocationPolicyError(err)) throw err;
       // Generator threw — treat as a failed attempt but continue. If both
       // attempts throw we fall through to the template (D11 fallback).
       lastReason = err instanceof Error ? err.message : 'generator_threw';

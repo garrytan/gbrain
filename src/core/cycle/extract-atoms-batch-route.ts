@@ -14,6 +14,7 @@ import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
+import { checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -192,7 +193,9 @@ export async function submitAtomBatch(engine: BrainEngine, sourceId: string, run
   if (!run.lane || run.lane.capturedCount === 0) return;
   const captured = run.lane.capturedCount;
   try {
-    run.submit = await run.lane.submit(atomBatchRecheck(engine, sourceId, run), signal);
+    const verdict = await checkBackgroundChatSource(engine, sourceId);
+    const sourceRef = verdict.permitted ? { sourceId, expectedIncarnation: verdict.incarnation } : sourceId;
+    run.submit = await withBackgroundChatPreflight(engine, [sourceRef], () => run.lane!.submit(atomBatchRecheck(engine, sourceId, run), signal));
   } catch (err) {
     console.error(`[extract_atoms] batch submit failed (items are asked again next run): ${err instanceof Error ? err.message : String(err)}`);
   }

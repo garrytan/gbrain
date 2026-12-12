@@ -63,6 +63,7 @@ import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { importFromContent } from '../import-file.ts';
 import { transcriptsDerivation } from './dream-taint.ts';
+import { rethrowIfBackgroundChatRefused, runGuardedGrounding } from './synthesize-background-chat.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { throwIfAborted } from '../abort-check.ts';
@@ -1453,7 +1454,7 @@ export async function verifyAndRepairDreamPages(
       if (prior) stats.preexisting_diffed++;
       const sources = ref.paths.map(sourceFor);
       const mechanical = verifyDreamPage(page, sources, { prior, checkedAt, supersession }, stats);
-      const verified = opts.grounding ? await opts.grounding.apply(mechanical, sources, `page:${ref.source_id}:${ref.slug}`, checkedAt) : mechanical;
+      const verified = opts.grounding ? await runGuardedGrounding(engine, ref.source_id, mechanical, () => opts.grounding!.apply(mechanical, sources, `page:${ref.source_id}:${ref.slug}`, checkedAt)) : mechanical;
       if (verified.changed) {
         const tags = await engine.getTags(ref.slug, { sourceId: ref.source_id });
         const next = { ...page, compiled_truth: verified.compiled_truth, timeline: verified.timeline, frontmatter: verified.frontmatter };
@@ -1484,7 +1485,7 @@ export async function verifyAndRepairDreamPages(
     } catch (e) {
       // Fail-open: a verify bug never kills the phase — but a cooperative
       // abort must still unwind.
-      throwIfAborted(opts.signal, '[dream] quote verify');
+      throwIfAborted(opts.signal, '[dream] quote verify'); rethrowIfBackgroundChatRefused(e);
       stats.errors++;
       const msg = e instanceof Error ? e.message : String(e);
       process.stderr.write(`[dream] quote verify ${ref.slug}@${ref.source_id} failed: ${msg}\n`);

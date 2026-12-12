@@ -531,6 +531,8 @@ export interface OperationContext {
   admissionOrigin?: import('../persistence/admission-origin.ts').AdmissionOrigin;
   /** The caller's self-declared agent label, read by an HTTP transport from X-Gbrain-Agent-Label (persistence/attribution.ts). Unverified text, never authority. */
   agentLabel?: string;
+  /** Unattended background subagent / SkillOpt read: suppress incidental expansion, decide, and cross-modal LLM stages inside search/query. */
+  suppressBackgroundDecide?: boolean;
   /**
    * Transport marker for auth-less remote surfaces (#1061). The stdio MCP
    * dispatch sets 'stdio' — it is deliberately `remote: true` (agent-facing,

@@ -21,6 +21,8 @@ import {
   type SkillOptModels,
 } from './models-plan.ts';
 import { runSkillOpt } from './orchestrator.ts';
+import { BackgroundChatRefusedError, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
+import { JobDeferredError } from '../minions/errors.ts';
 import { clampRemoteReflectMaxTokens } from './output-cap.ts';
 import { noteSkillOptLoopDeprecated } from './loop-deprecation.ts';
 import type { SkillOptOpts } from './types.ts';
@@ -103,36 +105,53 @@ export async function runSkillOptJob(engine: BrainEngine, rawData: unknown): Pro
   // A job queued before one-shot became the default carries no mode: it was queued for the loop.
   const optimizerMode = data.optimizer_mode === 'one-shot-rewrite' ? 'one-shot-rewrite' : 'reflect';
   noteSkillOptLoopDeprecated(optimizerMode);
-  const result = await runSkillOpt({
-    engine,
-    skillName,
-    skillsDir,
-    benchmarkPath,
-    epochs: Number(data.epochs ?? 4),
-    batchSize: Number(data.batch_size ?? 8),
-    lr: Number(data.lr ?? 4),
-    lrSchedule: (data.lr_schedule as 'cosine' | 'linear' | 'constant') ?? 'cosine',
-    split: (data.split as [number, number, number]) ?? [4, 1, 5],
-    ...skillOptModelOpts(models),
-    modelsStrict: data.models_strict === true,
-    reflectMaxTokens: clampRemoteReflectMaxTokens(data.reflect_max_tokens),
-    mode: (data.mode as 'patch' | 'rewrite') ?? 'patch',
-    optimizerMode,
-    dryRun: Boolean(data.dry_run),
-    noMutate: Boolean(data.no_mutate),
-    allowMutateBundled: Boolean(data.allow_mutate_bundled),
-    bootstrapReviewed: Boolean(data.bootstrap_reviewed),
-    ...(data.held_out_path ? { heldOutPath: String(data.held_out_path) } : {}),
-    json: true,
-    maxCostUsd: Number(data.max_cost_usd ?? 5.0),
-    maxCostSource: data.max_cost_source === 'default' ? 'default' : 'user',
-    maxRuntimeMin: Number(data.max_runtime_min ?? 30),
-    force: Boolean(data.force),
-  });
-  return {
-    outcome: result.outcome,
-    receipt: result.receipt,
-    mutated_skill_file: result.mutatedSkillFile,
-    proposed_path: result.proposedPath,
-  };
+  try {
+    const result = await runSkillOpt({
+      engine,
+      skillName,
+      skillsDir,
+      benchmarkPath,
+      epochs: Number(data.epochs ?? 4),
+      batchSize: Number(data.batch_size ?? 8),
+      lr: Number(data.lr ?? 4),
+      lrSchedule: (data.lr_schedule as 'cosine' | 'linear' | 'constant') ?? 'cosine',
+      split: (data.split as [number, number, number]) ?? [4, 1, 5],
+      ...skillOptModelOpts(models),
+      modelsStrict: data.models_strict === true,
+      reflectMaxTokens: clampRemoteReflectMaxTokens(data.reflect_max_tokens),
+      mode: (data.mode as 'patch' | 'rewrite') ?? 'patch',
+      optimizerMode,
+      dryRun: Boolean(data.dry_run),
+      noMutate: Boolean(data.no_mutate),
+      allowMutateBundled: Boolean(data.allow_mutate_bundled),
+      bootstrapReviewed: Boolean(data.bootstrap_reviewed),
+      ...(data.held_out_path ? { heldOutPath: String(data.held_out_path) } : {}),
+      json: true,
+      maxCostUsd: Number(data.max_cost_usd ?? 5.0),
+      maxCostSource: data.max_cost_source === 'default' ? 'default' : 'user',
+      maxRuntimeMin: Number(data.max_runtime_min ?? 30),
+      force: Boolean(data.force),
+      enforceBackgroundChat: true,
+    });
+    return {
+      outcome: result.outcome,
+      receipt: result.receipt,
+      mutated_skill_file: result.mutatedSkillFile,
+      proposed_path: result.proposedPath,
+    };
+  } catch (err) {
+    if (err instanceof BackgroundChatRefusedError) {
+      if (!isExplicitBackgroundChatOptOut(err.reason)) {
+        throw new JobDeferredError(err.reason, err.lookupError ?? err.message, 60_000);
+      }
+      return {
+        outcome: 'skipped',
+        reason: err.reason,
+        receipt: null,
+        mutated_skill_file: null,
+        proposed_path: null,
+      };
+    }
+    throw err;
+  }
 }

@@ -27,6 +27,7 @@ use crate::generations::atom_reads::held_atom_inputs;
 use crate::pages::{PageRecord, all_pages};
 use crate::sources::all_sources;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many leading characters of a content hash an atom's `source_hash` holds.
@@ -88,9 +89,17 @@ impl Store {
             .into_iter()
             .map(|s| (s.id, fm_text(&s.config, "kind")))
             .collect();
-        let opted_out: BTreeSet<String> = all_sources(&*read)?
+        let permitted: BTreeSet<String> = all_sources(&*read)?
             .into_iter()
-            .filter(|s| fm_text(&s.config, "extract_atoms").as_deref() == Some("false"))
+            .filter(|s| {
+                let extract_atoms_off =
+                    fm_text(&s.config, "extract_atoms").as_deref() == Some("false");
+                let bg_permitted = matches!(
+                    s.config.get("background_chat"),
+                    None | Some(Value::Bool(true))
+                );
+                !s.archived && bg_permitted && !extract_atoms_off
+            })
             .map(|s| s.id)
             .collect();
         let only_opted_out = query.source_policy.as_deref() == Some("excluded");
@@ -115,7 +124,7 @@ impl Store {
             {
                 continue;
             }
-            if opted_out.contains(&page.source_id) != only_opted_out {
+            if permitted.contains(&page.source_id) == only_opted_out {
                 continue;
             }
             let Some(hash) = page.content_hash.as_deref() else {

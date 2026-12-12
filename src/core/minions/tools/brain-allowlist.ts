@@ -30,6 +30,8 @@ import type { AuthInfo, Operation, OperationContext } from '../../operations.ts'
 import { paramDefToSchema } from '../../../mcp/tool-defs.ts';
 import { normalizeOptionalParams, validateParams } from '../../../mcp/validate-params.ts';
 import { validateSourceId } from '../../utils.ts';
+import { NO_SOURCES } from '../../source-id.ts';
+import { currentSubagentBackgroundChat } from '../handlers/subagent-background-chat.ts';
 import type { ToolCtx, ToolDef } from '../types.ts';
 import { putPageRejection, rethrowWithCurrentRevision } from './put-page-result.ts';
 import { BRAIN_TOOL_ALLOWLIST } from './brain-tool-allowlist.ts';
@@ -191,6 +193,8 @@ export interface BuildBrainToolsOpts {
   readBudgetBytes?: number;
   /** GBRA-60: put_page stages its page in the tool-execution ledger instead of writing it (SubagentHandlerData.stage_writes). */
   stageWrites?: boolean;
+  /** Suppress incidental search expansion, decide, and cross-modal LLM stages on read ops. */
+  suppressBackgroundDecide?: boolean;
 }
 
 interface OpContextDeps {
@@ -204,6 +208,7 @@ interface OpContextDeps {
   sourceId?: string;
   deferEmbeds?: boolean;
   delegatedAuth?: BuildBrainToolsOpts['delegatedAuth'];
+  suppressBackgroundDecide?: boolean;
 }
 
 function buildOpContext(deps: OpContextDeps): OperationContext {
@@ -225,6 +230,7 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
       principal: { kind: 'oauth_client' as const, id: deps.delegatedAuth.clientId } } } : {}),
     // GST-3058: a job reads the client's stored takes holders list (readHolders gives ['world'] without one).
     ...(deps.delegatedAuth?.takesHoldersAllowList ? { takesHoldersAllowList: [...deps.delegatedAuth.takesHoldersAllowList] } : {}),
+    ...(deps.suppressBackgroundDecide ? { suppressBackgroundDecide: true } : {}),
     jobId: deps.jobId,
     subagentId: deps.subagentId,
     viaSubagent: true,           // FAIL-CLOSED: put_page etc. enforce namespace
@@ -254,7 +260,7 @@ export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
   // #1586: fail fast on a malformed source id before any tool executes
   // (defense-in-depth — the seam is trusted, but the value round-trips
   // through the job payload).
-  if (opts.sourceId !== undefined) validateSourceId(opts.sourceId);
+  if (opts.sourceId !== undefined && opts.sourceId !== NO_SOURCES) validateSourceId(opts.sourceId);
 
   return picked.map(op => brainTool(op, opts));
 }
@@ -265,7 +271,7 @@ export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
  * the registry a model sees: BRAIN_TOOL_ALLOWLIST keeps put_pages out, and the oneshot runner is its only caller.
  */
 export function buildBrainPutPagesTool(opts: BuildBrainToolsOpts): ToolDef {
-  if (opts.sourceId !== undefined) validateSourceId(opts.sourceId);
+  if (opts.sourceId !== undefined && opts.sourceId !== NO_SOURCES) validateSourceId(opts.sourceId);
   return brainTool(operations.find(op => op.name === 'put_pages')!, opts);
 }
 
@@ -303,6 +309,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         sourceId: opts.sourceId,
         deferEmbeds: opts.deferEmbeds,
         delegatedAuth: opts.delegatedAuth,
+        suppressBackgroundDecide: opts.suppressBackgroundDecide === true || currentSubagentBackgroundChat()?.enforced === true,
       });
       const raw = (input && typeof input === 'object') ? input as Record<string, unknown> : {};
       // Same order the MCP dispatchers keep: normalize the optional-param

@@ -1,0 +1,53 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AIInvocation, AIInvocationGuard } from './invocation-guard.ts';
+
+type GuardEntry = { guard: AIInvocationGuard; metered: boolean };
+type Kind = AIInvocation['kind'];
+type Preflight = (call: AIInvocation) => Promise<void>;
+
+const guards = new AsyncLocalStorage<GuardEntry>();
+const scopedPreflights = new AsyncLocalStorage<Array<{ preflight: Preflight; kinds: ReadonlySet<Kind> }>>();
+const refused = new WeakSet<object>();
+
+export function getGuardStore(): GuardEntry | undefined { return guards.getStore(); }
+export function runWithGuardStore<T>(entry: GuardEntry, run: () => Promise<T>): Promise<T> {
+  return guards.run(entry, run);
+}
+
+export function markAIInvocationRefused(error: unknown): void {
+  if (typeof error === 'object' && error !== null) refused.add(error);
+}
+
+export function isRefusedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && refused.has(error);
+}
+
+export function withScopedAIInvocationPreflight<T>(
+  preflight: Preflight, run: () => Promise<T>, opts: { kinds: readonly Kind[] },
+): Promise<T> {
+  const entry = { preflight, kinds: new Set(opts.kinds) };
+  return scopedPreflights.run([...(scopedPreflights.getStore() ?? []), entry], run);
+}
+
+export function hasScopedPreflightForKind(kind: Kind): boolean {
+  return scopedPreflights.getStore()?.some(entry => entry.kinds.has(kind)) ?? false;
+}
+
+export function hasAIInvocationGuardForKind(kind: Kind): boolean {
+  return getGuardStore() !== undefined || hasScopedPreflightForKind(kind);
+}
+
+export function hasMeteredAIInvocationGuard(): boolean { return getGuardStore()?.metered === true; }
+
+export async function runAIInvocationPreflight(call: AIInvocation): Promise<void> {
+  const stack = scopedPreflights.getStore();
+  if (!stack) return;
+  try {
+    for (const entry of stack) {
+      if (entry.kinds.has(call.kind)) await entry.preflight(call);
+    }
+  } catch (error) {
+    markAIInvocationRefused(error);
+    throw error;
+  }
+}

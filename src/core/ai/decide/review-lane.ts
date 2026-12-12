@@ -26,6 +26,7 @@ import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { readDecideConfig, type DecideConfig } from './config.ts';
 import { CONFLICT_INSTRUCTIONS, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS, CONFLICT_OPTIONS } from './conflict.ts';
 import { hasTypesafeKey, runDecide } from './index.ts';
+import { BackgroundChatRefusedError } from '../../background-chat-policy.ts';
 import { packShape } from './pack.ts';
 import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
@@ -314,6 +315,10 @@ export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKin
       r = await runDecide({ slot: 'conflict', callSite, state: built.state, questions, deadlineMs: opts.deadlineMs ?? REVIEW_REQUEST_DEADLINE_MS,
         provider: policy.provider, lane: 'background', signal: opts.signal }, { engine, config: cfg, sourceId });
     } catch (err) {
+      if (err instanceof BackgroundChatRefusedError) {
+        result.stopped = 'source_background_chat_off';
+        break;
+      }
       const reason = err instanceof DecideError ? err.reason : 'provider_error';
       receipts.push(writeReceipts(engine, { ...base, mode, provider: policy.provider, policy, questions, outcomes: {}, fallbackOutcome: 'error', reason, partial: partialOf(err) }));
       result.skipped++;

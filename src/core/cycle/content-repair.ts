@@ -80,7 +80,7 @@ export async function runContentRepairPhase(engine: BrainEngine | null, opts: Co
   }
   let lane: ContentLaneResult;
   try {
-    lane = await runContentLane(engine, await resolveRepairScope(engine), { apply: !opts.dryRun, kinds, deadline: start + timeBudgetMs,
+    lane = await runContentLane(engine, await resolveRepairScope(engine), { apply: !opts.dryRun, kinds, deadline: start + timeBudgetMs, unattended: true,
       logger: { info() {}, warn: console.warn, error: console.error }, ...(opts.registry ? { registry: opts.registry } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
   } catch (error) {
     if (isUncontainedPhaseError(error, opts.signal)) throw error;

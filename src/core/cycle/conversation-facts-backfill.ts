@@ -64,6 +64,8 @@ import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts'
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 import { OperationError } from '../ops/contract.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { listPermittedBackgroundChatSources } from '../background-chat-policy.ts';
 
 /** Per-phase wrapper opts. */
 export interface ConversationFactsBackfillPhaseOpts {
@@ -179,6 +181,34 @@ export async function loadCfg(engine: BrainEngine): Promise<ResolvedConfig> {
   };
 }
 
+async function resolveBackfillSources(
+  engine: BrainEngine,
+  excludeSources: string[],
+  startedAt: number,
+): Promise<
+  | { ok: true; sources: Awaited<ReturnType<typeof listSources>>; excluded: string[] }
+  | { ok: false; result: ConversationFactsBackfillPhaseResult }
+> {
+  const permitted = await listPermittedBackgroundChatSources(engine);
+  if (!permitted.ok) {
+    return {
+      ok: false,
+      result: {
+        phase: 'conversation_facts_backfill',
+        status: 'skipped',
+        duration_ms: Date.now() - startedAt,
+        summary: `conversation_facts_backfill: skipped — source policy lookup failed (${permitted.error})`,
+        details: { reason: 'source_policy_lookup_failed', error: permitted.error },
+      },
+    };
+  }
+  const permittedSet = new Set(permitted.sourceIds);
+  const { withoutGuestSources } = await import('../guests/derived.ts');
+  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
+  const excluded = listed.filter(src => excludeSources.includes(src.id) || !permittedSet.has(src.id)).map(src => src.id);
+  return { ok: true, sources: listed.filter(src => !excluded.includes(src.id)), excluded };
+}
+
 export async function runPhaseConversationFactsBackfill(
   engine: BrainEngine,
   opts: ConversationFactsBackfillPhaseOpts = {},
@@ -211,10 +241,9 @@ export async function runPhaseConversationFactsBackfill(
   const maxTotalWalltimeMs = cfg.maxTotalWalltimeMin * 60_000;
   const maxWalltimeMs = cfg.maxWalltimeMin * 60_000;
 
-  const { withoutGuestSources } = await import('../guests/derived.ts');
-  const listed = await withoutGuestSources(engine, 'conversation_facts_backfill', await listSources(engine), src => src.id);
-  const excluded = listed.filter(src => cfg.excludeSources.includes(src.id)).map(src => src.id);
-  const sources = listed.filter(src => !excluded.includes(src.id));
+  const resolved = await resolveBackfillSources(engine, cfg.excludeSources, startedAt);
+  if (!resolved.ok) return resolved.result;
+  const { sources, excluded } = resolved;
   if (sources.length === 0) {
     return {
       phase: 'conversation_facts_backfill',
@@ -304,6 +333,7 @@ export async function runPhaseConversationFactsBackfill(
             // per-source worker count. Default 1 — opt-in concurrency
             // for cycle paths.
             workers: cfg.workers,
+            backgroundChatGuarded: true,
             onInterrupted: partial => { interrupted = partial; },
           }, controller.signal),
         );
@@ -340,6 +370,8 @@ export async function runPhaseConversationFactsBackfill(
           // is still cycle-runner control flow — propagate it rather than
           // downgrading it to a per-source failure record.
           throw err;
+        } else if (isAIInvocationPolicyError(err)) {
+          perSourceResults[src.id] = committed();
         } else if (err instanceof OperationError && err.code === 'owner_unavailable') {
           sourcesNotOwned.push(src.id); // its owner host extracts it (as fence_repair skips); reported, not a failure
           perSourceResults[src.id] = zeroResult();

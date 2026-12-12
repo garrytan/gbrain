@@ -62,6 +62,7 @@ import { resolveSlugForPath, slugifyPath } from '../sync.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { gbrainPath } from '../config.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { checkBackgroundChatSource } from '../background-chat-policy.ts';
 import { dailyLedger, FENCE_REPAIR_LEDGER, nextUtcMidnight } from '../budget/daily-ledger.ts';
 import { pricingSetCommand } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -533,7 +534,7 @@ export const slugConflictsRepair: RepairHandler = {
     if (ctx.remote !== false) throw trustedCliRequired('gbrain repair slug-conflicts writes files and may call a paid model, so it runs only from the trusted local CLI or the maintenance job on the brain host.');
     const { entry, hash, last } = raw as ConflictItem;
     try {
-      return await retireAfterLastItem(ctx.engine, 'slug-conflicts', hash, last, () => applyConflict(ctx, entry, { embed: opts?.embed === true, expect: hash, allowanceUsd: opts?.llmAllowanceUsd, deadline: opts?.deadline, noLlm: opts?.noLlm === true }));
+      return await retireAfterLastItem(ctx.engine, 'slug-conflicts', hash, last, () => applyConflict(ctx, entry, { embed: opts?.embed === true, expect: hash, allowanceUsd: opts?.llmAllowanceUsd, deadline: opts?.deadline, noLlm: opts?.noLlm === true, unattended: opts?.unattended === true }));
     } finally {
       if (!hash) await saveRotation(ctx.engine, ROTATION_OP, await rotationBrain(ctx.engine), rotationKey(entry)).catch(() => undefined);
     }
@@ -569,7 +570,7 @@ export const slugConflictsRepair: RepairHandler = {
   },
 };
 
-interface ApplyOptions { embed: boolean; expect: string | null; allowanceUsd?: number; deadline?: number; noLlm: boolean }
+interface ApplyOptions { embed: boolean; expect: string | null; allowanceUsd?: number; deadline?: number; noLlm: boolean; unattended?: boolean }
 
 async function applyConflict(ctx: OperationContext, entry: ApprovedConflict, opts: ApplyOptions): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
@@ -693,6 +694,12 @@ async function write(ctx: OperationContext, src: FenceSource, cand: Candidate, a
 /** The model tier for one candidate: the metered judgment, then the verdict's action. */
 async function judge(ctx: OperationContext, src: FenceSource, cand: Candidate, input: JudgmentInput, entry: ApprovedConflict, opts: ApplyOptions, held: HeldFn): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
+  if (opts.unattended) {
+    const decision = await checkBackgroundChatSource(engine, src.id);
+    if (!decision.permitted) {
+      return { applied: false, outcome: 'skipped', reason: 'source_background_chat_off', detail: { path: cand.path, slug: cand.slug, message: `Background chat is disabled for source ${src.id}; model slug-conflict judgment skipped.` } };
+    }
+  }
   const s = await settings(engine, { noLlm: opts.noLlm, ...(opts.allowanceUsd !== undefined ? { maxLlmUsd: opts.allowanceUsd } : {}) });
   const named = cand.namedSlug ? { named: cand.namedSlug } : {};
   const pending = (reason: string, message: string, next: string | null, extra: Record<string, unknown> = {}) => held(reason, message, { action: 'pending', reason, ...named, ...(s.model ? { model: s.model } : {}), next_attempt_after: next }, extra);
@@ -703,11 +710,11 @@ async function judge(ctx: OperationContext, src: FenceSource, cand: Candidate, i
   const timeoutMs = Math.max(5_000, Math.min(CALL_TIMEOUT_MS(), opts.deadline !== undefined ? opts.deadline - Date.now() : Infinity));
   const result = await callJudgment(engine, model, input, { sourceId: src.id, incarnation: src.incarnation, path: cand.path,
     memo: { heldSha256: cand.before, namedSha256: entry.named_sha256, heldPageId: cand.snapshot?.page.id ?? null, namedPageId: entry.named_page_id },
-    overrides: s.overrides, capSource: s.capSource, perPageUsd: s.perPageUsd, perDayUsd: s.perDayUsd, ...(opts.allowanceUsd !== undefined ? { allowanceUsd: opts.allowanceUsd } : {}), timeoutMs });
+    overrides: s.overrides, capSource: s.capSource, perPageUsd: s.perPageUsd, perDayUsd: s.perDayUsd, ...(opts.allowanceUsd !== undefined ? { allowanceUsd: opts.allowanceUsd } : {}), timeoutMs, unattended: opts.unattended === true });
   const store = attemptStore(engine);
   if (!result.ok) {
     const spend = result.spentUsd ? { llm_usd: result.spentUsd } : {};
-    if (result.reason === 'claimed_elsewhere') return { applied: false, outcome: 'skipped', reason: 'claimed_elsewhere', detail: { path: cand.path, slug: cand.slug, message: result.message }, ...spend };
+    if (result.reason === 'claimed_elsewhere' || result.reason === 'source_background_chat_off') return { applied: false, outcome: 'skipped', reason: result.reason, detail: { path: cand.path, slug: cand.slug, message: result.message }, ...spend };
     if (result.memoHit && result.reason === 'remove_slug') {
       const removal = removeSlugLine(cand.content, cand.sourcePath, src.activePack);
       return write(ctx, src, cand, removal.after!, { action: 'remove_slug', tier: 'llm', confidence: 'medium', model, cost_usd: 0, ...styleOnly(removal) }, opts, held, { memo: 'judged_before' });
