@@ -219,7 +219,8 @@ export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opt
     let total = 0;
     for (;;) {
       const end = cursor + range;
-      const batch: { hi: number; n: number; last: number } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, cursor, end));
+      // SQL compares `id > cursor AND id <= end` as numbers, and ids are whole, so a fractional saved cursor (0.5) selects the same ids as its floor.
+      const batch: { hi: number; n: number; last: number } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, Math.floor(cursor), Math.floor(end)));
       hi ??= batch.hi;
       total += batch.n;
       if (batch.n > 0) opts.tick?.(batch.n);
