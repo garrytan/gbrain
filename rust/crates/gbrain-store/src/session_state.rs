@@ -18,7 +18,7 @@
 use crate::dream::jsonb;
 use crate::dream::jsonb_check;
 use crate::env::iso;
-use crate::error::{INVALID_ARGUMENT, Result, StoreError};
+use crate::error::{INVALID_ARGUMENT, Result, StoreError, UNMODELED_INPUT};
 use crate::kv::KvWrite;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
@@ -442,7 +442,8 @@ mod tests {
         let err = s
             .upsert_session_state("default", "c", "s", &bad)
             .unwrap_err();
-        assert_eq!(err.code, INVALID_ARGUMENT);
+        // A keyword spelling of a time is one Postgres reads against the clock; the store names it and does not guess.
+        assert_eq!(err.code, UNMODELED_INPUT);
     }
 
     #[test]

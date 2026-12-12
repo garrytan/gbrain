@@ -4,7 +4,7 @@
 
 mod memory_env;
 
-use gbrain_store::error::INVALID_ARGUMENT;
+use gbrain_store::error::UNMODELED_INPUT;
 use gbrain_store::facts::InsertFactsArgs;
 use gbrain_store::generations::{GenerationKey, HeldInput, RepairFilter};
 use memory_env::{Brain, brain};
@@ -190,5 +190,6 @@ fn the_filters_narrow_the_list_and_a_bad_instant_is_refused() {
             &args::<RepairFilter>(json!({ "since": "yesterday" })),
         )
         .unwrap_err();
-    assert_eq!(err.code, INVALID_ARGUMENT);
+    // A keyword spelling of a time is one Postgres reads against the clock; the store names it and does not guess.
+    assert_eq!(err.code, UNMODELED_INPUT);
 }

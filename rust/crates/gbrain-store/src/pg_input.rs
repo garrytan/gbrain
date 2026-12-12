@@ -280,11 +280,11 @@ mod tests {
             let input = unescape(input);
             let answer = unescape(answer);
             let got = parse_timestamptz(&input);
-            if let Err(e) = &got {
-                if e.code == UNMODELED_INPUT {
-                    stopped += 1;
-                    continue;
-                }
+            if let Err(e) = &got
+                && e.code == UNMODELED_INPUT
+            {
+                stopped += 1;
+                continue;
             }
             let rendered = match &got {
                 Ok(us) => format!("ok|{us}"),
