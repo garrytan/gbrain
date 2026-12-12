@@ -12,8 +12,11 @@ import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefu
 const SERVED = 'getPage';
 const REFUSED = 'executeRaw';
 
-function refusal(capability: string): Error {
-  return Object.assign(new Error(`refused: ${capability}`), { code: 'engine_capability_missing', reason: capability });
+function refusal(capability: string, member?: string, what?: string): Error {
+  return Object.assign(new Error(`refused: ${capability}`), {
+    code: 'engine_capability_missing', reason: capability,
+    ...(member === undefined ? {} : { detail: `member=${member}${what ? ` (${what})` : ''} capability=${capability} outcome=none written=nothing` }),
+  });
 }
 
 function tally(): RustTally { return { compared: 0, refused: 0, diverged: 0 }; }
@@ -72,6 +75,49 @@ describe('the Rust arm check', () => {
       refusals: [refusal(capability)],
       run: async () => 'ok', reference: { backend: 'pglite', value: 'ok' },
     }), tally())).rejects.toThrow();
+  });
+
+  describe('a served member that refuses its own capability', () => {
+    const own = rustMemberCapability(SERVED)!;
+    const declined = (declines: unknown, error: Error | null, refusals: unknown[] = error ? [error] : []) => rustCase({
+      opts: { methods: [SERVED] as never, declines } as never, refusals,
+      run: async () => { if (error) throw error; return 'ok'; }, reference: { backend: 'pglite', value: 'ok' },
+    });
+
+    test('its own capability no longer excuses a refusal nobody listed (a served method that starts refusing must fail)', async () => {
+      const t = tally();
+      await expect(checkRustArm(declined(undefined, refusal(own, SERVED)), t)).rejects.toThrow('declines');
+      expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+    });
+
+    test('a refusal of one option excuses only that option of that member', async () => {
+      const t = tally();
+      await checkRustArm(declined([{ member: SERVED, option: 'filter' }], refusal(own, SERVED, 'option filter')), t);
+      expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+      await expect(checkRustArm(declined([{ member: SERVED, option: 'filter' }], refusal(own, SERVED, 'option other')), tally())).rejects.toThrow('declines');
+      await expect(checkRustArm(declined([{ member: SERVED, option: 'filter' }], refusal(own, SERVED)), tally())).rejects.toThrow('declines');
+      await expect(checkRustArm(declined([{ member: 'putPage', option: 'filter' }], refusal(own, SERVED, 'option filter')), tally())).rejects.toThrow('declines');
+    });
+
+    test('a listed refusal the case no longer raises fails, so a stale entry cannot linger', async () => {
+      await expect(checkRustArm(declined([{ member: SERVED, option: 'filter' }], null), tally())).rejects.toThrow('no longer');
+    });
+
+    test('a refusal from a member the store does not serve is excused by its own capability, as before', async () => {
+      const t = tally();
+      await checkRustArm(rustCase({
+        opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED, REFUSED]),
+        run: async () => { throw refusal(rustMemberCapability(REFUSED)!, REFUSED); },
+      }), t);
+      expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+    });
+
+    test('a served member that raised the refusal is not excused by an unserved member the case also called', async () => {
+      await expect(checkRustArm(rustCase({
+        opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED, REFUSED]),
+        run: async () => { throw refusal(own, SERVED, 'option filter'); },
+      }), tally())).rejects.toThrow('declines');
+    });
   });
 
   test('a divergence row passes only when both answers are equal after its normaliser, and they still differ raw', async () => {
