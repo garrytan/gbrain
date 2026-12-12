@@ -172,6 +172,7 @@ Change part of an existing page without resending it: prefer this over put_page 
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
+| `refuse_lowering` | boolean | full only | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 
 ## `entity`
 
@@ -420,6 +421,7 @@ Replace a complete canonical Markdown page. Read get_page with include_content:t
 | `allow_empty` | boolean | full only | Allow overwriting an existing non-empty page with empty/whitespace-only content (default: false). Without it, put_page rejects the empty overwrite — the empty-stdin failure class. |
 | `allow_shrink` | boolean | full only | Allow content under half a >256 KB page. To add text use append_page, not a re-put; a page over one request goes by begin_page_upload. |
 | `drop_timeline` | boolean | starter (callable) | No Timeline in content: delete its entries. |
+| `refuse_lowering` | boolean | full only | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 | `wait_ms` | number | starter | How long the reply waits for the commit, counted from arrival: 0-30000 ms, default 5000. Not part of the write's identity, so a replay with a different wait is still the same write. Out of range refuses with `invalid_write_wait` before anything is admitted. |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `source_kind` | string | full only | Ingestion channel taxonomy (capture-cli \| put_page \| webhook \| …). Remote callers: SERVER-STAMPED, client value ignored. |
