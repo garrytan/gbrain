@@ -141,6 +141,8 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
 
 /** One origin as the store reads it: the normalized rows and the options the store checks. `lockTimeoutMs` refuses. */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
+  // The SQL engines' page guard refuses an empty sourceId before any statement (src/core/page-state/guards.ts).
+  if (!origin.sourceId) throw new TypeError('A page guard requires an exact sourceId');
   const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints',
     'wanted', 'lineGrammar', 'temporalBody'], ['semanticsPrimed']) as DerivedLinkReplacementOptions;
   const { producers, rows } = derivedLinkRows(origin, links, opts ?? {});

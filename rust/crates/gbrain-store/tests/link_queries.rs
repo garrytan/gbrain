@@ -217,6 +217,31 @@ fn replace_derived_links_refuses_a_stale_revision_and_a_bad_uuid() {
 }
 
 #[test]
+fn replace_derived_links_refuses_an_origin_with_an_empty_source_and_keeps_every_link() {
+    let b = Brain::new("lq-empty-source");
+    let (_, rev) = b.page("d/origin", "default", "note");
+    b.page("d/one", "default", "note");
+    let inc = b.incarnation("default");
+    b.store
+        .replace_derived_links(&[derived("d/origin", &rev, &inc, &[("d/one", "cites")])])
+        .unwrap();
+    let empty: DerivedItem = serde_json::from_value(json!({
+        "origin": {
+            "slug": "d/origin", "sourceId": "", "expectedRevision": rev,
+            "sourceIncarnation": inc,
+        },
+        "producers": ["markdown"],
+        "rows": [],
+    }))
+    .unwrap();
+
+    // An empty sourceId names no page: it must not widen to every source and clear default:d/origin.
+    let err = b.store.replace_derived_links(&[empty]).unwrap_err();
+    assert_eq!(err.code, "invalid_argument", "{}", err.message);
+    assert_eq!(b.out("d/origin"), vec!["d/origin>d/one:cites:markdown"]);
+}
+
+#[test]
 fn replace_derived_links_preserve_existing_keeps_unchanged_rows() {
     let b = Brain::new("lq-preserve");
     let (_, rev) = b.page("d/origin", "default", "note");

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
 import { readUnreviewedSyncTombstones } from '../src/core/persistence/sync-delete-tombstones.ts';
@@ -33,7 +34,10 @@ import type { ChronicleLedgerRow } from '../src/core/chronicle/contract.ts';
 import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
 import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
+import { chunk, installChunks } from './engine-parity/chunk-fixtures.ts';
+import { createSource } from './engine-parity/harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { memoryBrain } from './helpers/setup-serves-box.ts';
 
 const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
 if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
@@ -65,6 +69,23 @@ function expectRawSqlMember(error: Refusal, member: string): void {
   expect(error.code).toBe('engine_capability_missing');
   expect(error.reason).toBe('raw_sql');
   expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
+}
+
+type ArmName = 'pglite' | 'postgres' | 'rust';
+
+/** PGLite, Postgres and Rust engines on new, empty stores, closed after `run`, so a seeded case leaves the shared engines as they were. */
+async function withFreshArms(run: (arms: ReadonlyArray<{ name: ArmName; engine: BrainEngine }>) => Promise<void>): Promise<void> {
+  const fresh = await memoryBrain();
+  const isolated = await isolatedPersistencePostgres(postgresUrl!);
+  const brain = await openRustBrain();
+  try {
+    await run([{ name: 'pglite', engine: fresh }, { name: 'postgres', engine: isolated.engine }, { name: 'rust', engine: brain.engine }]);
+  } finally {
+    await fresh.disconnect();
+    await isolated.close();
+    await brain.engine.disconnect();
+    removeBrainDir(brain.dir);
+  }
 }
 
 if (!productRequested) describe('Part 5 legacy SQL behavior smoke', () => {
@@ -141,22 +162,64 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => closedLoopWithActiveFact(rust.engine, null, 1)), 'closedLoopWithActiveFact');
   });
 
-  test('two-pass hydration retains SQL result and names its Rust loss', async () => {
+  test('two-pass hydration retains SQL result and the Rust engine serves it the same', async () => {
     expect(await hydrateChunks(sql, [1])).toEqual([]);
     expect(await hydrateChunks(postgres, [1])).toEqual([]);
-    expectRawSqlMember(await refusalOf(() => hydrateChunks(rust.engine, [1])), 'listWalkChunkRows');
+    // listWalkChunkRows is a typed Rust member now, so the Rust answer is the PGLite answer, not a raw_sql refusal.
+    expect(await hydrateChunks(rust.engine, [1])).toEqual(await hydrateChunks(sql, [1]));
+    // The same reads on a seeded code page, on new engines so the shared ones stay empty for the cases below.
+    await withFreshArms(async arms => {
+      const seeded: Array<{ name: string; engine: BrainEngine; ids: number[] }> = [];
+      for (const { name, engine } of arms) {
+        await engine.putPage('part5/served-code', { type: 'code', page_kind: 'code', title: 'run (typescript)', compiled_truth: 'function run() {}', timeline: '' } as never);
+        await installChunks(engine, 'part5/served-code', [chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'part5.served.run' })]);
+        seeded.push({ name, engine, ids: (await engine.getChunks('part5/served-code')).map(c => c.id) });
+      }
+      // Chunk ids come from each engine's own sequence, so an answer is compared with ids replaced by their position in that engine's chunk list.
+      const seen = async ({ engine, ids }: { engine: BrainEngine; ids: number[] }) => {
+        const at = (id: number) => `chunk#${ids.indexOf(id)}`;
+        return {
+          hydrated: (await hydrateChunks(engine, ids)).map(r => ({ ...r, chunk_id: at(r.chunk_id), page_id: typeof r.page_id })),
+          anchors: (await expandAnchors(engine, [], { nearSymbol: 'part5.served.run' })).map(a => ({ ...a, chunk_id: at(a.chunk_id) })),
+          languages: await symbolLanguages(engine, 'part5.served.run', 'default'),
+          supported: [...await supportedChunkIds(engine, ids)].map(at),
+        };
+      };
+      const expected = await seen(seeded[0]!);
+      expect(expected).toMatchObject({ hydrated: [{ slug: 'part5/served-code', chunk_id: 'chunk#0' }], anchors: [{ chunk_id: 'chunk#0', hop: 0, source: 'anchor' }], languages: ['typescript'], supported: ['chunk#0'] });
+      for (const arm of seeded.slice(1)) expect(await seen(arm), arm.name).toEqual(expected);
+    });
   });
 
-  test('near-symbol anchors retain SQL result and name their Rust loss', async () => {
+  test('near-symbol anchors retain SQL result and the Rust engine serves it the same', async () => {
     expect(await expandAnchors(sql, [], { nearSymbol: 'example.symbol' })).toEqual([]);
     expect(await expandAnchors(postgres, [], { nearSymbol: 'example.symbol' })).toEqual([]);
-    expectRawSqlMember(await refusalOf(() => expandAnchors(rust.engine, [], { nearSymbol: 'example.symbol' })), 'listSymbolChunkIds');
+    // listSymbolChunkIds is a typed Rust member now, so the Rust answer is the PGLite answer, not a raw_sql refusal.
+    expect(await expandAnchors(rust.engine, [], { nearSymbol: 'example.symbol' })).toEqual(await expandAnchors(sql, [], { nearSymbol: 'example.symbol' }));
   });
 
-  test('open-twin scan names its Rust loss before its access reads', async () => {
+  test('open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only', async () => {
     expect(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
     expect(await openTwins(postgres, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
-    expectRawSqlMember(await refusalOf(() => openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')), 'listOpenTwinRows');
+    // Not a refusal of any kind: reading the members through executeRaw would refuse naming executeRaw, a raw stub leak.
+    expect(await openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => ''));
+    // The scan with an enabled member outside the change and a twin in another source, on new engines so the shared ones stay as they were.
+    await withFreshArms(async arms => {
+      const outcomes: Array<{ name: string; found: unknown }> = [];
+      for (const { name, engine } of arms) {
+        await createSource(engine, name, 'part5-twin-src');
+        await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: ['part5-twin-group'], bindTokenId: null });
+        const note = { type: 'note' as const, title: 'Twin', compiled_truth: 'twin body', timeline: '', frontmatter: {} };
+        await engine.putPage('part5/twin', note);
+        // Only the member's group reads the twin, so the answer depends on the member's groups reaching the scan.
+        await engine.putPage('part5/twin', { ...note, frontmatter: { readable_by: ['group:part5-twin-group'] } }, { sourceId: 'part5-twin-src' });
+        outcomes.push({ name, found: await openTwins(engine, [{ source_id: 'default', slug: 'part5/twin' }], [], (source, slugs) => `cover ${source} ${slugs.join(',')}`) });
+      }
+      expect(outcomes[0]!.found).toEqual({
+        count: 1, twins: [{ source_id: 'part5-twin-src', slug: 'part5/twin', twin_of: 'default:part5/twin' }], commands: ['cover part5-twin-src part5/twin'],
+      });
+      for (const outcome of outcomes.slice(1)) expect(outcome.found, outcome.name).toEqual(outcomes[0]!.found);
+    });
   });
 
   test('moved-page fallback queries retain SQL values and name separate Rust losses', async () => {
@@ -179,7 +242,7 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => listUnembeddedChunkPages(rust.engine, [])), 'listUnembeddedChunkPages');
   });
 
-  test('existing guarded helper entries retain empty SQL results and named Rust losses', async () => {
+  test('existing guarded helper entries retain empty SQL results, with the served ones equal on Rust and the rest named Rust losses', async () => {
     const selection = { source_id: 'default', created_before: new Date(0).toISOString(), classes: [], ids: null, ids_file: null, after: 0, undo: null };
     for (const engine of [sql, postgres]) {
       expect(await restorableAtoms(engine, ['default'])).toEqual([]);
@@ -192,11 +255,12 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
       expect((await planNamed(engine, ['default'], [])).changes).toEqual([]);
       expect(await countReasons(engine, selection)).toEqual({ eligible: {}, excluded: {} });
     }
+    // listSymbolLanguages and listSupportedChunkIds are typed Rust members now: the Rust answer is the PGLite answer.
+    expect(await symbolLanguages(rust.engine, 'missing.symbol', 'default')).toEqual(await symbolLanguages(sql, 'missing.symbol', 'default'));
+    expect(await supportedChunkIds(rust.engine, [1])).toEqual(await supportedChunkIds(sql, [1]));
     const cases: Array<[string, () => Promise<unknown>]> = [
       ['listRestorableAtoms', () => restorableAtoms(rust.engine, ['default'])],
       ['countKeptAtomRetirements', () => keptCounts(rust.engine, ['default'])],
-      ['listSymbolLanguages', () => symbolLanguages(rust.engine, 'missing.symbol', 'default')],
-      ['listSupportedChunkIds', () => supportedChunkIds(rust.engine, [1])],
       ['listStaleAtoms', () => staleAtoms(rust.engine, ['default'])],
       ['listChronicleEventVisibilityRows', () => planEvents(rust.engine, ['default'])],
       ['listAliasOnlyPrivatePages', () => planAliases(rust.engine, ['default'])],

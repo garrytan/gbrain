@@ -238,7 +238,7 @@ export const FACTS_MEMBERS = {
   deletePurgeTakeProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPurgedPageRevisions: 'pages', // held: no Rust store member yet; served later as 'facts'
   insertPurgeEffects: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listFactProvenance: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listFactProvenance: 'facts',
   expireDerivedFacts: 'pages', // held: no Rust store member yet; served later as 'facts'
   deactivateDerivedTakes: 'pages', // held: no Rust store member yet; served later as 'facts'
   softDeleteDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'

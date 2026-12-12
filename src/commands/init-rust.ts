@@ -67,6 +67,9 @@ export async function initRust(opts: {
   try {
     await engine.connect(config);
     const freshContentDatabase = await isNewContentDatabase(engine);
+    // The existence check above ran before the awaits: another init may have created the store since. This open did not
+    // create it, so refuse before anything is written, as the check refuses a store it finds (part8-240).
+    if (!freshContentDatabase) refuseExistingRustStore(database_path, opts.jsonOutput);
     await engine.initSchema();
     await writeNewInstallRerankerDefault(engine, identity.embedding_model);
     if (identity.embedding_model && identity.embedding_dimensions) await recordInitEmbedding(engine, identity.embedding_model, identity.embedding_dimensions);

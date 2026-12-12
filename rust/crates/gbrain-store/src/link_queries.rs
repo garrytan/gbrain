@@ -514,6 +514,26 @@ pub(crate) fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
         .collect()
 }
 
+/// The owner identity's copy metadata (`listExactIdentityCandidates` with `includeCopyMeta`): the
+/// page's `entity_identities` row of its own source as `[{ canonical, entity_id }]`, or null with
+/// none (`exact-identity.ts` `identity_links`). The table is unique on `(source_id, page_id)`
+/// (`entity_identities_page_uniq`), so the array holds at most one link.
+pub(crate) fn page_identity_links(
+    read: &dyn KvRead,
+    page_id: u64,
+    source_id: &str,
+) -> Result<Value> {
+    Ok(
+        match crate::entity_identities::record(read, page_id)?.filter(|r| r.source_id == source_id)
+        {
+            Some(r) => {
+                crate::jsonb::order(json!([{"entity_id": r.entity_id, "canonical": r.canonical}]))
+            }
+            None => Value::Null,
+        },
+    )
+}
+
 /// The links a page authored (`origin_page_id = id`), in id order.
 pub(crate) fn origin_links(read: &dyn KvRead, origin_id: u64) -> Result<Vec<LinkRecord>> {
     let mut refs = Vec::new();
@@ -748,6 +768,13 @@ fn is_attendance_origin_page(
 }
 
 fn derived_origin_page(read: &dyn KvRead, origin: &DerivedOrigin) -> Result<Option<PageRecord>> {
+    // The SQL page guard (`lockPageKeys`, src/core/page-state/guards.ts) refuses an empty sourceId. Without this check
+    // `scope_sources` reads "" as every source, and a publication would replace another source's links.
+    if origin.source_id.is_empty() {
+        return Err(StoreError::invalid(
+            "A page guard requires an exact sourceId",
+        ));
+    }
     find_in_scope(
         read,
         &origin.slug.to_lowercase(),
