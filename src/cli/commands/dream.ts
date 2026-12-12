@@ -5,6 +5,7 @@
  */
 import { finishCliTeardown } from '../../core/cli-force-exit.ts';
 import { loadConfig } from '../../core/config.ts';
+import { withEngineScope } from '../../core/engine-scope.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 
@@ -29,7 +30,10 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     );
   }
   try {
-    await runDream(eng, args, { databaseUnreachable });
+    // Visibility checks need the connected schema version. Without it, an
+    // unrelated owner-only source can hide even public pages (#11469).
+    const dream = () => runDream(eng, args, { databaseUnreachable });
+    await (eng ? withEngineScope(eng, dream) : dream());
   } finally {
     // #1471 invariant tripwire (the dream-cycle owner): `eng` created the
     // module singleton (first module connector) and is torn down LAST,
