@@ -449,7 +449,7 @@ describe('engine parity: search', () => {
       // fraction is `out of range` when its whole part does not fit the type and `invalid input syntax` when it does.
       // The index-walk statement binds its window as int4 (`-2147484000.125` is the window of the first offset below);
       // the type-filtered statement binds bigint, which holds every one of these whole parts and refuses the fraction.
-      const OFFSETS = [-2147484100.125, -3000000000.25, -50000000000.5, -2147483748.5, -2147483747.5, -1073741924.5, 2147484100.125, 1073741923.5, 1.5];
+      const OFFSETS = [-2147484100.125, -3000000000.25, -50000000000.5, -2147483748.5, -2147483747.5, -2147483749.5, -2147483749, -2147483750.5, -1073741924.5, 2147484100.125, 1073741923.5, 1.5];
       const out: Record<string, string> = {};
       for (const [form, opts] of [['walk', {}], ['narrowed', { type: 'note' }]] as Array<[string, Record<string, unknown>]>) {
         for (const offset of OFFSETS) {
@@ -463,6 +463,11 @@ describe('engine parity: search', () => {
       }
       expect(out['walk -2147484100.125']).toBe('refused value "-2147484000.125" is out of range for type integer');
       expect(out['walk -2147483748.5']).toBe('refused invalid input syntax for type integer: "-2147483648.5"');
+      // The overflow check runs before each digit is added and the type's minimum only after the trailing text, so a whole part
+      // one past the minimum with a fraction is a syntax error, and the same whole part alone is out of range.
+      expect(out['walk -2147483749.5']).toBe('refused invalid input syntax for type integer: "-2147483649.5"');
+      expect(out['walk -2147483749']).toBe('refused value "-2147483649" is out of range for type integer');
+      expect(out['walk -2147483750.5']).toBe('refused value "-2147483650.5" is out of range for type integer');
       expect(out['narrowed -2147484100.125']).toBe('refused invalid input syntax for type bigint: "-2147484000.125"');
       return out;
     },

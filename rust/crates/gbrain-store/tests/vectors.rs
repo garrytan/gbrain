@@ -236,6 +236,22 @@ fn a_fractional_window_whose_whole_part_is_past_int4_is_refused_as_out_of_range(
         walk(json!(-2147483747.5)),
         refused("invalid input syntax for type integer: \"-2147483647.5\"")
     );
+    // Postgres stops reading digits only when the value overflows before a digit is added, which a whole part of
+    // -2147483649 does not (the 9 digits before the last are still in range). It then reads the fraction and refuses it
+    // as syntax; the final check against the type's minimum comes after, so the same whole part with no fraction is the
+    // one that is out of range.
+    assert_eq!(
+        walk(json!(-2147483749.5)),
+        refused("invalid input syntax for type integer: \"-2147483649.5\"")
+    );
+    assert_eq!(
+        walk(json!(-2147483749_i64)),
+        refused("value \"-2147483649\" is out of range for type integer")
+    );
+    assert_eq!(
+        walk(json!(-2147483750.5)),
+        refused("value \"-2147483650.5\" is out of range for type integer")
+    );
     // The bigint statement holds those whole parts and refuses the fraction.
     assert_eq!(
         joined(json!(-2147484100.125)),

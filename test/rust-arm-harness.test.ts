@@ -44,6 +44,14 @@ describe('the Rust arm check', () => {
     await expect(checkRustArm(rustCase({ run: async () => ({ a: 2 }), reference: { backend: 'pglite', value: { a: 1 } } }), tally())).rejects.toThrow();
   });
 
+  test('a value with no SQL arm to compare against fails by name, not with a type error', async () => {
+    // Every SQL arm can be skipped (the Postgres arm on an old pgvector, with no PGLite arm in the run), so the Rust arm
+    // has no reference; that is refused in words, never dereferenced.
+    const t = tally();
+    await expect(checkRustArm(rustCase({ run: async () => ({ a: 1 }), reference: undefined }), t)).rejects.toThrow(/no SQL arm answered/);
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+  });
+
   test('ending on the typed refusal of a reached capability passes and is counted refused', async () => {
     const capability = rustMemberCapability(REFUSED)!;
     const t = tally();
