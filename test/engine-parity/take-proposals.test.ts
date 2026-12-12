@@ -394,7 +394,7 @@ describe('engine parity: the take proposal members called directly', () => {
     for (const [i, pageSlug] of slugs.entries()) {
       await engine.insertTakeProposal({
         sourceId: 'default', pageSlug, contentHash: `h${i}`, promptVersion: 'parity-v1', proposalRunId: 'run-order',
-        claimText: `(extraction failed: order ${i})`, kind: 'take', holder: 'brain', weight: 0.5, domain: null, dedupAgainst: null, modelId: 'parity-model', status: 'rejected',
+        claimText: `(extraction failed: order ${i})`, kind: 'take', holder: 'brain', weight: 0.5, domain: null, dedupAgainst: [], modelId: 'parity-model', status: 'rejected',
       });
     }
     const released = await engine.deleteTakeProposalTombstones('default', '(extraction failed: ');

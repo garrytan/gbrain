@@ -93,7 +93,7 @@ export const listTakeProposalTombstones: StoreMember<[sourceId: string, prefix: 
 
 /** The slugs come back in the SQL adapter's order: JS `.sort()` (UTF-16 code units), not the store's UTF-8 byte order. */
 export const deleteTakeProposalTombstones: StoreMember<[sourceId: string, prefix: string, slug?: string], string[]> = async (brain, sourceId, prefix, slug) => {
-  const slugs = await storeCall({ member: 'deleteTakeProposalTombstones' }, () => brain.deleteTakeProposalTombstones(sourceId, prefix, slug ?? null));
+  const slugs = await storeCall({ member: 'deleteTakeProposalTombstones' }, () => brain.deleteTakeProposalTombstones(sourceId, prefix, slug ?? null)) as string[];
   return [...slugs].sort();
 };
 
