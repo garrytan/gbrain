@@ -558,9 +558,14 @@ describe('engine parity: relational fan-out', () => {
 // directions) tie on that key and the SQL leaves the choice to the row order it was given. These cases compare the
 // WHOLE row, path_edges included, so a different pick of the tied walk shows. The links are added in both orders.
 describe('engine parity: relational fan-out ties and ordering', () => {
+  // path_edges is optional in the type; every engine returns it, so a missing one is a failure, not an empty list.
+  const edgesOf = (r: { path_edges?: string[] }): string[] => {
+    if (r.path_edges === undefined) throw new Error('relationalFanout returned no path_edges');
+    return r.path_edges;
+  };
   const fullRow = (r: Awaited<ReturnType<BrainEngine['relationalFanout']>>[number]) => ({
     source_id: r.source_id, slug: r.slug, hop: r.hop, edge_count: r.edge_count, via_link_types: r.via_link_types,
-    path: r.path, path_edges: r.path_edges,
+    path: r.path, path_edges: edgesOf(r),
   });
   const company = (engine: BrainEngine, slug: string) => engine.putPage(slug, page(slug, { type: 'company' }));
   const person = (engine: BrainEngine, slug: string) => engine.putPage(slug, page(slug, { type: 'person' }));
@@ -732,12 +737,12 @@ describe('engine parity: relational fan-out ties and ordering', () => {
       const modelEdges = [`people/coll-origin|knows|${firstMiddle}`, `${firstMiddle}|knows|companies/coll-far`];
       expect(far.path.length).toBe(3);
       expect(middles).toContain(far.path[1]!);
-      expect(far.path_edges).toEqual([`people/coll-origin|knows|${far.path[1]}`, `${far.path[1]}|knows|companies/coll-far`]);
+      expect(edgesOf(far)).toEqual([`people/coll-origin|knows|${far.path[1]}`, `${far.path[1]}|knows|companies/coll-far`]);
       return {
         types: orderedLike(backend, target.via_link_types, byBytes(types)),
         typedTypes: orderedLike(backend, typed.via_link_types, byBytes(['works_at', 'Works_at', '\u00c9mployed'])),
         farPath: orderedLike(backend, far.path, modelPath, ['people/coll-origin', ...middles, 'companies/coll-far']),
-        farEdges: orderedLike(backend, far.path_edges, modelEdges, middles.flatMap((m) => [`people/coll-origin|knows|${m}`, `${m}|knows|companies/coll-far`])),
+        farEdges: orderedLike(backend, edgesOf(far), modelEdges, middles.flatMap((m) => [`people/coll-origin|knows|${m}`, `${m}|knows|companies/coll-far`])),
       };
     },
   );
