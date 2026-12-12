@@ -8,6 +8,7 @@ import { opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { BUDGET_STOP_EXIT_CODE } from '../core/exit-codes.ts';
 import { DEFAULT_PAID_CAP_USD } from '../core/consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
@@ -93,8 +94,9 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
     }
     const result = delegated.result as ReindexCodeResult;
     await writeStdoutFinal(options.json ? JSON.stringify(result) + '\n' :
-      `reindex-code: ${result.reindexed} reindexed, ${result.skipped} skipped, ${result.failed} failed (${result.codePages} code pages).\n`);
-    if (result.failed) setCliExitVerdict(1);
+      `reindex-code: ${result.reindexed} reindexed, ${result.skipped} skipped, ${result.failed} failed (${result.codePages} code pages)${result.status === 'budget_exhausted' ? ' [budget stopped]' : ''}.\n`);
+    if (result.status === 'budget_exhausted') setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
+    else if (result.failed) setCliExitVerdict(1);
     return true;
   } catch (error) {
     if (await reportPersistenceCliError(error, args.includes('--json'))) return true;

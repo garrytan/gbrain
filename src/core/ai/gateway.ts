@@ -38,7 +38,7 @@ import { z } from 'zod';
 import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
-import { failedCallUsage, recordOnTracker } from './budget-record.ts';
+import { failedCallUsage, failedChatBudgetRecord, recordOnTracker } from './budget-record.ts';
 import { estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
@@ -653,8 +653,8 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   // the existing provider prefix from cfg so the gateway keeps routing to
   // the right recipe. If the resolved string already contains a `:`, it
   // came from a `provider:model` override and we use it as-is.
-  const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL);
-  const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL);
+  const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
+  const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
   processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
   setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
@@ -664,14 +664,15 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   return processState.config;
 }
 
-/** Carry over the provider prefix from `original` when `bare` lacks one. */
-function resolveConfiguredModelId(value: string, fallback: string): { full: string; error?: AIConfigError } {
+const SLASH_MODEL_BASES = new Set(['openrouter', 'together', 'nvidia', 'litellm', 'groq', 'lmstudio', 'llama-server', 'ollama', 'azure-openai']);
+function resolveConfiguredModelId(value: string, fallback: string, standalone = false): { full: string; error?: AIConfigError } {
   const base = splitProviderModelId(fallback).provider?.toLowerCase();
-  if (!/[:/]/.test(value)) return { full: base ? `${base}:${value}` : value };
+  const sep = value.match(/[:/]/)?.[0];
+  if (!sep) return { full: base ? `${base}:${value}` : value };
   const { providerId, modelId } = parseModelId(value);
+  if (sep === '/' && !standalone && base && SLASH_MODEL_BASES.has(base) && providerId !== base) return { full: `${base}:${value}` };
   const full = `${providerId}:${modelId}`;
-  if (!getRecipe(providerId) && value.match(/[:/]/)?.[0] === '/') {
-    if (base && ['openrouter', 'together', 'nvidia', 'litellm', 'groq'].includes(base)) return { full: `${base}:${value}` };
+  if (sep === '/' && !getRecipe(providerId)) {
     try { resolveRecipe(value); } catch (err) { if (err instanceof AIConfigError) return { full, error: err }; throw err; }
   }
   return { full };
@@ -3627,10 +3628,8 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   };
   const fail = (err: unknown) => {
     if (recorded || lane || isAIInvocationPolicyError(err)) return;
-    const usage = failedCallUsage(err, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens });
-    recordOnTracker(tracker, { ...chatRecord, modelId: modelStrEarly, ...usage, cacheWriteTtl,
-      ...(usage.estimated && cacheWriteTtl ? { unknownUsage: true, fallbackCostUsd: reservationCostUsd(modelStrEarly,
-        'chat', usage.inputTokens, usage.outputTokens, tracker?.pricingOverrides, { cacheWriteTtl }) ?? undefined } : {}) });
+    recordOnTracker(tracker, { ...chatRecord, modelId: modelStrEarly,
+      ...failedChatBudgetRecord(err, { modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl, tracker }) });
   };
   if (_chatTransport && !lane) {
     try {

@@ -24,6 +24,7 @@
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { BUDGET_STOP_EXIT_CODE } from '../core/exit-codes.ts';
 import { describeModelRate, previewCap } from '../core/embed-consent.ts';
 import { effectiveEmbeddingRatePerMTok } from '../core/budget/reservation-cost.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
@@ -78,7 +79,7 @@ export interface ReindexCodeOpts {
 }
 
 export interface ReindexCodeResult {
-  status: 'ok' | 'dry_run' | 'cancelled' | 'source_id_required';
+  status: 'ok' | 'dry_run' | 'cancelled' | 'source_id_required' | 'budget_exhausted';
   codePages: number;
   reindexed: number;
   skipped: number;
@@ -258,6 +259,13 @@ export async function runReindexCode(
     };
   }
 
+  if (!opts.noEmbed && typeof opts.maxCostUsd === 'number' && opts.maxCostUsd > 0 && costUsd !== null && costUsd > opts.maxCostUsd) {
+    const route = describeModelRate(model, pricingOverrides);
+    throw opError('cost_cap_exceeded',
+      `reindex-code: ${totalPages} code page(s), ~${totalTokens.toLocaleString()} tokens, est. ${showCost(costUsd)} on ${route}, cap ${formatUsdAmount(opts.maxCostUsd)}. Projected: ${showCost(costUsd)}, above the ${formatUsdAmount(opts.maxCostUsd)} cap. Nothing ran; spent: $0.00.`,
+      'Ask the user before raising --max-usd or rebuild free with --no-embed.');
+  }
+
   // Walk stored code projections without replacing canonical page state.
   const reporter = createProgress(cliOptsToProgressOptions(getCliOptions()));
   reporter.start('reindex_code.pages', totalPages);
@@ -365,11 +373,9 @@ export async function runReindexCode(
   if (reindexed > 0) await refreshProjectionStatistics(engine, reindexed);
   if (budgetExhausted) {
     // Partial-progress result: surfaces what got reindexed before the cap
-    // fired. The CLI wrapper translates this into a clear user-facing
-    // message + non-zero exit; the library result lets agent callers see
-    // what happened without grep'ing stderr.
+    // fired. The CLI wrapper and delegate translate this into BUDGET_STOP_EXIT_CODE.
     return {
-      status: 'ok',
+      status: 'budget_exhausted',
       codePages: totalPages,
       reindexed,
       skipped,
@@ -545,6 +551,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   }
 
   const result = await runReindexCode(engine, { sourceId, yes, json, force, noEmbed, maxCostUsd, capSource, workers, pricingOverrides });
+  if (result.status === 'budget_exhausted') setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
   if (json) {
     console.log(JSON.stringify(result));
   } else {

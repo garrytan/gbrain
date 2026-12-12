@@ -19,6 +19,7 @@ import {
 import { getCurrentBudgetTracker } from '../../src/core/ai/gateway.ts';
 import { BudgetExhausted } from '../../src/core/budget/budget-tracker.ts';
 import { beginBackfillAttempt, readEmbedBackfill24hLedger } from '../../src/core/embed-backfill-spend.ts';
+import { buildJobContext } from '../../src/core/minions/job-context.ts';
 import type { EmbedStaleResult } from '../../src/core/embed-stale.ts';
 
 const describeE2E = hasDatabase() ? describe : describe.skip;
@@ -648,5 +649,91 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
       outcome: 'legacy_carryover',
     });
     expect(updated.progress.spend_attempts[1].reserved_usd).toBeCloseTo(2.0, 4);
+  });
+
+  test('G3-9 (R51 Blocker 3): interrupted hold expires 24h after interruption/finished_at, not earlier progress save', async () => {
+    const engine = getEngine();
+    const now = Date.now();
+    // Last progress save was 24h05m ago (outside 24h), but worker died / job was cancelled 23h50m ago (INSIDE 24h!)
+    const savedBeforeCutoff = new Date(now - (24 * HOUR + 5 * MIN)).toISOString();
+    const interruptedInsideWindow = new Date(now - (23 * HOUR + 50 * MIN)).toISOString();
+
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, progress, created_at, started_at, finished_at, updated_at)
+       VALUES ('embed-backfill', 'cancelled', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, $2::text::jsonb, $3::timestamptz, $3::timestamptz, $4::timestamptz, $4::timestamptz)`,
+      [
+        JSON.stringify({ sourceId: SOURCE, maxCostUsd: 2.0, reservedBudgetUsd: 2.0 }),
+        JSON.stringify({
+          spentUsd: 0.25,
+          spend_attempts: [
+            {
+              attempt: 1,
+              execution_id: 'interrupted-hold-exec',
+              started_at: savedBeforeCutoff,
+              updated_at: savedBeforeCutoff,
+              charged_at: savedBeforeCutoff,
+              spent_usd: 0.25,
+              reserved_usd: 2.0,
+              settled: false,
+            },
+          ],
+        }),
+        savedBeforeCutoff,
+        interruptedInsideWindow,
+      ],
+    );
+
+    const ledger = await readEmbedBackfill24hLedger(engine, SOURCE, { nowMs: now, defaultJobCapUsd: 10.0 });
+    // The $0.25 settled before 24h aged out, but the $1.75 unknown hold MUST remain until interruptedInsideWindow + 24h!
+    expect(ledger.unknownCostUsd).toBeCloseTo(1.75, 4);
+    expect(ledger.unknownCostJobs).toBe(1);
+    expect(ledger.totalAccountedUsd).toBeCloseTo(1.75, 4);
+  });
+
+  test('G3-10 (R51 Blocker 4): beginBackfillAttempt enforces live claim token under real Postgres reclaim/cancel race', async () => {
+    const engine = getEngine();
+    const queue = new MinionQueue(engine);
+    const submitted = await submitEmbedBackfill(engine, SOURCE, { reason: 'claim-fence-race', cooldownMinOverride: 0 });
+    expect(submitted.status).toBe('submitted');
+    const jobId = (submitted as { jobId: number }).jobId;
+
+    // Claim the job as Worker A (lock_token = token-A)
+    await engine.executeRaw(
+      "UPDATE minion_jobs SET status = 'active', claim_generation = 1, lock_token = 'token-A', lock_until = now() + interval '5 minutes' WHERE id = $1",
+      [jobId],
+    );
+    const [claimedRow] = await engine.executeRaw<any>('SELECT * FROM minion_jobs WHERE id = $1', [jobId]);
+    const workerACtx = buildJobContext(
+      engine,
+      queue,
+      { ...claimedRow, timeout_at: null },
+      'token-A',
+      new AbortController().signal,
+      new AbortController().signal,
+    );
+
+    // Simulate reclaim by Worker B (lock_token advances to token-B, claim_generation = 2) before Worker A enters beginBackfillAttempt
+    await engine.executeRaw(
+      "UPDATE minion_jobs SET status = 'active', claim_generation = 2, lock_token = 'token-B', progress = $2::text::jsonb WHERE id = $1",
+      [jobId, JSON.stringify({ spend_attempts: [{ attempt: 2, execution_id: 'worker-b-exec', started_at: new Date().toISOString(), updated_at: new Date().toISOString(), charged_at: new Date().toISOString(), spent_usd: 0, reserved_usd: 5, settled: false }] })],
+    );
+
+    // Worker A with stale token-A MUST be refused admission and MUST NOT overwrite Worker B's progress!
+    await expect(beginBackfillAttempt(engine, workerACtx, SOURCE, 10.0, 25.0, 10.0)).rejects.toThrow(/claim|active/i);
+    const [afterRow] = await engine.executeRaw<{ progress: any }>('SELECT progress FROM minion_jobs WHERE id = $1', [jobId]);
+    expect(afterRow.progress.spend_attempts).toHaveLength(1);
+    expect(afterRow.progress.spend_attempts[0].execution_id).toBe('worker-b-exec');
+
+    // Also test cancelled job (non-active): Worker B with its old token MUST be refused admission once cancelled!
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'cancelled', finished_at = now() WHERE id = $1", [jobId]);
+    const workerBCtx = buildJobContext(
+      engine,
+      queue,
+      { ...claimedRow, timeout_at: null },
+      'token-B',
+      new AbortController().signal,
+      new AbortController().signal,
+    );
+    await expect(beginBackfillAttempt(engine, workerBCtx, SOURCE, 10.0, 25.0, 10.0)).rejects.toThrow(/claim|active/i);
   });
 });

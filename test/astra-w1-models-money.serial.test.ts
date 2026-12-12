@@ -58,6 +58,8 @@ import { estimateReindexSpend, requireReindexConsent } from '../src/core/reindex
 import { runReindexCode, runReindexCodeCli } from '../src/commands/reindex-code.ts';
 import { createBudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { currentExitCode, setCliExitVerdict } from '../src/core/cli-force-exit.ts';
+import { BUDGET_STOP_EXIT_CODE } from '../src/core/exit-codes.ts';
+import { resolveEffectiveChatModel } from '../src/core/model-config.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const PNG_1X1 = Buffer.from(
@@ -1037,5 +1039,219 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
     expect(() => parseReindexCodeDelegateArgs(['--max-usd', 'off'])).toThrow(/positive numeric cost cap/);
     expect(parseReindexCodeDelegateArgs(['--max-usd', '2', '--max-cost-usd', '2']).maxCostUsd).toBe(2);
     expect(parseReindexCodeDelegateArgs(['--max-cost-usd=0.005']).maxCostUsd).toBe(0.005);
+  });
+
+  test('R51 Blocker 1: router and local bases preserve bare vendor/model IDs without rerouting or throwing', async () => {
+    const cases: Array<{ base: string; override: string; expected: string; env?: Record<string, string> }> = [
+      {
+        base: 'openrouter:anthropic/claude-sonnet-4-6',
+        override: 'anthropic/claude-opus-4-7',
+        expected: 'openrouter:anthropic/claude-opus-4-7',
+        env: { OPENROUTER_API_KEY: 'sk-or-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+      },
+      {
+        base: 'groq:llama-3.3-70b-versatile',
+        override: 'openai/gpt-oss-120b',
+        expected: 'groq:openai/gpt-oss-120b',
+        env: { GROQ_API_KEY: 'gsk-test', OPENAI_API_KEY: 'sk-oai-test' },
+      },
+      {
+        base: 'lmstudio:local-model',
+        override: 'qwen/qwen3-8b',
+        expected: 'lmstudio:qwen/qwen3-8b',
+      },
+      {
+        base: 'lmstudio:local-model',
+        override: 'openai/gpt-oss-20b',
+        expected: 'lmstudio:openai/gpt-oss-20b',
+        env: { OPENAI_API_KEY: 'sk-oai-test' },
+      },
+      {
+        base: 'litellm:openai/gpt-4o',
+        override: 'openai/gpt-4o-mini',
+        expected: 'litellm:openai/gpt-4o-mini',
+        env: { OPENAI_API_KEY: 'sk-oai-test' },
+      },
+    ];
+    for (const c of cases) {
+      resetGateway();
+      configureGateway({ chat_model: c.base, env: c.env ?? {} });
+      await engine.setConfig('models.chat', c.override);
+      try {
+        await reconfigureGatewayWithEngine(engine);
+        expect(getChatModel()).toBe(c.expected);
+      } finally {
+        await engine.unsetConfig('models.chat');
+      }
+    }
+  });
+
+  test('R51 Blocker 2: unknown standalone slash pin in file config or legacy DB chat_model fails closed before hosted fallback', async () => {
+    // File config pin must NOT fall back to Anthropic even when ANTHROPIC_API_KEY is present
+    const eff = resolveEffectiveChatModel(
+      { engine: 'pglite', chat_model: 'ollmaa/llama3' } as never,
+      { ANTHROPIC_API_KEY: 'sk-ant-test' },
+    );
+    expect(eff.model).toBe('ollmaa/llama3');
+    expect(eff.source).toBe('file_pin');
+
+    // Legacy DB chat_model pin must reject with AIConfigError and never retain hosted Anthropic default
+    resetGateway();
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+    });
+    await engine.setConfig('chat_model', 'ollmaa/llama3');
+    try {
+      await expect(reconfigureGatewayWithEngine(engine)).rejects.toThrow(AIConfigError);
+      expect(getChatModel()).toBe('ollmaa:llama3');
+      expect(() => resolveRecipe(getChatModel())).toThrow(AIConfigError);
+    } finally {
+      await engine.unsetConfig('chat_model');
+    }
+  });
+
+  test('R51 Blocker 5: failed cached chat preserves conservative cache-write accounting without writing settled rows to PGLite chat_usage_log', async () => {
+    resetGateway();
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+    });
+    await engine.executeRaw('DELETE FROM chat_usage_log');
+    const dispose = registerChatUsageSink(makeEngineChatUsageSink(engine));
+    try {
+      // Subcase A: failed error reports explicit 1h cache-creation tokens — must bill 1h write rate (2x), not plain input
+      const trackerExplicit = new BudgetTracker({ maxCostUsd: 1.0, label: 'w1-r51-fail-explicit' });
+      __setGenerateTextTransportForTests(async () => {
+        const err: any = new Error('stream aborted after usage');
+        err.usage = { inputTokens: 10_100, outputTokens: 20 };
+        err.providerMetadata = {
+          anthropic: {
+            usage: {
+              input_tokens: 100,
+              output_tokens: 20,
+              cache_creation_input_tokens: 10_000,
+              cache_creation: { ephemeral_1h_input_tokens: 10_000 },
+            },
+          },
+        };
+        throw err;
+      });
+      await expect(
+        withBudgetTracker(trackerExplicit, () =>
+          chat({
+            messages: [{ role: 'user', content: 'x'.repeat(200) }],
+            system: 's'.repeat(4000),
+            cacheSystem: true,
+            providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+            maxTokens: 100,
+          }),
+        ),
+      ).rejects.toThrow(/stream aborted/);
+      const expected1h = (100 * 2 + 10_000 * 4 + 20 * 10) / 1_000_000;
+      expect(trackerExplicit.totalSpent).toBeCloseTo(expected1h, 6);
+
+      // Subcase B: failed error reports bare input/output tokens WITHOUT cache breakdown on a 1h cached call — must retain conservative reservation ceiling (>= 1h write cost), NOT release at plain input price
+      const trackerBare = new BudgetTracker({ maxCostUsd: 1.0, label: 'w1-r51-fail-bare' });
+      __setGenerateTextTransportForTests(async () => {
+        const err: any = new Error('post-response error with bare totals');
+        err.usage = { inputTokens: 10_100, outputTokens: 20 };
+        throw err;
+      });
+      await expect(
+        withBudgetTracker(trackerBare, () =>
+          chat({
+            messages: [{ role: 'user', content: 'x'.repeat(200) }],
+            system: 's'.repeat(4000),
+            cacheSystem: true,
+            providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+            maxTokens: 100,
+          }),
+        ),
+      ).rejects.toThrow(/post-response error/);
+      // Plain input price for 10,100 input + 20 output on sonnet-5-5 ($2/$10) would be $0.0204; 1h write reservation ceiling is >= $0.0414
+      expect(trackerBare.totalSpent).toBeGreaterThan(0.038);
+
+      // Real PGLite ledger readback: failed calls must NOT invent settled rows in chat_usage_log
+      const rows = await engine.executeRaw<{ n: number | string }>('SELECT COUNT(*) AS n FROM chat_usage_log');
+      expect(Number(rows[0].n)).toBe(0);
+    } finally {
+      __setGenerateTextTransportForTests(null);
+      dispose();
+    }
+  });
+
+  test('R51 Blocker 6: runReindexCode enforces preflight cap (delegated path) and reports non-ok budget_exhausted terminal status', async () => {
+    resetGateway();
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      env: { OPENAI_API_KEY: 'sk-oai-test' },
+    });
+    await engine.setConfig(
+      'pricing.overrides',
+      JSON.stringify({ 'openai:text-embedding-3-small': { input: 4.0 } }),
+    );
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls++;
+      throw new Error('provider must not be called on preflight refusal');
+    }) as unknown as typeof fetch;
+    try {
+      // Shared execution path (called by runAuthenticatedCodeReindex on delegated owner!) MUST refuse preflight with cost_cap_exceeded and 0 provider calls
+      await expect(
+        runReindexCode(engine, { yes: true, maxCostUsd: 0.001, force: true }),
+      ).rejects.toMatchObject({ code: 'cost_cap_exceeded' });
+      expect(fetchCalls).toBe(0);
+
+      // Mid-run budget stop (estimate fits, actual embed hits cap) MUST return status: 'budget_exhausted' (NOT 'ok') and set BUDGET_STOP_EXIT_CODE on CLI
+      await engine.setConfig(
+        'pricing.overrides',
+        JSON.stringify({ 'openai:text-embedding-3-small': { input: 20.0 } }),
+      );
+      await engine.putPage('code/sample-one', {
+        type: 'code',
+        title: 'sample-one.ts',
+        compiled_truth: 'export function alpha() { return "first code file for budget stop"; }\n'.repeat(20),
+        frontmatter: { file: 'src/sample-one.ts', language: 'typescript' },
+      });
+      await engine.putPage('code/sample-two', {
+        type: 'code',
+        title: 'sample-two.ts',
+        compiled_truth: 'export function beta() { return "second code file for budget stop"; }\n'.repeat(20),
+        frontmatter: { file: 'src/sample-two.ts', language: 'typescript' },
+      });
+      await engine.executeRaw("UPDATE pages SET page_kind = 'code' WHERE slug IN ('code/sample-one', 'code/sample-two')");
+      globalThis.fetch = (async () => {
+        fetchCalls++;
+        return new Response(
+          JSON.stringify({
+            data: [{ embedding: Array.from({ length: 1536 }, () => 0.1), index: 0 }],
+            usage: { prompt_tokens: 1_000_000, total_tokens: 1_000_000 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch;
+      // Preflight for 3 pages (~1700 tokens at $20/MTok) is ~$0.034; use maxCostUsd=0.10 so preflight passes, page 1 bills 1M tokens ($20), page 2 throws BudgetExhausted
+      const midResult = await runReindexCode(engine, { yes: true, maxCostUsd: 0.10, force: true, workers: 1 });
+      expect(fetchCalls).toBe(1);
+      expect(midResult.status).toBe('budget_exhausted');
+      expect(midResult.costUsd).toBeGreaterThan(0);
+
+      // CLI wrapper maps budget_exhausted to BUDGET_STOP_EXIT_CODE (11), not 0
+      const prevVerdict = currentExitCode();
+      const origLog = console.log;
+      console.log = () => {};
+      try {
+        setCliExitVerdict(0);
+        await runReindexCodeCli(engine, ['--yes', '--max-usd', '0.10', '--force', '--workers', '1', '--json']);
+        expect(currentExitCode()).toBe(BUDGET_STOP_EXIT_CODE);
+      } finally {
+        console.log = origLog;
+        setCliExitVerdict(prevVerdict ?? 0);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      await engine.executeRaw("DELETE FROM pages WHERE slug IN ('code/sample-one', 'code/sample-two')").catch(() => undefined);
+    }
   });
 });

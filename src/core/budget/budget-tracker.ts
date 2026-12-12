@@ -568,7 +568,8 @@ export class BudgetTracker {
     this.callsRecorded++;
     const kind: BudgetKind = actual.kind ?? 'chat';
     const held = actual.reservation ? this.outstanding.get(actual.reservation) : undefined;
-    const cost = actual.unknownUsage ? held ?? actual.fallbackCostUsd ?? null
+    const cost = actual.unknownUsage
+      ? (held !== undefined && actual.fallbackCostUsd !== undefined ? Math.max(held, actual.fallbackCostUsd) : held ?? actual.fallbackCostUsd ?? null)
       : kind === 'chat' ? priceChatUsage({ ...actual, overrides: this.opts.pricingOverrides,
           uncachedInputTokens: actual.uncachedInputTokens ?? uncachedTokens(actual.inputTokens, actual),
           outputTokens: actual.outputTokens ?? 0 })

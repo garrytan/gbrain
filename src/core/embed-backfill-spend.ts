@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import type { MinionJobContext } from './minions/types.ts';
+import { lockTokenForJob } from './minions/job-context.ts';
 import { parseUsdLimit } from './spend-posture.ts';
 
 export const EMBED_BACKFILL_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('embed-backfill:' || $1))";
@@ -14,6 +15,8 @@ export interface EmbedBackfillSpendAttempt {
   started_at: string;
   updated_at: string;
   charged_at: string;
+  interrupted_at?: string;
+  charges?: Array<{ at: string; usd: number }>;
   settled_at?: string;
   spent_usd: number;
   reserved_usd: number | null;
@@ -32,13 +35,24 @@ export interface EmbedBackfill24hLedger {
 
 type Progress = Record<string, unknown> & { spend_attempts?: EmbedBackfillSpendAttempt[] };
 type Job = {
-  id: number; status: string; data: Record<string, unknown>; progress: Progress | null;
+  id: number; status: string; lock_token?: string | null; data: Record<string, unknown>; progress: Progress | null;
   result: { spentUsd?: number } | null; started_at: string | null; created_at: string;
   updated_at: string; finished_at: string | null;
 };
 
 function amount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function latestIso(...values: Array<string | null | undefined>): string {
+  let best = -Infinity;
+  let chosen = '';
+  for (const v of values) {
+    if (!v) continue;
+    const ms = new Date(v).getTime();
+    if (Number.isFinite(ms) && ms > best) { best = ms; chosen = v; }
+  }
+  return chosen;
 }
 
 export function minFiniteUsd(...values: Array<number | null | undefined>): number | undefined {
@@ -79,15 +93,24 @@ export async function readEmbedBackfill24hLedger(tx: Pick<BrainEngine, 'executeR
       let hasActiveReservation = false;
       for (const a of attempts) {
         const spent = amount(a.spent_usd) ?? 0;
-        charge(spent, a.charged_at ?? a.settled_at ?? a.updated_at ?? a.started_at);
+        if (Array.isArray(a.charges) && a.charges.length > 0) {
+          let sum = 0;
+          for (const c of a.charges) { const u = amount(c.usd) ?? 0; sum += u; charge(u, c.at); }
+          if (spent > sum) charge(spent - sum, a.charged_at ?? a.settled_at ?? a.updated_at ?? a.started_at);
+        } else {
+          charge(spent, a.charged_at ?? a.settled_at ?? a.updated_at ?? a.started_at);
+        }
         if (a.settled) { jobAccounted += spent; continue; }
         const hold = Math.max(0, (amount(a.reserved_usd) ?? cap) - spent);
         jobAccounted += spent + hold;
-        if (row.status === 'active' && a === attempts.at(-1) && !(excluded && opts.startingAttempt)) {
+        const isLast = a === attempts.at(-1);
+        if (row.status === 'active' && isLast && !(excluded && opts.startingAttempt)) {
           hasActiveReservation = true;
           if (!excluded) reserved += hold;
         } else {
-          charge(hold, a.updated_at ?? row.finished_at ?? row.updated_at ?? a.started_at, true);
+          const holdAt = a.interrupted_at
+            ?? (isLast ? latestIso(row.finished_at, row.updated_at, a.updated_at, a.started_at) : latestIso(a.updated_at, a.started_at));
+          charge(hold, holdAt, true);
         }
       }
       if (live && !excluded && !hasActiveReservation) reserved += Math.max(0, cap - jobAccounted);
@@ -117,8 +140,18 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
   jobCap: number | undefined, dailyCap: number, defaultJobCapUsd: number, opts: { ignorePersistedCap?: boolean } = {}) {
   const { progress, attempt, capUsd } = await engine.transaction(async tx => {
     await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
-    const [row] = await tx.executeRaw<Pick<Job, 'progress' | 'status' | 'started_at' | 'updated_at' | 'created_at'>>(
-      'SELECT progress, status, started_at, updated_at, created_at FROM minion_jobs WHERE id = $1 FOR UPDATE', [job.id]);
+    const [row] = await tx.executeRaw<Pick<Job, 'progress' | 'status' | 'lock_token' | 'started_at' | 'finished_at' | 'updated_at' | 'created_at'>>(
+      'SELECT progress, status, lock_token, started_at, finished_at, updated_at, created_at FROM minion_jobs WHERE id = $1 FOR UPDATE', [job.id]);
+    const claimToken = lockTokenForJob(job);
+    if (claimToken !== undefined) {
+      if (!row || row.status !== 'active' || row.lock_token !== claimToken) {
+        throw new Error(`embed-backfill: job ${job.id} is no longer actively claimed; refusing spend admission`);
+      }
+    } else if (row && row.status !== 'active') {
+      throw new Error(`embed-backfill: job ${job.id} is ${row.status} (not active); refusing spend admission`);
+    } else if (!row && !(await job.isActive())) {
+      throw new Error(`embed-backfill: job ${job.id} is no longer active; refusing spend admission`);
+    }
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const live = await readEmbedBackfill24hLedger(tx, sourceId, {
@@ -127,7 +160,9 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
     const existingAttempts = row?.progress?.spend_attempts;
     const legacySpent = !Array.isArray(existingAttempts) ? (amount(row?.progress?.spentUsd) ?? 0) : 0;
     const priorAttempts: EmbedBackfillSpendAttempt[] = Array.isArray(existingAttempts)
-      ? existingAttempts
+      ? existingAttempts.map(a => a.settled || a.interrupted_at ? a : {
+          ...a, interrupted_at: latestIso(row?.finished_at, row?.updated_at, a.updated_at, now),
+        })
       : legacySpent > 0
         ? [{
             attempt: Math.max(1, job.attempts_made), execution_id: 'legacy-carryover',
@@ -149,11 +184,16 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
     const capUsd = minFiniteUsd(remainingJobCap, remainingPersistedCap, Math.max(0, dailyCap - live.totalAccountedUsd));
     const attempt: EmbedBackfillSpendAttempt = {
       attempt: job.attempts_made + 1, execution_id: randomUUID(), started_at: now, updated_at: now, charged_at: now,
-      spent_usd: 0, reserved_usd: capUsd ?? null, settled: false,
+      spent_usd: 0, reserved_usd: capUsd ?? null, settled: false, charges: [],
     };
     const progress: Progress = { ...row?.progress, spentUsd: 0, spend_attempts: [...priorAttempts, attempt] };
-    if (row?.status === 'active') {
-      await tx.executeRaw(`UPDATE minion_jobs SET progress=$2::jsonb, updated_at=now() WHERE id=$1 AND status='active'`, [job.id, progress]);
+    if (row) {
+      const updated = await tx.executeRaw<{ id: number }>(
+        claimToken !== undefined
+          ? `UPDATE minion_jobs SET progress=$2::jsonb, updated_at=now() WHERE id=$1 AND status='active' AND lock_token=$3 RETURNING id`
+          : `UPDATE minion_jobs SET progress=$2::jsonb, updated_at=now() WHERE id=$1 AND status='active' AND lock_token IS NOT DISTINCT FROM $3 RETURNING id`,
+        [job.id, progress, claimToken ?? row.lock_token ?? null]);
+      if (updated.length !== 1) throw new Error(`embed-backfill: job ${job.id} claim lost during spend admission`);
     } else {
       await job.updateProgress(progress);
     }
@@ -162,10 +202,12 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
   let tail = Promise.resolve();
   function save(spentUsd: number, extra: Progress = {}, outcome?: string) {
     const now = new Date().toISOString();
-    Object.assign(attempt, { spent_usd: spentUsd, charged_at: now, updated_at: now },
+    const delta = spentUsd - (attempt.spent_usd ?? 0);
+    if (delta > 0) (attempt.charges ??= []).push({ at: now, usd: delta });
+    Object.assign(attempt, { spent_usd: spentUsd, charged_at: delta > 0 ? now : attempt.charged_at, updated_at: now },
       outcome ? { settled: true, settled_at: now, outcome } : {});
     Object.assign(progress, extra, { spentUsd });
-    const snapshot = { ...progress, spend_attempts: progress.spend_attempts!.map(a => ({ ...a })) };
+    const snapshot = { ...progress, spend_attempts: progress.spend_attempts!.map(a => ({ ...a, ...(a.charges ? { charges: [...a.charges] } : {}) })) };
     tail = tail.catch(() => undefined).then(() => job.updateProgress(snapshot));
     return tail;
   }
