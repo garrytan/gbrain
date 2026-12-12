@@ -313,6 +313,9 @@ describe('buildSyncStatusReport against real PGLite (IRON RULE regression for Bl
         }
         return (engine.executeRaw as (sql: string, params?: unknown[]) => Promise<unknown[]>)(sql, params);
       },
+      // The source-row and embed-backfill reads are members now; they pass through to the real engine like the SQL above.
+      listSourceRecords: () => engine.listSourceRecords(),
+      readEmbedBackfillBySource: (ids: readonly string[]) => engine.readEmbedBackfillBySource(ids),
     } as unknown as BrainEngine;
 
     await expect(buildSyncStatusReport(proxyEngine, sources)).rejects.toThrow(
