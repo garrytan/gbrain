@@ -12,7 +12,7 @@
  */
 import type { Part7b74DMembers } from '../../engine-members/part7b-74-d.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
-import { checkPgIntegers, checkPgLimit, LARGEST_ROW_LIMIT } from './pg-integer.ts';
+import { checkPgIntegers, checkPgLimit } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 
@@ -38,7 +38,7 @@ export const listRetainedVersionBodies: Member<'listRetainedVersionBodies'> = (b
   checkPgIntegers('int4', pageId);
   checkPgLimit(limit);
   const rows: Array<{ id: number | string; compiled_truth: string }> = await storeCall({ member: 'listRetainedVersionBodies' }, () =>
-    brain.listRetainedVersionBodies({ pageId, limit: Math.min(limit, LARGEST_ROW_LIMIT) }));
+    brain.listRetainedVersionBodies({ pageId, limit }));
   return rows.map(row => ({ id: Number(row.id), compiled_truth: row.compiled_truth }));
 });
 

@@ -7,6 +7,8 @@
 //! store reads differently from Postgres is refused, never answered wrongly. `pg_input_cases.tsv` holds what Postgres 16
 //! answered for each of its inputs; the tests below hold the parser to it.
 
+use serde::Deserialize;
+
 use crate::Result;
 use crate::env::{days_from_civil, days_in_month};
 use crate::error::{
@@ -254,9 +256,169 @@ fn fraction_us(digits: &str) -> i64 {
     (value * 1_000_000.0).round_ties_even() as i64
 }
 
+/// A JavaScript number as the `bigint` Postgres reads from the text node-postgres binds for it (`String(n)`): a whole number
+/// takes the digits JavaScript prints for it, which is its shortest round-trip form padded with zeros, so a number past 2^53
+/// is the bigint those digits spell, not the exact value the double holds (`2**62` is `4611686018427388000`). `None` for a
+/// number that is not whole, is not finite, or spells a value past the `bigint` range. (Rust prints a double the same way, and
+/// never in exponent form.)
+pub fn js_bigint(value: f64) -> Option<i64> {
+    if !value.is_finite() || value.fract() != 0.0 {
+        return None;
+    }
+    if value == 0.0 {
+        return Some(0);
+    }
+    format!("{value}").parse().ok()
+}
+
+/// A bigint field that arrives as a JavaScript number: an integer when it is small, a double when it is past 2^32 - 1.
+pub struct JsBigint(pub i64);
+
+impl<'de> serde::Deserialize<'de> for JsBigint {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = JsBigint;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a whole number of the bigint range")
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<JsBigint, E> {
+                Ok(JsBigint(v))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<JsBigint, E> {
+                i64::try_from(v)
+                    .map(JsBigint)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(v), &self))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<JsBigint, E> {
+                js_bigint(v)
+                    .map(JsBigint)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Float(v), &self))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// `#[serde(deserialize_with)]` for an `Option<i64>` id given as a JavaScript number.
+pub fn de_opt_bigint<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    let id: Option<JsBigint> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(id.map(|n| n.0))
+}
+
+/// `#[serde(deserialize_with)]` for an `i64` id given as a JavaScript number.
+pub fn de_bigint<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<i64, D::Error> {
+    JsBigint::deserialize(deserializer).map(|n| n.0)
+}
+
+/// `#[serde(deserialize_with)]` for a `u64` row limit given as a JavaScript number: a negative one is no row count.
+pub fn de_row_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u64, D::Error> {
+    let limit = JsBigint::deserialize(deserializer)?.0;
+    u64::try_from(limit).map_err(|_| {
+        serde::de::Error::invalid_value(serde::de::Unexpected::Signed(limit), &"a row count")
+    })
+}
+
+/// `#[serde(deserialize_with)]` for an `Option<Vec<i64>>` of ids given as JavaScript numbers.
+pub fn de_opt_bigints<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<i64>>, D::Error> {
+    let ids: Option<Vec<JsBigint>> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(ids.map(|ids| ids.into_iter().map(|n| n.0).collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_javascript_number_is_the_bigint_its_text_spells() {
+        // `String(n)` in JavaScript, then `int8in`.
+        for (number, want) in [
+            (0.0, Some(0)),
+            (-0.0, Some(0)),
+            (2_147_483_648.0, Some(2_147_483_648)),
+            (4_294_967_296.0, Some(4_294_967_296)),
+            (9_007_199_254_740_992.0, Some(9_007_199_254_740_992)),
+            (9_007_199_254_740_994.0, Some(9_007_199_254_740_994)),
+            (-9_007_199_254_740_992.0, Some(-9_007_199_254_740_992)),
+            // `String(2 ** 62)` is "4611686018427388000", not the 4611686018427387904 the double holds.
+            (4_611_686_018_427_387_904.0, Some(4_611_686_018_427_388_000)),
+            // `String(2 ** 63)` is "9223372036854776000", past the bigint range.
+            (9_223_372_036_854_775_808.0, None),
+            (-9_223_372_036_854_775_808.0, None),
+            (1e21, None),
+            (1.5, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(js_bigint(number), want, "{number}");
+        }
+    }
+
+    #[test]
+    fn an_id_field_reads_a_number_of_any_size() {
+        #[derive(serde::Deserialize)]
+        struct Ids {
+            #[serde(deserialize_with = "de_bigint")]
+            one: i64,
+            #[serde(default, deserialize_with = "de_opt_bigint")]
+            maybe: Option<i64>,
+            #[serde(deserialize_with = "de_opt_bigints")]
+            many: Option<Vec<i64>>,
+        }
+        let ids: Ids = serde_json::from_value(serde_json::json!({
+            "one": 4_294_967_296.0, "maybe": 9_007_199_254_740_994.0, "many": [-5, 4_294_967_295u64, 4_294_967_296.0],
+        }))
+        .unwrap();
+        assert_eq!(
+            (ids.one, ids.maybe),
+            (4_294_967_296, Some(9_007_199_254_740_994))
+        );
+        assert_eq!(ids.many, Some(vec![-5, 4_294_967_295, 4_294_967_296]));
+        let none: Ids =
+            serde_json::from_value(serde_json::json!({ "one": 1, "maybe": null, "many": null }))
+                .unwrap();
+        assert_eq!((none.maybe, none.many), (None, None));
+        #[derive(serde::Deserialize)]
+        struct Limit {
+            #[serde(deserialize_with = "de_row_limit")]
+            limit: u64,
+        }
+        for (given, want) in [
+            (serde_json::json!(0), Some(0)),
+            (serde_json::json!(4_294_967_296.0), Some(4_294_967_296)),
+            (
+                serde_json::json!(4_611_686_018_427_387_904.0),
+                Some(4_611_686_018_427_388_000),
+            ),
+            (serde_json::json!(-1), None),
+            (serde_json::json!(9.3e18), None),
+        ] {
+            let read = serde_json::from_value::<Limit>(serde_json::json!({ "limit": given }))
+                .ok()
+                .map(|l| l.limit);
+            assert_eq!(read, want, "{given}");
+        }
+        for bad in [
+            serde_json::json!(1.5),
+            serde_json::json!(9.3e18),
+            serde_json::json!("7"),
+        ] {
+            assert!(
+                serde_json::from_value::<Ids>(serde_json::json!({ "one": bad, "many": null }))
+                    .is_err()
+            );
+        }
+    }
 
     const CASES: &str = include_str!("pg_input_cases.tsv");
 

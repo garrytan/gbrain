@@ -7,7 +7,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { FileTombstone, PurgedCandidateRow, SourceDeleteImpact, VersionReasonRow } from '../../engine-members/part7b-7375-p.ts';
-import { checkPgIntegers, checkPgIntegersTheStoreTakes, checkPgLimit, LARGEST_ROW_LIMIT } from './pg-integer.ts';
+import { checkPgIntegers, checkPgLimit } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { resolveRegclassName } from './regclass-names.ts';
 
@@ -21,7 +21,7 @@ export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = async (brain
   const m = 'countPurgedPageFacts';
   checkPgLimit(cap + 1);
   return storeCall({ member: m }, async () => {
-    const rows = (await brain.countPurgedPageFacts({ sourceIds, limit: Math.min(cap + 1, LARGEST_ROW_LIMIT) })) as boolean[];
+    const rows = (await brain.countPurgedPageFacts({ sourceIds, limit: cap + 1 })) as boolean[];
     const kept = rows.slice(0, Math.max(cap, 0));
     const evidenced = kept.filter(Boolean).length;
     return { evidenced, ambiguous: kept.length - evidenced, capped: rows.length > cap };
@@ -30,7 +30,7 @@ export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = async (brain
 
 /** `purged` reads the store's page-purge ledger, which `replayPagePurges` writes. */
 export const listPurgedPageFactCandidates: Member<'listPurgedPageFactCandidates'> = async (brain, sourceIds, ids) => {
-  checkPgIntegersTheStoreTakes('listPurgedPageFactCandidates', 'int8', 'serde', ...(ids ?? []));
+  checkPgIntegers('int8', ...(ids ?? []));
   return storeCall({ member: 'listPurgedPageFactCandidates' }, async () => (await brain.listPurgedPageFactCandidates({ sourceIds, ids })) as PurgedCandidateRow[]);
 };
 

@@ -73,6 +73,7 @@ pub struct VersionReasonReplace {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetainedBodiesQuery {
     pub page_id: i64,
+    #[serde(deserialize_with = "crate::pg_input::de_bigint")]
     pub limit: i64,
 }
 

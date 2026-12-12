@@ -1,13 +1,13 @@
 /** Part 7b (7.5 takes, versions and receipt reads): the Rust store adapters for the members in engine-members/part7b-7375-t.ts. */
 import type { Part7b7375TakesVersionsMembers } from '../../engine-members/part7b-7375-t.ts';
 import type { ContentReceiptBinding } from '../../engine-sql/part7b-7375-t.ts';
-import { checkPgIntegers, checkPgIntegersTheStoreTakes } from './pg-integer.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b7375TakesVersionsMembers> = Part7b7375TakesVersionsMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 export const listAcceptedTakeRemovals: Member<'listAcceptedTakeRemovals'> = (brain, sourceIds, proposalId) => {
-  if (proposalId !== null) checkPgIntegersTheStoreTakes('listAcceptedTakeRemovals', 'int8', 'serde', proposalId);
+  if (proposalId !== null) checkPgIntegers('int8', proposalId);
   return storeCall({ member: 'listAcceptedTakeRemovals' }, () => brain.listAcceptedTakeRemovals({ sourceIds: [...sourceIds], proposalId }));
 };
 export const listTakePointers: Member<'listTakePointers'> = (brain, pageId) => {

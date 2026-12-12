@@ -14,8 +14,9 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
-use super::whole;
+use super::{bigint, whole};
 use crate::store_binding::{Brain, required};
+use gbrain_store::pg_input::JsBigint;
 
 #[napi]
 impl Brain {
@@ -470,7 +471,8 @@ impl Brain {
         take_ids: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let ids: Vec<i64> = required(take_ids, "readLatestTakeGrades takeIds")?;
+            let ids: Vec<JsBigint> = required(take_ids, "readLatestTakeGrades takeIds")?;
+            let ids: Vec<i64> = ids.into_iter().map(|id| id.0).collect();
             s.read_latest_take_grades(&ids)
         })
     }
@@ -494,7 +496,7 @@ impl Brain {
         env: &'env Env,
         take_id: f64,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_take_claim(whole(take_id, "takeId")?))
+        self.run(env, move |s| s.read_take_claim(bigint(take_id, "takeId")?))
     }
 
     /// `upsertTakeHorizon({ takeId, claimSha256, horizonDate, basis })`: resolves when stored.
@@ -518,7 +520,7 @@ impl Brain {
         take_id: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.delete_take_horizon(whole(take_id, "takeId")?)
+            s.delete_take_horizon(bigint(take_id, "takeId")?)
         })
     }
 
@@ -530,7 +532,8 @@ impl Brain {
         take_ids: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let ids: Option<Vec<i64>> = required(take_ids, "listTakeHorizons takeIds")?;
+            let ids: Option<Vec<JsBigint>> = required(take_ids, "listTakeHorizons takeIds")?;
+            let ids: Option<Vec<i64>> = ids.map(|ids| ids.into_iter().map(|id| id.0).collect());
             s.list_take_horizons(ids.as_deref())
         })
     }

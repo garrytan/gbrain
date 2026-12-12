@@ -4,23 +4,23 @@ import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, uuidText, withDates } from '../store-codec.ts';
 import { refusing } from './constraint-errors.ts';
 import { dateOutOfRange, storeCall, type StoreMember } from './common.ts';
-import { checkPgIntegersTheStoreTakes, type StoreIntegerReach } from './pg-integer.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 /** Take ids bind as `bigint` (`takes.id`, `take_horizons.take_id`, `take_grade_cache.take_id`). */
-const ints = (member: string, reach: StoreIntegerReach, values: readonly number[]): number[] => {
-  checkPgIntegersTheStoreTakes(member, 'int8', reach, ...values);
+const ints = (values: readonly number[]): number[] => {
+  checkPgIntegers('int8', ...values);
   return [...values];
 };
 
 // take_horizons (store A 0x06, takes/horizons.rs): `gbrain takes horizon` and the forecast journal.
 export const readTakeClaim: Member<'readTakeClaim'> = async (brain, takeId) => {
-  ints('readTakeClaim', 'safe', [takeId]);
+  ints([takeId]);
   return (await storeCall({ member: 'readTakeClaim' }, () => brain.readTakeClaim(takeId)) as string | null) ?? null;
 };
 
 export const upsertTakeHorizon: Member<'upsertTakeHorizon'> = async (brain, h) => {
-  ints('upsertTakeHorizon', 'serde', [h.takeId]);
+  ints([h.takeId]);
   const outOfRange = dateOutOfRange(h.horizonDate); // the SQL's `$::date` cast refuses a day that is not on the calendar (22008) before it reads the take
   if (outOfRange) throw outOfRange;
   // The store's take_horizons_take_id_fkey / take_horizons_basis_check refusals as the SQL engines raise them (23503 / 23514).
@@ -28,12 +28,12 @@ export const upsertTakeHorizon: Member<'upsertTakeHorizon'> = async (brain, h) =
 };
 
 export const deleteTakeHorizon: Member<'deleteTakeHorizon'> = async (brain, takeId) => {
-  ints('deleteTakeHorizon', 'safe', [takeId]);
+  ints([takeId]);
   return (await storeCall({ member: 'deleteTakeHorizon' }, () => brain.deleteTakeHorizon(takeId))) === true;
 };
 
 export const listTakeHorizons: Member<'listTakeHorizons'> = async (brain, takeIds) => {
-  const ids = takeIds === null ? null : ints('listTakeHorizons', 'serde', takeIds);
+  const ids = takeIds === null ? null : ints(takeIds);
   const rows = await storeCall({ member: 'listTakeHorizons' }, () => brain.listTakeHorizons(ids)) as TakeHorizonRow[];
   return rows.map(r => ({ take_id: Number(r.take_id), horizon_date: r.horizon_date, basis: r.basis, set_at: new Date(r.set_at).toISOString(), claim_sha256: r.claim_sha256, claim: r.claim }));
 };
@@ -56,7 +56,7 @@ export const readPredictionLedgerEvents: Member<'readPredictionLedgerEvents'> = 
 };
 
 export const readLatestTakeGrades: Member<'readLatestTakeGrades'> = async (brain, takeIds) => {
-  const ids = ints('readLatestTakeGrades', 'serde', takeIds);
+  const ids = ints(takeIds);
   const rows = await storeCall({ member: 'readLatestTakeGrades' }, () => brain.readLatestTakeGrades(ids)) as TakeGradeRow[];
   return rows.map(r => withDates(r, ['graded_at']));
 };

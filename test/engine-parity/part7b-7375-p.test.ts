@@ -121,7 +121,13 @@ parityTest('countPurgedPageFacts counts the retirable facts of purged pages by c
   expect(work).toEqual({ evidenced: 0, ambiguous: 1, capped: false });
   expect(both).toEqual({ evidenced: 2, ambiguous: 2, capped: false });
   expect(missing).toEqual({ evidenced: 0, ambiguous: 0, capped: false });
-  return { all, capped, none, work, both, missing };
+  // A cap past every number a store holds reads the same rows as 100 does: past 2^31, 2^32 - 2 (the LIMIT is 2^32 - 1), 2^32, 2^53 and 2^62.
+  const huge: Record<string, unknown> = {};
+  for (const cap of [2147483648, 4294967294, 4294967295, 4294967296, 2 ** 53, 2 ** 62]) {
+    huge[String(cap)] = await e.countPurgedPageFacts(['default'], cap);
+    expect(huge[String(cap)], String(cap)).toEqual(all);
+  }
+  return { all, capped, none, work, both, missing, huge };
 }));
 
 parityTest('listPurgedPageFactCandidates lists the gone-page facts with their flags in source, slug, id order, or only the named ids', {

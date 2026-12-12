@@ -129,9 +129,6 @@ const INT4_REFUSED = refused(INT4);
 const INT8_REFUSED = refused(INT8);
 const INT4_CONTROLS = [-5, 0, 7, 2147483647];
 const INT8_CONTROLS = [-5, 0, 7, TWO_POW_53, TWO_POW_62];
-/** What reaches the store as an integer (the Rust arm refuses what is outside, by name, in the last case below). */
-const INT8_SAFE_CONTROLS = [-5, 0, 7, 4294967295, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER];
-const INT8_SERDE_CONTROLS = [-5, 0, 7, -2147483648, 2147483647, 4294967295];
 
 /** Each call's answer to the refused inputs (exact) and to the controls (equal on every arm, and never a cast refusal). */
 async function runGated(e: BrainEngine, calls: Call[], bad: Array<[number, Outcome]>, controls: number[]) {
@@ -182,7 +179,7 @@ parityTest('a take id that binds as bigint refuses a fraction, NaN, an infinity 
     ['listTakeHorizons', (x, n) => x.listTakeHorizons([n])],
     ['readLatestTakeGrades', (x, n) => x.readLatestTakeGrades([n])],
   ];
-  return { direct: await runGated(e, calls, INT8_REFUSED, INT8_SAFE_CONTROLS), inRequest: await runGated(e, inRequest, INT8_REFUSED, INT8_SERDE_CONTROLS) };
+  return { direct: await runGated(e, calls, INT8_REFUSED, INT8_CONTROLS), inRequest: await runGated(e, inRequest, INT8_REFUSED, INT8_CONTROLS) };
 });
 
 parityTest('a proposal id and a hold row id that bind as bigint refuse what the SQL cast refuses', {
@@ -190,48 +187,37 @@ parityTest('a proposal id and a hold row id that bind as bigint refuse what the 
 }, async (e: BrainEngine, _b: ParityBackend) => {
   const accepted: Call[] = [['listAcceptedTakeRemovals', (x, n) => x.listAcceptedTakeRemovals(['default'], n)]];
   const hold: Call[] = [['deleteOrphanedFenceHoldRow', (x, n) => x.deleteOrphanedFenceHoldRow({ id: n, sourceId: 'default', kind: 'fact_fence', ownerKey: 'o', holdId: 'h' })]];
-  return { accepted: await runGated(e, accepted, INT8_REFUSED, INT8_SERDE_CONTROLS), hold: await runGated(e, hold, INT8_REFUSED, INT8_CONTROLS) };
+  return { accepted: await runGated(e, accepted, INT8_REFUSED, INT8_CONTROLS), hold: await runGated(e, hold, INT8_REFUSED, INT8_CONTROLS) };
 });
 
 /**
- * A whole number the store cannot take as an integer is a valid bigint the SQL engines answer, so the Rust engine refuses it
- * by name, member by member: a take id passed as a native number is exact to 2^53 - 1, and an id inside a request object
- * (a take id, a proposal id, a fact id list) reaches its `i64` field only from -2^31 to 2^32 - 1.
+ * A valid bigint is answered the same by every arm, at and past each edge a JavaScript number crosses on its way to the store: 2^31
+ * (past an i32), 2^32 (past a u32), 2^53 (past a safe integer), 2^53 + 2 (the next number a double holds) and the negatives.
+ * An id no row holds finds nothing (a read answers empty or null, a delete answers false); a horizon for it fails on the take it
+ * names (23503), as the SQL does.
  */
-parityTest('a valid bigint the store cannot take as an integer is answered by the SQL engines, and the Rust engine refuses it by name in the members that carry it as an i64', {
+const BIG_IDS = [2147483648, 4294967296, TWO_POW_53, TWO_POW_53 + 2, -TWO_POW_53, TWO_POW_62, -2147483649];
+parityTest('a valid bigint id is answered the same by every arm in each member that carries it, past 2^31, 2^32 and 2^53', {
   methods: ['listPurgedPageFactCandidates', 'listAcceptedTakeRemovals', 'readTakeClaim', 'upsertTakeHorizon', 'deleteTakeHorizon', 'listTakeHorizons', 'readLatestTakeGrades'],
 }, async (e: BrainEngine, _b: ParityBackend) => {
   const sha = 'a'.repeat(64);
-  const serde = 'a whole number below -2^31 or above 2^32 - 1, which the store cannot take as an integer';
-  const safe = 'a whole number of 2^53 or more, which the store cannot take as an integer';
-  const calls: Array<[string, string, number[], (x: BrainEngine, n: number) => Promise<unknown>]> = [
-    ['listPurgedPageFactCandidates', serde, [4294967296, TWO_POW_53, TWO_POW_62, -2147483649], (x, n) => x.listPurgedPageFactCandidates(['default'], [n])],
-    ['listAcceptedTakeRemovals', serde, [4294967296, TWO_POW_53, TWO_POW_62, -2147483649], (x, n) => x.listAcceptedTakeRemovals(['default'], n)],
-    ['upsertTakeHorizon', serde, [4294967296, TWO_POW_53, TWO_POW_62, -2147483649], (x, n) => x.upsertTakeHorizon({ takeId: n, claimSha256: sha, horizonDate: '2026-01-01', basis: 'owner' })],
-    ['listTakeHorizons', serde, [4294967296, TWO_POW_53, TWO_POW_62, -2147483649], (x, n) => x.listTakeHorizons([n])],
-    ['readLatestTakeGrades', serde, [4294967296, TWO_POW_53, TWO_POW_62, -2147483649], (x, n) => x.readLatestTakeGrades([n])],
-    ['readTakeClaim', safe, [TWO_POW_53, TWO_POW_62, -TWO_POW_53], (x, n) => x.readTakeClaim(n)],
-    ['deleteTakeHorizon', safe, [TWO_POW_53, TWO_POW_62, -TWO_POW_53], (x, n) => x.deleteTakeHorizon(n)],
+  const calls: Array<[string, (x: BrainEngine, n: number) => Promise<unknown>]> = [
+    ['listPurgedPageFactCandidates', (x, n) => x.listPurgedPageFactCandidates(['default'], [n])],
+    ['listAcceptedTakeRemovals', (x, n) => x.listAcceptedTakeRemovals(['default'], n)],
+    ['upsertTakeHorizon', (x, n) => x.upsertTakeHorizon({ takeId: n, claimSha256: sha, horizonDate: '2026-01-01', basis: 'owner' })],
+    ['listTakeHorizons', (x, n) => x.listTakeHorizons([n])],
+    ['readLatestTakeGrades', (x, n) => x.readLatestTakeGrades([n])],
+    ['readTakeClaim', (x, n) => x.readTakeClaim(n)],
+    ['deleteTakeHorizon', (x, n) => x.deleteTakeHorizon(n)],
   ];
-  const got: Record<string, Outcome> = {};
-  const refusals: Array<{ label: string; why: string; error: Error }> = [];
-  let total = 0;
-  for (const [label, why, inputs, call] of calls) {
-    for (const n of inputs) {
-      total += 1;
-      try { await call(e, n); got[`${label}(${String(n)})`] = 'ok'; }
-      catch (error) {
-        if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push({ label, why, error: error as Error });
-        else got[`${label}(${String(n)})`] = { code: (error as { code?: unknown }).code as string, message: (error as Error).message };
-      }
+  const got: Record<string, unknown> = {};
+  for (const [label, call] of calls) {
+    for (const n of BIG_IDS) {
+      const out = await settleRejectionExact(() => call(e, n));
+      got[`${label}(${String(n)})`] = 'value' in out ? { value: out.value ?? null } : { code: out.code as string, message: out.message };
     }
   }
-  if (refusals.length > 0) {
-    expect(refusals).toHaveLength(total);
-    for (const { label, why, error } of refusals) expect(error.message).toContain(`${label} (${why})`);
-    throw refusals[0]!.error;
-  }
-  expect(Object.keys(got)).toHaveLength(total);
+  expect(Object.keys(got)).toHaveLength(calls.length * BIG_IDS.length);
   return got;
 });
 

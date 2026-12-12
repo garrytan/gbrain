@@ -95,6 +95,7 @@ pub struct LabelCountArgs {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PurgedCountArgs {
     pub source_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::pg_input::de_row_limit")]
     pub limit: u64,
 }
 
@@ -104,6 +105,7 @@ pub struct PurgedCountArgs {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PurgedCandidatesArgs {
     pub source_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::pg_input::de_opt_bigints")]
     pub ids: Option<Vec<i64>>,
 }
 

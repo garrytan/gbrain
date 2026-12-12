@@ -32,7 +32,6 @@ test('an id or row number past 32 bits, or not an integer, fails as the SQL cast
   expect(await failure(() => adapters.readArchivedVersionBody(brain, INT4, 'receipt'))).toBe(OUT_OF_RANGE);
   expect(await failure(() => adapters.readVersionContent(brain, 1, INT4))).toBe(OUT_OF_RANGE);
   expect(await failure(() => adapters.listAcceptedTakeRemovals(brain, ['default'], 1.5))).toBe('22P02: invalid input syntax for type bigint: "1.5"');
-  expect(await failure(() => adapters.listAcceptedTakeRemovals(brain, ['default'], 2 ** 32))).toContain('engine_capability_missing');
   expect(calls).toEqual([]);
 });
 
@@ -40,6 +39,7 @@ test('valid arguments reach the store with the payload its napi method takes', a
   const { brain, calls } = fakeBrain({ listAcceptedTakeRemovals: [], listTakePointers: [], listTakeSupersedeReceipts: [], listTakeSupersessionCandidates: [],
     readTakeRowTier: null, readArchivedVersionBody: null, readVersionContent: null, getConfig: 'locked' });
   await adapters.listAcceptedTakeRemovals(brain, ['a', 'b'], null);
+  await adapters.listAcceptedTakeRemovals(brain, ['a'], 2 ** 32); // a valid bigint reaches the store as the number it is
   await adapters.listTakePointers(brain, 3);
   await adapters.listTakeSupersedeReceipts(brain, 'default', 3, 'notes/a');
   await adapters.listTakeSupersessionCandidates(brain, ['a']);
@@ -49,6 +49,7 @@ test('valid arguments reach the store with the payload its napi method takes', a
   expect(await adapters.readConfigForUpdate(brain, 'key')).toBe('locked');
   expect(calls).toEqual([
     { method: 'listAcceptedTakeRemovals', args: [{ sourceIds: ['a', 'b'], proposalId: null }] },
+    { method: 'listAcceptedTakeRemovals', args: [{ sourceIds: ['a'], proposalId: 2 ** 32 }] },
     { method: 'listTakePointers', args: [3] },
     { method: 'listTakeSupersedeReceipts', args: ['default', 3, 'notes/a'] },
     { method: 'listTakeSupersessionCandidates', args: [['a']] },
