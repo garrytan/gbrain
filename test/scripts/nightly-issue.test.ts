@@ -198,6 +198,73 @@ describe('nightly-watch incidents', () => {
     expect(quiet.calls.some(c => c.path.endsWith('/comments'))).toBe(false);
   });
 
+  test('an overbroad or expired known-red row cannot swallow unrelated failures in the same step or job (GST-6514 / #6841)', async () => {
+    const expiredStepRow: KnownRow = {
+      workflow: 'Convergence nightly',
+      job: 'Busy-agent soak cell (informational) / Bun 1.4.4',
+      signature: 'Run the busy-agent modes',
+      kind: 'known-red',
+      todo: 'Refresh diverged-publish child waits 0 s for the push lock',
+      review_by: '2026-11-25',
+    };
+    const convergenceRun = (annotations: unknown[]) => ({
+      run: { ...load<RunInfo>('run-heavy.json'), name: 'Convergence nightly', path: '.github/workflows/convergence-nightly.yml' },
+      jobs: { total_count: 2, jobs: [
+        { id: 10, name: 'Busy-agent soak cell (informational) / Bun 1.4.4', conclusion: 'failure', steps: [{ number: 5, name: 'Run the busy-agent modes (h)-(m) from the generic profile (50 ms)', conclusion: 'failure' }] },
+        { id: 11, name: 'Convergence nightly / Bun 1.4.4 / seed 48754180709', conclusion: 'success', steps: [] },
+      ] },
+      annotations: { 10: annotations },
+    });
+    // Exact 48754180709 shape: step matches the row's prefix, but annotations are unrelated mode (m) and mode (h) failures.
+    const replay = fakeClient(convergenceRun([
+      { annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' },
+      { annotation_level: 'failure', title: 'error: 1 problem(s):', message: 'seed 48754180709; modes m; fault plan: none' },
+      { annotation_level: 'failure', title: 'error: 1 problem(s):', message: 'seed 48754180709; modes h; fault plan: tick 1: stall' },
+    ]));
+    const res = await watchRun({ client: replay.client, repo: REPO, runId: 48754180709, rows: [expiredStepRow], today: '2026-12-11', dryRun: true });
+    expect(res.assessment.state).toBe('red');
+    expect(res.plan.labels).toEqual(['nightly-red']);
+    expect(res.plan.record!.next_step).toBe('code_fix');
+
+    // Even with zero non-generic annotations, a prefix or an expired row cannot match by step name.
+    const noAnn = fakeClient(convergenceRun([{ annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' }]));
+    const noAnnRes = await watchRun({ client: noAnn.client, repo: REPO, runId: 48754180709, rows: [expiredStepRow], today: '2026-12-11', dryRun: true });
+    expect(noAnnRes.assessment.state).toBe('red');
+    const expiredExact = { ...expiredStepRow, signature: 'Run the busy-agent modes (h)-(m) from the generic profile (50 ms)' };
+    const noAnnExpired = fakeClient(convergenceRun([{ annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' }]));
+    const noAnnExpiredRes = await watchRun({ client: noAnnExpired.client, repo: REPO, runId: 48754180709, rows: [expiredExact], today: '2026-12-11', dryRun: true });
+    expect(noAnnExpiredRes.assessment.state).toBe('red');
+  });
+
+  test('matching one error annotation never swallows a second unrelated error annotation in the same job', async () => {
+    const mixed = fakeClient({
+      ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
+      annotations: {
+        1: [
+          { annotation_level: 'failure', title: 'Scale phase watchdog', message: '[scale] FAIL phase watchdog: vectors ran 676 s' },
+          { annotation_level: 'failure', title: 'Scale correctness', message: '[scale] FAIL find_orphans: an island page is missing' },
+        ],
+      },
+    });
+    const mixedRes = await watchRun({ client: mixed.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: true });
+    expect(mixedRes.assessment.state).toBe('red');
+    expect(mixedRes.plan.labels).toEqual(['nightly-red']);
+
+    const secondRow: KnownRow = { ...scaleRow, signature: 'find_orphans: an island page is missing' };
+    const covered = fakeClient({
+      ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
+      annotations: {
+        1: [
+          { annotation_level: 'failure', title: 'Scale phase watchdog', message: '[scale] FAIL phase watchdog: vectors ran 676 s' },
+          { annotation_level: 'failure', title: 'Scale correctness', message: '[scale] FAIL find_orphans: an island page is missing' },
+        ],
+      },
+    });
+    const coveredRes = await watchRun({ client: covered.client, repo: REPO, runId: 1, rows: [...scaleRows, secondRow], today: TODAY, dryRun: true });
+    expect(coveredRes.assessment.state).toBe('known-red');
+    expect(coveredRes.assessment.matched.map(m => m.row.signature).sort()).toEqual(['find_orphans: an island page is missing', 'phase watchdog: vectors']);
+  });
+
   test('a known-skipped row (the keyless Hermes leg) keeps the run from reading green: the run is not green and the issue stays open with an owner action', async () => {
     const h = heavy();
     const jobs = h.jobs.jobs.map(j => j.name.startsWith('Hermes') ? { ...j, conclusion: 'success', steps: j.steps!.map(s => ({ ...s, conclusion: s.name === 'Run hermes door tests' ? 'skipped' : 'success' })) }
@@ -241,9 +308,39 @@ describe('.github/nightly-known-red.tsv', () => {
   const header = '# Columns: workflow, job, signature, kind, todo, review_by\n';
   const row = (r: Partial<KnownRow> = {}) => [r.workflow ?? 'W', r.job ?? 'j', r.signature ?? 's', r.kind ?? 'known-red', r.todo ?? 'Set the ANTHROPIC_API_KEY and OPENAI_API_KEY repo secrets', r.review_by ?? '2026-10-25'].join('\t');
 
-  test('the committed file is valid: at most 3 rows, ISO review-by dates, each TODO present in TODOS.md', () => {
-    expect(validateKnownRed(readFileSync(join(ROOT, '.github/nightly-known-red.tsv'), 'utf8'), todos)).toEqual([]);
+  const workflowSteps = new Map<string, string[]>(
+    readdirSync(join(ROOT, '.github/workflows'))
+      .filter(f => f.endsWith('.yml'))
+      .map(f => loadYaml(readFileSync(join(ROOT, '.github/workflows', f), 'utf8')) as { name?: string; jobs?: Record<string, { steps?: Array<{ name?: string }> }> })
+      .filter((w): w is { name: string; jobs?: Record<string, { steps?: Array<{ name?: string }> }> } => typeof w?.name === 'string')
+      .map(w => [w.name, Object.values(w.jobs ?? {}).flatMap(j => (j.steps ?? []).map(s => s.name).filter((n): n is string => typeof n === 'string'))]),
+  );
+
+  test('the committed file is valid: at most 3 rows, ISO review-by dates, each TODO present in TODOS.md, and no broad step-name known-red row', () => {
+    expect(validateKnownRed(readFileSync(join(ROOT, '.github/nightly-known-red.tsv'), 'utf8'), todos, { workflowSteps })).toEqual([]);
     expect(readFileSync(join(ROOT, 'docs/RELEASING.md'), 'utf8')).toContain('\n## Nightly-red issues\n');
+  });
+
+  test('a known-red row whose signature matches a workflow step name is refused, while known-skipped may name a step', () => {
+    const broad = header + row({
+      workflow: 'Convergence nightly',
+      job: 'Busy-agent soak cell (informational) / Bun 1.4.4',
+      signature: 'Run the busy-agent modes',
+      kind: 'known-red',
+      todo: 'Refresh diverged-publish child waits 0 s for the push lock',
+      review_by: '2026-12-31',
+    });
+    expect(validateKnownRed(broad, todos, { workflowSteps }).join('\n')).toContain('matches workflow step');
+
+    const skipped = header + row({
+      workflow: 'Heavy Tests',
+      job: 'Hermes door e2e (credentialed, real binary, loud-fail)',
+      signature: 'Run hermes door tests',
+      kind: 'known-skipped',
+      todo: 'PGLite bulk-embedding cost at 20k+ chunks',
+      review_by: '2026-12-31',
+    });
+    expect(validateKnownRed(skipped, todos, { workflowSteps })).toEqual([]);
   });
 
   test('a fourth row, a bad date, an unknown kind or a missing TODO is refused with the fix', () => {

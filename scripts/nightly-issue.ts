@@ -113,12 +113,24 @@ export function parseKnownRed(text: string): { rows: KnownRow[]; problems: strin
   return { rows, problems };
 }
 
+export interface ValidateKnownRedOptions {
+  /** Workflow name -> step names from .github/workflows/*.yml; rejects broad step-name known-red signatures. */
+  workflowSteps?: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
 /** Problems that make the TSV invalid; each says how to fix it. */
-export function validateKnownRed(text: string, todosText: string): string[] {
+export function validateKnownRed(text: string, todosText: string, opts: ValidateKnownRedOptions = {}): string[] {
   const { rows, problems } = parseKnownRed(text);
   for (const row of rows) {
     if (!todosText.includes(row.todo)) problems.push(`row '${row.job}': todo '${row.todo}' is not in TODOS.md; every known-red row needs the TODO that owns its fix`);
     if (NO_KNOWN_RED_JOBS.test(row.job)) problems.push(`row '${row.job}': race-hunt failures cannot be known-red; delete the row and open a repair PR for each file the race hunt lists (docs/ci-red-runbook.md#ci-issue-labels)`);
+    if (row.kind === 'known-red' && opts.workflowSteps) {
+      const steps = opts.workflowSteps.get(row.workflow) ?? [];
+      const broadStep = steps.find(step => step.includes(row.signature));
+      if (broadStep) {
+        problems.push(`row '${row.job}': known-red signature '${row.signature}' matches workflow step '${broadStep}'; match a specific failure annotation instead so unrelated failures in the step are never swallowed`);
+      }
+    }
   }
   return problems.map(p => `${KNOWN_RED_FILE}: ${p}. Fix: edit the row, then run bun test --timeout=60000 test/scripts/nightly-issue.test.ts. Docs: ${DOCS}`);
 }
@@ -134,7 +146,19 @@ export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<num
   const matched: Assessment['matched'] = [];
   const stale: KnownRow[] = [];
   const unmatched = failures.filter(f => {
-    const row = mine.find(r => r.kind === 'known-red' && r.job === f.job && (f.step.includes(r.signature) || f.errors.some(e => e.includes(r.signature))));
+    const jobRows = mine.filter(r => r.kind === 'known-red' && r.job === f.job);
+    if (!jobRows.length) return true;
+    if (f.errors.length > 0) {
+      const covering = new Set<KnownRow>();
+      for (const err of f.errors) {
+        const row = jobRows.find(r => err.includes(r.signature));
+        if (!row) return true;
+        covering.add(row);
+      }
+      for (const row of covering) matched.push({ row, failure: f });
+      return false;
+    }
+    const row = jobRows.find(r => f.step === r.signature && r.review_by >= today);
     if (row) matched.push({ row, failure: f });
     return !row;
   });

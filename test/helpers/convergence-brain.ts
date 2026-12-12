@@ -15,6 +15,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
+import { admittedPendingReceipt, isTerminalWriteState, isWriteReceipt } from '../../src/core/persistence/types.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
 import { parseFactsFence } from '../../src/core/facts-fence.ts';
 import { contentHash } from '../../src/core/utils.ts';
@@ -176,11 +177,11 @@ export interface Fault { point: FaultPoint; nth: number; marker: string; operati
 export interface Run { code: number; out: string; err: string; ms: number }
 export interface SyncRun { proc: ReturnType<typeof Bun.spawn>; result: Promise<Run> }
 
-export async function until(check: () => boolean | Promise<boolean>, label: string, timeoutMs = 300_000): Promise<void> {
+export async function until(check: () => boolean | Promise<boolean>, label: string, timeoutMs = 300_000, pollMs = 100): Promise<void> {
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     if (await check()) return;
-    await Bun.sleep(100);
+    await Bun.sleep(pollMs);
   }
   throw new Error(`timed out waiting for ${label}`);
 }
@@ -334,6 +335,13 @@ export class Brain {
     this.note(`phase 0: fault-free import in ${(this.elapsed.baseline_import_ms / 1000).toFixed(1)}s; oracle calibration problems: ${this.calibration.length}`);
   }
 
+  /** Number of in-flight asynchronous Git durability effects still queued or running for this source. */
+  async pendingGitEffects(): Promise<number> {
+    const [row] = await this.engine!.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state IN ('queued','running')`, [SOURCE]);
+    return Number(row?.n ?? 0);
+  }
+
   /** A fresh resident serve and at most MAX_RECOVERY_RUNS plain syncs, no operator step; a synced run that HEAD has moved past since (a queued write's Git commit landing during or after it) is followed by the next. */
   async recover(): Promise<void> {
     const started = performance.now();
@@ -344,6 +352,9 @@ export class Brain {
       const envelope = lastJson(r.out);
       this.recoveryRuns.push({ ...r, envelope });
       this.keepLog(`recovery-${run}-client.log`, `${r.out}\n${r.err}`);
+      if (r.code === 0 && envelope?.outcome === 'synced') {
+        await waitForPendingGitEffects(() => this.pendingGitEffects(), { timeoutMs: Math.min(this.knobs.syncTimeoutMs, 120_000) });
+      }
       const [source] = await this.engine!.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [SOURCE]);
       const head = this.git('rev-parse', 'HEAD');
       const behind = source.last_commit && source.last_commit !== head ? this.git('log', '--format=%h %s', `${source.last_commit}..HEAD`).split('\n').filter(Boolean) : [];
@@ -563,6 +574,42 @@ export async function acknowledged(b: Brain, label: string, call: (requestId: st
   return unsettled ? { pending: requestId } : null;
 }
 export const outcome = (ok: { ack: number } | { pending: string } | null) => !ok ? 'unacknowledged' : 'pending' in ok ? `pending ${ok.pending}` : 'ok';
+
+export type McpWriteResultClass =
+  | { kind: 'committed' }
+  | { kind: 'pending'; requestId: string }
+  | { kind: 'refused'; code: string };
+
+/**
+ * Classifies an MCP mutating tool response for a caller that follows admitted pending writes to their receipt:
+ * covers both refresh-deferred pending responses (`isError: false`, `status: 'pending'`) and standard admitted
+ * `write_pending` error envelopes (`isError: true` carrying a non-terminal `write_request` via `admittedPendingReceipt`).
+ * Pre-admission `write_pending` without a receipt, terminal receipts, and mismatched request ids stay refusals.
+ */
+export function classifyMcpWriteResult(
+  result: { isError: boolean; body: Record<string, unknown> },
+  expectedRequestId: string,
+): McpWriteResultClass {
+  if (!result.isError) {
+    if (result.body.status !== 'pending') return { kind: 'committed' };
+    const receipt = result.body.receipt;
+    const id = isWriteReceipt(receipt) && !isTerminalWriteState(receipt.state)
+      ? receipt.request_id
+      : receipt === undefined && typeof result.body.request_id === 'string' ? result.body.request_id : null;
+    return id === expectedRequestId ? { kind: 'pending', requestId: id } : { kind: 'refused', code: 'write_pending_unmatched' };
+  }
+  const receipt = admittedPendingReceipt(result.body);
+  if (receipt && receipt.request_id === expectedRequestId) return { kind: 'pending', requestId: receipt.request_id };
+  return { kind: 'refused', code: String(result.body.code ?? result.body.error ?? 'unknown') };
+}
+
+/** Waits for queued/running asynchronous Git durability effects to settle on the resident serve before checking HEAD. */
+export async function waitForPendingGitEffects(
+  readPendingCount: () => Promise<number>,
+  opts: { timeoutMs?: number; pollMs?: number } = {},
+): Promise<void> {
+  await until(async () => (await readPendingCount()) === 0, 'in-flight git effects to settle after recovery sync', opts.timeoutMs ?? 120_000, opts.pollMs ?? 250);
+}
 
 /** Oracle tests are named by the persistence gate's violation class (scripts/persistence/model.ts) they would report. */
 export const as = (violation: ViolationClass, title: string): string => `[${violation}] ${title}`;
