@@ -665,3 +665,29 @@ describe('bracket-role transcript grounding (#5717)', () => {
     expect(misattributed.failures.speaker_mismatch).toBe(1);
   });
 });
+
+describe('#10298 targeted Japanese punctuation and fullwidth ASCII grounding', () => {
+  test('groundQuote repairs Japanese punctuation and fullwidth ASCII variants to the verbatim source slice', () => {
+    const original = '一方，試料Ｂは室温で７３％を示した．';
+    const t = grounded(`user: ${original}`);
+    const g = groundQuote('一方、試料Bは室温で73%を示した。', t);
+    expect(g.status).toBe('normalized');
+    if (g.status === 'normalized') expect(g.replacement).toBe(original);
+    const dotOrig = '試料AはS・cmを示した．';
+    const tDot = grounded(`user: ${dotOrig}`);
+    const gDot = groundQuote('試料AはS･cmを示した。', tDot);
+    expect(gDot.status).toBe('normalized');
+    if (gDot.status === 'normalized') expect(gDot.replacement).toBe(dotOrig);
+  });
+
+  test('normForGrounding keeps parity and avoids blanket NFKD regressions on exponents, kana, and accents', () => {
+    for (const s of ['一方，試料Ｂは７３％であった．', '試料AはS･cmを示した｡', 'café の試料ガは10²である。']) {
+      const m = normalizeForGrounding(s);
+      expect(normForGrounding(s)).toBe(m.norm);
+      expect(m.map.length).toBe(m.norm.length);
+    }
+    expect(normForGrounding('値は10²である。')).not.toBe(normForGrounding('値は102である。'));
+    expect(normForGrounding('試料ガ').includes(normForGrounding('試料カ'))).toBe(false);
+    expect(normForGrounding('café').includes(normForGrounding('cafe'))).toBe(false);
+  });
+});

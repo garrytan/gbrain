@@ -43,6 +43,7 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
     const policies = [];
     const suppressed: SuppressedWrite[] = [];
     let unchecked = 0;
+    let uncheckedLowerBound = false;
     const olderUnread: string[] = [];
     const receiptFilter = `r.source_id=$1 AND r.state='conflict' AND r.error_code='source_changed' AND r.error_message=$3`;
     for (const sourceId of sources) {
@@ -62,8 +63,10 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
         }
       }
       const candidates = new Set([...recent.map(row => row.slug), ...older.map(row => row.slug)]);
-      const candidateCount = Math.max(candidates.size, recent[0]?.total ?? 0) + (older.length > LIVE_LIMIT ? 1 : 0);
+      const recentTotal = recent[0]?.total ?? 0;
+      const candidateCount = Math.max(candidates.size, recentTotal);
       const skipped = Object.keys(skips).filter(key => key.startsWith(`${sourceId}:`)).map(key => key.slice(sourceId.length + 1));
+      const sourceLowerBound = older.length > LIVE_LIMIT || (recentTotal > LIVE_LIMIT && (older.length > 0 || skipped.length > 0));
       const drifted = new Set<string>();
       let unknown = 0;
       const live = [...new Set([...candidates, ...skipped])];
@@ -74,6 +77,7 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
       }
       const sourceUnchecked = Math.max(0, candidateCount - LIVE_LIMIT, live.length - LIVE_LIMIT);
       unchecked += sourceUnchecked;
+      if (sourceUnchecked > 0 && sourceLowerBound) uncheckedLowerBound = true;
       if (drifted.size || skipped.length || unknown || sourceUnchecked) rows.push({ source_id: sourceId, drifted: drifted.size, sample: [...drifted].slice(0, 5),
         concept_skips: skipped.length, unknown, unchecked: sourceUnchecked });
       try {
@@ -88,9 +92,9 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
     const skipCount = rows.reduce((sum, row) => sum + row.concept_skips, 0);
     const bounded = unchecked > 0 || olderUnread.length > 0;
     const details = { count, concept_skips: skipCount, sources: rows, window_sequences: WINDOW, repair: 'file-drift', docs, suppressed, ...(policies.length ? { keep_db_policy: policies } : {}),
-      ...(bounded ? { exact: false, unchecked, live_limit: LIVE_LIMIT, older_unread_sources: olderUnread, older_read_ms: OLDER_READ_MS } : {}) };
+      ...(bounded ? { exact: false, unchecked, ...(uncheckedLowerBound ? { unchecked_lower_bound: true } : {}), live_limit: LIVE_LIMIT, older_unread_sources: olderUnread, older_read_ms: OLDER_READ_MS } : {}) };
     const auditSource = rows.find(row => row.unchecked)?.source_id ?? olderUnread[0] ?? sources[0];
-    const boundNote = !bounded ? '' : ` Not every candidate was checked: ${[unchecked ? `${unchecked} slug(s) past the ${LIVE_LIMIT} checked live per source` : '',
+    const boundNote = !bounded ? '' : ` Not every candidate was checked: ${[unchecked ? `${uncheckedLowerBound ? 'at least ' : ''}${unchecked} slug(s) past the ${LIVE_LIMIT} checked live per source` : '',
       olderUnread.length ? `receipts older than the newest ${WINDOW} request sequences in ${olderUnread.join(', ')} were not read within ${OLDER_READ_MS} ms` : ''].filter(Boolean).join('; ')} (no setting). `
       + `Page through every slug with its live state: ${auditConflictsCommand(auditSource ?? '<id>')} --window 1000000.`;
     const policyNote = policies.map(policy => 'error' in policy ? ` storage.keep_db of ${policy.source_id} could not be read: ${policy.error}`

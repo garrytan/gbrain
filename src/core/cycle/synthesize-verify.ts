@@ -191,8 +191,8 @@ export function emptyQuoteVerifyStats(): QuoteVerifyStats {
  * buildTriageMapBlock's quote filter via the mapless `normForGrounding`).
  *
  * Folds: whitespace runs → single space, curly quotes/apostrophes → straight,
- * unicode dashes → '-', case → lower; markdown inline markup (`*`, backticks,
- * `~~`) is skipped (`foldSkipSet`). `map[i]` = index in the ORIGINAL string
+ * unicode dashes → '-', fullwidth ASCII & Japanese stops/commas/middle-dot,
+ * case → lower; markdown inline markup (`*`, backticks, `~~`) is skipped (`foldSkipSet`). `map[i]` = index in the ORIGINAL string
  * of the character that produced `norm[i]`, so any match in normalized space
  * maps back to a VERBATIM original slice (outside-voice amendment: without
  * the map, "replace with verbatim span" would not be verbatim).
@@ -236,12 +236,14 @@ function foldForGrounding(s: string, withMap: boolean, tolerant = false, markup 
       pendingSpace = out.length > 0;
       continue;
     }
-    if (ch === '‘' || ch === '’' || ch === 'ʼ') ch = "'";
+    if (ch.length === 1 && ch >= '\uff01' && ch <= '\uff5e') ch = String.fromCharCode(ch.charCodeAt(0) - 0xfee0);
+    else if (ch === '‘' || ch === '’' || ch === 'ʼ') ch = "'";
     else if (ch === '“' || ch === '”') ch = '"';
     else if (ch === '–' || ch === '—' || ch === '−') ch = '-';
-    // #4706: models render '…' as three dots; fold so quote provenance and
-    // grounding agree. One-to-many like the toLowerCase expansions below —
-    // every emitted unit maps to the ellipsis' original index.
+    else if (ch === '。' || ch === '｡') ch = '.';
+    else if (ch === '、' || ch === '､') ch = ',';
+    else if (ch === '･') ch = '・';
+    // #4706: models render '…' as three dots; every emitted unit maps to its original index.
     else if (ch === '…') ch = '...';
     if (tolerant && ch === '"') ch = "'";
     if (pendingSpace) {
