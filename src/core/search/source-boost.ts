@@ -151,6 +151,23 @@ export function resolveBoostMap(
   };
 }
 
+/** Longest-prefix-match lookup in a resolved source_boosts map (mirrors buildSourceFactorCase). */
+export function matchSourceBoost(
+  slug: string,
+  boostMap: Readonly<Record<string, number>> | undefined,
+): number {
+  if (!boostMap) return 1;
+  let bestLen = -1;
+  let bestFactor = 1;
+  for (const [prefix, factor] of Object.entries(boostMap)) {
+    if (prefix.length > bestLen && prefix.length > 0 && Number.isFinite(factor) && factor >= 0 && slug.startsWith(prefix)) {
+      bestLen = prefix.length;
+      bestFactor = factor;
+    }
+  }
+  return bestFactor;
+}
+
 /**
  * Resolve the effective hard-exclude prefix list.
  *
