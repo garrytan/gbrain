@@ -1,0 +1,17 @@
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanHeadSql(t)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanJoinSql(t)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanLiveSql(t, activeOnly)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/memory-mutation-reads.ts:122 trustedSql(ownerReadPolicyFragment('pp', spec.identity, spec.satisfied)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 6 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1

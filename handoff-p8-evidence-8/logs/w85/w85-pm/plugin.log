@@ -1,0 +1,2 @@
+$ bun scripts/generate-openclaw-context-engine-plugin.ts --check
+[check:openclaw-plugin] OK: 3 files, 652.1 KB (667792 bytes), imports: [crypto, fs, fs/promises, net, node:async_hooks, node:child_process, node:crypto, node:fs, node:fs/promises, node:net, node:os, node:path, node:tls, node:util, openclaw/plugin-sdk/core, openclaw/plugin-sdk/session-transcript-runtime, os, path, perf_hooks, stream, tls]

@@ -1,0 +1,2 @@
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (4998 sites in 1105 files: execute_raw 4790, sql_template 187, driver_call 21)

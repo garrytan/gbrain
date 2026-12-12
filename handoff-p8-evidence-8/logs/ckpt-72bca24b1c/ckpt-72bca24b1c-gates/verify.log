@@ -1,0 +1,57 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=600s, logs=/tmp/gbrain-verify-VJCqSt)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 61s, check:search-path 58s, check:newlines 36s, check:module-size 34s, check:test-placeholders 26s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 3/112 checks did not pass
+Failed: check:core-world-reads check:chunk-visibility check:engine-sql-dynamic
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:core-world-reads (rc=1) ---
+$ bun scripts/check-core-world-reads.ts
+FAIL: src/core/engine-sql/eval-harness-reads.ts module_collection: baseline 0, actual 1
+      Fix:  take it from engine settings (passed in by the caller) instead of the process or the machine; if it must stay, add a row with a justification in this PR
+Why:  the embeddable core takes every setting as an argument; world reads in src/core only fall (GBRA-248).
+See:  docs/architecture/topologies.md#embedded-core-planned
+check-core-world-reads: 1 violation(s)
+error: script "check:core-world-reads" exited with code 1
+
+--- check:chunk-visibility (rc=1) ---
+$ bun scripts/check-chunk-visibility.ts
+FAIL: scripts/chunk-visibility-baseline.tsv:16 stale row: src/core/embed-consent.ts has 0 uncovered content_chunks reader(s), the row allows 2
+      Fix:  lower the row to 0 (delete it); rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+FAIL: scripts/chunk-visibility-baseline.tsv:18 stale row: src/core/embedding-invalidation.ts has 3 uncovered content_chunks reader(s), the row allows 4
+      Fix:  lower the row to 3; rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+FAIL: scripts/chunk-visibility-baseline.tsv:21 stale row: src/core/embedding-migration.ts has 7 uncovered content_chunks reader(s), the row allows 8
+      Fix:  lower the row to 7; rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+Why:  staged chunk rows (body_generation above the page) and retired rows must never reach search, chunk reads or embedding.
+See:  scripts/check-chunk-visibility.ts (header)
+check-chunk-visibility: 3 violation(s)
+error: script "check:chunk-visibility" exited with code 1
+
+--- check:engine-sql-dynamic (rc=1) ---
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanHeadSql(t)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanJoinSql(t)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanLiveSql(t, activeOnly)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/memory-mutation-reads.ts:122 trustedSql(ownerReadPolicyFragment('pp', spec.identity, spec.satisfied)) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 6 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=80s | pass=108 fail=3 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-VJCqSt (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

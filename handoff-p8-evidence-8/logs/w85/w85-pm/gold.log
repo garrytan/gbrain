@@ -1,0 +1,36 @@
+$ bun scripts/regen-all.ts --goldens
+regen:all: schema (src/schema-embedded) ok
+regen:all: schema migrations bundle ok
+regen:all: pglite fresh schema snapshot ok
+regen:all: behavior-change table (behavior-changes.d) ok
+regen:all: error-code registry docs ok
+regen:all: agent operator protocol blocks ok
+regen:all: lookup table copies ok
+regen:all: harness adapter reference ok
+regen:all: operation manifest ok
+regen:all: public surface (docs/contracts/public-surface.json) ok
+regen:all: CLI reference (docs/CLI_REFERENCE.md) ok
+regen:all: MCP tool catalog ok
+regen:all: MCP tool reference (docs/mcp/TOOL_REFERENCE.md) ok
+regen:all: skills manifest ok
+regen:all: bundled skills module ok
+regen:all: eval metric glossary ok
+regen:all: CLI flag registry ok
+regen:all: plugin tree + persona variants ok
+regen:all: slim OpenClaw context-engine plugin ok
+regen:all: shadow adapter digests ok
+regen:all: relay source digests ok
+regen:all: relay-session closure digests ok
+regen:all: structural suites manifest ok
+regen:all: QM memory-provider contract ok
+regen:all: Rust engine status page (internal/docs/designs/rust-engine/status.md) ok
+regen:all: golden test/export-surface-golden.test.ts ok
+regen:all: golden test/cli-goldens.test.ts ok
+regen:all: golden test/cli-dispatch-phase.test.ts ok
+regen:all: golden test/engine-sql-sql-text.test.ts ok
+regen:all: llms.txt + llms-full.txt ok
+regen:all: every generated artifact was already fresh; nothing changed.
+Not regenerated here (need Postgres):
+  GBRAIN_TEST_UPDATE_GOLDENS=1 DATABASE_URL=<test db> bun test --timeout=60000 test/e2e/schema-catalog-golden.test.ts
+  GBRAIN_TEST_UPDATE_GOLDENS=1 DATABASE_URL=<test db> bun test --timeout=60000 test/e2e/doctor-json-golden.test.ts
+  GBRAIN_TEST_UPDATE_GOLDENS=1 DATABASE_URL=<test db> bun test --timeout=60000 test/e2e/doctor-hot-checks-golden.test.ts

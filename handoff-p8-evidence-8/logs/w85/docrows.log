@@ -1,0 +1,6 @@
+rows 4 total 8925
+(('trust', 'pages'), '141', '146')
+(('trust', 'links'), '96', '97')
+(('trust', 'facts'), '215', '219')
+(('trust', 'takes'), '35', '38')
+{'Against the order, the importer is in `core`': (50, 325), 'Against the order, only types or constants imported': (18, 103), 'Against the order, other functions imported': (189, 1886), 'Against the order, tests only': (15, 64), 'Against the order, only pure Postgres-semantics helpers (and types) imported': (26, 111), 'Allowed direction': (385, 6436)}

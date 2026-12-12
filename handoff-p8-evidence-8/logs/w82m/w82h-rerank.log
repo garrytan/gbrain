@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/search-post-rerank-concurrency.test.ts:
+  Setting up brain schema (v350)...
+(pass) hybrid search (fused path) > the generated-page read is issued before the post-fusion backlink read answers [119.91ms]
+(pass) hybrid search (fused path) > the alias hop's table read is issued before the feedback stage's read answers [76.53ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) search op (remote) > without an embedding provider the generated-page read is issued before the post-fusion backlink read answers [201.43ms]
+(pass) search op (remote) > the alias fan-out's entity reads are issued before the hybrid search's content-flag read [178.14ms]
+(pass) search op (remote) > the page-trust read is issued before the evidence read answers [196.49ms]
+(pass) search op (remote) > the saved-fact match is one statement and still finds the fact [88.11ms]
+(pass) search op (remote) > a query no saved fact matches still costs one statement and reports none [77.68ms]
+[pglite] checkpoint failed; retaining ownership through close: Error: PGLite not connected: datastore is closing
+
+ 7 pass
+ 0 fail
+ 29 expect() calls
+Ran 7 tests across 1 file. [3.78s]

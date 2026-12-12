@@ -1,0 +1,11 @@
+$ bun scripts/check-chunk-visibility.ts
+FAIL: scripts/chunk-visibility-baseline.tsv:17 stale row: src/core/embed-consent.ts has 0 uncovered content_chunks reader(s), the row allows 2
+      Fix:  lower the row to 0 (delete it); rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+FAIL: scripts/chunk-visibility-baseline.tsv:19 stale row: src/core/embedding-invalidation.ts has 3 uncovered content_chunks reader(s), the row allows 4
+      Fix:  lower the row to 3; rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+FAIL: scripts/chunk-visibility-baseline.tsv:22 stale row: src/core/embedding-migration.ts has 7 uncovered content_chunks reader(s), the row allows 8
+      Fix:  lower the row to 7; rows only shrink (or: bun scripts/check-chunk-visibility.ts --prune)
+Why:  staged chunk rows (body_generation above the page) and retired rows must never reach search, chunk reads or embedding.
+See:  scripts/check-chunk-visibility.ts (header)
+check-chunk-visibility: 3 violation(s)
+error: script "check:chunk-visibility" exited with code 1

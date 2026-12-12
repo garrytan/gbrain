@@ -1,0 +1,11 @@
+internal/docs/designs/rust-engine/status.md
+plugins/gbrain-context-engine/index.js
+src/core/rust-engine/member-access.ts
+src/shadow/adapter-digests.generated.ts
+src/shadow/write-map.ts
+test/engine-parity/coverage.tsv
+test/fixtures/goldens/exports/runtime.json
+test/fixtures/goldens/exports/types.json
+test/fixtures/goldens/sql-text/_classification.json
+test/part5-rule409-surface-absence.test.ts
+test/postgres-unit-arms.txt

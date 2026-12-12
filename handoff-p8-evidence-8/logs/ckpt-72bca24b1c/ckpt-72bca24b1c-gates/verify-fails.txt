@@ -1,0 +1,11 @@
+❌ verify failed: 3/112 checks did not pass
+FAIL: src/core/engine-sql/eval-harness-reads.ts module_collection: baseline 0, actual 1
+FAIL: scripts/chunk-visibility-baseline.tsv:16 stale row: src/core/embed-consent.ts has 0 uncovered content_chunks reader(s), the row allows 2
+FAIL: scripts/chunk-visibility-baseline.tsv:18 stale row: src/core/embedding-invalidation.ts has 3 uncovered content_chunks reader(s), the row allows 4
+FAIL: scripts/chunk-visibility-baseline.tsv:21 stale row: src/core/embedding-migration.ts has 7 uncovered content_chunks reader(s), the row allows 8
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanHeadSql(t)) splices text that is not constant
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanJoinSql(t)) splices text that is not constant
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanColumnSql(c)) splices text that is not constant
+FAIL: src/core/engine-sql/eval-harness-reads.ts:173 trustedSql(catalogScanLiveSql(t, activeOnly)) splices text that is not constant
+FAIL: src/core/engine-sql/memory-mutation-reads.ts:122 trustedSql(ownerReadPolicyFragment('pp', spec.identity, spec.satisfied)) splices text that is not constant

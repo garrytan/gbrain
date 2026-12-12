@@ -208,3 +208,12 @@ Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+ Postgres refuse
 - Site counts, the 8,900 total and the kind table are unchanged. Everything above Appendix A is byte-identical to part 9 26fb4834a6 (before-appendix-vs-part9.diff is empty).
 - Appendix A vs part 9 26fb4834a6 (appendixA-vs-part9-26fb4834a6.diff): five rows differ (list_reads -> cli_reads, link_queries -> sources, facts -> keyword, cli_reads -> aliases, cli_reads -> facts). The imports of these five pairs are identical in both trees (edges-part9-26fb4834a6.tsv vs edges-cd39.tsv). Part 9 keeps the part 8 side cells for these rows; docrows does not re-render them there because their site counts match. The a2f5fed0c2 cells are the docrows rendering.
 - Boundary check: ok, 556 files, 8900 imports. Boundary tests 281/0. Postmerge, all gates, verify and tsc 0 (gates/SUMMARY).
+
+## Work in progress at handoff 5: w82m merge 72bca24b1c and w85 merge 9f4496c547 (not checkpoints)
+
+Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+ Postgres refuses the shadow seed (fail-closed, master en-us-v1 table).
+
+- vorflux/part8-w82merge2-wip = 72bca24b1c = plain merge of a2f5fed0c2 and part8-w82m ac76ed1dc3. Not accepted, not on part8.
+- ckpt-72bca24b1c/ (testlist-ckpt12.txt, 124 files): postmerge 0, every gate 0 except verify 1. Targeted run 2233 pass, 3 fail, all in test/search-post-rerank-concurrency.test.ts (search returns no rows). The same file passes 7/0 alone on PGLite at the merge and at ac76ed1dc3 (w82m/w82h-rerank.log, w82m/w82m2-rerank-pglite.log). Cause not yet found.
+- verify fails 3 of 112 checks (ckpt-72bca24b1c/verify-failing/): core-world-reads (module-level WeakSet `pausesHeld` in eval-harness-reads.ts), chunk-visibility (3 stale rows that may only shrink), engine-sql-dynamic (6 splices in eval-harness-reads.ts:173 and memory-mutation-reads.ts:122). w82h-checks/ shows the same 3 checks red at the w82m head ac76ed1dc3: they are carried, not caused by the merge.
+- vorflux/part8-w85merge-wip = 9f4496c547 = plain merge of 72bca24b1c and part8-w85 8318f20ff5. w85/ holds the conflict resolver (resolve.py), the boundary-doc render (docrows.log, render-check.py/.log: 683 rows, 59 empty, one row differs from a fresh render: trust -> generations keeps the "+7" tail written in 8318f20ff5's line), postmerge, gates without verify (0 after test/forget-expiry-zone.test.ts joined test/postgres-unit-arms.txt), tsc 0, addon build 0, fmt 0, clippy 0. No targeted run and no verify yet.

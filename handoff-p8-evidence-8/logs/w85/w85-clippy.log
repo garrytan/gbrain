@@ -1,0 +1,4 @@
+    Checking gbrain-store v0.0.0 (/var/tmp/p8/wt-w85/rust/crates/gbrain-store)
+    Checking gbrain-sim v0.0.0 (/var/tmp/p8/wt-w85/rust/crates/gbrain-sim)
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-w85/rust/crates/gbrain-napi)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 00s

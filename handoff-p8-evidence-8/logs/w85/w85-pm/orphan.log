@@ -1,0 +1,2 @@
+$ node scripts/check-orphan-modules.mjs
+check-orphan-modules: OK (5068 modules, 36 entrypoints, 3 allowlisted, 22 permitted test-only)

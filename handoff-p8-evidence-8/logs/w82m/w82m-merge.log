@@ -1,0 +1,36 @@
+Auto-merging internal/docs/designs/rust-engine/status.md
+CONFLICT (content): Merge conflict in internal/docs/designs/rust-engine/status.md
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (HEAD vs. origin/vorflux/part8-w82m)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging src/commands/embed.ts
+Auto-merging src/core/rust-engine/member-access.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/member-access.ts
+Auto-merging src/core/rust-engine/members/content.ts
+Auto-merging src/core/rust-engine/members/part8.ts
+Auto-merging src/core/rust-engine/owner-ipc/confirming-reads.ts
+Auto-merging src/core/rust-engine/owner-ipc/routes.ts
+Auto-merging src/core/rust-engine/store-members/index.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/write-map.ts
+CONFLICT (content): Merge conflict in src/shadow/write-map.ts
+Auto-merging test/engine-parity/coverage.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/engine-surface-coverage.test.ts
+Auto-merging test/fixtures/goldens/exports/runtime.json
+CONFLICT (content): Merge conflict in test/fixtures/goldens/exports/runtime.json
+Auto-merging test/fixtures/goldens/exports/types.json
+CONFLICT (content): Merge conflict in test/fixtures/goldens/exports/types.json
+Auto-merging test/fixtures/goldens/sql-text/_classification.json
+CONFLICT (content): Merge conflict in test/fixtures/goldens/sql-text/_classification.json
+Auto-merging test/helpers/postgres-engine-sql-cases.ts
+Auto-merging test/part5-rule409-surface-absence.test.ts
+CONFLICT (content): Merge conflict in test/part5-rule409-surface-absence.test.ts
+Auto-merging test/postgres-unit-arms.txt
+CONFLICT (content): Merge conflict in test/postgres-unit-arms.txt
+Automatic merge failed; fix conflicts and then commit the result.

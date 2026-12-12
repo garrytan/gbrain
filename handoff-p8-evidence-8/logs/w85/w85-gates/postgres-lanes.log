@@ -1,0 +1,8 @@
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_unlaned]: test/forget-expiry-zone.test.ts:48 gates a PostgreSQL arm on DATABASE_URL (process.env.DATABASE_URL) and no Postgres lane runs it
+  Why: the unit, serial and slow lanes unset DATABASE_URL, so this arm skips in every CI lane.
+  Fix: add test/forget-expiry-zone.test.ts to test/postgres-unit-arms.txt (one line, in sorted order), or load it from a test/e2e/*-postgres.test.ts wrapper with registerPostgresTests
+  Docs: docs/TESTING.md#coverage-responsibilities-before-consolidation
+
+1 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1

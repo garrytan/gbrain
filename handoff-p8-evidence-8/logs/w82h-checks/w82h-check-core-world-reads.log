@@ -1,0 +1,7 @@
+$ bun scripts/check-core-world-reads.ts
+FAIL: src/core/engine-sql/eval-harness-reads.ts module_collection: baseline 0, actual 1
+      Fix:  take it from engine settings (passed in by the caller) instead of the process or the machine; if it must stay, add a row with a justification in this PR
+Why:  the embeddable core takes every setting as an argument; world reads in src/core only fall (GBRA-248).
+See:  docs/architecture/topologies.md#embedded-core-planned
+check-core-world-reads: 1 violation(s)
+error: script "check:core-world-reads" exited with code 1
