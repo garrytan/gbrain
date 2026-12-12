@@ -153,6 +153,31 @@ for (const arm of arms) {
       expect(await w.primary.getVersions('companies/acme-example')).toEqual([]);
     }, 180_000);
 
+    scenario('a page soft-deleted on Rust is carried as a soft delete and can be restored; a page purged on Rust is deleted outright', undefined, async w => {
+      const gone = { sourceId: 'default', includeDeleted: true };
+      await w.rust.softDeletePage('notes/old-example', { sourceId: 'default' });
+      await w.rust.deletePage('companies/widget-co', { sourceId: 'default' });
+      const deletedAt = (await w.rust.getPage('notes/old-example', gone))!.deleted_at;
+      expect(deletedAt).toBeTruthy();
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      // Soft delete: the row stays, with the Rust deleted_at; ordinary reads do not see it.
+      const row = await w.primary.getPage('notes/old-example', gone);
+      expect(row).not.toBeNull();
+      expect(new Date(row!.deleted_at as never).getTime()).toBe(new Date(deletedAt as never).getTime());
+      expect(await w.primary.getPage('notes/old-example', { sourceId: 'default' })).toBeNull();
+      // Its page version is kept, and the soft delete is undoable on the old primary.
+      expect((await w.primary.getVersions('notes/old-example', { sourceId: 'default' })).map(v => v.compiled_truth)).toEqual(['Removed on Rust later.']);
+      expect(await w.primary.restorePage('notes/old-example', { sourceId: 'default' })).toBe(true);
+      const back = await w.primary.getPage('notes/old-example', { sourceId: 'default' });
+      expect(back!.compiled_truth).toBe('Removed on Rust later.');
+      expect((await w.primary.getChunksWithEmbeddings('notes/old-example', { includeUnsealed: true })).map(c => c.chunk_text)).toEqual(['Removed on Rust later.']);
+      // Purge: absent on Rust, soft-deleted form included, so the primary row goes.
+      expect(await w.primary.getPage('companies/widget-co', gone)).toBeNull();
+    }, 180_000);
+
     scenario('raw JSON with a __proto__ member is compared, copied back and verified as own data', undefined, async w => {
       const special = JSON.parse('{"__proto__":"example","n":1,"nested":{"__proto__":{"deep":true},"constructor":"c","toString":"t"}}');
       await w.rust.putRawData('people/alice-example', 'test-feed', special);
