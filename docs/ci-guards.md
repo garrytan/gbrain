@@ -371,12 +371,20 @@ empty, `TODO` or `GUESS` note, fails. The list only shrinks:
 
 - a unit with more reads than its row, or no row, fails (new read);
 - a row above the unit's current count fails as stale (`--prune` lowers it);
+- comment reads and code reads are kept apart in every class: a row may carry a
+  sixth column, `comments`, the number of its reads that sit in comments (left
+  out when 0), so a row allows at most count minus comments code reads and a
+  comment read cannot be swapped for a code read; a `WRITE-TRUST` or `TRANSPORT`
+  row whose unit reads the flag in comments only must be `COMMENT`; a row's code
+  allowance never rises between versions of the file (`--prune` keeps the column
+  in step);
 - the rows may not sum above the pinned `# ceiling: N` in the file header, and
   the ceiling may not sit above the sum, so adding a row cannot pass;
 - `# ceiling-ops: M` pins the rows under `src/core/ops/` and `src/core/verbs`
   the same way, on its own;
 - in a git checkout, every version of the file is compared with the last
-  version that existed before it (first-parent history, then the working tree
+  version that existed before it (first-parent history with merges kept, `git log
+  --first-parent --full-history -m`, then the working tree
   against HEAD): a version that raises either ceiling, adds a row, raises a
   row's count or changes a row's class fails. A commit that deletes the file
   fails (so deleting it and re-creating it higher cannot hide the rise), and so

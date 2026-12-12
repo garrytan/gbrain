@@ -60,7 +60,7 @@
  * line numbers.
  *
  * Baseline: scripts/remote-flag-reads-baseline.tsv, rows
- * `path<TAB>unit<TAB>count<TAB>class<TAB>note`, byte-sorted by path then unit,
+ * `path<TAB>unit<TAB>count<TAB>class<TAB>note[<TAB>comments]`, byte-sorted by path then unit,
  * under the header lines `# ceiling: N` (every row) and `# ceiling-ops: M` (the
  * rows under src/core/ops/, src/core/verbs.ts and src/core/verbs/, the scope the
  * ratchet had before it covered all of src), and the scope-change lines
@@ -81,12 +81,18 @@
  *   6. rules 3 and 4 again for the ops and verbs rows against `ceiling-ops`,
  *      so that subtotal cannot grow while the whole total stays under its
  *      ceiling                                            -> FAIL
- *   7. a COMMENT row whose unit reads the flag in code   -> FAIL
+ *   7. comment reads and code reads are kept apart, for every class: a COMMENT
+ *      row whose unit reads the flag in code; a WRITE-TRUST or TRANSPORT row
+ *      whose unit reads it in comments only (it is COMMENT); a row whose unit
+ *      has more code reads than the row allows, which is its count minus the
+ *      optional sixth column `comments` (how many of the count sit in comments;
+ *      left out when 0). So a comment read cannot be swapped for a code read in
+ *      any row, and the allowance only goes down (rule 8).   -> FAIL
  *   8. history: in a git checkout, every version of the file is compared with
  *      the last version that existed before it (see "History" below). A
  *      version that raised either ceiling (an old file with no ceiling-ops
  *      counts its ceiling as the ops ceiling), added a row, raised a row's
- *      count, or changed the class of a row (the only class changes are
+ *      count or code allowance (count minus comments), or changed the class of a row (the only class changes are
  *      OPEN -> any class, and any class -> COMMENT, which rule 7 then checks),
  *      fails; so does a commit that deletes the file, a deleted working-tree
  *      file, and a checkout whose history cannot be read (a shallow clone).
@@ -95,11 +101,13 @@
  *   9. a row with an empty note, the note TODO or GUESS, or
  *      the class OPEN                                     -> FAIL
  *
- * History (rule 8). The walk is `git log --first-parent --full-history
+ * History (rule 8). The walk is `git log --first-parent --full-history -m
  * --reverse -- <baseline>`: first-parent, because a merge (or a squash) is ONE
  * change to the line it lands on, so the net change of a side branch is judged
- * and the order its commits were made in cannot hide anything; --full-history
- * so no commit that touches the file is simplified away. The last version that
+ * and the order its commits were made in cannot hide anything (a merge that
+ * puts an old, higher version back differs from its first parent and fails);
+ * --full-history and -m so no commit that touches the file, merges included,
+ * is simplified away. The last version that
  * existed is tracked across the walk, so deleting the file in one commit and
  * re-creating it with a higher ceiling in the next is compared with the file as
  * it was before the deletion (and the deletion itself fails). The working tree
@@ -467,7 +475,7 @@ export function scanTree(root: string): UnitReads[] {
 
 // ---- baseline ---------------------------------------------------------------
 
-export interface Row { lineNo: number; raw: string; path: string; unit: string; count: number; cls: string; note: string; problem: string | null }
+export interface Row { lineNo: number; raw: string; path: string; unit: string; count: number; cls: string; note: string; comments: number; problem: string | null }
 export interface Baseline {
   ceiling: number | null; ceilingProblem: string | null;
   ceilingOps: number | null; ceilingOpsProblem: string | null;
@@ -521,24 +529,26 @@ export function parseBaseline(text: string): Baseline {
       }
       return;
     }
-    const [path = '', unit = '', count = '', cls = '', note = '', ...extra] = raw.split('\t');
-    const problem = !path || !unit || !count || !cls || extra.length ? "use 'path<TAB>unit<TAB>count<TAB>class<TAB>note'"
+    const [path = '', unit = '', count = '', cls = '', note = '', comments = '', ...extra] = raw.split('\t');
+    const hasComments = raw.split('\t').length > 5;
+    const problem = !path || !unit || !count || !cls || extra.length ? "use 'path<TAB>unit<TAB>count<TAB>class<TAB>note[<TAB>comments]'"
       : !/^[1-9]\d*$/.test(count) ? `count '${count}' is not a positive integer`
       : !CLASSES.has(cls) ? `unknown class '${cls}' (one of ${[...CLASSES].join(', ')})`
+      : hasComments && !(/^[1-9]\d*$/.test(comments) && Number(comments) <= Number(count)) ? `comments column '${comments}' is not an integer from 1 to the count ${count} (leave the column out when no read of the unit sits in a comment)`
       : null;
-    rows.push({ lineNo: i + 1, raw, path, unit, count: Number(count) || 0, cls, note, problem });
+    rows.push({ lineNo: i + 1, raw, path, unit, count: Number(count) || 0, cls, note, comments: hasComments ? Number(comments) || 0 : 0, problem });
   });
   return { ceiling, ceilingProblem, ceilingOps, ceilingOpsProblem, scopeChange, scopeChangeProblem, scopeLines, markers, markerProblems, rows };
 }
 
-export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string }>, scopeLines: string[] = []): string {
+export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string; comments?: number }>, scopeLines: string[] = []): string {
   const sorted = [...rows].sort((a, b) => byteCompare(keyOf(a.path, a.unit), keyOf(b.path, b.unit)));
   const ops = rows.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
   return [
     '# Remote flag read ratchet baseline (docs/ci-guards.md#remote-flag-reads).',
     '# Enforced by scripts/check-remote-flag-reads.ts via `bun run check:remote-flag-reads` (in verify).',
     '# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `ctx[\'remote\']`, `.remote` on an operation-context typed parameter, `isRemoteCaller(` and its aliases), code and comments, per (path, enclosing unit).',
-    '# Rows: path<TAB>unit<TAB>count<TAB>class<TAB>note, byte-sorted by path then unit.',
+    '# Rows: path<TAB>unit<TAB>count<TAB>class<TAB>note[<TAB>comments], byte-sorted by path then unit. comments = how many of the count sit in comments (left out when 0); the rest are code reads, and a row never allows more code reads than count minus comments.',
     '#   class  WRITE-TRUST | TRANSPORT | COMMENT | OPEN (an open read-visibility row, to be converted; see the script header); every row names its reason',
     '# The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.',
     '# ceiling-ops pins the rows under src/core/ops/ and src/core/verbs the same way, on its own.',
@@ -547,7 +557,7 @@ export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit
     ...scopeLines,
     `# ceiling: ${ceiling}`,
     `# ceiling-ops: ${ops}`,
-    ...sorted.map((r) => [r.path, r.unit, r.count, r.cls, r.note].join('\t')),
+    ...sorted.map((r) => [r.path, r.unit, r.count, r.cls, r.note, ...(r.comments ? [r.comments] : [])].join('\t')),
     '',
   ].join('\n');
 }
@@ -658,6 +668,9 @@ function step(before: string, after: string, scripts: { before: string | null; a
       continue;
     }
     if (r.count > prior.count && !excused) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} rose from ${prior.count} to ${r.count} in ${where}\n      Fix:  a row only goes down; convert the read instead: ${FIX}`);
+    if (r.count <= prior.count && r.count - r.comments > prior.count - prior.comments && !excused) {
+      out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} allows more code reads (from ${prior.count - prior.comments} to ${r.count - r.comments}) in ${where}\n      Fix:  a row's code allowance (count minus comments) only goes down, so a comment read cannot be turned into a code read; keep or raise the comments column`);
+    }
     if (r.cls !== prior.cls && !CLASS_STEPS_ALLOWED(prior.cls, r.cls)) {
       out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} changed class from ${prior.cls} to ${r.cls} in ${where}\n      Fix:  ${classFix}`);
     }
@@ -692,7 +705,7 @@ export function historyViolations(root: string, text: string | null): string[] {
     }
     const out: string[] = [];
     let prior: string | null = null;
-    for (const sha of gitOut(root, ['log', '--first-parent', '--full-history', '--reverse', '--format=%H', '--', BASELINE_REL]).split('\n').filter(Boolean)) {
+    for (const sha of new Set(gitOut(root, ['log', '--first-parent', '--full-history', '-m', '--reverse', '--format=%H', '--', BASELINE_REL]).split('\n').filter(Boolean))) {
       const after = blobAt(root, sha, BASELINE_REL);
       if (after === null) {
         if (prior !== null) out.push(`FAIL: ${BASELINE_REL}:1 commit ${sha} deleted ${BASELINE_REL}\n      Fix:  the allowlist is never deleted (a later copy would escape the comparison with its past); restore it`);
@@ -767,6 +780,14 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
     } else if (hit.count < row.count) {
       violations.push(`FAIL: ${hit.path}:${hit.lines[0]} stale row: ${hit.unit} reads ctx.remote ${hit.count} time(s), the allowlist says ${row.count}\n      Fix:  lower the row to ${hit.count} and the ceiling with it (or: bun scripts/check-remote-flag-reads.ts --prune)`);
     }
+    if (hit && row.cls !== 'COMMENT' && row.cls !== 'OPEN') {
+      const allowed = row.count - row.comments;
+      if (hit.codeLines.length === 0) {
+        violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} ${row.path} ${row.unit} is classed ${row.cls} but reads ctx.remote only in comments: class it COMMENT\n      Fix:  a unit with no code read is COMMENT (a comment is prose, not a decision); change the class and keep the reason accurate`);
+      } else if (hit.codeLines.length > allowed && hit.count <= row.count) {
+        violations.push(`FAIL: ${hit.path}:${hit.codeLines[0]} ${row.path} ${row.unit} reads ctx.remote in code ${hit.codeLines.length} time(s), the row allows ${allowed} (count ${row.count}, ${row.comments} of them in comments)\n      Fix:  a comment read cannot stand in for a code read: convert the new code read, or restore the comment; ${FIX}`);
+      }
+    }
     if (hit && row.cls === 'COMMENT' && hit.codeLines.length) {
       violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} ${row.path} ${row.unit} is classed COMMENT but reads ctx.remote in code (lines ${hit.codeLines.join(', ')})\n      Fix:  class the row by its code read (WRITE-TRUST or TRANSPORT) with a reason, or convert the read`);
     }
@@ -797,7 +818,7 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
 
 // ---- modes ------------------------------------------------------------------
 
-type Kept = { path: string; unit: string; count: number; cls: string; note: string };
+type Kept = { path: string; unit: string; count: number; cls: string; note: string; comments: number };
 
 /**
  * The shrunk file (--prune, and --write on an existing file): lower counts and
@@ -818,11 +839,12 @@ export function shrunkBaseline(root: string, existing: string): string {
   if (grown.length) {
     throw new Error(`refusing to write: ${grown.map((h) => `${h.path} ${h.unit} reads ctx.remote ${h.count} time(s), the allowlist allows ${rows.get(keyOf(h.path, h.unit))?.count ?? 0}`).join('; ')}. --write and --prune only remove or lower rows. Convert reads to appliesHiddenCitationPolicy(ctx) instead.`);
   }
-  const found = new Map(ev.hits.map((h) => [keyOf(h.path, h.unit), h.count]));
+  const hitsByKey = new Map(ev.hits.map((h) => [keyOf(h.path, h.unit), h]));
   const kept: Kept[] = [];
   for (const row of rows.values()) {
-    const count = Math.min(row.count, found.get(keyOf(row.path, row.unit)) ?? 0);
-    if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note });
+    const hit = hitsByKey.get(keyOf(row.path, row.unit));
+    const count = Math.min(row.count, hit?.count ?? 0);
+    if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note, comments: Math.min(row.comments, hit ? hit.lines.length - hit.codeLines.length : 0) });
   }
   const total = kept.reduce((s, r) => s + r.count, 0);
   const ops = kept.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
@@ -840,7 +862,7 @@ export function shrunkBaseline(root: string, existing: string): string {
 
 /** The create path: a new file from the tree, only where none exists. New keys are OPEN with note TODO, which the check fails until each row is classed. */
 export function createdBaseline(root: string): string {
-  const rows = scanTree(root).map((h) => ({ path: h.path, unit: h.unit, count: h.count, cls: 'OPEN', note: 'TODO' }));
+  const rows = scanTree(root).map((h) => ({ path: h.path, unit: h.unit, count: h.count, cls: 'OPEN', note: 'TODO', comments: h.lines.length - h.codeLines.length }));
   return renderBaseline(rows.reduce((s, r) => s + r.count, 0), rows);
 }
 
