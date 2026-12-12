@@ -5,13 +5,14 @@
  */
 import { afterAll, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { scanLostFenceRows } from '../../src/core/repair/lost-fence-rows.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['readReplayedPage', 'listHeldFactRows', 'lockFactRows', 'factRelinkAttemptsTableExists', 'readPurgeReplaySchema', 'listAccessReaderDrift'] as const;
+const MEMBERS = ['readReplayedPage', 'readLivePageIdText', 'listHeldFactRows', 'lockFactRows', 'factRelinkAttemptsTableExists', 'readPurgeReplaySchema', 'listAccessReaderDrift'] as const;
 
 /** Runs one call: its value, or the rejection as `{ code, message }` (a panic, a typed refusal or a JavaScript runtime error fails the case). */
 async function settle<T>(b: string, member: (typeof MEMBERS)[number], run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
@@ -106,4 +107,29 @@ parityTest('the four members fail on a closed engine rather than answer, and loc
   const writing = await settle(b, 'lockFactRows', () => e.transaction(tx => tx.lockFactRows('default', [1])));
   expect(writing).toEqual({ value: undefined });
   return { refusedAfterClose: Object.keys(afterClose), writing };
+});
+
+parityTest('the lost-fence-rows scan finds a retired row\'s live page by its exact source and slug, as the SQL always did', { methods: ['putPage', 'readLivePageIdText'] }, async (e, b) => {
+  await e.putPage('people/alice', note('Alice'));
+  await e.putPage('people/\u00e9a', note('Ea'));
+  // A ledger that names a page by a spelling the page does not have: another case, another Unicode form, an empty source.
+  const retiredAt = (slug: string, sourceId: string) => ({ kind: 'fact_fence' as const, source_id: sourceId, slug, retired_at: '2026-01-01T00:00:00Z',
+    preimage: { id: 1, fact: 'Alice is a person', visibility: 'world', row_num: 1, expired_at: null, entity_slug: null } });
+  const scan = async (slug: string, sourceId: string) => {
+    const reading = new Proxy(e, { get: (target, key) => key === 'listRetiredFenceItems' ? async () => [retiredAt(slug, sourceId)] : (target as never as Record<PropertyKey, unknown>)[key] instanceof Function ? ((target as never as Record<PropertyKey, (...a: unknown[]) => unknown>)[key] as (...a: unknown[]) => unknown).bind(target) : (target as never as Record<PropertyKey, unknown>)[key] });
+    const out = await scanLostFenceRows(reading as BrainEngine, ['default']);
+    return { pages: out.pages.length, residuals: out.residuals };
+  };
+  const out = {
+    // The control: the exact spelling names the page.
+    exact: { found: (await e.readLivePageIdText('default', 'people/alice')) !== null },
+    otherCase: await scan('People/Alice', 'default'),
+    otherUnicodeForm: await scan('people/e\u0301a', 'default'),
+    emptySource: await scan('people/alice', ''),
+  };
+  reached.add(`${b}:readLivePageIdText`);
+  // Master read `WHERE source_id = $1 AND slug = $2`: a spelling the page does not have names no live page.
+  for (const label of ['otherCase', 'otherUnicodeForm', 'emptySource'] as const) expect(out[label], label).toEqual({ pages: 0, residuals: { no_history: 0, page_missing: 1, fence_unreadable: 0 } });
+  expect(out.exact).toEqual({ found: true });
+  return out;
 });
