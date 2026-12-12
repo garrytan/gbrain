@@ -147,3 +147,19 @@ fn the_legacy_hash_is_checked_in_the_source_the_page_is_written_to() {
         PURGED_CONTENT
     );
 }
+
+#[test]
+fn a_page_with_its_own_hash_is_not_refused_for_the_store_hash_of_a_page_without_the_tags() {
+    // The importer hashes the page with its tags, then writes the page without them (the tags are added after), so the
+    // store's hash over that write is the hash of the same page with no tags. Purging a page that really had no tags
+    // must not refuse this different page, whose hash the caller chose.
+    let dir = TempDir::new("legacy-hash-own-hash");
+    let store = open(&dir);
+    let untagged = input(json!({}));
+    store
+        .record_page_purge("default", &[content_hash(&untagged)], "notes/purged", None)
+        .unwrap();
+    let mut tagged_write = input(json!({}));
+    tagged_write.content_hash = Some(SUPPLIED.to_string());
+    assert!(write(&store, "notes/purged", &tagged_write).is_ok());
+}

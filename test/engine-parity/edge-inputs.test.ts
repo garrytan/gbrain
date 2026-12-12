@@ -616,6 +616,25 @@ describe('engine parity: purged content and the page hash', () => {
   }
 
   parityTest(
+    'a page written with its own hash is not refused for the hash of the same text without the tags',
+    { methods: ['putPage', 'getPage'] },
+    async (engine, backend) => {
+      // The importer hashes a page with its tags, then writes it without them. Purging the untagged page's content
+      // must not refuse that other page, on any engine.
+      const untagged = page('Purge own hash');
+      const tagged = page('Purge own hash', { tags: ['a', 'b'] });
+      const hash = backend === 'rust' ? storeHash(untagged) : contentHash(untagged);
+      const target = backend === 'rust' ? (engine as unknown as { openStore(m: string): { brain: any } }).openStore('putPage').brain : (engine as any);
+      await target.upsertPagePurges({ sourceId: 'default', contentHashes: [hash], slug: 'notes/edge-own-hash', requestId: null });
+      const written = await settle(() => engine.putPage('notes/edge-own-hash', { ...untagged, content_hash: contentHash(tagged) }));
+      const read = await engine.getPage('notes/edge-own-hash');
+      expect({ backend, refused: typeof written === 'string' }).toEqual({ backend, refused: false });
+      expect(read?.content_hash).toBe(contentHash(tagged));
+      return { stored: read !== null, hash: read?.content_hash };
+    },
+  );
+
+  parityTest(
     'a page with a lone surrogate half or tags in byte order stores the SQL engines\' content hash',
     { methods: ['putPage', 'getPage'] },
     async (engine) => {
@@ -641,5 +660,5 @@ test('the Rust arm compares every edge-input case, refusing on none and divergin
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 85, refused: 0, diverged: 3 });
+    .toEqual({ compared: 86, refused: 0, diverged: 3 });
 });
