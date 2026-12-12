@@ -362,6 +362,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'claimTakeProposal', 'deleteTakeGrade', 'deleteTakeProposalTombstones', 'insertTakeGrade', 'insertTakeNudge', 'insertTakeProposal',
   'purgeTakeNudgesByWave', 'rejectTakeProposal', 'releaseTakeProposalClaim', 'revertWaveTakeResolutions', 'setTakeProposalPromotedRow',
   'supersedeStaleTakeProposals', 'unapplyWaveTakeGrades', 'writeOpCheckpointDoc',
+  // Part 8.5: a belief page lifetime opens through its own statement.
+  'mintBeliefLifetime',
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',

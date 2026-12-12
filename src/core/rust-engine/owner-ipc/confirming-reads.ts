@@ -725,6 +725,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   insertBeliefEvents: 'readBeliefStateRows',
   markBeliefCommits: 'readBeliefStateRows',
   endBeliefLifetime: 'readOpenBeliefLifetimes',
+  mintBeliefLifetime: 'readOpenBeliefLifetimes for that incarnation and slug',
   bumpSourcePurgeEpoch: 'readSourcePurgeEpoch',
   executeRaw: 'a SELECT of the rows the statement changes', executeRawDirect: 'a SELECT of the rows the statement changes',
   runMigration: 'the brain schema version (gbrain doctor --json)', initSchema: 'the brain schema version (gbrain doctor --json)',

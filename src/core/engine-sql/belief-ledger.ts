@@ -5,6 +5,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 /** One open or moved page lifetime (`belief_page_lifetimes`); `page_id` is a hint only. */
 export interface BeliefLifetimeRow { page_lifetime: string; source_incarnation: string; slug: string; page_id: number | null }
+export interface BeliefLifetimeMint { lifetime: string; sourceId: string; incarnation: string; slug: string; pageId: number }
 
 /**
  * One `belief_events` row as the append builds it: text and JSON columns are strings (`value` and `cause` canonical
@@ -60,6 +61,17 @@ export async function readOpenBeliefLifetimes(exec: LegacyUnscopedRead, pairs: r
 /** Ends the lifetime if it is still open. */
 export async function endBeliefLifetime(exec: SqlExecutor, lifetime: string): Promise<void> {
   await exec.executeRaw('UPDATE belief_page_lifetimes SET ended_at = clock_timestamp() WHERE page_lifetime = $1::uuid AND ended_at IS NULL', [lifetime]);
+}
+
+/** Opens `lifetime` at the pair; when a lifetime is already open there, returns that one instead. */
+export async function mintBeliefLifetime(exec: SqlExecutor, mint: BeliefLifetimeMint): Promise<string> {
+  const [row] = await exec.executeRaw<{ page_lifetime: string }>(`INSERT INTO belief_page_lifetimes (page_lifetime, source_id, source_incarnation, slug, page_id)
+    VALUES ($1::uuid, $2, $3::uuid, $4, $5) ON CONFLICT (source_incarnation, slug) WHERE ended_at IS NULL DO NOTHING RETURNING page_lifetime::text AS page_lifetime`,
+  [mint.lifetime, mint.sourceId, mint.incarnation, mint.slug, mint.pageId]);
+  if (row) return row.page_lifetime;
+  const [existing] = await exec.executeRaw<{ page_lifetime: string }>(`SELECT page_lifetime::text AS page_lifetime FROM belief_page_lifetimes
+    WHERE source_incarnation = $1::uuid AND slug = $2 AND ended_at IS NULL`, [mint.incarnation, mint.slug]);
+  return existing!.page_lifetime;
 }
 
 export interface BeliefSuppression { id: number; subject_key: string; field: string; purge_request: string; field_hash: string; released_hash: string | null }

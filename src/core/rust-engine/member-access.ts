@@ -650,6 +650,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
   'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
   'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
+  // Part 8.5 served writes: a belief page lifetime.
+  'mintBeliefLifetime',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
