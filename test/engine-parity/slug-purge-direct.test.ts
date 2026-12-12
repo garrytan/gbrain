@@ -16,7 +16,7 @@ parityTest('page secret occurrence reads refuse until the Rust adapter exposes t
  if(backend==='rust')return refusal(()=>engine.listPageSecretOccurrences([999999]));
  expect(await engine.listPageSecretOccurrences([])).toEqual([]);expect(await engine.listPageSecretOccurrences([999999])).toEqual([]);return [];
 });
-parityTest('slug purge holds remove a page-bound hold in SQL engines and Rust refuses its unmodelled page-ID semantics',{methods:['putPage','deletePurgedSlugHolds']},async(engine,backend)=>{
+parityTest('slug purge holds remove a page-bound hold in SQL engines and Rust refuses its unmodelled page-ID semantics',{methods:['deletePurgedSlugHolds'], declines: [{ member: 'deletePurgedSlugHolds', option: 'page-ID-bound purge semantics: native holds are keyed by source and slug, not page ID or candidate pages' }] },async(engine,backend)=>{
  await createSource(engine,backend,'work');
  const page=await engine.putPage('notes/held',{type:'note',title:'Held',compiled_truth:'body',timeline:''});
  await engine.putPage('notes/held',{type:'note',title:'Other',compiled_truth:'body',timeline:''},{sourceId:'work'});

@@ -83,7 +83,7 @@ describe('engine parity: search reads', () => {
   // A read the database refuses is injected with a page id that is no integer (a fault the engine cannot answer as empty).
   parityTest(
     'supersedingPageSlugs: a read that cannot run rejects instead of answering an empty map; an edge written after an empty answer is seen at once',
-    { methods: ['putPage', 'addLink', 'hasSupersedeEdges', 'supersedingPageSlugs'] },
+    { methods: ['putPage', 'addLink', 'hasSupersedeEdges', 'supersedingPageSlugs'], declines: [{ member: 'supersedingPageSlugs', option: 'a page id that is not an integer' }] },
     async (engine, backend) => {
       const canon = await put(engine, 'notes/canon');
       const stale = await put(engine, 'notes/stale');
@@ -196,7 +196,7 @@ describe('engine parity: search reads', () => {
   // null source scope, so it stops with named `empty_source_scope` rather than returning aliases from another source.
   parityTest(
     'aliasCanonicalRefs: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope',
-    { methods: ['putPage', 'updateSlug', 'aliasCanonicalRefs'] },
+    { methods: ['putPage', 'updateSlug', 'aliasCanonicalRefs'], declines: [{ member: 'aliasCanonicalRefs', option: 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source' }] },
     async (engine, backend) => {
       await put(engine, 'concepts/before');
       await engine.updateSlug('concepts/before', 'concepts/after');
@@ -217,7 +217,7 @@ describe('engine parity: search reads', () => {
 
   parityTest(
     'aliasCanonicalRefs: a policy reads only live pages the caller may see; no policy reads every page row',
-    { methods: ['putPage', 'updateSlug', 'softDeletePage', 'aliasCanonicalRefs'] },
+    { methods: ['putPage', 'updateSlug', 'softDeletePage', 'aliasCanonicalRefs'], declines: [{ member: 'aliasCanonicalRefs', option: 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source' }] },
     async (engine, backend) => {
       await createSource(engine, backend, 'arch');
       for (const slug of ['c/open', 'c/private', 'c/gone', 'c/quiet', 'c/aliased-priv']) {
@@ -557,7 +557,7 @@ describe('engine parity: search reads', () => {
 
   parityTest(
     'countOnboardSignal: the six onboarding counts under a per-source entity-type filter',
-    { methods: ['putPage', 'sealChunks', 'addLink', 'addTimelineEntry', 'addTakesBatch', 'softDeletePage', 'countOnboardSignal'] },
+    { methods: ['putPage', 'sealChunks', 'addLink', 'softDeletePage', 'countOnboardSignal'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       const alice = await put(engine, 'people/alice-example');

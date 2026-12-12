@@ -643,10 +643,7 @@ describe('engine parity: takes', () => {
   parityTest(
     'eligibility hides soft-deleted, quarantined, and needs_rederive pages and takes across listTakes, searchTakes, and searchTakesVector',
     {
-      methods: [
-        'putPage', 'softDeletePage', 'addTakesBatch', 'listTakes', 'searchTakes',
-        'updateTakeEmbeddings', 'searchTakesVector', 'markNeedsRederive',
-      ],
+      methods: ['putPage', 'addTakesBatch', 'listTakes', 'searchTakes', 'updateTakeEmbeddings', 'searchTakesVector', 'markNeedsRederive'],
     },
     async (engine) => {
       const live = await page(engine, 'people/elig-live-example');

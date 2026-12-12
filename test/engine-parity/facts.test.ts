@@ -832,7 +832,7 @@ describe('engine parity: facts', () => {
   // array with its default source would widen a deliberately empty scope.
   parityTest(
     'findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope',
-    { methods: ['putPage', 'insertFacts', 'findTrajectory'] },
+    { methods: ['putPage', 'insertFacts', 'findTrajectory'], declines: [{ member: 'findTrajectory', option: 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or default' }] },
     async (engine, backend) => {
       const entitySlug = 'companies/empty-source-scope';
       await engine.putPage(entitySlug, { type: 'company', title: 'Empty source scope', compiled_truth: 'Fixture page' });

@@ -25,6 +25,7 @@ async function fixtureStore(engine: BrainEngine, backend: string) {
 }
 parityTest('journal upkeep missing targets have no effects or invented receipts', {
   methods: ['persistenceUpkeepStore'],
+  declines: [{ member: 'nextScanSlug', option: '(none)' }],
 }, async (engine, backend) => {
   if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null));
   const store = await fixtureStore(engine, backend);

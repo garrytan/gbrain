@@ -171,11 +171,11 @@ describe('engine parity: gbrain import completes on SQL or reaches its exact Rus
   });
 
   parityTest('a registered folder source imports, then re-imports a changed body and a moved file, and stamps its last sync', {
-    methods: ['listPages', 'getSource'], timeout: 180_000,
+    methods: ['listPages'], timeout: 180_000,
   }, (engine, backend) => folderScenario(engine, backend));
 
   parityTest('an unchanged image re-import is skipped without a refusal', {
-    methods: ['getPage'], timeout: 120_000,
+    methods: ['writeTextProjectionSeal'], timeout: 120_000,
   }, async (engine) => {
     const answer = await imageScenario(engine);
     await engine.getPage('images/sealed-example.png');

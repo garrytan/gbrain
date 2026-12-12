@@ -192,8 +192,8 @@ describe('private pages, owner-only pages and other sources across the search an
   parityTest('searchKeyword: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['searchKeyword'] }, scopedCase(reader('searchKeyword')));
 
   parityTest('searchKeywordChunks: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['searchKeywordChunks'] }, plainCase(reader('searchKeywordChunks')));
-  parityTest('searchKeywordChunks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['searchKeywordChunks'] }, servedCase(reader('searchKeywordChunks')));
-  parityTest('searchKeywordChunks: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['searchKeywordChunks'] }, scopedCase(reader('searchKeywordChunks')));
+  parityTest('searchKeywordChunks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['searchKeywordChunks'], declines: [{ member: 'searchKeywordChunks', option: 'excludePrivate' }] }, servedCase(reader('searchKeywordChunks')));
+  parityTest('searchKeywordChunks: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['searchKeywordChunks'], declines: [{ member: 'searchKeywordChunks', option: 'excludePrivate' }] }, scopedCase(reader('searchKeywordChunks')));
 
   parityTest('countKeywordPages: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['countKeywordPages'] }, plainCase(reader('countKeywordPages')));
   parityTest('countKeywordPages: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['countKeywordPages'] }, servedCase(reader('countKeywordPages')));
@@ -208,12 +208,12 @@ describe('private pages, owner-only pages and other sources across the search an
   parityTest('searchTitles: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['searchTitles'] }, scopedCase(reader('searchTitles')));
 
   parityTest('getChunkPage: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getChunkPage'] }, plainCase(reader('getChunkPage')));
-  parityTest('getChunkPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getChunkPage'] }, servedCase(reader('getChunkPage')));
-  parityTest('getChunkPage: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['getChunkPage'] }, scopedCase(reader('getChunkPage')));
+  parityTest('getChunkPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getChunkPage'], declines: [{ member: 'getChunkPage', option: 'excludePrivate' }] }, servedCase(reader('getChunkPage')));
+  parityTest('getChunkPage: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['getChunkPage'], declines: [{ member: 'getChunkPage', option: 'excludePrivate' }] }, scopedCase(reader('getChunkPage')));
 
   parityTest('getChunkWindows: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getChunkWindows'] }, plainCase(reader('getChunkWindows')));
-  parityTest('getChunkWindows: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getChunkWindows'] }, servedCase(reader('getChunkWindows')));
-  parityTest('getChunkWindows: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['getChunkWindows'] }, scopedCase(reader('getChunkWindows')));
+  parityTest('getChunkWindows: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getChunkWindows'], declines: [{ member: 'getChunkWindows', option: 'excludePrivate' }] }, servedCase(reader('getChunkWindows')));
+  parityTest('getChunkWindows: excludePrivate scoped to the other source, to the owner-only source and to a list of both', { methods: ['getChunkWindows'], declines: [{ member: 'getChunkWindows', option: 'excludePrivate' }] }, scopedCase(reader('getChunkWindows')));
 
   // The brain a call reads outside an engine scope (a test, a script): the version is unknown, so the owner-only rule takes its
   // closed form and any owner-only source in the brain hides every page. The Rust arm must read the same.

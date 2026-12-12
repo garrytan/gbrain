@@ -18,7 +18,7 @@ const page = (type: string, title: string, frontmatter: Record<string, unknown> 
 describe('engine parity: known names', () => {
   parityTest(
     'listKnownNames returns titles, frontmatter aliases, handles, page aliases and retirement, within the policy',
-    { methods: ['putPage', 'softDeletePage', 'setPageAliases', 'listKnownNames'] },
+    { methods: ['listKnownNames'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       await engine.putPage('people/bob-example', page('person', 'Bob Example', { twitter: 'bob_ex' }), { sourceId: 'other' });

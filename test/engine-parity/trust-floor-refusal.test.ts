@@ -37,7 +37,7 @@ async function outcome(fn: () => Promise<unknown>): Promise<unknown> {
 describe('engine parity: a trust floor that names no tier', () => {
   parityTest(
     'searchVector and the page marker reads refuse a floor that names no trust tier with invalid_argument',
-    { methods: ['putPage', 'sealChunks', 'getPage', 'searchVector', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'] },
+    { methods: ['putPage', 'sealChunks', 'getPage', 'searchVector', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'], declines: [{ member: 'searchVector', option: 'minTrust' }] },
     async (engine) => {
       await seedPage(engine, {
         slug: 'notes/floor',

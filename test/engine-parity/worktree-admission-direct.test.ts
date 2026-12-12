@@ -62,7 +62,7 @@ parityTest('a bound source passes only its own incarnation and generation during
   return { worktree: match.worktree, refreshState: match.refresh?.state, bound: match.bound, wrongIncarnation: (await read({ ...key, sourceIncarnation: id })).bound, wrongGeneration: (await read({ ...key, topologyGeneration: 4 })).bound, wrongSource: (await read({ ...key, sourceId: 'missing' })).bound };
 });
 parityTest('admission refuses unmodelled consumer capability and counts a real deferred import hold', {
-  methods: ['hasDeferralRoom', 'insertWriteRequestGroup', 'countHeldBehindImport'],
+  methods: ['hasDeferralRoom', 'countHeldBehindImport'],
 }, async (engine, backend) => {
   const worktreeId = 'd0000000-0000-4000-8000-0000000000a1';
   const hostId = 'd0000000-0000-4000-8000-0000000000a2';

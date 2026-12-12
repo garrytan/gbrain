@@ -84,7 +84,7 @@ describe('protected fence text and the search members', () => {
 
   parityTest(
     'searchKeywordChunks under excludePrivate never returns the fenced secret of a default-put page',
-    { methods: ['putPage', 'searchKeywordChunks'] },
+    { methods: ['putPage', 'searchKeywordChunks'], declines: [{ member: 'searchKeywordChunks', option: 'excludePrivate' }] },
     (engine, backend) => noLeak(engine, backend, (q) => engine.searchKeywordChunks(q, { limit: 20, excludePrivate: true })),
   );
 
@@ -133,7 +133,7 @@ describe('protected fence text and the search members', () => {
 
   parityTest(
     'getChunkWindows under excludePrivate never returns the fenced secret of a default-put page',
-    { methods: ['putPage', 'getChunkWindows'] },
+    { methods: ['putPage', 'getChunkWindows'], declines: [{ member: 'getChunkWindows', option: 'excludePrivate' }] },
     (engine, backend) => noLeak(engine, backend, async () => engine.getChunkWindows(
       [{ page_id: (await engine.getPage(WORLD))!.id, from_index: 0, to_index: 20, priority: 0 }],
       { chunkSources: ['compiled_truth', 'timeline'], maxRows: 50, excludePrivate: true })),

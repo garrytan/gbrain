@@ -29,7 +29,7 @@ const NOTE = { type: 'note' as const, title: 'Import note', compiled_truth: 'alp
 describe('engine parity: import-path writes', () => {
   parityTest(
     'deleteChunksExcept keeps the named rows and the text seal, in one source only',
-    { methods: ['putPage', 'sealChunks', 'getChunks', 'deleteChunksExcept'] },
+    { methods: ['putPage', 'sealChunks', 'deleteChunksExcept'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       for (const sourceId of ['default', 'work']) {
@@ -76,7 +76,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'writeTextProjectionSeal seals only at the page revision and serves the chunks afterwards',
-    { methods: ['putPage', 'upsertChunks', 'getChunks', 'readPageSnapshot', 'writeTextProjectionSeal', 'searchTitles'] },
+    { methods: ['putPage', 'writeTextProjectionSeal', 'searchTitles'] },
     async (engine) => {
       await engine.putPage('notes/seal', { ...NOTE, title: 'Zebrafish seal' });
       await engine.upsertChunks('notes/seal', [chunk(0, 'sealed body text')]);
@@ -99,7 +99,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'moveChunkIndexes swaps two kept chunks through a parking index and rewrites their spans',
-    { methods: ['putPage', 'sealChunks', 'getChunks', 'moveChunkIndexes'] },
+    { methods: ['putPage', 'sealChunks', 'moveChunkIndexes'] },
     async (engine) => {
       await engine.putPage('notes/moves', NOTE);
       await installChunks(engine, 'notes/moves', [
@@ -126,7 +126,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'getChunkReuseRows reports each stored chunk\'s recorded input and embedding flags, per source',
-    { methods: ['putPage', 'upsertChunks', 'getChunkReuseRows'] },
+    { methods: ['putPage', 'getChunkReuseRows'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       await engine.putPage('notes/reuse', NOTE);

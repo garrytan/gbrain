@@ -93,7 +93,7 @@ describe('engine parity: alias fan-out reads', () => {
   );
   parityTest(
     'resolveCaseSensitiveAliases finds no row for frontmatter aliases, which are never case-sensitive',
-    { methods: ['putPage', 'setPageAliases', 'resolveCaseSensitiveAliases'] },
+    { methods: ['putPage', 'resolveCaseSensitiveAliases'] },
     async (engine) => {
       await engine.putPage('companies/widget-co', page('company', 'Widget Co'));
       await engine.setPageAliases('companies/widget-co', 'default', ['wgco', 'copper fox']);
@@ -106,7 +106,7 @@ describe('engine parity: alias fan-out reads', () => {
 
   parityTest(
     'resolveCaseSensitiveAliases and readPageAliasRows return the derived rows by source, slug, alias, then origin',
-    { methods: ['putPage', 'setPageAliases', 'replaceDerivedAliases', 'resolveCaseSensitiveAliases', 'readPageAliasRows'] },
+    { methods: ['putPage', 'replaceDerivedAliases', 'resolveCaseSensitiveAliases', 'readPageAliasRows'] },
     async (engine) => {
       await engine.putPage('companies/widget-co', page('company', 'Widget Co'));
       await engine.putPage('companies/acme-example', page('company', 'Acme Example'));
@@ -145,7 +145,7 @@ describe('engine parity: alias fan-out reads', () => {
 
   parityTest(
     'readEntityAliasRows returns every alias row of the listed slugs in one source, by alias',
-    { methods: ['putPage', 'setPageAliases', 'replaceDerivedAliases', 'readEntityAliasRows'] },
+    { methods: ['putPage', 'replaceDerivedAliases', 'readEntityAliasRows'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       // Written out of alias order, with a same-named page in `other` and an unlisted page in `default`.
@@ -201,7 +201,7 @@ describe('engine parity: alias fan-out reads', () => {
 
   parityTest(
     'readPageAliasRows returns the frontmatter rows of the listed slugs in the listed sources, by source, slug, then alias',
-    { methods: ['putPage', 'setPageAliases', 'readPageAliasRows'] },
+    { methods: ['putPage', 'readPageAliasRows'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       // Written out of byte order: the `other` source and the later slug first.
@@ -256,7 +256,7 @@ async function derived(engine: BrainEngine, backend: Parameters<typeof createSou
 describe('engine parity: alias fan-out reads of derived alias rows', () => {
   parityTest(
     'resolveCaseSensitiveAliases returns the case-sensitive rows replaceDerivedAliases wrote, with their alias text',
-    { methods: ['putPage', 'setPageAliases', 'replaceDerivedAliases', 'resolveCaseSensitiveAliases'] },
+    { methods: ['putPage', 'replaceDerivedAliases', 'resolveCaseSensitiveAliases'] },
     async (engine, backend) => {
       await derived(engine, backend);
       const both = await engine.resolveCaseSensitiveAliases(['alice', 'ae'], ['other', 'default']);
@@ -286,7 +286,7 @@ describe('engine parity: alias fan-out reads of derived alias rows', () => {
 
   parityTest(
     'readPageAliasRows returns the alias text replaceDerivedAliases wrote, and null for a frontmatter row',
-    { methods: ['putPage', 'setPageAliases', 'replaceDerivedAliases', 'readPageAliasRows'] },
+    { methods: ['putPage', 'replaceDerivedAliases', 'readPageAliasRows'] },
     async (engine, backend) => {
       await derived(engine, backend);
       const rows = await engine.readPageAliasRows(['other', 'default'], ['people/alice-example', 'people/a-founder']);

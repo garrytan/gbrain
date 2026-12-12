@@ -73,8 +73,7 @@ describe('engine parity: timeline reads', () => {
 
   parityTest(
     'readMaxTimelineEntryId, listStoredTimelineRowsOrdered, storedTimelineRowsByPageIds and deleteTimelineRows see own rows only',
-    { methods: ['putPage', 'addTimelineEntry', 'upsertEventProjection', 'readMaxTimelineEntryId', 'listStoredTimelineRowsOrdered',
-      'storedTimelineRowsByPageIds', 'deleteTimelineRows'] },
+    { methods: ['putPage', 'upsertEventProjection', 'readMaxTimelineEntryId', 'listStoredTimelineRowsOrdered', 'storedTimelineRowsByPageIds', 'deleteTimelineRows'] },
     async (engine) => {
       const emptyMax = await engine.readMaxTimelineEntryId();
       const a = await engine.putPage('people/alice-example', page('Alice'));
@@ -128,8 +127,7 @@ describe('engine parity: timeline reads', () => {
 
   parityTest(
     'countSegmentedTimelinePages, countTimelineCommentMarkupRows and listTimelineOrphanPages read live own rows of the sources',
-    { methods: ['putPage', 'createSegmentedPageShell', 'addTimelineEntry', 'upsertEventProjection', 'softDeletePage',
-      'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'listTimelineOrphanPages'] },
+    { methods: ['putPage', 'createSegmentedPageShell', 'upsertEventProjection', 'softDeletePage', 'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'listTimelineOrphanPages'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       const empty = {
@@ -228,7 +226,7 @@ describe('engine parity: timeline reads', () => {
 
   parityTest(
     'deleteTimelineRows clears the keyword stale flag when it deletes the row that set it',
-    { methods: ['putPage', 'addTimelineEntry', 'listStoredTimelineRowsOrdered', 'deleteTimelineRows', 'searchKeyword'] },
+    { methods: ['putPage', 'listStoredTimelineRowsOrdered', 'deleteTimelineRows'] },
     async (engine, backend) => {
       const p = await engine.putPage('notes/zephyr', page('Zephyr'));
       await installChunks(engine, 'notes/zephyr', [chunk(0, 'zephyr quartz lantern')]);

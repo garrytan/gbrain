@@ -29,8 +29,7 @@ const TWO = segmentText('## Rest\nsecond segment, two-byte é and three-byte €
 
 describe('engine parity: large-page write guard', () => {
   parityTest('readStoredBodyBytes measures inline bodies in UTF-8 bytes, segmented bodies by body_bytes, and no dead page', {
-    methods: ['putPage', 'softDeletePage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging',
-      'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction', 'readStoredBodyBytes'],
+    methods: ['readStoredBodyBytes'],
   }, async (engine) => {
     await engine.putPage('notes/size-inline', { ...NOTE, compiled_truth: 'café body', timeline: '- 2026-01-01 € event' });
     await engine.putPage('notes/size-no-timeline', { ...NOTE, compiled_truth: 'plain body', timeline: '' });
@@ -53,8 +52,7 @@ describe('engine parity: large-page write guard', () => {
   });
 
   parityTest('readPageBodySizes answers a page\'s body and truth sizes by id, deleted or not, and null for no page', {
-    methods: ['putPage', 'softDeletePage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging',
-      'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction', 'getPage', 'readPageBodySizes'],
+    methods: ['readPageBodySizes'],
   }, async (engine) => {
     const inline = await engine.putPage('notes/sizes-inline', { ...NOTE, compiled_truth: 'café body', timeline: '- 2026-01-01 € event' });
     const empty = await engine.putPage('notes/sizes-empty', { ...NOTE, compiled_truth: '', timeline: '' });

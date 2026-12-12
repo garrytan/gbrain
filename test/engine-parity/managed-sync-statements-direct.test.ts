@@ -10,6 +10,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 parityTest('named sync statements keep the production managed-mode hold', {
   methods: ['runSyncStatement'],
+  declines: [{ member: 'runSyncStatement', option: 'managed persistence store' }],
 }, async (engine, backend) => {
   if (backend === 'rust') {
     try { await engine.runSyncStatement('checkpoint_keys', ['p', 'a']); }

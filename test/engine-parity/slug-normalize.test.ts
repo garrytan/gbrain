@@ -40,7 +40,7 @@
  *    readPageSnapshot of the lowercased spelling).
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { CASE_RAISED, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -79,6 +79,9 @@ const RUST_RESOLVE_ALIAS_STOP =
  * a page under an older decomposed or capitalised spelling (named stop, docs/designs/RUST_ENGINE.md row 50). A case that
  * needs such a page stores it, checks the store kept the normal form, and stops on the typed refusal. Owner: lane 1 (pages).
  */
+/** The stop `rustLegacySpellingStop` throws, as a case lists it: no engine call raises it, the case does. */
+const LEGACY_STOP = [{ member: CASE_RAISED, option: 'a page under an older decomposed or capitalised slug spelling (the Rust store keeps every slug in normal form)' }];
+
 async function rustLegacySpellingStop(engine: BrainEngine, stored: string, title: string): Promise<never> {
   const page = await engine.putPage(stored, { type: 'note', title, compiled_truth: 'Old.', timeline: '' });
   expect(page.slug).toBe(stored.toLowerCase().normalize('NFC'));
@@ -91,7 +94,7 @@ function ctx(engine: BrainEngine): OperationContext {
 }
 
 describe('engine parity: slug normal form', () => {
-  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('get_page reads a capitalised or decomposed spelling of the stored slug', { methods: ['putPage'] }, async (engine, backend) => {
     await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice.', timeline: '' });
     await engine.putPage(NFC_CAFE, { type: 'note', title: 'Cafe', compiled_truth: 'Coffee.', timeline: '' });
     const reads = [];
@@ -108,7 +111,7 @@ describe('engine parity: slug normal form', () => {
     return reads;
   });
 
-  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm', { methods: ['putPage'] }, async (engine, backend) => {
     await engine.putPage('people/charlie-example', { type: 'person', title: 'Charlie Example', compiled_truth: 'Charlie.', timeline: '' });
     await engine.putPage('places/caf\u00e9-example', { type: 'note', title: 'Cafe Example', compiled_truth: 'Coffee.', timeline: '' });
     const reads: Array<{ asked: string; slug: string; title: string }> = [];
@@ -138,7 +141,7 @@ describe('engine parity: slug normal form', () => {
     expect({ stored: stored.slug, targets, found: found?.slug ?? null }).toEqual({ stored: NFC_ZOE, targets: [NFC_ZOE], found: NFC_ZOE });
     return { stored: stored.slug, targets, found: found?.slug ?? null };
   });
-  parityTest('a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes', { methods: ['putPage'], declines: LEGACY_STOP }, async (engine, backend) => {
     const stored = 'notes/legacy-cafe\u0301';
     const composed = 'notes/legacy-caf\u00e9';
     // A page written before writes composed slugs: the TS engines compose, so the row is moved back to the old spelling.
@@ -187,7 +190,7 @@ describe('engine parity: slug normal form', () => {
     expect(answer).toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', message: AMBIGUOUS_REFUSAL(asked, nfd, nfc) });
     return answer;
   });
-  parityTest('delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin', { methods: ['putPage'], declines: LEGACY_STOP }, async (engine, backend) => {
     const stored = 'notes/del-cafe\u0301';
     const composed = 'notes/del-caf\u00e9';
     if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Delete me');
@@ -209,7 +212,7 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ slug: stored, status: 'soft_deleted', noop: false, deletedInPlace: true, twin: null });
     return result;
   });
-  parityTest('restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin', { methods: ['putPage'], declines: LEGACY_STOP }, async (engine, backend) => {
     const stored = 'notes/res-cafe\u0301';
     const composed = 'notes/res-caf\u00e9';
     if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Restore me');
@@ -260,7 +263,7 @@ describe('engine parity: slug normal form', () => {
       throw e;
     }
   });
-  parityTest('add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin', { methods: ['putPage'], declines: LEGACY_STOP }, async (engine, backend) => {
     const stored = 'notes/write-cafe\u0301';
     const composed = 'notes/write-caf\u00e9';
     if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Write');
@@ -301,7 +304,7 @@ describe('engine parity: slug normal form', () => {
       rows: [stored], tags: ['added'], timeline: ['added entry'], changed: true, appended: true });
     return result;
   });
-  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage'] }, async (engine, backend) => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
     if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
@@ -335,7 +338,7 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
-  parityTest('a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes', { methods: ['putPage'], declines: LEGACY_STOP }, async (engine, backend) => {
     const stored = 'notes/twin-cafe\u0301';
     const composed = 'notes/twin-caf\u00e9';
     if (backend === 'rust') await rustLegacySpellingStop(engine, stored, 'Legacy');

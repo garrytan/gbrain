@@ -82,7 +82,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const { __resetPrivateVisibilityCacheForTests } = await import('../../src/core/search/private-visibility.ts');
     __resetPrivateVisibilityCacheForTests();
   });
-  parityTest('readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does', { methods: ['putPage', 'insertFacts', 'insertPageFactPurges', 'readPageSnapshot'] }, async engine => {
+  parityTest('readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does', { methods: ['putPage', 'insertFacts', 'readPageSnapshot'], declines: [{ member: 'readPageSnapshot', option: 'excludePrivate on a page with withdrawals or purges: the store does not overlay them' }] }, async engine => {
     const slug = 'people/erin-example';
     await engine.putPage(slug, page('Erin'));
     await engine.insertFacts([{ fact: 'Purged secret claim about Erin', row_num: 1, source: 'test', source_markdown_slug: slug, entity_slug: slug, visibility: 'world' } as never], { source_id: 'default' });
@@ -92,7 +92,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     return { claimVisible: snapshot !== null && CLAIM.test(snapshot.page.compiled_truth), markers: (snapshot?.withdrawals ?? []).map(w => ({ visibility: w.visibility, purged: w.purged === true })) };
   });
 
-  parityTest('readPageSnapshot under excludePrivate erases a page hit by a star global purge', { methods: ['putPage', 'insertFacts', 'insertPageFactPurges', 'readPageSnapshot'] }, async engine => {
+  parityTest('readPageSnapshot under excludePrivate erases a page hit by a star global purge', { methods: ['putPage', 'insertFacts', 'readPageSnapshot'], declines: [{ member: 'readPageSnapshot', option: 'excludePrivate on a page with withdrawals or purges: the store does not overlay them' }] }, async engine => {
     const slug = 'notes/global-purge-example';
     await engine.putPage(slug, page('Global'));
     await engine.insertFacts([{ fact: 'Purged secret claim about Global', row_num: 1, source: 'test', source_markdown_slug: slug, entity_slug: null, visibility: 'world' } as never], { source_id: 'default' });

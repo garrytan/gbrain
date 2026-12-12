@@ -201,7 +201,7 @@ describe('engine parity: page twin reads', () => {
 
   parityTest(
     'get_page twin step: an unscoped read of a proven copy pair answers the fresher synced twin; an unrelated same-slug pair stays on the primary; an explicit source is never switched',
-    { methods: ['putPage', 'markSourceSynced', 'readPageSnapshot', 'readPageTwinCandidates', 'pageCollapseFacts'] },
+    { methods: ['putPage', 'markSourceSynced', 'readPageTwinCandidates', 'pageCollapseFacts'] },
     async (engine, backend) => {
       await syncedNotes(engine, backend);
       await importedTwin(engine, 'people/alice', 'people/alice.md', 'Alice handles pricing tier1-alpha.', 'Alice handles pricing tier2-beta-edited.');
@@ -222,7 +222,7 @@ describe('engine parity: page twin reads', () => {
 
   parityTest(
     'get_page twin step: a private synced twin is never shown to a remote caller (the public copy answers), and a trusted local caller gets the fresher twin',
-    { methods: ['putPage', 'markSourceSynced', 'readPageSnapshot', 'readPageTwinCandidates', 'pageCollapseFacts'] },
+    { methods: ['putPage', 'markSourceSynced', 'readPageTwinCandidates', 'pageCollapseFacts'] },
     async (engine, backend) => {
       await syncedNotes(engine, backend);
       await importedTwin(engine, 'people/dave', 'people/dave.md', 'Dave owns the renewal plan.', 'Dave owns the renewal plan, edited.', { frontmatter: { visibility: 'private' } });

@@ -41,7 +41,9 @@ parityTest('stored receipt relation presence must succeed, never end on a typed 
 });
 for (const table of UNSUPPORTED_NATIVE_RELATIONS) {
   parityTest(`relation presence reports ${table} on SQL and refuses its unsupported native store`, {
-    methods:['putPage', 'getPage', 'relationExists'],
+    // putPage and getPage only set the page up: the case ends on the refusal, so it does not compare them.
+    methods:['relationExists'],
+    declines: [{ member: 'relationExists', option: `relation ${table} is not stored natively` }],
   }, async (engine, backend) => {
     await engine.putPage('notes/relation-fixture', { type: 'note', title: 'Relation fixture', compiled_truth: table });
     expect((await engine.getPage('notes/relation-fixture'))?.compiled_truth).toBe(table);
@@ -53,6 +55,7 @@ for (const table of UNSUPPORTED_NATIVE_RELATIONS) {
 for (const name of ['public.query_cache', 'QUERY_CACHE']) {
   parityTest(`relation presence refuses unsupported query cache spelled ${name}`, {
     methods:['relationExists'],
+    declines: [{ member: 'relationExists', option: 'relation query_cache is not stored natively' }],
   }, async (engine, backend) => {
     if (backend === 'rust') return expectNativeRelationRefusal('query_cache', () => engine.relationExists(name));
     expect(await engine.relationExists(name)).toBe(true);
@@ -61,6 +64,7 @@ for (const name of ['public.query_cache', 'QUERY_CACHE']) {
 }
 parityTest('relation presence refuses the unmodelled take-drift decision store on Rust', {
   methods:['relationExists'],
+  declines: [{ member: 'relationExists', option: 'relation drift_decisions is not stored natively' }],
 }, async (engine, backend) => {
   if (backend === 'rust') return expectNativeRelationRefusal('drift_decisions', () => engine.relationExists('drift_decisions'));
   expect(await engine.relationExists('drift_decisions')).toBe(true);

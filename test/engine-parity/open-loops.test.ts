@@ -190,7 +190,7 @@ describe('engine parity: open loops', () => {
 
   parityTest(
     'readEntityOpenLoops finds an older linked loop behind 1,000 newer loops that match only by email',
-    { methods: ['upsertOpenLoop', 'readEntityOpenLoops'] },
+    { methods: ['upsertOpenLoop', 'readEntityOpenLoops'], declines: [{ member: 'readEntityOpenLoops', option: 'more than 1,000 open loops match the slug as a page or an email' }] },
     async (engine) => {
       const loopId = loopIds(await engine.upsertOpenLoop(loop({ dedupKey: 'linked', counterpartySlug: 'people/alice-example', counterpartyEmail: null, lastActivityAt: T1 })));
       for (let i = 0; i < 1000; i++) {

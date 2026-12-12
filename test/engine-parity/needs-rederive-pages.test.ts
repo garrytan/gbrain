@@ -41,32 +41,7 @@ const { parityTest } = parityArms(testBackends());
 parityTest(
   'needs_rederive hides a live marked page and its children across search, listing, chunks, links, tags, and projections (#10924)',
   {
-    methods: [
-      'markNeedsRederive',
-      'pageAwaitsRederive',
-      'searchKeyword',
-      'searchKeywordChunks',
-      'searchTitles',
-      'searchVector',
-      'listPages',
-      'findPages',
-      'countPagesBy',
-      'resolveSlugs',
-      'getChunkPage',
-      'getChunkWindows',
-      'getLinks',
-      'getBacklinks',
-      'traverseGraph',
-      'getVersions',
-      'getTags',
-      'listTakes',
-      'getTimeline',
-      'listFactsByEntity',
-      'putRawData',
-      'getRawData',
-      'getSalienceScores',
-      'getRecentSalience',
-    ],
+    methods: ['markNeedsRederive','pageAwaitsRederive','searchKeyword','searchKeywordChunks','searchTitles','searchVector','listPages','findPages','countPagesBy','resolveSlugs','getChunkPage','getChunkWindows','getLinks','getBacklinks','traverseGraph','getVersions','getTags','getTimeline','listFactsByEntity','putRawData','getRawData','getSalienceScores','getRecentSalience'],
   },
   async (engine) => {
     const markedSlug = 'synthesis/amber-ledger-example';
