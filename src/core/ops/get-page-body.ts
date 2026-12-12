@@ -776,7 +776,10 @@ async function noneResult(ctx: OperationContext, page: Page, out: Record<string,
  * carries compiled_truth, timeline or content.
  */
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {
-  const { page, revision, tags, quarantined, trust, extras } = input;
+  const { page, revision, tags, quarantined, trust } = input;
+  const omitted = quarantined?.body_omitted === true;
+  const extras = omitted ? { ...input.extras } : input.extras;
+  if (omitted) delete extras.timeline_entries;
   const neutralize = input.neutralize === true && req.view !== 'markdown';
   const wrap = (text: string) => envelopeText(neutralize && text ? neutralizeToolCalls(text) : text, quarantined, trust, input.quote ? page.slug : null);
   const base: Record<string, unknown> = {
@@ -784,7 +787,6 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     ...(page.deleted_at ? { deleted_at: page.deleted_at } : {}),
     ...(trust ?? {}), ...extras, ...(input.quote ? { quoted: 'transcript' } : {}),
   };
-  const omitted = quarantined?.body_omitted === true;
   const mode = req.mode === 'auto' ? 'outline' : req.mode;
   if (omitted) return { ...base, body: mode, truncated: true, body_omitted: true, chars: 0 };
 
