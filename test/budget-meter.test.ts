@@ -250,3 +250,62 @@ test('every `new BudgetMeter(` in src passes pricingOverrides (#4312)', () => {
   expect(sites.length).toBeGreaterThanOrEqual(5);
   expect(missing).toEqual([]);
 });
+
+describe('BudgetMeter perRequestEstimates — atomic multi-request pricing without aggregate long_prompt inflation', () => {
+  test('Haiku 5.5 multi-request batch totaling >100K prices each <=100K request at base rate ($0.10/$0.50), not 5x', () => {
+    const meter = new BudgetMeter({ budgetUsd: 1.0, phase: 'synthesize', auditPath });
+    // 5 calls of 30K input + 8K output each = 150K aggregate input (>100K Haiku 5.5 threshold),
+    // but no single call crosses 100K.
+    // Base rate: 5 * (30K/1M * 0.10 + 8K/1M * 0.50) = 5 * (0.003 + 0.004) = $0.035.
+    // Inflated 5x aggregate rate would be $0.175.
+    const r = meter.check({
+      modelId: 'anthropic:claude-haiku-5-5',
+      estimatedInputTokens: 150_000,
+      maxOutputTokens: 40_000,
+      perRequestEstimates: [{ estimatedInputTokens: 30_000, maxOutputTokens: 8_000, calls: 5 }],
+      label: 'synth-multi-turn',
+    });
+    expect(r.allowed).toBe(true);
+    expect(r.estimatedCostUsd).toBeCloseTo(0.035, 10);
+  });
+
+  test('mixed batch applies long_prompt only to individual requests crossing threshold', () => {
+    const meter = new BudgetMeter({ budgetUsd: 1.0, phase: 'synthesize', auditPath });
+    // Request 1: 60K in + 4K out at base ($0.10/$0.50) = 0.006 + 0.002 = $0.008.
+    // Request 2: 120K in + 4K out at long ($0.50/$2.50) = 0.060 + 0.010 = $0.070.
+    // Total = $0.078 (vs all-long $0.110 or all-short $0.022).
+    const r = meter.check({
+      modelId: 'anthropic:claude-haiku-5-5',
+      estimatedInputTokens: 180_000,
+      maxOutputTokens: 8_000,
+      perRequestEstimates: [
+        { estimatedInputTokens: 60_000, maxOutputTokens: 4_000, calls: 1 },
+        { estimatedInputTokens: 120_000, maxOutputTokens: 4_000, calls: 1 },
+      ],
+      label: 'synth-mixed',
+    });
+    expect(r.allowed).toBe(true);
+    expect(r.estimatedCostUsd).toBeCloseTo(0.078, 10);
+  });
+
+  test('GPT-6.3 Astra multi-request batch totaling >272K prices each <=272K request at short rate ($8/$40)', () => {
+    const meter = new BudgetMeter({ budgetUsd: 10.0, phase: 'synthesize', auditPath });
+    // 2 calls of 200K input + 10K output = 400K aggregate (>272K Astra threshold).
+    // Base rate: 2 * (0.2 * 8 + 0.01 * 40) = 2 * (1.6 + 0.4) = $4.00.
+    // Inflated long rate ($16/$60) would be $7.60.
+    const est = {
+      modelId: 'openai:gpt-6.3-astra',
+      estimatedInputTokens: 400_000,
+      maxOutputTokens: 20_000,
+      perRequestEstimates: [
+        { estimatedInputTokens: 200_000, maxOutputTokens: 10_000 },
+        { estimatedInputTokens: 200_000, maxOutputTokens: 10_000 },
+      ],
+      label: 'astra-batch',
+    };
+    expect(meter.canAfford(est)).toBe(true);
+    const r = meter.check(est);
+    expect(r.allowed).toBe(true);
+    expect(r.estimatedCostUsd).toBeCloseTo(4.0, 10);
+  });
+});

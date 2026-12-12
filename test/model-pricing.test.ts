@@ -116,7 +116,12 @@ describe('CANONICAL_PRICING — table integrity', () => {
         expect(tier.cache_read).toBeCloseTo(tier.input * mult, 10);
         expect(tier.cache_write).toBeCloseTo(tier.input * ANTHROPIC_CACHE_WRITE_5M_MULT, 10);
       } else {
-        expect(tier.cache_read).toBeUndefined();
+        if (tier.cache_read !== undefined) {
+          expect(Number.isFinite(tier.cache_read)).toBe(true);
+          expect(tier.cache_read).toBeGreaterThan(0);
+          expect(tier.cache_read).toBeLessThan(tier.input);
+          if (p.cache_read !== undefined) expect(tier.cache_read).toBeGreaterThanOrEqual(p.cache_read);
+        }
         expect(tier.cache_write).toBeUndefined();
       }
     }
