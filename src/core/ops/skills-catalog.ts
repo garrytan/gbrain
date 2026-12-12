@@ -11,6 +11,7 @@ import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 import { readerSourceScope, sourceScopeOpts } from './context.ts';
 import { sortSourcesById, sourceRecordsRawConfig } from '../source-rows.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -274,12 +275,12 @@ const advisor: Operation = {
   publishGateKey: 'mcp.publish_advisor',
   params: {},
   handler: async (ctx) => {
-    // Publish gate: a remote caller needs mcp.publish_advisor=true. Local
-    // (ctx.remote === false) callers bypass — the trust boundary is the OS.
-    if (ctx.remote !== false) {
+    // Publish gate: a remote caller needs mcp.publish_advisor=true, and so does a local --as preview (it previews the
+    // member's key). The trusted local CLI bypasses — the trust boundary is the OS.
+    if (appliesHiddenCitationPolicy(ctx)) {
       // F7: on by default for the owner's stdio pipe; opt-in over HTTP.
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', ctx.transport);
+      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', ctx.remote === false ? 'http' : ctx.transport); // a --as member reads over HTTP
       if (!enabled) {
         // Same k=v detail grammar as assertPublishEnabled (WP1): honest
         // catalogs hide this op at list time; the throw is the backstop.
@@ -300,7 +301,7 @@ const advisor: Operation = {
     // Over MCP there is no agent workspace on the server side: remote=true makes
     // runAdvisor drop workspace-dependent collectors (A1). The op never writes
     // history or nag state — it is strictly read-only.
-    const scope = sourceScopeOpts(ctx);
+    const scope = readerSourceScope(ctx);
     const allowedSources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
     const report = await runAdvisor({
       engine: ctx.engine,
@@ -309,7 +310,7 @@ const advisor: Operation = {
       workspace: null,
       skillsDir: null,
       now: new Date(),
-      remote: ctx.remote !== false,
+      remote: appliesHiddenCitationPolicy(ctx), // a --as preview drops workspace (host) findings as its member's key does
       ...(allowedSources ? { allowedSources } : {}),
     });
     return report;

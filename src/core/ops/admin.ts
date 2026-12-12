@@ -216,10 +216,11 @@ const run_doctor: Operation = {
     // volunteer_channels, extract_atoms_backlog,
     // contextual_retrieval_coverage) filter on these ids;
     // unscoped ctx = brain-wide.
-    const scope = sourceScopeOpts(ctx);
+    const scope = readerSourceScope(ctx);
     const sourceIds = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
     const transport = ctx.remote === false ? 'cli' : ctx.transport ?? 'http';
-    return doctorReportRemote(ctx.engine, { sourceIds, remote: ctx.remote,
+    // A --as preview gets the remote report (no host paths or host config), as its member's key does.
+    return doctorReportRemote(ctx.engine, { sourceIds, remote: appliesHiddenCitationPolicy(ctx) ? true : ctx.remote,
       render: { transport, isCallable: (op) => op === 'run_doctor', preapproved: () => false } });
   },
   scope: 'admin',
