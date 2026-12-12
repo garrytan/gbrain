@@ -4,6 +4,8 @@
  * deadline: on Postgres each member, run inside `withStatementDeadline` through `deadlineBoundEngine`, rejects near the
  * deadline while its table is locked, marks the scope expired and leaves no backend waiting on the lock. PGLite has one
  * connection and no cancellation: it refuses a member called after the deadline and otherwise runs it unchanged.
+ * The purged_page_facts check is held to the same bound: on master it read its source list and its fact counts through
+ * that `executeRaw`, and it now reads them through `listAllSources` and `countPurgedPageFacts`.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
@@ -15,10 +17,12 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const DEADLINE_MS = 400;
 const LOCK_MS = 2_000;
-const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) => Promise<unknown> }> = [
+const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) => Promise<unknown>; fresh?: unknown }> = [
   { member: 'listExtractorFactsForClassification', table: 'facts', call: (e) => e.listExtractorFactsForClassification(['default'], null) },
   { member: 'listUnwithdrawnFacts', table: 'derived_generations', call: (e) => e.listUnwithdrawnFacts(['default'], null, 'fact_fence') },
   { member: 'listOntologyFactCandidates', table: 'facts', call: (e) => e.listOntologyFactCandidates(['default']) },
+  { member: 'listAllSources', table: 'sources', call: (e) => e.listAllSources(), fresh: [expect.objectContaining({ id: 'default' })] },
+  { member: 'countPurgedPageFacts', table: 'facts', call: (e) => e.countPurgedPageFacts(['default'], 10_000), fresh: { evidenced: 0, ambiguous: 0, capped: false } },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
@@ -55,10 +59,10 @@ for (const kind of testBackends()) {
     const scopeFor = (deadlineMs: number): StatementDeadline => ({ startedAt: Date.now(), deadlineAt: Date.now() + deadlineMs, expired: false });
 
     if (kind === 'pglite') {
-      for (const { member, call } of CASES) {
+      for (const { member, call, fresh = [] } of CASES) {
         test(`${member}: PGLite runs it unchanged inside the deadline and refuses it after`, async () => {
           const bound = deadlineBoundEngine(engine);
-          expect(await withStatementDeadline(scopeFor(5_000), () => call(bound))).toEqual([]);
+          expect(await withStatementDeadline(scopeFor(5_000), () => call(bound))).toEqual(fresh);
           const past = scopeFor(-1);
           await expect(withStatementDeadline(past, async () => call(bound))).rejects.toBeInstanceOf(StatementDeadlineError);
           expect(past.expired).toBe(true);
