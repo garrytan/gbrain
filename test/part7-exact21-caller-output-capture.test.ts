@@ -194,13 +194,14 @@ test('redactGitEffectReasons and stripPageGitNotes reach setPurgeEffectData with
 test('expireBatch reaches lockApprovedFacts then expireApprovedFacts with the master argument vectors', async () => {
   const lock: unknown[][] = [];
   const expire: unknown[][] = [];
+  // classifyPurgedPageFacts' candidate read: one evidenced row (a recorded page purge, no exclusions).
+  const executeRaw = async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }];
   const tx = {
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
-    // classifyPurgedPageFacts' candidate read: one evidenced row (a recorded page purge, no exclusions).
-    executeRaw: async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }],
+    executeRaw,
     // That candidate read is a member now; it runs its engine-sql statement over this executeRaw.
-    listPurgedPageFactCandidates(sourceIds: string[], ids: number[] | null) { return listPurgedPageFactCandidates(this.executeRaw as never, sourceIds, ids); },
+    listPurgedPageFactCandidates: (sourceIds: string[], ids: number[] | null) => listPurgedPageFactCandidates(executeRaw as never, sourceIds, ids),
     lockApprovedFacts: async (...args: unknown[]) => { lock.push(args); },
     expireApprovedFacts: async (...args: unknown[]) => { expire.push(args); return [5]; },
   } as never;
