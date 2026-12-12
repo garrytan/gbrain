@@ -1,3 +1,4 @@
 # fixture: the row is listed but the ceiling is below it
 # ceiling: 0
-src/core/ops/pages.ts	op:get_page	1	OPEN	TODO
+# ceiling-ops: 1
+src/core/ops/pages.ts	op:get_page	1	WRITE-TRUST	fixture
