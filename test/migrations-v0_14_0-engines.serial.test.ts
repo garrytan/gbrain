@@ -14,7 +14,8 @@
  *    The Rust arm needs the addon `bun run rust:build` writes; it skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1
  *    makes a missing addon an error). Two Rust cases change only the answer of the real engine's listCatalogRelations
  *    (`C1_CATALOG` in the child): a keyspace catalog without the jobs keyspace must fail the phase with its own detail,
- *    never skip it; a catalog that answers `sql` on an engine without raw_sql reaches the information_schema read, so
+ *    never skip it (the fixture drops only the keyspace whose records are jobs; the jobs family's dream synthesis
+ *    completions keyspace stays, so a check by family alone would skip); a catalog that answers `sql` on an engine without raw_sql reaches the information_schema read, so
  *    the phase fails with the typed raw_sql refusal, never skips. No engine answers the second shape today (only the
  *    Rust engine lacks raw_sql, and its listCatalogRelations always answers `keyspaces`); the case pins that the
  *    phase stays fail-closed if one ever does.
@@ -55,7 +56,15 @@ if (mode) {
   const real = RustEngine.prototype.listCatalogRelations;
   RustEngine.prototype.listCatalogRelations = async function (...args) {
     const catalog = await real.apply(this, args);
-    if (mode === 'no-jobs') return { ...catalog, keyspaces: catalog.keyspaces.filter(k => k.family !== 'jobs') };
+    if (mode === 'no-jobs') {
+      // Drop only the jobs records. The jobs family keeps its other keyspace (dream synthesis completions), so a phase
+      // that checks the family alone would still find a "jobs keyspace" and skip.
+      const keyspaces = catalog.keyspaces.filter(k => k.records !== 'jobs');
+      if (catalog.keyspaces.length - keyspaces.length !== 1 || !keyspaces.some(k => k.family === 'jobs')) {
+        throw new Error('C1_CATALOG no-jobs: expected one jobs record keyspace and another keyspace of the jobs family');
+      }
+      return { ...catalog, keyspaces };
+    }
     if (mode === 'sql') return { store: 'sql', relations: [] };
     throw new Error('unknown C1_CATALOG ' + mode);
   };

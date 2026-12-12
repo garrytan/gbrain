@@ -59,7 +59,8 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<{ result: Orchestra
       // max_stalled gets 5 (rust/crates/gbrain-store/src/jobs.rs), so the default this phase raises is already met.
       const catalog = await engine.listCatalogRelations();
       if (catalog.store === 'keyspaces') {
-        if (!catalog.keyspaces.some(k => k.family === 'jobs')) {
+        // The jobs records themselves: the jobs family also owns other keyspaces (dream synthesis completions).
+        if (!catalog.keyspaces.some(k => k.family === 'jobs' && k.records === 'jobs')) {
           return { result: { name: 'schema', status: 'failed', detail: 'the store\'s catalog lists no jobs keyspace' }, engine: opened };
         }
         return { result: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' }, engine: opened };
