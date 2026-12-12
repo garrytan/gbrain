@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const TARGET = detectAddonTarget();
@@ -75,9 +76,13 @@ process.exit(0);
 
 async function runArm(arm: Arm): Promise<{ first?: unknown; second?: unknown; failure?: string }> {
   const home = mkdtempSync(join(tmpdir(), `gbrain-v0_28_0-${arm}-`));
+  // The Postgres arm runs on a database of its own: the expected scan count is of this case's pages only, and a
+  // shared test database can hold pages another file left.
+  const pg = arm === 'postgres' ? await isolatedPersistencePostgres(process.env.DATABASE_URL!) : null;
   try {
+    if (pg) await pg.engine.disconnect();
     mkdirSync(join(home, '.gbrain'), { recursive: true });
-    const config = arm === 'postgres' ? { engine: 'postgres', database_url: process.env.DATABASE_URL }
+    const config = pg ? { engine: 'postgres', database_url: pg.databaseUrl }
       : { engine: arm, database_path: join(home, arm === 'rust' ? 'brain.rust' : 'brain.pglite') };
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(config));
     const env: Record<string, string> = {
@@ -92,6 +97,7 @@ async function runArm(arm: Arm): Promise<{ first?: unknown; second?: unknown; fa
     return line ? JSON.parse(line.slice('RESULT '.length)) : { failure: `exit ${code}: ${(stderr + stdout).slice(0, 2000)}` };
   } finally {
     rmSync(home, { recursive: true, force: true });
+    await pg?.close();
   }
 }
 
