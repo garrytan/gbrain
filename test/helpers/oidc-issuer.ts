@@ -56,7 +56,7 @@ export class FakeOidcIssuer {
   readonly jwk: Record<string, unknown>;
   keys: unknown[];
   discovery = () => json(metadata);
-  jwks = () => json({ keys: this.keys });
+  jwks: () => OidcHttpsFetchResponse | Promise<OidcHttpsFetchResponse> = () => json({ keys: this.keys });
   info: (opts: OidcHttpsFetchOptions) => OidcHttpsFetchResponse | Promise<OidcHttpsFetchResponse> =
     () => json({ sub: subject, groups: ['readers'] });
 
