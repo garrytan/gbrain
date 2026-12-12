@@ -590,8 +590,6 @@ function blobAt(root: string, rev: string, path: string): string | null {
   return tree.trim() === '' ? null : gitOut(root, ['show', `${rev}:${path}`]);
 }
 
-const firstParent = (root: string, sha: string): string | null => gitOut(root, ['rev-list', '--parents', '-n', '1', sha]).trim().split(/\s+/)[1] ?? null;
-
 /** The SCANNER_VERSION a script text declares; 0 for no script (or none declared). */
 export function scannerVersionOf(script: string | null): number {
   const m = script === null ? null : /^export const SCANNER_VERSION = (\d+);/m.exec(script);
@@ -637,12 +635,16 @@ function step(before: string, after: string, scripts: { before: string | null; a
   const svBefore = scannerVersionOf(scripts.before);
   const svAfter = scannerVersionOf(scripts.after);
   let from = a.all;
-  let floor = svBefore;
+  // Marker versions strictly rise across the file: a new one is above the script before the step and above every marker already committed.
+  const markerMax = Math.max(0, ...was.markers.map((m) => m.scanner));
+  let floor = Math.max(svBefore, markerMax);
   fresh.forEach((m, i) => {
     if (m.to <= m.from) problems.push(`the scope-change marker on line ${m.lineNo} raises nothing (ceiling ${m.from}->${m.to})`);
     if (m.scanner <= floor) {
       problems.push(i === 0
-        ? `the scope-change marker added in ${where} needs the scanner to be widened in the same commit: it names scanner=${m.scanner}, and ${SCRIPT_REL} was already at SCANNER_VERSION ${svBefore} before it`
+        ? (m.scanner <= svBefore
+          ? `the scope-change marker added in ${where} needs the scanner to be widened in the same commit: it names scanner=${m.scanner}, and ${SCRIPT_REL} was already at SCANNER_VERSION ${svBefore} before it`
+          : `the scope-change marker added in ${where} names scanner=${m.scanner}, at or below the scanner version ${markerMax} an earlier marker already names (marker versions strictly rise)`)
         : `more than one new scope-change marker names scanner version ${m.scanner} in ${where}; each marker needs its own, higher, scanner version`);
     }
     if (m.from !== from) problems.push(`the scope-change marker on line ${m.lineNo} starts from ceiling ${m.from}, but the ceiling before it was ${from} in ${where}`);
@@ -684,6 +686,31 @@ function step(before: string, after: string, scripts: { before: string | null; a
   return out;
 }
 
+/**
+ * SCANNER_VERSION never goes down across the history of the script itself: a
+ * commit that lowers it (and a later one that restores it) would hand the
+ * restoring commit a marker the version before it never allowed. Same walk as
+ * the allowlist's (first parent, merges kept), then the working tree.
+ */
+function scannerVersionViolations(root: string): string[] {
+  const out: string[] = [];
+  let last: number | null = null;
+  for (const sha of new Set(gitOut(root, ['log', '--first-parent', '--full-history', '-m', '--reverse', '--format=%H', '--', SCRIPT_REL]).split('\n').filter(Boolean))) {
+    const text = blobAt(root, sha, SCRIPT_REL);
+    if (text === null) continue;
+    const version = scannerVersionOf(text);
+    if (last !== null && version < last) out.push(`FAIL: ${SCRIPT_REL}:1 SCANNER_VERSION decreased from ${last} to ${version} in commit ${sha}\n      Fix:  the scanner version only goes up (a marker is honoured only above the version before it); restore the number`);
+    last = version;
+  }
+  const disk = join(root, SCRIPT_REL);
+  const head = blobAt(root, 'HEAD', SCRIPT_REL);
+  if (head !== null && existsSync(disk)) {
+    const now = scannerVersionOf(readFileSync(disk, 'utf8'));
+    if (now < scannerVersionOf(head)) out.push(`FAIL: ${SCRIPT_REL}:1 SCANNER_VERSION decreased from ${scannerVersionOf(head)} to ${now} in the working tree\n      Fix:  the scanner version only goes up; restore the number`);
+  }
+  return out;
+}
+
 const unreadable = (why: string): string => `FAIL: ${BASELINE_REL}:1 history cannot be read: ${why}\n      Fix:  fetch the full history before running this check (git fetch --unshallow; in GitHub Actions use actions/checkout with fetch-depth: 0, and do not follow it with a depth-limited fetch)`;
 
 /**
@@ -709,24 +736,27 @@ export function historyViolations(root: string, text: string | null): string[] {
     }
     const out: string[] = [];
     let prior: string | null = null;
+    // The commit that gave `prior` its bytes: the script a step starts from is the script as of that commit, not as of the first parent of the commit that changes the file next.
+    let priorSha: string | null = null;
     for (const sha of new Set(gitOut(root, ['log', '--first-parent', '--full-history', '-m', '--reverse', '--format=%H', '--', BASELINE_REL]).split('\n').filter(Boolean))) {
       const after = blobAt(root, sha, BASELINE_REL);
       if (after === null) {
         if (prior !== null) out.push(`FAIL: ${BASELINE_REL}:1 commit ${sha} deleted ${BASELINE_REL}\n      Fix:  the allowlist is never deleted (a later copy would escape the comparison with its past); restore it`);
         continue;
       }
-      if (prior !== null) {
-        const parent = firstParent(root, sha);
-        out.push(...step(prior, after, { before: parent === null ? null : blobAt(root, parent, SCRIPT_REL), after: blobAt(root, sha, SCRIPT_REL) }, `commit ${sha}`));
+      if (prior !== null && priorSha !== null) {
+        out.push(...step(prior, after, { before: blobAt(root, priorSha, SCRIPT_REL), after: blobAt(root, sha, SCRIPT_REL) }, `commit ${sha}`));
       }
       prior = after;
+      priorSha = sha;
     }
     const head = blobAt(root, 'HEAD', BASELINE_REL) ?? prior;
     if (head !== null && text === null) out.push(`FAIL: ${BASELINE_REL}:1 the working tree deleted ${BASELINE_REL}\n      Fix:  git checkout ${BASELINE_REL}`);
     else if (head !== null && text !== null && head !== text) {
       const disk = join(root, SCRIPT_REL);
-      out.push(...step(head, text, { before: blobAt(root, 'HEAD', SCRIPT_REL), after: existsSync(disk) ? readFileSync(disk, 'utf8') : null }, 'the working tree'));
+      out.push(...step(head, text, { before: blobAt(root, priorSha ?? 'HEAD', SCRIPT_REL), after: existsSync(disk) ? readFileSync(disk, 'utf8') : null }, 'the working tree'));
     }
+    out.push(...scannerVersionViolations(root));
     return out;
   } catch (e) {
     if (e instanceof HistoryError) return [unreadable(e.message)];
