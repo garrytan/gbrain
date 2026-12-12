@@ -25,8 +25,11 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { admitWrite, assertPageRequestIdentity, getWriteRequest, type WriteAdmission } from '../../src/core/persistence/journal.ts';
 import type { Principal } from '../../src/core/persistence/model.ts';
+import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { STORAGE_ROLE } from '../../src/core/storage-manifest/door.ts';
 import { setTargetState, withGraduationRun } from '../../src/core/persistence/graduation-schema.ts';
-import { parityArms, rustArmTally } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
@@ -182,6 +185,20 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     expect(answers.replacedSource).toStartWith('source_changed: ');
     return answers;
   });
+
+  parityTest('a local remember refuses a missing source or the storage shelf from the source row, before it admits', {
+    methods: ['readSourceWriteRow'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'shelf', { role: STORAGE_ROLE });
+    const ctx = { engine, remote: false, sourceId: 'default', config: { engine: engine.kind, embedding_disabled: true }, dryRun: false,
+      logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+    const remember = (sourceId: string) => outcome(() => submitRememberMutation(ctx,
+      { fact: 'Alice prefers green tea', entity: 'people/alice-example', provenance: 'parity', source_id: sourceId }, 0));
+    const answers = { missing: await remember('absent-source'), shelf: await remember('shelf') };
+    expect(answers.missing).toStartWith('source_changed: The write source is not active.');
+    expect(answers.shelf).toStartWith('storage_source_managed: ');
+    return answers;
+  });
 });
 
 /** `engine` with every member call on it, and on its transaction handles, recorded in `seen`. */
@@ -233,5 +250,5 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });
