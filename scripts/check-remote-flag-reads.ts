@@ -744,6 +744,7 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
     if (baseline.ceilingProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.ceilingProblem}\n      Fix:  the header carries '# ceiling: <N>', the pinned sum of the rows`);
     if (baseline.ceilingOpsProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.ceilingOpsProblem}\n      Fix:  the header carries '# ceiling-ops: <N>', the pinned sum of the src/core/ops and src/core/verbs rows`);
     if (baseline.scopeChangeProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.scopeChangeProblem}\n      Fix:  name only the one commit that widened the ratchet's scope`);
+    for (const problem of baseline.markerProblems) violations.push(`FAIL: ${BASELINE_REL}:1 malformed scope-change line, ${problem}\n      Fix:  a scope change is '# scope-change: scanner=<N> ceiling=<from>-><to> <reason>' (see the script header); correct or remove the line`);
   }
 
   for (const row of baseline.rows) {
