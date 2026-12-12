@@ -176,6 +176,7 @@ test/engine-parity/access-policy-state-direct.test.ts
 test/engine-parity/access-prefix-direct.test.ts
 test/engine-parity/access-setup-reads-direct.test.ts
 test/engine-parity/access-store-config-direct.test.ts
+test/engine-parity/access-token-floor-job-read-direct.test.ts
 test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/attendance-pages.test.ts
@@ -483,6 +484,7 @@ test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-prune-policy.test.ts
 test/engine-parity/versions-raw.test.ts
+test/engine-parity/wake-crons-direct.test.ts
 test/engine-parity/wake-due-direct.test.ts
 test/engine-parity/wake-forget-direct.test.ts
 test/engine-parity/wake-forgets-direct.test.ts
