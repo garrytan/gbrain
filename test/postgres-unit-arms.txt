@@ -247,12 +247,14 @@ test/engine-parity/fact-relevance-direct.test.ts
 test/engine-parity/fact-subject-reads-direct.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
 test/engine-parity/facts-quoted-page-matches.test.ts
+test/engine-parity/facts-trust-owner.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-callers.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/fence-fact-writes-direct.test.ts
 test/engine-parity/fence-facts-direct.test.ts
 test/engine-parity/fence-holds-direct.test.ts
+test/engine-parity/fence-overlay.test.ts
 test/engine-parity/fence-position-writes-direct.test.ts
 test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
@@ -262,6 +264,7 @@ test/engine-parity/field-usage.test.ts
 test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/filter-pages-at-revision.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
+test/engine-parity/forget-commit.test.ts
 test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
@@ -473,7 +476,10 @@ test/engine-parity/topology-receipts-direct.test.ts
 test/engine-parity/topology-store-direct.test.ts
 test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
+test/engine-parity/trust-proposals.test.ts
+test/engine-parity/trust-reads.test.ts
 test/engine-parity/trust-tier-reads.test.ts
+test/engine-parity/trust-write-gate.test.ts
 test/engine-parity/unattributed-facts-direct.test.ts
 test/engine-parity/unbound-tokens-direct.test.ts
 test/engine-parity/uncomparable-facts-direct.test.ts

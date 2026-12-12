@@ -122,6 +122,11 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     }
     return value;
   },
+  // The Rust store reports only the trust columns it keeps (listTrustColumns); keep those of the reference list.
+  'trust-columns-reported': (value) => {
+    const kept = new Set(['trust_tier', 'write_origin'].flatMap((c) => ['pages', 'facts', 'takes', 'timeline_entries'].map((t) => `${t}.${c}`)).concat('sources.config'));
+    return Array.isArray(value) ? value.filter((name) => kept.has(String(name))) : value;
+  },
 };
 
 const DIVERGENCE_DIR = join(import.meta.dir, '..', 'rust-expected-divergence');

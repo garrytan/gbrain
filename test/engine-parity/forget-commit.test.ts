@@ -149,4 +149,30 @@ describe('engine parity: the forget commit and the fact_withdrawn refusal', () =
       expect(backing.memberPage.visible).toBe(true);
       return { writes, rows, backing };
     });
+
+  parityTest('listFactWithdrawalDates dates each fence row by its earliest withdrawal that covers it, by claim, visibility and subject', {
+    methods: ['insertFactWithdrawal', 'listFactWithdrawalDates'],
+  }, async (engine) => {
+    const early = '2026-03-01T10:00:00.000Z', late = '2026-04-01T10:00:00.000Z';
+    await engine.insertFactWithdrawal('default', 'world', 'Alpha withdrawn claim', '*', late);
+    await engine.insertFactWithdrawal('default', 'world', 'Alpha withdrawn claim', 'people/alpha', early);
+    await engine.insertFactWithdrawal('default', 'world', 'Beta withdrawn claim', 'people/beta', early);
+    await engine.insertFactWithdrawal('default', 'private', 'Gamma withdrawn claim', '*', early);
+    const claims = [
+      { row_num: 1, claim: 'Alpha withdrawn claim', visibility: 'world' },
+      { row_num: 2, claim: 'Beta withdrawn claim', visibility: 'world' },
+      { row_num: 3, claim: 'Gamma withdrawn claim', visibility: 'world' },
+      { row_num: 4, claim: 'Gamma withdrawn claim', visibility: 'private' },
+      { row_num: 5, claim: 'Never withdrawn', visibility: 'world' },
+    ];
+    const read = async (subject: string | null) => (await engine.listFactWithdrawalDates('default', claims, subject))
+      .map(r => ({ row_num: Number(r.row_num), withdrawn_at: new Date(r.withdrawn_at).toISOString() })).sort((a, b) => a.row_num - b.row_num);
+    const out = { anySubject: await read(null), alpha: await read('people/alpha'), beta: await read('people/beta'), other: await read('people/other'),
+      empty: await engine.listFactWithdrawalDates('default', [], null) };
+    expect(out.anySubject).toEqual([{ row_num: 1, withdrawn_at: early }, { row_num: 2, withdrawn_at: early }, { row_num: 4, withdrawn_at: early }]);
+    expect(out.alpha).toEqual([{ row_num: 1, withdrawn_at: early }, { row_num: 4, withdrawn_at: early }]);
+    expect(out.other).toEqual([{ row_num: 1, withdrawn_at: late }, { row_num: 4, withdrawn_at: early }]);
+    expect(out.empty).toEqual([]);
+    return out;
+  });
 });
