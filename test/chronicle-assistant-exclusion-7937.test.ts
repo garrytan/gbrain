@@ -90,6 +90,49 @@ describe('#7937 deterministic chronicle assistant-turn exclusion and attribution
     });
     expect(humanCtx.excludedAssistantTurns).toBe(0);
     expect(humanCtx.input.body).toContain('Yes, signed and sent today.');
+
+    // Plain-format named/You:/Q: human turns after Assistant: are kept (never swallowed into assistant span)
+    const plainMixed = 'Assistant: How can I help?\nAlice: I moved to Berlin on 2026-03-03.\nAssistant: Congrats!\nYou: My sister got married on 2026-05-02.\n';
+    const plainCtx = chronicleJudgeContext({
+      slug: 'conversations/plain-mixed',
+      type: 'conversation',
+      title: 'Plain Chat',
+      compiled_truth: plainMixed,
+      frontmatter: { date: DAY },
+    });
+    expect(plainCtx.assistantOnly).toBe(false);
+    expect(plainCtx.excludedAssistantTurns).toBe(2);
+    expect(plainCtx.input.body).toContain('Alice: I moved to Berlin');
+    expect(plainCtx.input.body).toContain('You: My sister got married');
+    expect(plainCtx.input.body).not.toContain('How can I help');
+
+    // Markdown subheadings inside a bold assistant reply stay inside the assistant span and are stripped
+    const subheadingReply = '**Alice:** Ready for Q4.\n\n**Claude** (10:00):\n## Step 1: Negotiate salary\nMeet the team on 2026-03-04.\n### Summary\nStale assistant note.\n';
+    const subCtx = chronicleJudgeContext({
+      slug: 'conversations/claude-subheadings',
+      type: 'conversation',
+      title: 'Claude Subheadings',
+      compiled_truth: subheadingReply,
+      frontmatter: { date: DAY, source_kind: 'claude-code' },
+    });
+    expect(subCtx.excludedAssistantTurns).toBe(1);
+    expect(subCtx.input.body).toContain('Ready for Q4.');
+    expect(subCtx.input.body).not.toContain('Meet the team on 2026-03-04');
+    expect(subCtx.input.body).not.toContain('Stale assistant note');
+    expect(subCtx.conversationAttribution).toEqual({ attributedTo: 'participant', speaker: 'Alice' });
+
+    // Built-in ChatGPT export pair (**You:** / **ChatGPT:**) strips ChatGPT even with date-only frontmatter
+    const chatGptExport = '**You:** Launched beta today.\n\n**ChatGPT:** Great job! Remember to check billing from 2026-01-01.\n';
+    const cgCtx = chronicleJudgeContext({
+      slug: 'conversations/chatgpt-export',
+      type: 'conversation',
+      title: 'ChatGPT Export',
+      compiled_truth: chatGptExport,
+      frontmatter: { date: DAY },
+    });
+    expect(cgCtx.excludedAssistantTurns).toBe(1);
+    expect(cgCtx.input.body).toContain('Launched beta today.');
+    expect(cgCtx.input.body).not.toContain('check billing');
   });
 
   for (const kind of testBackends()) {

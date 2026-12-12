@@ -145,16 +145,17 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
 (`publishesInPlace: true`), and reconciles stale generated concepts at the end of each complete pass through the
 per-concept `concept` generation adapter (`adapters/concepts.ts`, owner key `concept:<slug>`).
 
-- Top-level generated concepts (`concepts/<stem>`, `synthesized_by: synthesize_concepts*`, inline, with no timeline,
-  `merged_into`, `aliases`, `## Facets`/`## Merged` sections, or `## Facts`/`## Takes` fences) whose live atom count
-  dropped below threshold are baselined at their current identity (if untracked or updated in-place) and retired as an
-  empty successor generation under the page lock with a live atom-count proof (versioned, soft-deleted,
-  `retired_by: synthesis-cleanup`, held for `generations.restore_days`, and restorable via
-  `gbrain repair generations --kind concept --mode restore`). If a concept retired by verified `synthesis-cleanup` later
-  re-qualifies with ≥ 2 live atoms, `synthesize_concepts` regenerates it while keeping human-deleted concepts skipped.
-- Human-authored concepts, `concepts/_merged/...` archive redirects, pages with `merged_into` or `aliases`, and
-  generated concepts carrying curated sections, canonical fences, timelines, or segmented bodies are omitted by the
-  adapter and never retired.
+- Top-level generated concepts (`concepts/<stem>`, `synthesized_by: synthesize_concepts*`, default stem title,
+  no tags, no custom or stated frontmatter keys, inline, with no timeline, `## Facets`/`## Merged` sections, or
+  `## Facts`/`## Takes` fences) whose live atom count dropped below threshold are baselined at their current identity
+  (if untracked or updated in-place) and retired as an empty successor generation under the page lock with a live
+  atom-count proof and page-identity pin (versioned, soft-deleted, `retired_by: synthesis-cleanup`, held for
+  `generations.restore_days`). Unmanaged brains restore retired concepts via
+  `gbrain repair generations --kind concept --mode restore`; managed brains restore soft-deleted pages via
+  `gbrain restore <slug>`.
+- Human-authored concepts, `concepts/_merged/...` archive redirects, concepts with edited titles, tags, or any
+  custom/stated frontmatter (`merged_into`, `aliases`, `pinned_question`, etc.), and generated concepts carrying
+  curated sections, canonical fences, timelines, or segmented bodies are omitted by the adapter and never retired.
 - On unmanaged brains with `cycle.synthesize_concepts.write_through`, retired concept files are removed through the
   phase's write-through hook; on managed brains, activation and per-page `managed_generation_retire` deletes run through
   the coordinator (`generations/managed-retire.ts`).

@@ -32,7 +32,7 @@ export class NativeLockUnavailableError extends Error {
   readonly osError?: string;
   constructor(message = 'Native writer locking is unavailable on this host', cause?: unknown, stage?: 'open') {
     const osError = nativeLockOsError(cause);
-    super(osError ? `${message} (${osError})` : message, { cause });
+    super(osError && !message.includes(osError) ? `${message} (${osError})` : message, { cause });
     this.name = 'NativeLockUnavailableError';
     if (stage) this.stage = stage;
     if (osError) this.osError = osError;

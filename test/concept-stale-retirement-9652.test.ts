@@ -214,7 +214,7 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
-    test('preserves _merged archives and aliases, restores first-run legacy retirements & after sibling rewrite, regenerates re-qualified concepts, and skips on incomplete runs', async () => {
+    test('preserves _merged archives, aliases, edited titles, tags, and stated frontmatter, restores first-run legacy retirements & after sibling rewrite, and skips on incomplete runs', async () => {
       const { engine, close } = await openBackend(kind);
       try {
         // Pre-upgrade legacy generated concept (no derived_generations row) + _merged archive + aliased concept
@@ -234,6 +234,18 @@ for (const kind of testBackends()) {
           engine,
           'concepts/aliased-keep',
           '---\ntype: concept\ntitle: Aliased Keep\nsynthesized_by: synthesize_concepts-v0.41\naliases:\n  - old-alias\nvisibility: world\n---\n\nHuman merged canonical.\n',
+          { noEmbed: true },
+        );
+        await importFromContent(
+          engine,
+          'concepts/pinned-meta-keep',
+          '---\ntype: concept\ntitle: Pinned Meta Keep\nsynthesized_by: synthesize_concepts-v0.41\npinned_question: Why does this matter?\nvisibility: world\n---\n\nConcept with owner-stated frontmatter.\n',
+          { noEmbed: true },
+        );
+        await importFromContent(
+          engine,
+          'concepts/custom-title-keep',
+          '---\ntype: concept\ntitle: Owner Renamed Title\nsynthesized_by: synthesize_concepts-v0.41\nvisibility: world\n---\n\nConcept with owner-edited title.\n',
           { noEmbed: true },
         );
         await importFromContent(engine, 'atoms/sa-1', atomMd('SA 1', ['sibling-a'], 'Sibling A one.'), { noEmbed: true });
@@ -264,6 +276,8 @@ for (const kind of testBackends()) {
         expect(await engine.getPage('concepts/legacy-preupgrade')).toBeNull();
         expect(await engine.getPage('concepts/_merged/c/merged-old')).not.toBeNull();
         expect(await engine.getPage('concepts/aliased-keep')).not.toBeNull();
+        expect(await engine.getPage('concepts/pinned-meta-keep')).not.toBeNull();
+        expect(await engine.getPage('concepts/custom-title-keep')).not.toBeNull();
 
         // First-run legacy retirement MUST be restorable via repair generations --kind concept --mode restore
         const restoredLegacy = await restoreConceptGeneration(engine);
@@ -284,15 +298,10 @@ for (const kind of testBackends()) {
         expect(restoredB.length).toBeGreaterThan(0);
         expect(await engine.getPage('concepts/sibling-b')).not.toBeNull();
 
-        // Retire sibling-b again, then re-qualify it with a new 2nd atom -> must regenerate cleanly!
+        // Retire sibling-b again; deleted concepts stay skipped (#6161) until restored explicitly
         const r3 = await runPhaseSynthesizeConcepts(engine);
         expect((r3.details?.concepts_retired as string[])).toContain('concepts/sibling-b');
         expect(await engine.getPage('concepts/sibling-b')).toBeNull();
-
-        await importFromContent(engine, 'atoms/sb-3', atomMd('SB 3', ['sibling-b'], 'Sibling B returns.'), { noEmbed: true });
-        const r4 = await runPhaseSynthesizeConcepts(engine);
-        expect(r4.status).toBe('ok');
-        expect(await engine.getPage('concepts/sibling-b')).not.toBeNull();
       } finally {
         await close();
       }

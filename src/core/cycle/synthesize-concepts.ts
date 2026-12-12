@@ -41,7 +41,7 @@ import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
-import { emptyConceptPhaseResult, isVerifiedConceptCleanupRetirement, reconcileConceptGeneration } from './concept-retirement.ts';
+import { emptyConceptPhaseResult, reconcileConceptGeneration } from './concept-retirement.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
@@ -228,7 +228,7 @@ export async function runPhaseSynthesizeConcepts(
     }
   }
 
-  const emptyInput = { engine, sourceId: opts.sourceId ?? 'default', brainDir: opts.brainDir, dryRun: opts.dryRun ?? false, complete: !atomQueryFailed && !opts.signal?.aborted, syntheticAtoms: opts._atoms !== undefined, atomsSeen: atoms.length };
+  const emptyInput = { engine, sourceId: opts.sourceId ?? 'default', brainDir: opts.brainDir, dryRun: opts.dryRun ?? false, complete: !atomQueryFailed && !opts.signal?.aborted, syntheticAtoms: opts._atoms !== undefined, signal: opts.signal, atomsSeen: atoms.length };
   if (atoms.length === 0) return emptyConceptPhaseResult(emptyInput, { phase: 'synthesize_concepts', status: 'skipped', duration_ms: 0, summary: 'synthesize_concepts: no atoms with concept refs', details: { reason: 'no_atoms' } });
 
   // 2. Group atoms by concept stem (#6161 human redirects, then #5965 spelling folds; see resolveAtomConceptStems); one atom counts once per concept.
@@ -383,9 +383,8 @@ export async function runPhaseSynthesizeConcepts(
     // #6161: a deleted concept is never resurrected, except (#9653) one hidden only by an input purge and carrying nothing
     // stated: after the model call its tombstone is purged and a fresh page written from the current members (concept-rebuild.ts).
     const rebuild = existingSnapshot?.page.deleted_at ? await conceptRebuildFor(engine, src, existingSnapshot, group, !!opts.dryRun, rebuildKept) : null;
-    const reviveRetired = existingSnapshot?.page.deleted_at && !rebuild ? await isVerifiedConceptCleanupRetirement(engine, src, existingSnapshot) : false;
-    if (existingSnapshot?.page.deleted_at && !rebuild && !reviveRetired) { skippedDeleted.push(conceptSlug); continue; }
-    const existing = rebuild || reviveRetired ? null : existingSnapshot?.page ?? null;
+    if (existingSnapshot?.page.deleted_at && !rebuild) { skippedDeleted.push(conceptSlug); continue; }
+    const existing = rebuild ? null : existingSnapshot?.page ?? null;
     if (existing && !String(existing.frontmatter?.synthesized_by ?? '').startsWith('synthesize_concepts')) {
       skippedHumanOwned.push(conceptSlug);
       continue;
@@ -569,7 +568,6 @@ export async function runPhaseSynthesizeConcepts(
   }
   await stopIfAborted();
   if (maintenance) await writer.flush();
-  const conceptCleanup = await reconcileConceptGeneration({ ...emptyInput, sourceId: src, complete: emptyInput.complete && !abortedGlobalError, activeConceptSlugs: atomGroups.map((g) => `concepts/${g.conceptSlug}`), maintenance, conceptFiles });
 
   // v0.42 Wave B3: receipt + rollup for synthesize_concepts. Receipt/rollup
   // carry the cycle's resolved source (#4416, opts.sourceId); 'default'
@@ -613,6 +611,7 @@ export async function runPhaseSynthesizeConcepts(
     });
   }
 
+  const conceptCleanup = await reconcileConceptGeneration({ ...emptyInput, sourceId: src, complete: emptyInput.complete && !abortedGlobalError, activeConceptSlugs: atomGroups.map((g) => `concepts/${g.conceptSlug}`), maintenance, conceptFiles });
   const rebuilt = rebuilds.filter(write => write.rebuilt).map(write => write.conceptSlug);
   return reportDerivedWriteThrough({
     phase: 'synthesize_concepts',

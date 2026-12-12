@@ -240,13 +240,14 @@ function asDate(value: unknown): Date | null {
  */
 const GENERIC_ASSISTANT_ROLES = new Set(['assistant', 'ai', 'system', 'model', 'bot']);
 const EXPLICIT_AI_TRANSCRIPT_ROLES = new Set(['assistant', 'ai', 'system', 'model', 'user', 'human']);
-const GENERIC_USER_ROLES = new Set(['user', 'human', 'me', 'owner', 'self']);
+const GENERIC_USER_ROLES = new Set(['user', 'human', 'me', 'owner', 'self', 'you', 'q']);
 const NON_TURN_HEADINGS = new Set([
   'summary', 'notes', 'context', 'decisions', 'action items', 'overview', 'metadata',
   'takeaways', 'facts', 'takes', 'timeline', 'transcript', 'messages', 'conversation',
   'background', 'key points', 'open loops', 'follow-ups', 'follow ups', 'references',
 ]);
 const AI_TRANSCRIPT_META_RE = /claude|codex|chatgpt|openai|anthropic|openclaw|transcript-archive|agent-session|ai-chat|cursor|hermes|gemini/i;
+const UNAMBIGUOUS_AI_LABELS = new Set(['chatgpt', 'openai', 'gpt', 'gpt-4', 'gpt-4o', 'gpt-5', 'copilot', 'codex']);
 
 function normalizeSpeakerHeading(raw: string): string {
   return raw
@@ -255,33 +256,38 @@ function normalizeSpeakerHeading(raw: string): string {
     .trim();
 }
 
-function matchConversationTurnHeader(line: string): { kind: 'turn'; speaker: string } | { kind: 'section' } | null {
-  const heading = /^#{2,6}\s+(.+?)\s*$/.exec(line);
-  if (heading) {
-    const label = normalizeSpeakerHeading(heading[1]!);
-    if (!label) return { kind: 'section' };
-    if (NON_TURN_HEADINGS.has(label.toLowerCase())) return { kind: 'section' };
-    return { kind: 'turn', speaker: label };
-  }
-  const bold = /^\*\*([^*\n]{1,60}?)\*\*(?:\s*\([^)\n]{1,40}\))?\s*:?(?:\s|$)/.exec(line);
-  if (bold) {
-    const label = bold[1]!.replace(/:+$/, '').trim();
-    if (label && /^\*\*[^*\n]+?:\*\*|^\*\*[^*\n]+?\*\*(?:\s*\([^)\n]+\))?\s*:/.test(line)) {
-      return { kind: 'turn', speaker: label };
-    }
-  }
-  const bracketed = /^\[[^\]\n]{4,40}\]\s+([^:\n]{1,60}):(?:\s|$)/.exec(line);
-  if (bracketed) {
-    const label = bracketed[1]!.trim();
-    if (label) return { kind: 'turn', speaker: label };
-  }
-  const plain = /^([A-Za-z][A-Za-z0-9 _.-]{0,40}):(?:\s|$)/.exec(line);
-  if (plain) {
-    const label = plain[1]!.trim();
-    const lower = label.toLowerCase();
-    if (GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower) || isAssistantSpeakerLabel(label)) {
-      return { kind: 'turn', speaker: label };
-    }
+type TurnFormat = 'heading' | 'bold' | 'bracket' | 'plain';
+
+function matchHeadingTurn(line: string, requiredLevel?: number): { level: number; kind: 'turn'; speaker: string } | { level: number; kind: 'section' } | null {
+  const m = /^(#{2,6})\s+(.+?)\s*$/.exec(line);
+  if (!m) return null;
+  const level = m[1]!.length;
+  if (requiredLevel !== undefined && level !== requiredLevel) return null;
+  const label = normalizeSpeakerHeading(m[2]!);
+  if (!label || NON_TURN_HEADINGS.has(label.toLowerCase())) return { level, kind: 'section' };
+  return { level, kind: 'turn', speaker: label };
+}
+
+function matchBoldTurn(line: string): string | null {
+  if (!/^\*\*[^*\n]+?:\*\*|^\*\*[^*\n]+?\*\*(?:\s*\([^)\n]{1,40}\))?\s*:/.test(line)) return null;
+  const bold = /^\*\*([^*\n]{1,60}?)\*\*/.exec(line);
+  const label = bold?.[1]?.replace(/:+$/, '').trim();
+  return label || null;
+}
+
+function matchBracketTurn(line: string): string | null {
+  const m = /^\[[^\]\n]{4,40}\]\s+([^:\n]{1,60}):(?:\s|$)/.exec(line);
+  return m?.[1]?.trim() || null;
+}
+
+function matchPlainTurn(line: string, allowAnyName: boolean): string | null {
+  const m = /^([A-Za-z][A-Za-z0-9 _.-]{0,40}):(?:\s|$)/.exec(line);
+  if (!m) return null;
+  const label = m[1]!.trim();
+  const lower = label.toLowerCase();
+  if (allowAnyName) return label;
+  if (GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower) || isAssistantSpeakerLabel(label)) {
+    return label;
   }
   return null;
 }
@@ -294,15 +300,57 @@ function isAiTranscriptMetadata(fm: Record<string, unknown>): boolean {
   return false;
 }
 
+/** Detect the dominant transcript delimiter family so Markdown subheadings inside assistant replies never break the turn span. */
+function detectTurnFormat(lines: readonly string[]): { format: TurnFormat; headingLevel?: number } | null {
+  let boldCount = 0;
+  let bracketCount = 0;
+  let plainRoleCount = 0;
+  const headingLevels = new Map<number, number>();
+  let fence: { char: '`' | '~'; len: number } | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    const fm = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fm) {
+      const ch = fm[1]![0] as '`' | '~';
+      const len = fm[1]!.length;
+      if (!fence) fence = { char: ch, len };
+      else if (fence.char === ch && len >= fence.len && trimmed.slice(len).trim() === '') fence = null;
+      continue;
+    }
+    if (fence) continue;
+    if (matchBracketTurn(line)) { bracketCount++; continue; }
+    if (matchBoldTurn(line)) { boldCount++; continue; }
+    const h = matchHeadingTurn(line);
+    if (h && h.kind === 'turn') {
+      const lower = h.speaker.toLowerCase();
+      if (GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower) || isAssistantSpeakerLabel(h.speaker)) {
+        headingLevels.set(h.level, (headingLevels.get(h.level) ?? 0) + 1);
+      }
+      continue;
+    }
+    if (matchPlainTurn(line, false)) plainRoleCount++;
+  }
+
+  if (bracketCount > 0 && bracketCount >= boldCount) return { format: 'bracket' };
+  if (boldCount > 0) return { format: 'bold' };
+  if (headingLevels.size > 0) {
+    const bestLevel = [...headingLevels.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]![0];
+    return { format: 'heading', headingLevel: bestLevel };
+  }
+  if (plainRoleCount > 0) return { format: 'plain' };
+  return null;
+}
+
 /**
  * #7937: deterministically exclude assistant-authored turns on conversation pages before the judge reads
- * the page, stripping only the raw assistant turn spans so non-turn sections (`## Summary`, preamble,
- * decisions) stay intact and filtered text never grows past the original body length.
- *
- * Non-conversation pages (such as `meetings/` transcripts) are never filtered. On conversation pages,
- * named assistant labels (e.g. Claude, ChatGPT) are excluded only when the conversation carries explicit
- * AI-transcript evidence (User/Human/Assistant/System roles or AI-harness metadata), never solely because
- * a human thread uses `Me:` alongside a person named Claude.
+ * the page, stripping only the raw assistant turn spans in the page's detected delimiter family so:
+ *   - non-conversation pages (e.g. `meetings/`) are never filtered;
+ *   - Markdown subheadings inside an assistant reply stay inside that assistant turn span;
+ *   - plain-format human speakers (`You:`, `Q:`, `Alice:`) following `Assistant:` always start a new turn;
+ *   - non-turn preamble sections (`## Summary`, notes) stay intact and filtered text never grows past raw body length;
+ *   - named assistant labels (e.g. `Claude`) are excluded only with explicit AI-transcript evidence (roles,
+ *     AI-harness metadata, or the `You`/`ChatGPT` export pair), never solely because a human thread uses `Me:`.
  */
 function filterAssistantConversationTurns(
   page: { slug: string; type: string; frontmatter?: Record<string, unknown> | null },
@@ -321,6 +369,11 @@ function filterAssistantConversationTurns(
   }
 
   const lines = body.split('\n');
+  const detected = detectTurnFormat(lines);
+  if (!detected) {
+    return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, lastKeptMessageAt: null };
+  }
+
   type Span = { kind: 'preamble' | 'section' | 'turn'; speaker?: string; start: number; end: number };
   const spans: Span[] = [];
   let current: Span = { kind: 'preamble', start: 0, end: 0 };
@@ -339,7 +392,24 @@ function filterAssistantConversationTurns(
       continue;
     }
     if (!fence) {
-      const header = matchConversationTurnHeader(line);
+      let header: { kind: 'turn'; speaker: string } | { kind: 'section' } | null = null;
+      if (detected.format === 'heading') {
+        const h = matchHeadingTurn(line, detected.headingLevel);
+        if (h) header = h.kind === 'turn' ? { kind: 'turn', speaker: h.speaker } : { kind: 'section' };
+      } else if (detected.format === 'bold') {
+        const sp = matchBoldTurn(line);
+        if (sp) header = { kind: 'turn', speaker: sp };
+        else if (current.kind === 'preamble') {
+          const h = matchHeadingTurn(line, 2);
+          if (h?.kind === 'section') header = { kind: 'section' };
+        }
+      } else if (detected.format === 'bracket') {
+        const sp = matchBracketTurn(line);
+        if (sp) header = { kind: 'turn', speaker: sp };
+      } else if (detected.format === 'plain') {
+        const sp = matchPlainTurn(line, true);
+        if (sp) header = { kind: 'turn', speaker: sp };
+      }
       if (header) {
         if (current.end > current.start) spans.push(current);
         current = header.kind === 'turn'
@@ -357,11 +427,13 @@ function filterAssistantConversationTurns(
     return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, lastKeptMessageAt: null };
   }
 
-  const hasExplicitAiRole = turns.some((t) => EXPLICIT_AI_TRANSCRIPT_ROLES.has(t.speaker.trim().toLowerCase()));
-  const allowNamedAssistants = hasExplicitAiRole || isAiTranscriptMetadata(page.frontmatter ?? {});
+  const lowerSpeakers = new Set(turns.map((t) => t.speaker.trim().toLowerCase()));
+  const hasExplicitAiRole = [...lowerSpeakers].some((s) => EXPLICIT_AI_TRANSCRIPT_ROLES.has(s));
+  const hasChatGptPair = lowerSpeakers.has('you') && [...lowerSpeakers].some((s) => UNAMBIGUOUS_AI_LABELS.has(s));
+  const allowNamedAssistants = hasExplicitAiRole || hasChatGptPair || isAiTranscriptMetadata(page.frontmatter ?? {});
   const isExcluded = (speaker: string): boolean => {
     const lower = speaker.trim().toLowerCase();
-    return GENERIC_ASSISTANT_ROLES.has(lower) || (allowNamedAssistants && isAssistantSpeakerLabel(speaker));
+    return GENERIC_ASSISTANT_ROLES.has(lower) || UNAMBIGUOUS_AI_LABELS.has(lower) || (allowNamedAssistants && isAssistantSpeakerLabel(speaker));
   };
 
   let excludedAssistantTurns = 0;
