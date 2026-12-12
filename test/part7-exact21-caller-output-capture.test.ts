@@ -137,8 +137,18 @@ test('writeAgentWriteback takes the typed advisory lock with the master key and 
 });
 test('expireSuperseded reaches linkSupersededFact with the master argument vector inside its maintenance transaction', async () => {
   const typed: unknown[][] = [];
-  const engine = maintenanceFake({ linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never });
-  await expireSuperseded(engine, 5, 7);
+  const factRow = { id: '5', source_id: 'default', entity_slug: 'people/alice', row_num: null, source_markdown_slug: null, expired_at: null, visibility: 'world' };
+  const tx = {
+    readTransactionSettings: async () => ['', '', '', '', ''],
+    applyTransactionSettings: async () => {},
+    executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5' }] : []),
+    linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
+  };
+  const engine = {
+    executeRaw: async (sql: string) => (sql.includes('persistence_brain') ? [{ brain_id: 'synthetic', enabled: false }] : sql.includes('FROM facts WHERE id = $1') ? [factRow] : []),
+    transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+  } as never;
+  expect(await expireSuperseded(engine, 5, 7)).toBe(true);
   expect(typed).toEqual([[5, 7]]); // (oldId, newId); the member's own SQL binds [newId, oldId] (pinned)
 });
 test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argument vector', async () => {

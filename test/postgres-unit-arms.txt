@@ -103,6 +103,7 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/concurrent-facts-consistency.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
@@ -507,6 +508,7 @@ test/frontmatter-reserved-keys-6454.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
+test/gbev267-fixes-gst6435.test.ts
 test/get-chunks-paging.test.ts
 test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts

@@ -10,7 +10,7 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
@@ -111,12 +111,20 @@ function enveloped(text: string, fields: TrustFields | undefined): string {
  * #8377: a quoted page's title and frontmatter (#8384: and its tags) as an untrusted reader gets them, each string fenced
  * as `slug`'s (frontmatter keys stay); with `quote` false, as stored. The round-trip `content` is fenced whole instead.
  */
-export function quotedPageMeta(page: Pick<Page, 'slug' | 'title' | 'frontmatter'>, quote: boolean, tags: string[] = []): Pick<Page, 'title' | 'frontmatter'> & { tags: string[] } {
+export function quotedPageMeta(
+  page: Pick<Page, 'slug' | 'title' | 'frontmatter'>,
+  quote: boolean,
+  tags: string[] = [],
+): Pick<Page, 'title' | 'frontmatter'> & { tags: string[] } {
   if (!quote) return { title: page.title, frontmatter: page.frontmatter, tags };
-  const fence = (value: unknown): unknown => typeof value === 'string' ? (value ? fenceTranscriptText(value, page.slug) : value)
-    : Array.isArray(value) ? value.map(fence)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fence(v)])) : value;
-  return { title: fence(page.title) as string, frontmatter: fence(page.frontmatter ?? {}) as Page['frontmatter'], tags: fence(tags) as string[] };
+  const fenceStr = (value: string) => (value ? fenceTranscriptText(value, page.slug) : value);
+  const fenceFrontmatter = (value: unknown, key?: string): unknown => {
+    if (typeof value === 'string') return !value || isUnfencedFrontmatterScalar(value, key, page.slug) ? value : fenceTranscriptText(value, page.slug);
+    if (Array.isArray(value)) return value.map(v => fenceFrontmatter(v));
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fenceFrontmatter(v, k)]));
+    return value;
+  };
+  return { title: fenceStr(page.title), frontmatter: fenceFrontmatter(page.frontmatter ?? {}) as Page['frontmatter'], tags: tags.map(fenceStr) };
 }
 
 export interface GetPageProjectionOpts {

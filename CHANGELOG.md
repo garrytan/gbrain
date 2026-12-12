@@ -10,6 +10,59 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.841.0] - 2026-12-12
+
+**Previewing repairs with `gbrain doctor --remediate --dry-run` no longer upgrades your database.**
+
+**Filter synthetic Hermes system notices and heartbeats during transcript import, and restore engine visibility scope on foreground `gbrain dream` runs.**
+
+**Four community-reported fixes covering personal brain audience declarations, post-rerank source demotions, conversation-derived fact conflict supersession, and duplicate-stub owner identity resolution.**
+
+**Fix five GBEV-267 retrieval, trust-framing, and MCP contract issues across instructions, transcript quoting, soft-delete hints, keyword fallback, and tool descriptions.**
+
+**Keyword search pagination now carries `where`, `source_ids`, and `min_trust` in `next` and binds them into the cursor checksum.**
+
+**Keep local models local and enforce real USD spend limits across embed, chat caching, reindex, and Postgres backfills (GST-6560).**
+
+<!-- behavior-change: embed_backfill_real_usd_cap_gst6560 -->
+<!-- behavior-change: prompt_cache_budget_pricing_gst6560 -->
+<!-- behavior-change: embed_image_consent_no_images_gst6560 -->
+
+**The required Rust addon check on a pull request now tests the pull request's own commit, not a merge of it with master.**
+
+### Fixed
+- A dry run leaves pending migrations and retired workspace markers alone. On an empty database, it no longer creates the brain schema.
+
+- Filtered Hermes `messages.display_kind` system notices (`process_complete`, `model_switch`, `internal_notification`, `async_delegation_complete`, and `heartbeat`) plus untagged legacy background-process, model-switch, internal-reasoning, session-handoff, and repeating-heartbeat notices while keeping ordinary user text, explicitly tagged human turns, clarify answers, skill instructions, compaction-merged turns, and assistant turns intact.
+- Reconciled filtered Hermes notice IDs still present in `state.db` during conversation archiving so later same-day turns and backfill proceed without weakening the lost-history guard for missing human messages, and marked valid synthetic-only Hermes stores as `expectedEmpty` while keeping parser drift active for unexplained or non-string SQLite payloads.
+- Wrapped foreground CLI `gbrain dream` execution in `withEngineScope` so consolidation reads every readable source when an unrelated `owner_only` or empty connector source exists on PGLite or Postgres, while keeping `excludePrivate`, source separation, unreachable-database fallback, and unknown-schema refusal intact.
+
+- Solo `gbrain init`, solo `gbrain setup`, and an explicit single-principal `gbrain bootstrap` answer now declare `brain.audience` as `personal` when unset (never overwriting an existing declaration, stamping multi-user setups, or overriding a later conversion to `access.serves=several` or an explicit `shared` declaration), so keyless default-on conversation archiving stays enabled across three or more local MCP tokens while multi-user brains remain fail-closed; `gbrain doctor` now includes a `brain_audience` hygiene check whenever `brain.audience` is undeclared, and `gbrain transcripts archive status` now counts distinct local days in `archived_days` while exposing total ledger entries in `archived_entries` (#11372, contributed by @Rowan-Zardoz).
+- Hybrid search now re-applies configured `search.source_boosts` demotions below `1.0` (including default `archive/` at `0.5`) inside post-rerank `applyRankPriors` when a less-demoted reranked competitor exists, keeping SQL pre-filtering intact, leaving boosts above `1.0` SQL-only, and continuing to bypass source demotions under `detail=high` (#11049, contributed by @smdesai27).
+- Decide conflict sweeps now include active conversation-derived facts alongside fence-backed facts, apply DB-only supersession and undo for conversation-derived facts without rewriting markdown fences or tripping file-drift checks, and prevent conversation re-extraction from resurrecting superseded conversation facts (#10895, contributed by @patobiskoto).
+- Owner identity resolution now skips non-connector duplicate copy stubs whose `canonical_page`, `redirect_to`, or non-canonical `entity_identities` record points to another email-matched owner page, eliminating false duplicate-owner ambiguity when connector-backed owner pages coexist with stub copies (Refs #10936, contributed by @thebergerking91).
+
+- Added the Clause 5 simple-lookup stop rule to MCP initialize instructions so agents answer and stop once a canonical page directly resolves a lookup while keeping the governing rule inside the 2,048-character harness read ceiling.
+- Exempted scalar ISO timestamps, UUIDs, numbers, booleans, digests, and closed frontmatter enums from redundant per-field 117-byte transcript banners while preserving full prompt-injection fencing on all untrusted titles, prose, tags, conversation excerpts, and external content.
+- Verified caller-visible soft-deleted tombstones across all read-eligibility, privacy, source-scope, and rederive gates before emitting an `include_deleted` retry hint on `page_not_found`, omitting dead retries when no accessible tombstone exists.
+- Labeled keyword-only low-score matches as `weak_keyword` instead of `weak_semantic` when vector search did not run and capped low-score OR-relaxed keyword noise floods without regressing exact or alias-matched hits.
+- Filtered static MCP tool cross-references through the session's callable tool predicate in `buildToolDefs` so restricted or surface-narrowed sessions never advertise uncallable tools.
+
+- Carried active `where`, `source_ids`, and `min_trust` filters in `match: "keyword"` `next` arguments while omitting empty no-op filter values so page-2+ requests stay within the original filter set and re-evaluate grants normally on every page.
+- Bound `where`, `source_ids`, and `min_trust` canonically into `v: 2` cursor checksums while keeping zero-filter cursors rolling-compatible with pre-fix `v: 1` servers, and separated stale cursor format refusals from filter mismatches under `invalid_params` with runnable page-1 restart arguments for both MCP and CLI.
+- Added limit-1 walk-equals-oneshot pagination conformance coverage across PGLite and Postgres 16 in `test/search-keyword-paging.test.ts` and `test/e2e/search-keyword-paging-parity.test.ts`.
+
+<!-- behavior-change: keyword_paging_carries_filters_gst6558 -->
+
+- Unified provider and model ID parsing on the earliest delimiter across gateway boot, model resolution, consent checks, init notices, and error recovery so slash-delimited local IDs such as `ollama/llama3` and `ollama/qwen3-embedding:8b` stay on Ollama while unknown slash prefixes fail with a configuration error instead of falling back to a hosted provider.
+- Scoped active paid multimodal image and OCR work into `gbrain embed --stale` estimates, non-TTY exit-3 consent prompts, and preflight exit-1 `--max-usd` caps even on free local text providers, kept `--background --images` metered in the foreground, and added `--no-images` to skip the automatic image sweep.
+- Replaced job-row counting in Postgres `embed-backfill` 24-hour spend enforcement with real-USD rolling charge-time accounting serialized under a per-source advisory transaction lock across submission and worker startup, preserving paid failure attempts, in-flight reservations, and interrupted unknown-cost holds distinctly while honoring disabled caps and `spend.posture=tokenmax`.
+- Derived effective Anthropic prompt-cache TTL policy before `BudgetTracker.reserve()` and unified chat usage normalization and pricing across `BudgetTracker`, `ChatCallMeter`, `chat_usage_log`, and delegated spend for 5-minute and 1-hour cache writes, cache reads, long-prompt boundaries, `pricing.overrides`, and unknown usage.
+- Propagated `pricing.overrides` through `createBudgetTracker`, `reindex`, `reindex-code` (including canonical `--max-usd` support in both direct and owner-delegated CLI paths), `embed`, `remediation`, and `facts/backstop`, and formatted positive sub-cent caps without rounding them to `$0.00`.
+
+- The required Rust addon check used to check out GitHub's temporary merge of the pull request into master, so a change that only worked because of something already on master could pass. It now checks out the pull request's head commit (and the pushed commit on a push to master), in both checkout attempts, and a new step fails the job when the checked-out commit is not the one under test.
+- Because the check now tests the pull request's own files, a branch cut before master added one of the check's test files fails early with a message that names the missing file and says to merge master into the branch. A pull request event with no head commit also fails instead of falling back to the merge.
+
 ## [0.60.840.0] - 2026-12-12
 
 **Return stored content fingerprints on Rust segmented-page versions to match PGLite and Postgres.**
