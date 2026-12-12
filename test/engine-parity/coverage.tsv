@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1362/1579
+# covered: 1382/1599
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -112,6 +112,7 @@
 # receipt_client_direct: 1/1
 # wake_reads_direct: 2/2
 # wake_crons_direct: 6/6
+# edge_proposals_direct: 20/20
 # access_token_floor_job_read_direct: 3/3
 # oauth_refresh_direct: 2/2
 # oauth_authorization_direct: 1/1
@@ -503,7 +504,7 @@ upsertOpFileRow	raw_files_p8_83	yes	5	no	yes	yes	serves
 upsertRawFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 upsertSyncFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 listFileRowsForVerify	raw_files_p8_83	yes	3	no	yes	yes	serves
-readPageIdInSource	raw_files_p8_83	yes	8	no	yes	yes	serves
+readPageIdInSource	raw_files_p8_83	yes	14	no	yes	yes	serves
 listOwnedContentRows	repair_bookkeeping_p8_83	yes	2	no	yes	yes	serves
 listAliasTargets	repair_bookkeeping_p8_83	yes	1	no	yes	yes	serves
 readRetiredChunkVectors	segmented_body_p8_83	yes	1	no	yes	yes	serves
@@ -769,6 +770,26 @@ hasWakeCron	wake_crons_direct	yes	2	no	yes	yes	serves
 listWakeCrons	wake_crons_direct	yes	3	no	yes	yes	serves
 recordWakeCronRun	wake_crons_direct	yes	2	no	yes	yes	serves
 removeWakeCron	wake_crons_direct	yes	2	no	yes	yes	serves
+markEdgeProposalDated	edge_proposals_direct	yes	1	no	yes	yes	serves
+deleteEdgeProposalError	edge_proposals_direct	yes	1	no	yes	yes	serves
+deleteHeldEdgeProposalErrors	edge_proposals_direct	yes	1	no	yes	yes	serves
+edgeClosureLanded	edge_proposals_direct	yes	2	no	yes	yes	serves
+listAppliedEdgeProposalIds	edge_proposals_direct	yes	3	no	yes	yes	serves
+listEdgeContradictionCandidates	edge_proposals_direct	yes	2	no	yes	yes	serves
+listEdgeProposalCliRows	edge_proposals_direct	yes	3	no	yes	yes	serves
+listKnownEdgeProposals	edge_proposals_direct	yes	1	no	yes	yes	serves
+listLinkContexts	edge_proposals_direct	yes	1	no	yes	yes	serves
+markEdgeProposalUndone	edge_proposals_direct	yes	2	no	yes	yes	serves
+markEdgeProposalStale	edge_proposals_direct	yes	1	no	yes	yes	serves
+markRevertedEdgeProposals	edge_proposals_direct	yes	2	no	yes	yes	serves
+readEdgeProposal	edge_proposals_direct	yes	4	no	yes	yes	serves
+readEdgeProposalEvidence	edge_proposals_direct	yes	2	no	yes	yes	serves
+readEdgeProposalHash	edge_proposals_direct	yes	2	no	yes	yes	serves
+readEdgeProposalSourceId	edge_proposals_direct	yes	2	no	yes	yes	serves
+readLastContradictionsPromptVersion	edge_proposals_direct	yes	1	no	yes	yes	serves
+recordEdgeProposal	edge_proposals_direct	yes	6	no	yes	yes	serves
+rejectOpenEdgeProposal	edge_proposals_direct	yes	1	no	yes	yes	serves
+setEdgeProposalStatus	edge_proposals_direct	yes	2	no	yes	yes	serves
 findActiveAccessTokens	access_token_floor_job_read_direct	yes	2	no	yes	yes	serves
 getJob	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
 setAccessTokenMinTrust	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
@@ -1307,10 +1328,10 @@ transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 getPage	pages	yes	108	yes	yes	yes	serves
-readPageSnapshot	pages	yes	38	no	yes	yes	serves
+readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	2	no	yes	yes	serves
-putPage	pages	yes	429	yes	yes	yes	serves
+putPage	pages	yes	437	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	25	yes	yes	yes	serves
@@ -1333,7 +1354,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
 listAllSources	pages	yes	6	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	17	no	yes	yes	serves
+getSource	pages	yes	18	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -1421,8 +1442,8 @@ readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
 addLink	links	yes	41	yes	yes	yes	serves
-addLinksBatch	links	yes	6	yes	yes	yes	serves
-replaceDerivedLinks	links	yes	7	no	yes	yes	serves
+addLinksBatch	links	yes	7	yes	yes	yes	serves
+replaceDerivedLinks	links	yes	10	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
@@ -1444,7 +1465,7 @@ getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
 writeLinkRelationshipState	links	yes	3	no	yes	yes	serves
-writeManualLinkTransitions	links	yes	1	no	yes	yes	serves
+writeManualLinkTransitions	links	yes	3	no	yes	yes	serves
 moveTwinRelationships	links	yes	2	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
 readLongPageSizes	links	yes	3	no	yes	yes	serves
@@ -1544,7 +1565,7 @@ listTakePreimages	takes	yes	1	no	yes	yes	serves
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
 sweepDreamVerdicts	dream	yes	1	no	yes	yes	serves
-writeContradictionsRun	contradictions	yes	1	no	yes	yes	serves
+writeContradictionsRun	contradictions	yes	2	no	yes	yes	serves
 loadContradictionsTrend	contradictions	yes	1	no	yes	yes	serves
 getContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
@@ -1602,7 +1623,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	12	no	yes	yes	serves
-setConfig	config	yes	33	no	yes	yes	serves
+setConfig	config	yes	36	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
