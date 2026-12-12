@@ -553,6 +553,220 @@ describe('engine parity: relational fan-out', () => {
   );
 });
 
+// Fan-out ties. The reference SQL picks a destination's path and path_edges with `array_agg(... ORDER BY depth, path
+// length, slug path)[1]`, so two walks with the SAME slug path (parallel links of different types, or links in both
+// directions) tie on that key and the SQL leaves the choice to the row order it was given. These cases compare the
+// WHOLE row, path_edges included, so a different pick of the tied walk shows. The links are added in both orders.
+describe('engine parity: relational fan-out ties and ordering', () => {
+  const fullRow = (r: Awaited<ReturnType<BrainEngine['relationalFanout']>>[number]) => ({
+    source_id: r.source_id, slug: r.slug, hop: r.hop, edge_count: r.edge_count, via_link_types: r.via_link_types,
+    path: r.path, path_edges: r.path_edges,
+  });
+  const company = (engine: BrainEngine, slug: string) => engine.putPage(slug, page(slug, { type: 'company' }));
+  const person = (engine: BrainEngine, slug: string) => engine.putPage(slug, page(slug, { type: 'person' }));
+
+  parityTest(
+    'relationalFanout path_edges for parallel links of different types, added in either order',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine) => {
+      for (const slug of ['people/tie-a1', 'people/tie-a2', 'people/tie-a3']) await person(engine, slug);
+      for (const slug of ['companies/tie-b1', 'companies/tie-b2', 'companies/tie-b3']) await company(engine, slug);
+      // Two links between the same pair, each pair with the types added in the other order.
+      await engine.addLink('people/tie-a1', 'companies/tie-b1', '', 'invested_in', 'manual');
+      await engine.addLink('people/tie-a1', 'companies/tie-b1', '', 'works_at', 'manual');
+      await engine.addLink('people/tie-a2', 'companies/tie-b2', '', 'works_at', 'manual');
+      await engine.addLink('people/tie-a2', 'companies/tie-b2', '', 'invested_in', 'manual');
+      // Three parallel types, the middle one added first.
+      await engine.addLink('people/tie-a3', 'companies/tie-b3', '', 'works_at', 'manual');
+      await engine.addLink('people/tie-a3', 'companies/tie-b3', '', 'founded', 'manual');
+      await engine.addLink('people/tie-a3', 'companies/tie-b3', '', 'invested_in', 'manual');
+      const seeds = ['people/tie-a1', 'people/tie-a2', 'people/tie-a3'];
+      const out = (await engine.relationalFanout(seeds, { direction: 'out', limit: 50 })).map(fullRow);
+      const both = (await engine.relationalFanout(seeds, { direction: 'both', limit: 50 })).map(fullRow);
+      const inbound = (await engine.relationalFanout(['companies/tie-b1', 'companies/tie-b2', 'companies/tie-b3'], { direction: 'in', limit: 50 })).map(fullRow);
+      expect(out.length).toBe(3);
+      expect(out.every((r) => r.path_edges.length === 1)).toBe(true);
+      return { out, both, inbound };
+    },
+  );
+
+  parityTest(
+    'relationalFanout path_edges when the same pages are linked in both directions or over two hops',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine) => {
+      for (const slug of ['people/tie-c1', 'people/tie-c2', 'people/tie-d1']) await person(engine, slug);
+      for (const slug of ['companies/tie-e1', 'companies/tie-e2']) await company(engine, slug);
+      // A pair linked in both directions: the same slug path, two different edge strings.
+      await engine.addLink('people/tie-c1', 'people/tie-c2', '', 'invested_in', 'manual');
+      await engine.addLink('people/tie-c2', 'people/tie-c1', '', 'works_at', 'manual');
+      // A pair with the later direction first.
+      await engine.addLink('companies/tie-e2', 'companies/tie-e1', '', 'works_at', 'manual');
+      await engine.addLink('companies/tie-e1', 'companies/tie-e2', '', 'invested_in', 'manual');
+      // Two hops, parallel types on each hop: four tied walks on one slug path.
+      await engine.addLink('people/tie-d1', 'companies/tie-e1', '', 'works_at', 'manual');
+      await engine.addLink('people/tie-d1', 'companies/tie-e1', '', 'invested_in', 'manual');
+      const both = (await engine.relationalFanout(['people/tie-c1', 'companies/tie-e1', 'people/tie-d1'], { direction: 'both', depth: 2, limit: 50 })).map(fullRow);
+      const bothFromOther = (await engine.relationalFanout(['people/tie-c2', 'companies/tie-e2'], { direction: 'both', depth: 2, limit: 50 })).map(fullRow);
+      const out = (await engine.relationalFanout(['people/tie-d1', 'companies/tie-e2'], { direction: 'out', depth: 3, limit: 50 })).map(fullRow);
+      const inbound = (await engine.relationalFanout(['companies/tie-e1', 'people/tie-c1'], { direction: 'in', depth: 2, limit: 50 })).map(fullRow);
+      expect(both.some((r) => r.path_edges.length > 0)).toBe(true);
+      return { both, bothFromOther, out, inbound };
+    },
+  );
+
+  // A walk step whose destination does not resolve. The reference joins the destination through `pages.id`, so a link
+  // to a page that is gone, soft-deleted or in another source simply produces no row: no refusal, no partial row, and
+  // the other destinations (and the same page reached by another path) are untouched. A seed that does not resolve
+  // is just not a seed. Rust must skip the unresolved candidate the same way (a retained page record whose id lookup
+  // is damaged is a store fault, covered by the Rust store tests, not by a case every engine can reach).
+  parityTest(
+    'relationalFanout skips a destination that is gone and a seed that never existed, without a refusal',
+    { methods: ['relationalFanout', 'addLink', 'deletePage', 'softDeletePage'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'coll-other');
+      await person(engine, 'people/gone-seed');
+      for (const slug of ['companies/gone-kept', 'companies/gone-deleted', 'companies/gone-soft']) await company(engine, slug);
+      await engine.putPage('companies/gone-elsewhere', page('elsewhere', { type: 'company' }), { sourceId: 'coll-other' });
+      await engine.addLink('people/gone-seed', 'companies/gone-kept', '', 'invested_in', 'manual');
+      await engine.addLink('people/gone-seed', 'companies/gone-deleted', '', 'invested_in', 'manual');
+      await engine.addLink('people/gone-seed', 'companies/gone-soft', '', 'invested_in', 'manual');
+      await engine.addLink('people/gone-seed', 'companies/gone-elsewhere', '', 'invested_in', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'coll-other' });
+      // A second path to the kept page, through a page that is then removed.
+      await company(engine, 'companies/gone-mid');
+      await engine.addLink('people/gone-seed', 'companies/gone-mid', '', 'knows', 'manual');
+      await engine.addLink('companies/gone-mid', 'companies/gone-kept', '', 'knows', 'manual');
+      await engine.deletePage('companies/gone-deleted');
+      await engine.softDeletePage('companies/gone-soft');
+      const rows = async (seeds: string[], opts: RelationalFanoutOpts) =>
+        (await engine.relationalFanout(seeds, { limit: 50, ...opts })).map((r) => ({ slug: r.slug, hop: r.hop, via: r.via_link_types, path: r.path, path_edges: r.path_edges }));
+      const before = await rows(['people/gone-seed'], { direction: 'out', depth: 2 });
+      await engine.deletePage('companies/gone-mid');
+      const after = await rows(['people/gone-seed'], { direction: 'out', depth: 2 });
+      const inbound = await rows(['companies/gone-deleted', 'companies/gone-soft'], { direction: 'in', depth: 2 });
+      const neverExisted = await rows(['people/never-existed', 'people/gone-seed'], { direction: 'both', depth: 2 });
+      const onlyMissing = await rows(['people/never-existed'], { direction: 'both', depth: 2 });
+      expect(before.map((r) => r.slug)).toContain('companies/gone-kept');
+      expect(before.map((r) => r.slug)).not.toContain('companies/gone-deleted');
+      expect(after.map((r) => r.slug)).toEqual(['companies/gone-kept']);
+      expect(onlyMissing).toEqual([]);
+      return { before, after, inbound, neverExisted, onlyMissing };
+    },
+  );
+
+  // Collation. The reference orders ties by `n.source_id, n.slug`, and aggregates link types and picks the competing
+  // path with text comparisons, so these are decided by the database collation. A PGLite brain and a Postgres brain
+  // created with a linguistic collation (en_US.utf8 here) order the same tie differently; Rust has one order, bytes of
+  // UTF-8 (the code point order), which is PGLite's. So on PGLite and Rust the answer is compared to the code point
+  // model AND across arms; on Postgres the answer must hold the same members and every limit must cut its OWN full
+  // order, because its order belongs to the database it runs on. A source id is only a-z, 0-9 and '-' (the store
+  // refuses the rest), so the id case varies digits against letters and a hyphen. Writes lowercase and compose slugs, so slug
+  // differences here are accents, other scripts, a character above the BMP, a ligature, a dotless i, '_', '-' and digits.
+  const bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  const byBytes = (list: string[]) => [...list].sort(bytes);
+  /** The answer to return for `actual`: compared to the code point `model` on PGLite and Rust, to its own `own` order on Postgres. */
+  const orderedLike = (backend: string, actual: string[], model: string[], universe: string[] = model): string[] => {
+    if (backend !== 'postgres') {
+      expect(actual).toEqual(model);
+      return actual;
+    }
+    // Same count, every element one of the candidates (a limit or a path choice may differ from the model's).
+    expect(actual.length).toBe(model.length);
+    expect(actual.every((x) => universe.includes(x))).toBe(true);
+    expect(new Set(actual).size).toBe(actual.length);
+    return model;
+  };
+  const MIXED = [
+    'people/coll-zed', 'people/coll-alpha', 'people/coll-\u00e9clair', 'people/coll-eclair',
+    'people/coll-zebra', 'people/coll-\u00e5ngstr\u00f6m', 'people/coll-angstrom', 'people/coll-\u4e2d\u6587',
+    'people/coll-_under', 'people/coll-a-b', 'people/coll-a_b', 'people/coll-a', 'people/coll-ab', 'people/coll-\ud83d\ude00',
+    'people/coll-\ufb01x', 'people/coll-fix', 'people/coll-\u0131stanbul', 'people/coll-istanbul', 'people/coll-1', 'people/coll-\uff41',
+  ];
+
+  parityTest(
+    'relationalFanout orders tied destinations by slug and cuts the limit on the same ones, for accented and non-ASCII slugs',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine, backend) => {
+      await company(engine, 'companies/coll-hub');
+      for (const slug of MIXED) {
+        await person(engine, slug);
+        await engine.addLink(slug, 'companies/coll-hub', '', 'invested_in', 'manual');
+      }
+      const slugs = async (opts: RelationalFanoutOpts) => (await engine.relationalFanout(['companies/coll-hub'], { direction: 'in', ...opts })).map((r) => r.slug);
+      const model = byBytes(MIXED);
+      const all = await slugs({ limit: 50 });
+      const limits: Record<string, string[]> = {};
+      for (const limit of [1, 2, 3, 7, 19]) {
+        const cut = await slugs({ limit });
+        // A limit keeps the first `limit` of the arm's own order (the whole point of ordering before the cut).
+        expect(cut).toEqual(all.slice(0, limit));
+        limits[String(limit)] = orderedLike(backend, cut, model.slice(0, limit), model);
+      }
+      return { all: orderedLike(backend, all, model), limits };
+    },
+  );
+
+  parityTest(
+    'relationalFanout lists link types and picks the competing path in collation order, for mixed-case and non-ASCII names',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine, backend) => {
+      await person(engine, 'people/coll-origin');
+      await company(engine, 'companies/coll-target');
+      // Link types of one destination: its via_link_types are aggregated and ordered as text.
+      const types = ['works_at', 'Works_at', '\u00c9mployed', 'employed', 'invested_in', '_early', 'a-b', 'a_b', '\u4e2d', 'Z'];
+      for (const t of types) await engine.addLink('people/coll-origin', 'companies/coll-target', '', t, 'manual');
+      // Competing two-hop paths to one destination, through middles that sort differently by collation.
+      const middles = ['people/coll-mid-b', 'people/coll-mid-\u00e9', 'people/coll-mid-e', 'people/coll-mid-_', 'people/coll-mid-\u4e2d'];
+      await company(engine, 'companies/coll-far');
+      for (const m of middles) {
+        await person(engine, m);
+        await engine.addLink('people/coll-origin', m, '', 'knows', 'manual');
+        await engine.addLink(m, 'companies/coll-far', '', 'knows', 'manual');
+      }
+      const rows = await engine.relationalFanout(['people/coll-origin'], { direction: 'out', depth: 2, limit: 50 });
+      const target = rows.find((r) => r.slug === 'companies/coll-target')!;
+      const far = rows.find((r) => r.slug === 'companies/coll-far')!;
+      const typed = (await engine.relationalFanout(['people/coll-origin'], { direction: 'out', linkTypes: ['works_at', 'Works_at', '\u00c9mployed'], limit: 50 }))
+        .find((r) => r.slug === 'companies/coll-target')!;
+      const firstMiddle = byBytes(middles)[0]!;
+      const modelPath = ['people/coll-origin', firstMiddle, 'companies/coll-far'];
+      const modelEdges = [`people/coll-origin|knows|${firstMiddle}`, `${firstMiddle}|knows|companies/coll-far`];
+      expect(far.path.length).toBe(3);
+      expect(middles).toContain(far.path[1]!);
+      expect(far.path_edges).toEqual([`people/coll-origin|knows|${far.path[1]}`, `${far.path[1]}|knows|companies/coll-far`]);
+      return {
+        types: orderedLike(backend, target.via_link_types, byBytes(types)),
+        typedTypes: orderedLike(backend, typed.via_link_types, byBytes(['works_at', 'Works_at', '\u00c9mployed'])),
+        farPath: orderedLike(backend, far.path, modelPath, ['people/coll-origin', ...middles, 'companies/coll-far']),
+        farEdges: orderedLike(backend, far.path_edges, modelEdges, middles.flatMap((m) => [`people/coll-origin|knows|${m}`, `${m}|knows|companies/coll-far`])),
+      };
+    },
+  );
+
+  parityTest(
+    'relationalFanout orders tied destinations of different sources by source id, for ids with digits and hyphens',
+    { methods: ['relationalFanout', 'addLink', 'putPage'] },
+    async (engine, backend) => {
+      const sourceIds = ['coll-ab', 'coll-a-b', 'coll-a1', 'coll-1a', 'coll-a', 'coll-b', 'coll-a-', 'coll-0'];
+      for (const id of sourceIds) {
+        await createSource(engine, backend, id);
+        await engine.putPage('people/coll-seed', page('seed', { type: 'person' }), { sourceId: id });
+        await engine.putPage('companies/coll-dest', page('dest', { type: 'company' }), { sourceId: id });
+        await engine.addLink('people/coll-seed', 'companies/coll-dest', '', 'invested_in', 'manual', undefined, undefined, { fromSourceId: id, toSourceId: id });
+      }
+      const ids = async (limit: number) => (await engine.relationalFanout(['people/coll-seed'], { direction: 'out', limit })).map((r) => r.source_id);
+      const model = byBytes(sourceIds);
+      const all = await ids(50);
+      const limited: Record<string, string[]> = {};
+      for (const limit of [1, 2, 4]) {
+        const cut = await ids(limit);
+        expect(cut).toEqual(all.slice(0, limit));
+        limited[String(limit)] = orderedLike(backend, cut, model.slice(0, limit), model);
+      }
+      return { all: orderedLike(backend, all, model), limited };
+    },
+  );
+});
+
 describe('engine parity: backlink and page signal reads', () => {
   parityTest(
     'getBacklinkCounts counts distinct linkers per page id, excluding mentions',
