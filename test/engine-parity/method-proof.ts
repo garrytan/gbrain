@@ -20,10 +20,12 @@ export interface CaseRecord {
   /** Declared members the case never called (only a refused case can have any): they were not compared. */
   notCompared: readonly string[];
   /**
-   * The capabilities that name the refusal a `refused` case ended on: those of the members it called that Rust does not
-   * serve, and the `requires` it declared for a capability Rust lacks. Empty or absent: nothing names the refusal.
+   * The capabilities that name the refusal a `refused` case ended on (the ones the refusal itself carries, among those of
+   * the members the case called and the `requires` it declared for a capability Rust lacks). Empty or absent: nothing names it.
    */
   refusedBy?: readonly string[];
+  /** The member that raised the refusal a `refused` case ended on, read from the refusal. Empty or absent: it names no member. */
+  refusedMembers?: readonly string[];
 }
 
 /** What one file's cases prove about the members the store serves. */
@@ -38,9 +40,11 @@ export interface MethodProof {
 
 /**
  * A member earns credit only when a case CALLS it and the case's result on Rust is compared and agrees with the reference.
- * A member that is only declared earns nothing, whatever the case did. A member called in a case that ended on a typed
- * refusal counts as refused, never as passed, and only when a capability names that refusal. A served member that some
- * case declares and that is neither credited nor refused is unproven. Members the store does not serve need no proof.
+ * A member that is only declared earns nothing, whatever the case did. A served member counts as refused, never as passed,
+ * only in a case that ended on a typed refusal that THIS member raised (the case lists it, test/engine-parity/harness.ts
+ * `declines`): a refusal raised by another member, even one with the same capability, says nothing about it. A served
+ * member that some case declares and that is neither credited nor refused is unproven. Members the store does not serve
+ * need no proof.
  */
 export function methodProof(cases: readonly CaseRecord[], isServed: (method: string) => boolean = (m) => rustRefusal(m) === null): MethodProof {
   const credited = new Set<string>(), refused = new Set<string>(), declared = new Set<string>();
@@ -49,7 +53,7 @@ export function methodProof(cases: readonly CaseRecord[], isServed: (method: str
     for (const method of c.called) {
       if (!isServed(method)) continue;
       if (c.outcome !== 'refused') credited.add(method);
-      else if ((c.refusedBy ?? []).length > 0) refused.add(method);
+      else if ((c.refusedMembers ?? []).includes(method)) refused.add(method);
     }
   }
   const sorted = (set: Iterable<string>) => [...set].sort();

@@ -104,7 +104,7 @@ describe('the members the Rust arm proves', () => {
   test('the documented option does not excuse a member the case declared but never called', async () => {
     const tally = freshTally();
     await runCase({ name: 'unsupported option', methods: [A, B, RAW], calls: [A, RAW], requires: 'raw_sql', refuses: true }, tally);
-    expect(methodsWithoutProof(tally.cases!)).toEqual([B]);
+    expect(methodsWithoutProof(tally.cases!)).toEqual([A, B]);
   });
 
   test('an expected-divergence case counts as compared', () => {

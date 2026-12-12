@@ -4,7 +4,7 @@
  * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, recordingEngine, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // A member the store serves, and one it does not (its capability is what a refusal must name). The refused member is
@@ -109,6 +109,21 @@ describe('the Rust arm check', () => {
         opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED, REFUSED]),
         run: async () => { throw refusal(rustMemberCapability(REFUSED)!, REFUSED); },
       }), t);
+      expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+    });
+
+    test('a refusal that describes itself instead of naming a member is held to the call that raised it', async () => {
+      const described = Object.assign(refusal(own), {
+        detail: `member=a store the engine does not model (with a reason) capability=${own} outcome=none written=nothing`,
+      });
+      const calls = new Set<string>();
+      const refusals: unknown[] = [];
+      const engine = recordingEngine({ [SERVED]: async () => { throw described; } } as never, calls, refusals);
+      const run = () => (engine as unknown as Record<string, () => Promise<unknown>>)[SERVED]!();
+      const listed = { member: SERVED, option: 'a store the engine does not model (with a reason)' };
+      await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never }, calls, refusals, run }), tally())).rejects.toThrow('declines');
+      const t = tally();
+      await checkRustArm(rustCase({ opts: { methods: [SERVED] as never, declines: [listed] }, calls, refusals, run }), t);
       expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
     });
 

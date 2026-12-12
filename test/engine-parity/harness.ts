@@ -40,7 +40,7 @@ import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts'
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
-import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
+import { armHas, isCapabilityRefusal, missingCapability, refusalSource, type EngineCapability, type RefusalSource } from './arm-capabilities.ts';
 import { assertEveryServedMethodProven, proofSummary, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
@@ -83,8 +83,18 @@ export interface ParityCaseOpts {
    * `engine_capability_missing` refusal, and an `n/a` capability skips the arm.
    */
   requires?: EngineCapability;
+  /**
+   * The options or inputs of a SERVED member that the Rust store declines, which this case reaches: on Rust the case must
+   * end on the typed refusal of exactly this option of this member (`option` is the text in the refusal's parentheses,
+   * `(option listColumnsOnly)` giving `listColumnsOnly`, or `(none)` for a refusal of the member itself). A served
+   * member's own capability excuses nothing else, and an entry the case no longer raises fails.
+   */
+  declines?: readonly Decline[];
   timeout?: number;
 }
+
+/** One option or input a served member declines on the Rust arm. */
+export interface Decline { member: EngineMethod; option: string }
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
@@ -321,8 +331,19 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
   }
 }
 
+/** The member call that raised each typed refusal, for refusals whose own text names no member. */
+const raisedBy = new WeakMap<object, string>();
+
+/** The member and option a refusal is about: what it names, else the call that raised it with the refusal's description. */
+function sourceOf(error: unknown): RefusalSource | null {
+  const named = refusalSource(error);
+  if (named !== null && named.member !== '') return named;
+  const call = typeof error === 'object' && error !== null ? raisedBy.get(error) : undefined;
+  return call === undefined ? null : { member: call, option: named?.option ?? '(none)' };
+}
+
 /** Wrap an engine so every direct method call on the handle is recorded. */
-function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
+export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -338,7 +359,10 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         if (!(result instanceof Promise)) return result;
         // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
+            refusals.push(error);
+            if (typeof error === 'object' && !raisedBy.has(error as object)) raisedBy.set(error as object, prop);
+          }
           throw error;
         });
       };
@@ -532,30 +556,51 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   // Only a member the case actually called can excuse a refusal: a declared member it never reached did not raise it.
   const reached = [...c.calls];
   const refusing = reached.filter((m) => rustRefusal(m) !== null);
-  // A refusal is expected from a member Rust does not serve, or from a served member declining one option or input it
-  // does not store (its capability is still the member's own); `requires` adds the capability a case needs.
+  // The capabilities a refusal may name. A refusal the case caught on its way to a value must not go unnoticed whichever
+  // member raised it, so `caught` counts all of them, including the capability of a member Rust serves (it declined an option).
   const capabilities = new Set(reached.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
-  const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
+  const named = (e: unknown, among: Iterable<string>) => [...among].filter((capability) => isCapabilityRefusal(e, capability as EngineCapability));
+  const refusedBy = (e: unknown) => named(e, capabilities).length > 0;
   const caught = c.refusals.filter(refusedBy).length;
+  // A listed decline must still be raised: an entry the case no longer reaches is stale.
+  const declines = c.opts.declines ?? [];
+  const raised = (d: Decline) => c.refusals.some((r) => { const from = sourceOf(r); return from?.member === d.member && from.option === d.option; });
+  const stale = declines.filter((d) => !raised(d));
+  const staleError = () => new Error(`[rust] "${c.name}" lists ${stale.map((d) => `${d.member} (${d.option})`).join(', ')} in \`declines\`, but the case no longer raises that refusal; remove the entry`);
 
   if ('error' in outcome) {
+    // What excuses the case's terminal refusal. A member the store serves excuses it only through `declines`, for that
+    // exact option or input: its own capability alone says nothing, since any other refusal of the member would pass too.
+    // A refusal of any other member is excused by the capability of a member the case called that Rust does not serve,
+    // or by the `requires` it declared.
+    const from = sourceOf(outcome.error);
+    const servedMember = from !== null && rustMemberCapability(from.member) !== null && rustRefusal(from.member) === null;
+    const unserved = new Set(reached.filter((m) => rustRefusal(m) !== null).map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
+    if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) unserved.add(c.opts.requires);
+    const listed = from !== null && declines.some((d) => d.member === from.member && d.option === from.option);
+    const excused = servedMember ? listed && refusedBy(outcome.error) : named(outcome.error, unserved).length > 0;
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
-    if (!refusedBy(outcome.error)) {
+    if (!excused) {
       if (outcome.error instanceof Error) {
-        outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
+        const unlisted = servedMember && !listed
+          ? ` (${from.member} is a member the store serves and refused ${from.option === '(none)' ? 'itself' : `its option ${from.option}`}; the case must list it in \`declines\`: { member: '${from.member}', option: '${from.option}' })`
+          : '';
+        outcome.error.message = `[rust] ${outcome.error.message}${unlisted}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
       }
       throw outcome.error;
     }
+    if (stale.length > 0) throw staleError();
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
     // Declared members the case never reached were not compared; the file-level proof needs another case for each.
-    tally.cases?.push({ ...record(c), outcome: 'refused', refusedBy: [...capabilities] });
+    tally.cases?.push({ ...record(c), outcome: 'refused', refusedBy: named(outcome.error, capabilities), refusedMembers: from === null ? [] : [from.member] });
     return;
   }
 
+  if (stale.length > 0) throw staleError();
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
