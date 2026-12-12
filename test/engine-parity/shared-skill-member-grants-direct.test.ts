@@ -38,7 +38,7 @@ describe('engine parity: membership grants and restore expiry', () => {
     methods: ['insertLocalWriterRow', 'revokeLocalWriterRow', 'readLocalWriterMemberGrant'],
   }, async (engine) => {
     await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash-a', grant: GRANT });
-    await engine.insertLocalWriterRow({ id: REVOKED, lane: 'stdio', credentialHash: 'fixture-hash-b', grant: { ...GRANT, sourceIds: null, scopes: ['read'] } });
+    await engine.insertLocalWriterRow({ id: REVOKED, lane: 'stdio', credentialHash: 'fixture-hash-b', grant: { ...GRANT, sourceIds: ['default'], scopes: ['read'] } });
     await engine.revokeLocalWriterRow(REVOKED);
     const live = await engine.readLocalWriterMemberGrant(WRITER);
     const revoked = await engine.readLocalWriterMemberGrant(REVOKED);

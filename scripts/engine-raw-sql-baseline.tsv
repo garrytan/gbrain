@@ -131,7 +131,6 @@ src/commands/doctor/checks/schema-health.ts	execute_raw	1
 src/commands/doctor/checks/schema-health.ts	sql_template	3
 src/commands/doctor/checks/search-eval.ts	execute_raw	2
 src/commands/doctor/checks/shared-agent-access.ts	execute_raw	2
-src/commands/doctor/checks/shared-skills.ts	execute_raw	1
 src/commands/doctor/checks/slug-collisions.ts	execute_raw	2
 src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	2
 src/commands/doctor/checks/stale-embedding-effects.ts	execute_raw	2
@@ -665,7 +664,6 @@ src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
 src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
 src/core/ops/search-type-filter.ts	execute_raw	1
-src/core/ops/skills-catalog.ts	execute_raw	2
 src/core/ops/storage-manifest.ts	execute_raw	2
 src/core/ops/tags.ts	execute_raw	1
 src/core/ops/takes.ts	execute_raw	1
@@ -1110,24 +1108,20 @@ src/core/secret-store/store.ts	execute_raw	23	secret_store and secret_store_occu
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
 src/core/shared-skills/adopted-packs.ts	execute_raw	1
-src/core/shared-skills/catalog.ts	execute_raw	4
+src/core/shared-skills/catalog.ts	execute_raw	1
 src/core/shared-skills/compatibility.ts	execute_raw	2
-src/core/shared-skills/content-freshness.ts	execute_raw	1
 src/core/shared-skills/knowledge-guard.ts	execute_raw	6
-src/core/shared-skills/membership-authority.ts	execute_raw	4
-src/core/shared-skills/membership.ts	execute_raw	17
 src/core/shared-skills/migration-export.ts	execute_raw	7
-src/core/shared-skills/migration-members.ts	execute_raw	1
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	4
 src/core/shared-skills/optimizer.ts	execute_raw	1
 src/core/shared-skills/policy.ts	execute_raw	12	GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
 src/core/shared-skills/publication.ts	execute_raw	14	GST-4236 G2: remote tombstone metadata reads in shared_skill_heads alongside existing publication.ts raw SQL (owner_only uses canonical sourceIsOwnerOnly); converts with the shared-skills area in Track 2
-src/core/shared-skills/restore.ts	execute_raw	27
+src/core/shared-skills/restore.ts	execute_raw	25
 src/core/shared-skills/retention.ts	execute_raw	12
 src/core/shared-skills/setup-source-policy.ts	execute_raw	1
 src/core/shared-skills/setup.ts	execute_raw	4
-src/core/shared-skills/source-opt-out.ts	execute_raw	3
+src/core/shared-skills/source-opt-out.ts	execute_raw	2
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
 src/core/slack/slack-source.ts	execute_raw	4

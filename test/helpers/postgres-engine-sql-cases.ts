@@ -225,9 +225,30 @@ const OOS = {
   part5_writer_release: 'out-of-scope:part5 ../engine-sql/writer-release (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part5_facade_members: 'out-of-scope:part5 ./postgres-engine/facade-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part8_83: 'out-of-scope:part8-83 (typed engine member family of the 8.3 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
+  part8_87: 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)',
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  // part8-87
+  '_part56c87Raw': OOS.part8_87,
+  '_part56c87Sql': OOS.part8_87,
+  '_part887Sql': OOS.part8_87,
+  'acknowledgeSharedSkillDeliveryBatch': OOS.part8_87,
+  'countSharedSkillMembers': OOS.part8_87,
+  'enrollSharedSkillMember': OOS.part8_87,
+  'expireAllOauthCredentials': OOS.part8_87,
+  'issueSharedSkillDeliveryBatch': OOS.part8_87,
+  'leaveSharedSkillMember': OOS.part8_87,
+  'listSharedMemberMigrationRows': OOS.part8_87,
+  'listSharedSkillCatalogHeads': OOS.part8_87,
+  'listSharedSkillFollowSources': OOS.part8_87,
+  'lockSharedSkillBrainId': OOS.part8_87,
+  'readLocalWriterMemberGrant': OOS.part8_87,
+  'readOAuthClientMemberGrant': OOS.part8_87,
+  'readSharedSkillDeliveryBatch': OOS.part8_87,
+  'readSharedSkillMember': OOS.part8_87,
+  'readSharedSkillRevision': OOS.part8_87,
+  'rebindSharedSkillMember': OOS.part8_87,
   // part7b-71a
   // part7b-71b
   // part7b-72
