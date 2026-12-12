@@ -186,7 +186,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = !appliesHiddenCitationPolicy(ctx) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const stale = !records.length || !appliesHiddenCitationPolicy(ctx) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
