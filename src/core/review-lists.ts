@@ -12,10 +12,11 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
 import { resolveReadEligibility } from './eligibility/policy.ts';
 import { buildNearNameIndex, loadEntityNames, normalizeEntityName, queryNearNames, shardCountFor, type NearNameKind } from './entities/near-name.ts';
 import { quoteFacts } from './search/transcript-quote.ts';
+import { withoutHiddenCitationFacts } from './search/saved-fact-citations.ts';
 
 export interface ReviewAction { kind: string; run_by: 'caller' | 'owner'; argv: string[]; mcp?: { tool: string; arguments: Record<string, unknown> }; inputs?: Array<{ name: string; how: string }>; why: string }
 
@@ -26,11 +27,13 @@ export const REVIEW_LIST_MAX_LIMIT = 500;
 
 export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationContext, sourceIds: string[], opts: { limit: number; offset: number }):
   Promise<{ count: number; rows: UnattributedRow[]; next_offset: number | null; complete: boolean }> {
-  const untrusted = ctx.remote !== false;
+  const untrusted = appliesHiddenCitationPolicy(ctx);
   const rows = await engine.listUnattributedFacts({ sourceIds, worldOnly: worldOnlyFacts(ctx.remote),
     excludePrivateProvenance: await resolveExcludePrivatePages(engine, ctx.remote), limit: opts.limit + 1, offset: opts.offset });
-  // A remote caller reads text below the owner's tier quoted as source material (GST-687), actions included.
-  const read = await quoteFacts(engine, rows.slice(0, opts.limit).map(r => ({ ...r, id: Number(r.id) })), untrusted);
+  // A remote caller or a --as preview gets no citation bullet of a page it cannot read (a failed check throws
+  // SavedFactsWithheld: fail closed), and reads text below the owner's tier quoted as source material (GST-687), actions included.
+  const shown = rows.slice(0, opts.limit).map(r => ({ ...r, id: Number(r.id) }));
+  const read = await quoteFacts(engine, untrusted ? await withoutHiddenCitationFacts(engine, shown) : shown, untrusted);
   const page = read.map((r): UnattributedRow => {
     const id = String(r.id);
     return {
