@@ -75,7 +75,7 @@ export const listConversationRelinkPages: Member<'listConversationRelinkPages'> 
 
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
   guarded(async () => {
-    const row = await storeCall({ member: 'readReextractOutcomeRow', sourceId }, () => brain.readReextractOutcomeRow({ sourceId, slug }));
+    const row = (await storeCall({ member: 'readReextractOutcomeRow', sourceId }, () => brain.readReextractOutcomeRow({ sourceId, slug }))) as Awaited<ReturnType<Part7b71aMembers['readReextractOutcomeRow']>>;
     return row && withDates(row, ['effective_date']);
   });
 /** The store keeps the `fact_relink_attempts` table on every brain (rust/crates/gbrain-store/src/facts/relink.rs). */
