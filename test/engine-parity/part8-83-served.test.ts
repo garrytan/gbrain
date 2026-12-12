@@ -196,7 +196,7 @@ describe('engine parity: 8.3 members are served', () => {
   // live page awaiting re-derivation still counts as a page and its links still count; only the newest/unread/batch reads
   // hide it. The Rust arm counted such a page as missing and dropped its links.
   parityTest('the git-gap source-wide rows keep a live page that awaits re-derivation', { methods: [
-    'readGitGapSourceRows', 'countGitGapLivePages', 'putPage', 'getPage', 'addLink', 'insertFacts', 'deletePage', 'markNeedsRederive',
+    'readGitGapSourceRows', 'countGitGapLivePages', 'putPage', 'getPage', 'addLink', 'insertFacts', 'deletePage',
   ] }, async (engine: BrainEngine, backend) => {
     await createSource(engine, backend, 'gaprd', {}, '/var/brain/gaprd');
     const opts = { sourceId: 'gaprd' };
@@ -241,7 +241,9 @@ describe('engine parity: 8.3 members are served', () => {
       const top = await served(backend, 'listGitGapNewestPages', () => engine.listGitGapNewestPages('default', limit));
       expect(top.map(r => r.id)).toEqual(expected.slice(0, limit));
     }
-    return { all: all.map(r => slugOf.get(r.id)) };
+    // The order itself is checked per backend against the output-column oracle above. Which page lands in which second depends
+    // on how fast each engine runs the writes, so the cross-backend value is the set of pages, not their time-dependent order.
+    return { all: all.map(r => slugOf.get(r.id)).sort() };
   });
 
   parityTest('the carried 5/6 caller reads', { methods: [
