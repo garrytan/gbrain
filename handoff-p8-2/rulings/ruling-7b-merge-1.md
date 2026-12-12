@@ -1,0 +1,1 @@
+2026-12-12 07:38 UTC: Ember: plain-merge origin/vorflux/part7b 9f7deeca9520fc6e4e65cf9ddf586c4f796723e1 into vorflux/part8 (keep both sides, never drop a 7b fix), run affected gates. Gemini pair reviews 7b; a new 7b checkpoint must also be merged.

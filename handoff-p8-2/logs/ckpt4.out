@@ -1,0 +1,39 @@
+install 0
+postmerge done
+prune	0
+regen	0
+cov	0
+gold	0
+sqltext	0
+plugin	0
+orphan	0
+rawsql	0
+bodyreaders	0
+silent	0
+storeb	0
+guards	0
+regenall	0
+tsc	0
+dirty 3
+rc=1
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.45ms]
+[rust arm] test/engine-parity/generation-ledger-members.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: the take proposal members called directly > released failure tombstone slugs come back in UTF-16 order [2080.07ms]
+(fail) the Rust arm compares 6 cases and stops on a typed refusal in 6 [0.27ms]
+[rust arm] test/engine-parity/take-proposals.test.ts: 5 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-reads-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.45ms]
+(fail) engine parity: the take proposal members called directly > released failure tombstone slugs come back in UTF-16 order [2080.07ms]
+(fail) the Rust arm compares 6 cases and stops on a typed refusal in 6 [0.27ms]
+ 157 pass
+ 3 fail
+master-preserved 0
+module-size 0
+function-size 0
+raw-sql-ratchet 0
+rust-ci-evidence 0
+store-boundary 0
+store-boundary-tests 0
+postgres-lanes 0
+tsc 0
+verify 1

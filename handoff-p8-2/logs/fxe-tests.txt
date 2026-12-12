@@ -1,0 +1,12 @@
+test/bootstrap-verify-probe-facts.test.ts
+test/cycle/synthesize-concepts-capability-refusal.test.ts
+test/doctor-embedding-plane-rust-hint.test.ts
+test/engine-landing-members.test.ts
+test/engine-parity/generation-ledger-members.test.ts
+test/engine-parity/take-proposals.test.ts
+test/engine-parity/take-reads-direct.test.ts
+test/engine-surface-coverage.test.ts
+test/extract-takes-sql-pin.test.ts
+test/generations-current-hold-ids-one-read.test.ts
+test/rust-owner-ipc-confirming-reads.test.ts
+test/takes-horizon-lookup-snapshot.test.ts
