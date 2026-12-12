@@ -6,211 +6,211 @@
 # The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.
 # Never raise the ceiling or a count; reviewers reject any change that does.
 # ceiling: 324
-src/core/ops/admin.ts	op:get_versions	2	OPEN	TODO
-src/core/ops/admin.ts	op:run_doctor	2	OPEN	TODO
-src/core/ops/admin.ts	remoteVersionSize	1	OPEN	TODO
-src/core/ops/attribution.ts	rowTarget	1	OPEN	TODO
-src/core/ops/backlinks-paged.ts	backlinkTypeFilter	1	OPEN	TODO
-src/core/ops/chronicle.ts	merge	1	OPEN	TODO
-src/core/ops/chronicle.ts	op:chronicle_since	1	OPEN	TODO
-src/core/ops/chronicle.ts	op:ontology_conflicts	1	OPEN	TODO
-src/core/ops/chronicle.ts	op:ontology_dimensions	2	OPEN	TODO
-src/core/ops/chronicle.ts	op:ontology_get	1	OPEN	TODO
-src/core/ops/chronicle.ts	op:ontology_propose	2	OPEN	TODO
-src/core/ops/chunks.ts	op:get_chunks	1	OPEN	TODO
-src/core/ops/claims.ts	op:check_claims	1	OPEN	TODO
-src/core/ops/code-intel.ts	attachWalkReadiness	1	OPEN	TODO
-src/core/ops/code-intel.ts	codeIntelOperations	1	OPEN	TODO
-src/core/ops/code-intel.ts	op:code_callees	1	OPEN	TODO
-src/core/ops/code-intel.ts	op:code_callers	1	OPEN	TODO
-src/core/ops/code-intel.ts	op:code_def	1	OPEN	TODO
-src/core/ops/code-intel.ts	op:code_refs	1	OPEN	TODO
-src/core/ops/connectors.ts	<module>	1	OPEN	TODO
-src/core/ops/connectors.ts	op:connector_sync	1	OPEN	TODO
-src/core/ops/connectors.ts	op:connectors_status	1	OPEN	TODO
-src/core/ops/context.ts	assertExplicitSourceLive	1	OPEN	TODO
-src/core/ops/context.ts	assertSourceInCallerScope	1	OPEN	TODO
-src/core/ops/context.ts	assertSourceInCallerWriteScope	1	OPEN	TODO
-src/core/ops/context.ts	can	1	OPEN	TODO
-src/core/ops/context.ts	linkReadScopeOpts	1	OPEN	TODO
-src/core/ops/context.ts	maybeCaptureSearch	1	OPEN	TODO
-src/core/ops/context.ts	pageNotFoundError	1	OPEN	TODO
-src/core/ops/context.ts	readHolders	1	OPEN	TODO
-src/core/ops/context.ts	readPolicyOpts	1	OPEN	TODO
-src/core/ops/context.ts	readerSourceScope	1	OPEN	TODO
-src/core/ops/context.ts	requireWritablePage	5	OPEN	TODO
-src/core/ops/context.ts	resolveCodeIntelScope	1	OPEN	TODO
-src/core/ops/context.ts	resolvePerCallMode	2	OPEN	TODO
-src/core/ops/context.ts	resolveRequestedScope	3	OPEN	TODO
-src/core/ops/context.ts	sourceScopeOpts	2	OPEN	TODO
-src/core/ops/contract.ts	Operation	1	OPEN	TODO
-src/core/ops/contract.ts	OperationContext	1	OPEN	TODO
-src/core/ops/contract.ts	OutputRedactionPolicy	1	OPEN	TODO
-src/core/ops/embedding-migration.ts	op:migrate_embeddings	1	OPEN	TODO
-src/core/ops/extraction.ts	MAX_EXTRACT_TEXT_CHARS	2	OPEN	TODO
-src/core/ops/extraction.ts	op:extract_entities	3	OPEN	TODO
-src/core/ops/extraction.ts	op:extraction_pending	1	OPEN	TODO
-src/core/ops/extraction.ts	op:extraction_review	2	OPEN	TODO
-src/core/ops/extraction.ts	readableSourcePageId	1	OPEN	TODO
-src/core/ops/extraction.ts	storedSourceSlug	1	OPEN	TODO
-src/core/ops/facts.ts	op:delta	3	OPEN	TODO
-src/core/ops/facts.ts	op:extract_facts	1	OPEN	TODO
-src/core/ops/facts.ts	op:recall	3	OPEN	TODO
-src/core/ops/facts.ts	recallEvidencePlan	1	OPEN	TODO
-src/core/ops/files.ts	op:file_list	1	OPEN	TODO
-src/core/ops/files.ts	op:file_register	1	OPEN	TODO
-src/core/ops/files.ts	op:file_upload	2	OPEN	TODO
-src/core/ops/files.ts	op:file_url	1	OPEN	TODO
-src/core/ops/files.ts	op:file_verify	1	OPEN	TODO
-src/core/ops/files.ts	readablePageId	1	OPEN	TODO
-src/core/ops/find-pages.ts	op:find_pages	2	OPEN	TODO
-src/core/ops/find-pages.ts	parseTypes	2	OPEN	TODO
-src/core/ops/get-page-body.ts	aroundChunk	1	OPEN	TODO
-src/core/ops/get-page-body.ts	assertFullReadFits	1	OPEN	TODO
-src/core/ops/get-page-body.ts	parseBodyRequest	1	OPEN	TODO
-src/core/ops/get-page-body.ts	readPartialBody	2	OPEN	TODO
-src/core/ops/get-page-body.ts	segmentedFullReadError	2	OPEN	TODO
-src/core/ops/get-page-body.ts	segmentedWindows	1	OPEN	TODO
-src/core/ops/get-page-body.ts	windowBudget	2	OPEN	TODO
-src/core/ops/get-page-projection.ts	unverifiedOriginNotice	1	OPEN	TODO
-src/core/ops/get-page-slice.ts	sliceCharBudget	1	OPEN	TODO
-src/core/ops/graph-rank.ts	op:rank_entities	1	OPEN	TODO
-src/core/ops/household.ts	assertRemoteScope	1	OPEN	TODO
-src/core/ops/household.ts	classifySubjectPages	2	OPEN	TODO
-src/core/ops/household.ts	hidden	1	OPEN	TODO
-src/core/ops/household.ts	op:household_add	5	OPEN	TODO
-src/core/ops/household.ts	op:household_mark	1	OPEN	TODO
-src/core/ops/household.ts	op:household_replace	1	OPEN	TODO
-src/core/ops/household.ts	replaceHouseholdRecords	2	OPEN	TODO
-src/core/ops/household.ts	scanAndAssess	2	OPEN	TODO
-src/core/ops/image.ts	op:search_by_image	7	OPEN	TODO
-src/core/ops/ingest-log.ts	op:get_ingest_log	1	OPEN	TODO
-src/core/ops/insights.ts	op:find_trajectory	2	OPEN	TODO
-src/core/ops/insights.ts	op:volunteer_context	2	OPEN	TODO
-src/core/ops/jobs.ts	agentOwnerFence	2	OPEN	TODO
-src/core/ops/jobs.ts	insightJobs	1	OPEN	TODO
-src/core/ops/jobs.ts	op:replay_job	1	OPEN	TODO
-src/core/ops/jobs.ts	op:send_job_message	1	OPEN	TODO
-src/core/ops/jobs.ts	op:submit_agent	2	OPEN	TODO
-src/core/ops/jobs.ts	op:submit_job	6	OPEN	TODO
-src/core/ops/jobs.ts	visibleJobs	1	OPEN	TODO
-src/core/ops/known-as-of.ts	intervalView	1	OPEN	TODO
-src/core/ops/known-as-of.ts	ownerPageRule	1	OPEN	TODO
-src/core/ops/known-as-of.ts	targetSource	1	OPEN	TODO
-src/core/ops/known-as-of.ts	text	1	OPEN	TODO
-src/core/ops/known-names.ts	op:known_names	4	OPEN	TODO
-src/core/ops/learned.ts	ledgerScope	1	OPEN	TODO
-src/core/ops/link-paging.ts	parseLinkListing	1	OPEN	TODO
-src/core/ops/link-paging.ts	reportLinkPage	1	OPEN	TODO
-src/core/ops/links.ts	op:list_link_sources	1	OPEN	TODO
-src/core/ops/links.ts	op:remove_link	2	OPEN	TODO
-src/core/ops/links.ts	op:traverse_graph	4	OPEN	TODO
-src/core/ops/links.ts	readLinkEdges	2	OPEN	TODO
-src/core/ops/links.ts	traverseChain	2	OPEN	TODO
-src/core/ops/loops.ts	<module>	1	OPEN	TODO
-src/core/ops/loops.ts	deepLinksFor	1	OPEN	TODO
-src/core/ops/loops.ts	grantedSourceList	1	OPEN	TODO
-src/core/ops/loops.ts	op:loops_close	1	OPEN	TODO
-src/core/ops/loops.ts	op:loops_mute	1	OPEN	TODO
-src/core/ops/loops.ts	op:loops_unmute	1	OPEN	TODO
-src/core/ops/memory-settings.ts	callerCan	1	OPEN	TODO
-src/core/ops/memory-settings.ts	gateOn	1	OPEN	TODO
-src/core/ops/memory-settings.ts	op:get_memory_settings	2	OPEN	TODO
-src/core/ops/memory-settings.ts	op:set_memory_writeback	3	OPEN	TODO
-src/core/ops/memory-settings.ts	ruleFor	1	OPEN	TODO
-src/core/ops/notices.ts	op:mute_notice	1	OPEN	TODO
-src/core/ops/onboarding.ts	callerIsInstallOwner	1	OPEN	TODO
-src/core/ops/onboarding.ts	lastSession	1	OPEN	TODO
-src/core/ops/onboarding.ts	op:onboarding_off	1	OPEN	TODO
-src/core/ops/op-fix.ts	opTransport	1	OPEN	TODO
-src/core/ops/orphans.ts	op:find_orphans	1	OPEN	TODO
-src/core/ops/page-upload.ts	<module>	1	OPEN	TODO
-src/core/ops/page-upload.ts	assertLargeUploadAdmissible	1	OPEN	TODO
-src/core/ops/page-upload.ts	callerMayUse	1	OPEN	TODO
-src/core/ops/page-upload.ts	op:begin_page_upload	1	OPEN	TODO
-src/core/ops/page-upload.ts	op:commit_page_upload	1	OPEN	TODO
-src/core/ops/pages.ts	op:delete_page	2	OPEN	TODO
-src/core/ops/pages.ts	op:fetch	4	OPEN	TODO
-src/core/ops/pages.ts	op:get_page	5	OPEN	TODO
-src/core/ops/pages.ts	op:list_pages	5	OPEN	TODO
-src/core/ops/pages.ts	op:purge_deleted_pages	1	OPEN	TODO
-src/core/ops/pages.ts	op:put_page	3	OPEN	TODO
-src/core/ops/persistence.ts	op:get_write_request	1	OPEN	TODO
-src/core/ops/persistence.ts	op:list_write_conflicts	1	OPEN	TODO
-src/core/ops/persistence.ts	publicReceipt	1	OPEN	TODO
-src/core/ops/persistence.ts	receiptAccess	2	OPEN	TODO
-src/core/ops/policy.ts	op:agent_policy	1	OPEN	TODO
-src/core/ops/policy.ts	op:capabilities	3	OPEN	TODO
-src/core/ops/policy.ts	op:policy_check	1	OPEN	TODO
-src/core/ops/policy.ts	op:policy_snapshot	1	OPEN	TODO
-src/core/ops/propose.ts	op:propose_decide	3	OPEN	TODO
-src/core/ops/propose.ts	op:propose_jobs	1	OPEN	TODO
-src/core/ops/propose.ts	requireOwner	1	OPEN	TODO
-src/core/ops/put-page-revision-source.ts	findMatchingRevisionSource	1	OPEN	TODO
-src/core/ops/qm-memory.ts	op:memory_propose	1	OPEN	TODO
-src/core/ops/qm-memory.ts	op:memory_write	3	OPEN	TODO
-src/core/ops/qm-memory.ts	recallFacts	1	OPEN	TODO
-src/core/ops/raw-data.ts	op:put_raw_data	1	OPEN	TODO
-src/core/ops/read-paging.ts	emitTruncated	1	OPEN	TODO
-src/core/ops/read-paging.ts	pagingLimit	1	OPEN	TODO
-src/core/ops/read-paging.ts	reportChunkPage	1	OPEN	TODO
-src/core/ops/read-paging.ts	reportJobPage	1	OPEN	TODO
-src/core/ops/read-paging.ts	reportVersionPage	1	OPEN	TODO
-src/core/ops/reader-body.ts	stripPrivacyFencesForRemoteReader	1	OPEN	TODO
-src/core/ops/request-tools.ts	op:request_tools	2	OPEN	TODO
-src/core/ops/request-tools.ts	visibleOpsForCaller	5	OPEN	TODO
-src/core/ops/salience.ts	op:find_anomalies	1	OPEN	TODO
-src/core/ops/salience.ts	op:get_recent_salience	1	OPEN	TODO
-src/core/ops/schema-packs.ts	op:get_active_schema_pack	1	OPEN	TODO
-src/core/ops/schema-packs.ts	op:schema_explain_type	1	OPEN	TODO
-src/core/ops/schema-packs.ts	op:schema_graph	1	OPEN	TODO
-src/core/ops/schema-packs.ts	op:schema_lint	1	OPEN	TODO
-src/core/ops/search-exact.ts	op:search_exact	2	OPEN	TODO
-src/core/ops/search-source-scope.ts	parseSourceIdsParam	1	OPEN	TODO
-src/core/ops/search.ts	buildRetrievalResponseMeta	2	OPEN	TODO
-src/core/ops/search.ts	evidenceOutput	1	OPEN	TODO
-src/core/ops/search.ts	evidencePlanFor	1	OPEN	TODO
-src/core/ops/search.ts	finishExplainTarget	1	OPEN	TODO
-src/core/ops/search.ts	normalizeTypesParam	1	OPEN	TODO
-src/core/ops/search.ts	op:assemble_evidence	3	OPEN	TODO
-src/core/ops/search.ts	op:query	7	OPEN	TODO
-src/core/ops/search.ts	op:search	2	OPEN	TODO
-src/core/ops/search.ts	op:search_modes	1	OPEN	TODO
-src/core/ops/search.ts	queryOpStages	1	OPEN	TODO
-src/core/ops/search.ts	searchOutput	1	OPEN	TODO
-src/core/ops/skillopt.ts	op:run_onboard	1	OPEN	TODO
-src/core/ops/skillopt.ts	op:run_skillopt	4	OPEN	TODO
-src/core/ops/skillopt.ts	run_skillopt	1	OPEN	TODO
-src/core/ops/skills-catalog.ts	op:advisor	1	OPEN	TODO
-src/core/ops/slug-params.ts	chooseSpelling	1	OPEN	TODO
-src/core/ops/sources.ts	op:sources_add	3	OPEN	TODO
-src/core/ops/sources.ts	op:sources_inspect	1	OPEN	TODO
-src/core/ops/sources.ts	op:sources_list	2	OPEN	TODO
-src/core/ops/sources.ts	op:sources_remove	1	OPEN	TODO
-src/core/ops/sources.ts	op:sources_status	1	OPEN	TODO
-src/core/ops/sources.ts	op:whoami	4	OPEN	TODO
-src/core/ops/stats-by.ts	countReadPolicy	1	OPEN	TODO
-src/core/ops/storage-manifest.ts	op:storage_list	1	OPEN	TODO
-src/core/ops/storage-manifest.ts	op:storage_register	1	OPEN	TODO
-src/core/ops/storage-manifest.ts	op:storage_update	1	OPEN	TODO
-src/core/ops/storage-manifest.ts	shelfPolicy	1	OPEN	TODO
-src/core/ops/tags.ts	unquotedTag	1	OPEN	TODO
-src/core/ops/takes.ts	op:takes_scorecard	1	OPEN	TODO
-src/core/ops/takes.ts	op:think	1	OPEN	TODO
-src/core/ops/takes.ts	quoteTakes	1	OPEN	TODO
-src/core/ops/takes.ts	takesHiddenFromResult	1	OPEN	TODO
-src/core/ops/takes.ts	unquotedTakeParams	1	OPEN	TODO
-src/core/ops/timeline.ts	unquote	1	OPEN	TODO
-src/core/ops/transcripts.ts	op:get_recent_transcripts	2	OPEN	TODO
-src/core/ops/trust.ts	op:confirm_memory	2	OPEN	TODO
-src/core/ops/valid-time-read.ts	editionView	3	OPEN	TODO
-src/core/ops/valid-time-read.ts	getPageAsOf	2	OPEN	TODO
-src/core/ops/valid-time-read.ts	isCallable	1	OPEN	TODO
-src/core/ops/valid-time-read.ts	recoveryFix	2	OPEN	TODO
-src/core/ops/views.ts	readOpts	3	OPEN	TODO
-src/core/ops/wakeshift.ts	watchContext	1	OPEN	TODO
-src/core/ops/where-param.ts	whereOpParam	1	OPEN	TODO
-src/core/ops/whois.ts	op:whois	1	OPEN	TODO
-src/core/verbs.ts	<module>	1	OPEN	TODO
-src/core/verbs.ts	op:remember	3	OPEN	TODO
-src/core/verbs/entity-source.ts	entitySources	1	OPEN	TODO
+src/core/ops/admin.ts	op:get_versions	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/admin.ts	op:run_doctor	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/admin.ts	remoteVersionSize	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/attribution.ts	rowTarget	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/backlinks-paged.ts	backlinkTypeFilter	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/chronicle.ts	merge	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/chronicle.ts	op:chronicle_since	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/chronicle.ts	op:ontology_conflicts	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/chronicle.ts	op:ontology_dimensions	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/chronicle.ts	op:ontology_get	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/chronicle.ts	op:ontology_propose	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/chunks.ts	op:get_chunks	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/claims.ts	op:check_claims	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/code-intel.ts	attachWalkReadiness	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/code-intel.ts	codeIntelOperations	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/code-intel.ts	op:code_callees	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/code-intel.ts	op:code_callers	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/code-intel.ts	op:code_def	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/code-intel.ts	op:code_refs	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/connectors.ts	<module>	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/connectors.ts	op:connector_sync	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/connectors.ts	op:connectors_status	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/context.ts	assertExplicitSourceLive	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/context.ts	assertSourceInCallerScope	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/context.ts	assertSourceInCallerWriteScope	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/context.ts	can	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/context.ts	linkReadScopeOpts	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/context.ts	maybeCaptureSearch	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/context.ts	pageNotFoundError	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/context.ts	readHolders	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/context.ts	readPolicyOpts	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/context.ts	readerSourceScope	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/context.ts	requireWritablePage	5	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/context.ts	resolveCodeIntelScope	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/context.ts	resolvePerCallMode	2	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/context.ts	resolveRequestedScope	3	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/context.ts	sourceScopeOpts	2	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/contract.ts	Operation	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/contract.ts	OperationContext	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/contract.ts	OutputRedactionPolicy	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/embedding-migration.ts	op:migrate_embeddings	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/extraction.ts	MAX_EXTRACT_TEXT_CHARS	2	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/extraction.ts	op:extract_entities	3	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/extraction.ts	op:extraction_pending	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/extraction.ts	op:extraction_review	2	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/extraction.ts	readableSourcePageId	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/extraction.ts	storedSourceSlug	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/facts.ts	op:delta	3	OPEN	Use readHolders(ctx) with effective member read policy; remove raw flag forwarding
+src/core/ops/facts.ts	op:extract_facts	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/facts.ts	op:recall	3	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/facts.ts	recallEvidencePlan	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/files.ts	op:file_list	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/files.ts	op:file_register	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/files.ts	op:file_upload	2	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/files.ts	op:file_url	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/files.ts	op:file_verify	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/files.ts	readablePageId	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/find-pages.ts	op:find_pages	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/find-pages.ts	parseTypes	2	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/get-page-body.ts	aroundChunk	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/get-page-body.ts	assertFullReadFits	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/get-page-body.ts	parseBodyRequest	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/get-page-body.ts	readPartialBody	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/get-page-body.ts	segmentedFullReadError	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/get-page-body.ts	segmentedWindows	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/get-page-body.ts	windowBudget	2	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/get-page-projection.ts	unverifiedOriginNotice	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/get-page-slice.ts	sliceCharBudget	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/graph-rank.ts	op:rank_entities	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/household.ts	assertRemoteScope	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/household.ts	classifySubjectPages	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/household.ts	hidden	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/household.ts	op:household_add	5	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/household.ts	op:household_mark	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/household.ts	op:household_replace	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/household.ts	replaceHouseholdRecords	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/household.ts	scanAndAssess	2	OPEN	Use resolveExcludePrivatePages/readPolicyOpts with effective member policy; remove raw flag forwarding
+src/core/ops/image.ts	op:search_by_image	7	OPEN	Use worldOnlyFacts/appliesHiddenCitationPolicy(ctx) for reader policy; retain local write trust
+src/core/ops/ingest-log.ts	op:get_ingest_log	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/insights.ts	op:find_trajectory	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/insights.ts	op:volunteer_context	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/jobs.ts	agentOwnerFence	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/jobs.ts	insightJobs	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/jobs.ts	op:replay_job	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/jobs.ts	op:send_job_message	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/jobs.ts	op:submit_agent	2	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/jobs.ts	op:submit_job	6	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/jobs.ts	visibleJobs	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/known-as-of.ts	intervalView	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/known-as-of.ts	ownerPageRule	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/known-as-of.ts	targetSource	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/known-as-of.ts	text	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/known-names.ts	op:known_names	4	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/learned.ts	ledgerScope	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/link-paging.ts	parseLinkListing	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/link-paging.ts	reportLinkPage	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/links.ts	op:list_link_sources	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/links.ts	op:remove_link	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/links.ts	op:traverse_graph	4	OPEN	Use worldOnlyFacts/appliesHiddenCitationPolicy(ctx) for reader policy; retain local write trust
+src/core/ops/links.ts	readLinkEdges	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/links.ts	traverseChain	2	OPEN	Use worldOnlyFacts/appliesHiddenCitationPolicy(ctx) for reader policy; retain local write trust
+src/core/ops/loops.ts	<module>	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/loops.ts	deepLinksFor	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/loops.ts	grantedSourceList	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/loops.ts	op:loops_close	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/loops.ts	op:loops_mute	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/loops.ts	op:loops_unmute	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/memory-settings.ts	callerCan	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/memory-settings.ts	gateOn	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/memory-settings.ts	op:get_memory_settings	2	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/memory-settings.ts	op:set_memory_writeback	3	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/memory-settings.ts	ruleFor	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/notices.ts	op:mute_notice	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/onboarding.ts	callerIsInstallOwner	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/onboarding.ts	lastSession	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/onboarding.ts	op:onboarding_off	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/op-fix.ts	opTransport	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/orphans.ts	op:find_orphans	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/page-upload.ts	<module>	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/page-upload.ts	assertLargeUploadAdmissible	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/page-upload.ts	callerMayUse	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/page-upload.ts	op:begin_page_upload	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/page-upload.ts	op:commit_page_upload	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/pages.ts	op:delete_page	2	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/pages.ts	op:fetch	4	OPEN	Use resolveExcludePrivatePages/readPolicyOpts with effective member policy; remove raw flag forwarding
+src/core/ops/pages.ts	op:get_page	5	OPEN	Use resolveExcludePrivatePages/readPolicyOpts with effective member policy; remove raw flag forwarding
+src/core/ops/pages.ts	op:list_pages	5	OPEN	Use resolveExcludePrivatePages/readPolicyOpts with effective member policy; remove raw flag forwarding
+src/core/ops/pages.ts	op:purge_deleted_pages	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/pages.ts	op:put_page	3	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/persistence.ts	op:get_write_request	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/persistence.ts	op:list_write_conflicts	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/persistence.ts	publicReceipt	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/persistence.ts	receiptAccess	2	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/policy.ts	op:agent_policy	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/policy.ts	op:capabilities	3	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/policy.ts	op:policy_check	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/policy.ts	op:policy_snapshot	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/propose.ts	op:propose_decide	3	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/propose.ts	op:propose_jobs	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/propose.ts	requireOwner	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/put-page-revision-source.ts	findMatchingRevisionSource	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/qm-memory.ts	op:memory_propose	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/qm-memory.ts	op:memory_write	3	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/qm-memory.ts	recallFacts	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/raw-data.ts	op:put_raw_data	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/read-paging.ts	emitTruncated	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/read-paging.ts	pagingLimit	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/read-paging.ts	reportChunkPage	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/read-paging.ts	reportJobPage	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/read-paging.ts	reportVersionPage	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/reader-body.ts	stripPrivacyFencesForRemoteReader	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/request-tools.ts	op:request_tools	2	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/request-tools.ts	visibleOpsForCaller	5	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/salience.ts	op:find_anomalies	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/salience.ts	op:get_recent_salience	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/schema-packs.ts	op:get_active_schema_pack	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/schema-packs.ts	op:schema_explain_type	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/schema-packs.ts	op:schema_graph	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/schema-packs.ts	op:schema_lint	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/search-exact.ts	op:search_exact	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search-source-scope.ts	parseSourceIdsParam	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/search.ts	buildRetrievalResponseMeta	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	evidenceOutput	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	evidencePlanFor	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/search.ts	finishExplainTarget	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/search.ts	normalizeTypesParam	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/search.ts	op:assemble_evidence	3	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	op:query	7	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	op:search	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	op:search_modes	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/search.ts	queryOpStages	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/search.ts	searchOutput	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/skillopt.ts	op:run_onboard	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/skillopt.ts	op:run_skillopt	4	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/skillopt.ts	run_skillopt	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/skills-catalog.ts	op:advisor	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/slug-params.ts	chooseSpelling	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/sources.ts	op:sources_add	3	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/sources.ts	op:sources_inspect	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/sources.ts	op:sources_list	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/sources.ts	op:sources_remove	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/sources.ts	op:sources_status	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/sources.ts	op:whoami	4	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/stats-by.ts	countReadPolicy	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/storage-manifest.ts	op:storage_list	1	TRANSPORT	Transport/result-size or paging cap on already-eligible rows; not read authorization
+src/core/ops/storage-manifest.ts	op:storage_register	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/storage-manifest.ts	op:storage_update	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/storage-manifest.ts	shelfPolicy	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/tags.ts	unquotedTag	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/takes.ts	op:takes_scorecard	1	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/takes.ts	op:think	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/takes.ts	quoteTakes	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
+src/core/ops/takes.ts	takesHiddenFromResult	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/takes.ts	unquotedTakeParams	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/timeline.ts	unquote	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/transcripts.ts	op:get_recent_transcripts	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/trust.ts	op:confirm_memory	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for raw reader policy; entry currently blocked or safe
+src/core/ops/valid-time-read.ts	editionView	3	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/valid-time-read.ts	getPageAsOf	2	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/valid-time-read.ts	isCallable	1	TRANSPORT	Transport, fixed guidance, notices or non-read metadata; no reader authorization change
+src/core/ops/valid-time-read.ts	recoveryFix	2	OPEN	Use appliesHiddenCitationPolicy(ctx)/readPolicyOpts for read projection; keep local writer authority
+src/core/ops/views.ts	readOpts	3	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/ops/wakeshift.ts	watchContext	1	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/ops/where-param.ts	whereOpParam	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/ops/whois.ts	op:whois	1	OPEN	Helper covers --as; use appliesHiddenCitationPolicy(ctx)/readPolicyOpts instead of raw read-flag forwarding
+src/core/verbs.ts	<module>	1	TRANSPORT	Documentation/type occurrence or transport metadata; no read visibility decision
+src/core/verbs.ts	op:remember	3	WRITE-TRUST	Local mutation admission, writer authority or routing; preserve local --as write trust
+src/core/verbs/entity-source.ts	entitySources	1	OPEN	Use readerSourceScope(ctx)/readPolicyOpts for member reads; keep local writer authority
