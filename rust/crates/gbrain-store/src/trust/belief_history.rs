@@ -17,13 +17,13 @@
 
 use super::belief_events::{CLAIMS, EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
+use super::fingerprint::WithdrawalMatcher;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
 use crate::facts::{
-    OwnerOnlySources, PrivacyPolicy, fact_fingerprint, has_page_purges, page_hidden_with,
-    source_rows,
+    OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with, source_rows,
 };
 use crate::generations::needs_rederive::{
     fact_hidden_by_rederive, marked_at, page_marked, take_hidden_by_rederive,
@@ -202,6 +202,8 @@ struct RowFacts<'a> {
     owner_only: OwnerOnlySources,
     /// The open lifetime's page judged: `None` with no live page, else `(passes floor, quarantined)`.
     streams: HashMap<String, Option<(bool, bool)>>,
+    /// The store's claim fingerprint (`gbrain_fact_fingerprint`).
+    matcher: WithdrawalMatcher,
 }
 
 const OP: &str = "readBeliefHistoryRows";
@@ -244,7 +246,7 @@ impl RowFacts<'_> {
                 let simple = subject_part(e, 0).as_deref() == Some("f")
                     && fact.dimension.is_none()
                     && fact.visibility == e.visibility
-                    && fact_fingerprint(&fact.fact)
+                    && self.matcher.current(&fact.fact)
                         == e.claim_fp
                             .clone()
                             .or_else(|| subject_part(e, 3))
@@ -254,7 +256,7 @@ impl RowFacts<'_> {
                     && fact.value_hash == subject_part(e, 3)
                     && fact.visibility == e.visibility;
                 let hash = subject_part(e, 0).as_deref() == Some("h")
-                    && fact_fingerprint(&fact.fact) == subject_part(e, 3).unwrap_or_default();
+                    && self.matcher.current(&fact.fact) == subject_part(e, 3).unwrap_or_default();
                 let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
                     && e.event_type == "fact.asserted"
                     && !event_needs_rederive(e)
@@ -290,11 +292,12 @@ impl RowFacts<'_> {
                     .map(str::to_owned)
                     .or_else(|| self.take_value(e, "kind").ok().flatten());
                 let matches = (subject_part(e, 0).as_deref() == Some("t")
-                    && fact_fingerprint(&take.claim) == e.claim_fp.clone().unwrap_or_default()
+                    && self.matcher.current(&take.claim) == e.claim_fp.clone().unwrap_or_default()
                     && Some(take.holder.as_str()) == holder.as_deref()
                     && Some(take.kind.as_str()) == kind.as_deref())
                     || (subject_part(e, 0).as_deref() == Some("h")
-                        && fact_fingerprint(&take.claim) == subject_part(e, 3).unwrap_or_default());
+                        && self.matcher.current(&take.claim)
+                            == subject_part(e, 3).unwrap_or_default());
                 let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
                     && e.event_type == "take.asserted"
                     && !event_needs_rederive(e)
@@ -553,6 +556,7 @@ impl Store {
             floor: &q.floor,
             owner_only: OwnerOnlySources::read(&*read)?,
             streams: HashMap::new(),
+            matcher: WithdrawalMatcher::load(&*read)?,
         };
         let mut out = Vec::new();
         while out.len() < limit && high.is_none_or(|h| low < h) {
