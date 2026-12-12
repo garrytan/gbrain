@@ -2500,6 +2500,8 @@ async function extractMentionsFromDb(
   let created = 0;
   let removed = 0;
   const batch: LinkBatchInput[] = [];
+  // Pages with rows in `batch`, and pages a failed batch held rows for: never checkpointed, so a resume rescans them.
+  const batchPages = new Set<string>(), failedPages = new Set<string>();
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.by_mention.scan', remaining.length);
@@ -2509,14 +2511,16 @@ async function extractMentionsFromDb(
     try {
       created += await engine.addLinksBatch(batch, { auditSite: 'extract.by_mention' }); // gbrain-allow-direct-insert: gbrain extract --by-mention — canonical auto-link write from body-text mention scan
     } catch (e) {
+      for (const key of batchPages) failedPages.add(key);
       const msg = e instanceof Error ? e.message : String(e);
       if (jsonMode) {
         process.stderr.write(JSON.stringify({ event: 'batch_error', size: batch.length, error: msg }) + '\n');
       } else {
-        console.error(`  batch error (${batch.length} link rows lost): ${msg}`);
+        console.error(`  batch error (${batch.length} link rows lost; their pages will be retried on resume): ${msg}`);
       }
     } finally {
       batch.length = 0;
+      batchPages.clear();
     }
   }
 
@@ -2536,7 +2540,7 @@ async function extractMentionsFromDb(
 
   async function flushAndCheckpoint(force = false): Promise<void> {
     await flushBatch();
-    for (const key of pendingForFlush) completed.add(key);
+    for (const key of pendingForFlush) if (!failedPages.has(key)) completed.add(key);
     pendingForFlush.length = 0;
     if (dryRun) return;
     const now = Date.now();
@@ -2660,6 +2664,7 @@ async function extractMentionsFromDb(
           from_source_id: source_id,
           to_source_id: m.source_id,
         });
+        batchPages.add(key);
         if (batch.length >= BATCH_SIZE) {
           // The page that produced these batch entries stays UN-committed
           // until flushBatch succeeds. The push below happens AFTER the
