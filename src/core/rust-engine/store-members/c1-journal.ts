@@ -7,7 +7,7 @@
  * module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
  */
 import type { BrainEngine } from '../../engine.ts';
-import type { CounterRow } from '../../engine-sql/persistence-journal.ts';
+import type { AdmissionRate, CounterRow } from '../../engine-sql/persistence-journal.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -26,6 +26,17 @@ export const readJournalLimitRows: Member<'readJournalLimitRows'> = async (brain
 /** The existing counter rows of `keys` in key byte order (`COLLATE "C"`), unlocked; a missing key has no row. */
 export const readCounterRows: Member<'readCounterRows'> = async (brain, keys) =>
   await storeCall({ member: 'readCounterRows' }, () => brain.readCounterRows([...keys])) as CounterRow[];
+
+/**
+ * The brain's first request id and the latest 1,000 admissions of one principal or of the brain, as ADMISSION_RATE_SQL
+ * reads them. With `{ sample: false }` the answer keeps only the first request id, like FIRST_REQUEST_SQL.
+ */
+export const readAdmissionRate: Member<'readAdmissionRate'> = async (brain, principal, opts) => {
+  const rate = await storeCall({ member: 'readAdmissionRate' },
+    () => brain.readAdmissionRate(principal?.kind ?? null, principal?.id ?? null)) as AdmissionRate;
+  if (opts?.sample === false) return { first_request_id: rate.first_request_id, admissions: 0, age_seconds: null, gross: null, net: null };
+  return rate;
+};
 
 /** The principal's requests admitted under any of `requestIds` (uuids), in no order; a non-uuid id refuses. */
 export const readWriteRequestsByRequestIds: Member<'readWriteRequestsByRequestIds'> = async (brain, principalKind, principalId, requestIds) => {

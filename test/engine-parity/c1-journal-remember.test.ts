@@ -31,7 +31,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { admitWrite, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
+import { admitWrite, assertLifetimeIdHeadroom, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
 import type { Principal } from '../../src/core/persistence/model.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
@@ -203,6 +203,34 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     expect(segmented.at(-1)).toEqual({ key: null, value: String(new TextEncoder().encode('# Large\nfirst segment of the larger page\n## More\nsecond segment, so this page is the largest\n').byteLength) });
     return answers;
   });
+  // A full lifetime-id cap refuses with the quota contract; its remediation value reads the admission rate first.
+  parityTest('a full lifetime-id cap refuses a write with the quota contract, and readAdmissionRate reads the first id alone', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'setConfig', 'readJournalLimitRows', 'readCounterRows', 'readAdmissionRate'],
+  }, async engine => {
+    await admit(engine, ADMITTED);
+    const sampled = await strictly(() => engine.readAdmissionRate(local(WRITER)));
+    const firstOnly = await strictly(() => engine.readAdmissionRate(null, { sample: false }));
+    const firstOnlyWriter = await strictly(() => engine.readAdmissionRate(local(WRITER), { sample: false }));
+    await engine.setConfig('persistence.limits.brain_lifetime_ids', '1');
+    const brainFull = await outcome(() => assertLifetimeIdHeadroom(engine as never, local(WRITER), 1));
+    await engine.setConfig('persistence.limits.brain_lifetime_ids', '5');
+    await engine.setConfig('persistence.limits.principal_lifetime_ids', '1');
+    const writerFull = await outcome(() => assertLifetimeIdHeadroom(engine as never, local(WRITER), 1));
+    const answers = {
+      sampled: { first: sampled.first_request_id !== null, admissions: sampled.admissions, gross: sampled.gross },
+      firstOnly: { ...firstOnly, first_request_id: firstOnly.first_request_id === sampled.first_request_id },
+      firstOnlyWriter: { ...firstOnlyWriter, first_request_id: firstOnlyWriter.first_request_id === sampled.first_request_id },
+      brainFull, writerFull,
+    };
+    expect(answers.sampled).toEqual({ first: true, admissions: 1, gross: 4096 });
+    expect(answers.firstOnly).toEqual({ first_request_id: true, admissions: 0, age_seconds: null, gross: null, net: null });
+    expect(answers.firstOnlyWriter).toEqual(answers.firstOnly);
+    expect(brainFull).toStartWith('write_quota_exhausted: Write capacity exhausted:');
+    expect(brainFull).toContain('(1 used of 1)');
+    expect(writerFull).toStartWith('write_quota_exhausted: Write capacity exhausted:');
+    return answers;
+  });
+
   parityTest('admitWrite admits a local remember once, replays it, and refuses a lifecycle id or a replaced source', {
     // The graduation gate members (hasPersistenceTable, readGraduationGateRow) are not declared: SQL arms call them and
     // Rust never does (a Rust brain cannot hold a custody record); the fork case below pins both sides.
@@ -308,5 +336,5 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });
