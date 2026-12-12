@@ -10,8 +10,8 @@
  * skips the unfenceable ones in a loop, so each sweep of each serve process
  * transfers rows that can never be fenced and come back on the next sweep.
  * Why new: the unfenced-rows tests check what gets fenced, never what was read.
- * Seams: real PGLite (and Postgres through the e2e registration); `executeRaw`
- * is wrapped only to count the fact rows each query returns.
+ * Seams: real PGLite (and Postgres through the e2e registration);
+ * `listUnfencedFactRows` (the typed member the sweep reads through) is wrapped only to count the fact rows each read returns.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -38,17 +38,17 @@ function noPageOrHeld(outcome: { skipped_no_page: number; unbound_refused: Array
 
 async function plannedReads(sourceId?: string) {
   const returned: Array<{ entity_slug: string | null; source_id: string }> = [];
-  const original = engine.executeRaw.bind(engine);
-  (engine as { executeRaw: unknown }).executeRaw = async (sql: string, params?: unknown[]) => {
-    const out = await original(sql, params as never) as Array<Record<string, unknown>>;
-    for (const row of out) if ('fact' in row) returned.push(row as never);
+  const original = engine.listUnfencedFactRows.bind(engine);
+  (engine as { listUnfencedFactRows: unknown }).listUnfencedFactRows = async (opts: Parameters<BrainEngine['listUnfencedFactRows']>[0]) => {
+    const out = await original(opts);
+    for (const row of out) returned.push(row as never);
     return out;
   };
   try {
     const plan = await planUnfencedFacts(engine, sourceId === undefined ? {} : { sourceId });
     return { plan, returned };
   } finally {
-    (engine as { executeRaw: unknown }).executeRaw = original;
+    (engine as { listUnfencedFactRows: unknown }).listUnfencedFactRows = original;
   }
 }
 
