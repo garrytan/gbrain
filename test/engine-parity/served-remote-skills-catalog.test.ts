@@ -93,7 +93,7 @@ async function seedRevision(engine: BrainEngine, backend: ParityBackend, write: 
 }
 
 type Auth = { token: string; clientId: string; principal: { kind: 'legacy_token'; id: string }; sourceId: string; allowedSources: string[]; scopes: string[];
-  readsUnscoped: false; createdAt: null };
+  readsUnscoped: false; createdAt: null; member: null };
 
 /** Everything written to the console while `run` runs, as one text. */
 async function consoleOf(run: () => Promise<void>): Promise<string> {
@@ -152,7 +152,7 @@ parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one o
   expect(secret).toMatch(/^[0-9a-f]{64}$/);
   const minted = await mintLegacyToken(engine, { name: 'skill-reader', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
   const auth: Auth = { token: '', clientId: minted.id, principal: { kind: 'legacy_token', id: minted.id }, sourceId: 'default', allowedSources: ['default'],
-    scopes: ['read'], readsUnscoped: false, createdAt: null };
+    scopes: ['read'], readsUnscoped: false, createdAt: null, member: null };
   const seen: string[] = [];
 
   const first = await http(engine, 'list_skills', { schema_version: 2, limit: 1 }, auth, seen);
@@ -178,6 +178,26 @@ parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one o
     .toEqual({ badCursor: 'full_resync_required', unknown: 'skill_not_found', noAsset: 'skill_asset_not_found' });
   return generic({ first: first.body, second: second.body, badCursor: badCursor.code, all: all.body, detail: detail.body, asset: asset.body, unknown: unknown.code, noAsset: noAsset.code,
     leaked: false });
+}));
+
+// Value: protects=a remote reader that names a source learns that source's policy and incarnation; fails_when=the source status read runs raw SQL a Rust brain refuses, so the first page of a sourced list is refused; why_new=the cases above never pass source_id.
+parityTest('a remote schema 2 list_skills that names its source answers the source status, and a source outside the grant answers none', {
+  methods: ['readSharedSkillCatalogIdentity', 'listSharedSkillCatalogHeads', 'readSharedSkillPolicyRow', 'readAccessTokenMemberGrant'],
+}, (engine, backend) => inFreshHome(async () => {
+  await publishTwoSkills(engine, backend);
+  const minted = await mintLegacyToken(engine, { name: 'skill-reader', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+  const auth: Auth = { token: '', clientId: minted.id, principal: { kind: 'legacy_token', id: minted.id }, sourceId: 'default', allowedSources: ['default'],
+    scopes: ['read'], readsUnscoped: false, createdAt: null, member: null };
+  const seen: string[] = [];
+  const named = await http(engine, 'list_skills', { schema_version: 2, source_id: 'default' }, auth, seen);
+  const outside = await http(engine, 'list_skills', { schema_version: 2, source_id: 'absent-example' }, auth, seen);
+  const paged = await http(engine, 'list_skills', { schema_version: 2, source_id: 'default', limit: 1 }, auth, seen);
+  const next = await http(engine, 'list_skills', { schema_version: 2, source_id: 'default', limit: 1, cursor: paged.body.next_cursor }, auth, seen);
+  expect(named.ok).toBe(true);
+  expect(named.body.source_status).toMatchObject({ source_id: 'default', owner_only: false, policy_enabled: true, allow_follow: true });
+  expect(outside.body.source_status).toBeNull();
+  expect(next.body.source_status).toBeUndefined();
+  return generic({ named: named.body, outside: outside.body, paged: paged.body, next: next.body });
 }));
 
 /** The skill names a remote list_skills answered, or the refusal code and its reason. */
