@@ -268,6 +268,9 @@ pub struct PageInput {
     /// Only then does the page guard also look up the hash this store would have computed (see `put_page_in`); a hash the
     /// caller chose is the only one that names its page.
     pub content_hash_from_engine: bool,
+    /// Where the engine member turned a `-0` in `frontmatter` into `0` (each path is object keys and array indexes). The
+    /// store spelled it `-0.0` when it computed its own hash, so the guard puts it back before it recomputes that hash.
+    pub negative_zero_paths: Vec<Vec<Value>>,
     pub page_kind: Option<String>,
     pub effective_date: Option<String>,
     pub effective_date_source: Option<String>,
@@ -596,7 +599,40 @@ pub(crate) fn clean(text: &str) -> String {
 /// to the TypeScript digest for numbers and odd strings; callers that need parity pass
 /// `content_hash`.
 pub fn content_hash(input: &PageInput) -> String {
-    let mut frontmatter = input.frontmatter.clone().unwrap_or_default();
+    hash_page(input, input.frontmatter.clone())
+}
+
+/// The hash this store computed before the engine member sent its own: `content_hash` with each `-0` the member turned
+/// into `0` put back.
+fn legacy_content_hash(input: &PageInput) -> String {
+    let mut frontmatter = input.frontmatter.clone();
+    if let Some(map) = frontmatter.as_mut() {
+        for path in &input.negative_zero_paths {
+            if let Some(slot) = path_slot(map, path) {
+                *slot = Value::from(-0.0_f64);
+            }
+        }
+    }
+    hash_page(input, frontmatter)
+}
+
+fn path_slot<'a>(map: &'a mut Map<String, Value>, path: &[Value]) -> Option<&'a mut Value> {
+    let (first, rest) = path.split_first()?;
+    let mut slot = map.get_mut(first.as_str()?)?;
+    for step in rest {
+        slot = match (slot, step) {
+            (Value::Object(object), Value::String(key)) => object.get_mut(key.as_str())?,
+            (Value::Array(items), Value::Number(index)) => {
+                items.get_mut(usize::try_from(index.as_u64()?).ok()?)?
+            }
+            _ => return None,
+        };
+    }
+    Some(slot)
+}
+
+fn hash_page(input: &PageInput, frontmatter: Option<Map<String, Value>>) -> String {
+    let mut frontmatter = frontmatter.unwrap_or_default();
     for key in HASH_EPHEMERAL_KEYS {
         frontmatter.shift_remove(*key);
     }
@@ -1452,7 +1488,7 @@ pub(crate) fn put_page_in(
     // writes it without them, so the store's own hash over that write would name a different page.
     if input.content_hash_from_engine {
         if let Some(supplied) = input.content_hash.as_deref().filter(|h| !h.is_empty()) {
-            let computed = content_hash(input);
+            let computed = legacy_content_hash(input);
             if computed != supplied {
                 crate::facts::page_purges::refuse_purged_hash(&*tx, &record.source_id, &computed)?;
             }

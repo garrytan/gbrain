@@ -62,19 +62,30 @@ async function currentRevision(brain: StoreBrain, slug: string, sourceId: string
   return snapshot?.revision ?? null;
 }
 
+/** Where `value` holds a -0 (object keys and array indexes), which the JSON round trip below turns into 0. */
+function negativeZeroPaths(value: unknown, path: Array<string | number>): Array<Array<string | number>> {
+  if (Object.is(value, -0)) return [path];
+  if (Array.isArray(value)) return value.flatMap((item, index) => negativeZeroPaths(item, [...path, index]));
+  if (value !== null && typeof value === 'object') return Object.entries(value).flatMap(([key, item]) => negativeZeroPaths(item, [...path, key]));
+  return [];
+}
+
 /**
  * The page as the SQL engines store it, for the two inputs the store cannot read the way they do:
  *  - `content_hash`, when the caller sent none, is computed here, over the text as JavaScript holds it (and marked, so the
  *    store also refuses the hash it would have computed itself, which an older brain holds its purge records under).
- *    The store only sees the text after the addon call has turned a lone surrogate into U+FFFD, so it would hash two different lone halves alike, where
- *    `contentHash` (hashing JSON that spells each lone half out) tells them apart.
+ *    The store only sees the text after the addon call has turned a lone surrogate into U+FFFD, so it would hash two
+ *    different lone halves alike, where `contentHash` (hashing JSON that spells each lone half out) tells them apart.
  *  - the frontmatter goes through JSON as the SQL engines write it, so NaN and Infinity become null and -0 becomes 0;
- *    the addon refuses a non-finite number outright ("Failed to convert js number to serde_json::Number").
+ *    the addon refuses a non-finite number outright ("Failed to convert js number to serde_json::Number"). The paths of
+ *    the -0 values go along, so the store can recompute the hash it used to give such a page.
  */
-function sameAsSqlEngines(page: PageInput): PageInput & { content_hash_from_engine?: boolean } {
+function sameAsSqlEngines(page: PageInput): PageInput & { content_hash_from_engine?: boolean; negative_zero_paths?: Array<Array<string | number>> } {
+  const zeros = page.frontmatter ? negativeZeroPaths(page.frontmatter, []) : [];
   return {
     ...page,
     ...(page.content_hash ? {} : { content_hash: contentHash(page), content_hash_from_engine: true }),
+    ...(zeros.length ? { negative_zero_paths: zeros } : {}),
     ...(page.frontmatter ? { frontmatter: JSON.parse(JSON.stringify(page.frontmatter)) } : {}),
   };
 }
