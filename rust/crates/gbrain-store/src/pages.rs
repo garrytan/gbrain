@@ -622,7 +622,8 @@ pub fn content_hash(input: &PageInput) -> String {
         _ => None,
     };
     let mut tags = raw_tags.unwrap_or_default();
-    tags.sort();
+    // JavaScript's default `sort()` orders by UTF-16 code unit, not by UTF-8 byte.
+    tags.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     let envelope = json!({
         "title": input.title,
         "type": input.page_type,

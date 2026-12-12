@@ -24,9 +24,9 @@ export const getTags: StoreMember<[slug: string, opts?: GetTagsOpts], string[]> 
   const sourceIds = namedSourceIds((scope.sourceIds as unknown[] | undefined)?.length ? (scope.sourceIds as unknown[]) : [scope.sourceId ?? 'default']);
   if (!sourceIds.length) return [];
   const excludePrivate = storePagePolicy('getTags', scope.excludePrivate, { callerReaders: true }) ?? null;
-  const tags: string[] = await storeCall({ member: 'getTags', slug }, () =>
+  // The store returns them in byte order, as the SQL engines' `ORDER BY tag` does; a JavaScript `sort()` would order by UTF-16 unit.
+  return storeCall({ member: 'getTags', slug }, () =>
     brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true, excludePrivate }));
-  return tags.sort();
 };
 
 /** Removes the page's import-claimed tags that are not in `keep`; a missing page is no error. */
