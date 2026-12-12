@@ -16,7 +16,8 @@ const missingTable = (table: string) => Object.assign(new Error(`relation "${tab
 
 /** A transaction handle whose statements throw `error` (the withdrawal-subject move, which runs outside a savepoint, succeeds). */
 function tx(error: Error): Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'> {
-  const savepoint = { executeRaw: async () => { throw error; } } as unknown as BrainEngine;
+  // The re-key's loser read is the typed member listRekeyLosers now (master ran it as a raw statement): it fails with the same error.
+  const savepoint = { executeRaw: async () => { throw error; }, listRekeyLosers: async () => { throw error; } } as unknown as BrainEngine;
   return {
     transaction: (async <T>(fn: (t: BrainEngine) => Promise<T>) => fn(savepoint)) as BrainEngine['transaction'],
     executeRaw: (async () => []) as BrainEngine['executeRaw'],
