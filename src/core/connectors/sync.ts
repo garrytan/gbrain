@@ -643,7 +643,7 @@ export async function runConnectorSync(
   return base;
 }
 
-function createBaseSyncResult(provider: string): ConnectorSyncResult {
+function createBaseSyncResult(provider: ConnectorProviderName): ConnectorSyncResult {
   return {
     status: 'success',
     provider,
