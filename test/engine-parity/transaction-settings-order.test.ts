@@ -90,4 +90,19 @@ describe('engine parity: one ordered transaction stream', () => {
     }).then(() => 'returned', () => 'dropped');
     return { ended, settings: fold(await tx.readTransactionSettings([PROTOCOL])) };
   }));
+
+  parityTest('a declaration made through the parent handle from inside the nested callback runs inside the nested transaction', {
+    methods: ['transaction', 'applyTransactionSettings', 'declarePersistence', 'readTransactionSettings'],
+  }, async (engine) => engine.transaction(async (tx) => {
+    await tx.applyTransactionSettings([PROTOCOL], ['1']);
+    const inside = await tx.transaction(async (inner) => {
+      await tx.declarePersistence();
+      return fold(await inner.readTransactionSettings([PROTOCOL]));
+    });
+    const ended = await tx.transaction(async () => {
+      await tx.declarePersistence();
+      throw new Error('drop the savepoint');
+    }).then(() => 'returned', () => 'dropped');
+    return { inside, ended, settings: fold(await tx.readTransactionSettings([PROTOCOL])) };
+  }));
 });
