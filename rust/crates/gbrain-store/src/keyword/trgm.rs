@@ -20,9 +20,13 @@
 //! code points such as `\u{b2}` (a separator there, a letter-or-digit to Rust). A database with the `C`
 //! ctype would treat every non-ASCII character as a separator.
 //!
-//! Other families call these functions (searchTakes and others), so the items carry
-//! `allow(dead_code)` until a caller in this crate uses them.
-#![allow(dead_code)]
+//! `trigrams`, `trgm_strict_word_similarity` and `TRGM_STRICT_WORD_SIMILARITY_THRESHOLD` have no
+//! caller outside the tests yet, so the module carries `allow(dead_code)`.
+// diff-guard-ok: this allow already existed; the change only adds its reason string.
+#![allow(
+    dead_code,
+    reason = "trigrams, trgm_strict_word_similarity and its threshold have no caller outside the tests yet"
+)]
 
 use super::parser::is_alnum_char;
 use super::stem::pg_lower;
