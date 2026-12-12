@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test';
 import * as m from '../src/core/engine-sql/part7b-71a.ts';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
+import { flat } from './helpers/part7b-74-same-statements.ts';
 
 /**
  * Caller SQL pins for the 71a conversation-fact members (part 7b, area 71a). Each literal below is the statement text and
  * bind vector the master caller (509054b0be; the tombstone-or-superseded read: 81632caf90) sent through `executeRaw`, captured by running the master caller against a
  * recording engine (src/core/facts/conversation-*.ts, relink*.ts at that commit). The engine-sql leaf renders through
  * `sqlFragment`, which renumbers `$n`, so both sides are compared with every `$n` replaced by the JSON of the value it
- * binds and whitespace collapsed: the same predicate over the same bind values, whatever the placeholder spelling.
+ * binds and the SQL layout outside quotes collapsed: the same predicate over the same bind values, whatever the placeholder spelling.
  */
 type Call = { text: string; params: unknown[] };
 const MASTER: Record<string, Call> = {
@@ -45,7 +46,8 @@ const MASTER: Record<string, Call> = {
   activeCount: { text: "SELECT count(*)::int AS n FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2\n    AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[]))", params: ["s", "conversations/a", ["cli:extract-conversation-facts:terminal:v2", "cli:extract-conversation-facts:non-extractable:v2", "cli:extract-conversation-facts:terminal"]] }
 };
 
-const canon = (c: Call): string => c.text.replace(/\$(\d+)/g, (_s, n) => JSON.stringify(c.params[Number(n) - 1])).replace(/\s+/g, ' ').trim();
+/** Quote-aware: layout is normalized, but a quoted literal or an inlined bind value is kept byte for byte. */
+const canon = (c: Call): string => flat(c);
 
 function recorder(rows: unknown[][] = []): { exec: SqlExecutor; calls: Call[] } {
   const calls: Call[] = [];
@@ -105,4 +107,11 @@ test('the unified fact_relink_attempts upsert keeps its master effect: five mast
   await m.upsertFactRelinkAttempt(exec, 's', { factId: 1, outcome: 'o', reason: 'r', tier: 'model', model: 'm', targetSlug: null, runId: 'run' });
   expect(calls[0]!.text).toContain('ON CONFLICT (source_id, fact_id) DO UPDATE SET');
   expect(calls[0]!.params).toEqual(['s', 1, 'o', 'r', 'model', 'm', null, 'run']);
+});
+
+test('the pin keeps a quoted literal and an inlined bind value byte for byte, and only the layout outside quotes is free', () => {
+  const like = (pattern: string, value: string) => canon({ text: `SELECT 1 FROM facts f\n  WHERE f.context LIKE '${pattern}' AND f.slug = $1`, params: [value] });
+  expect(like('%entity relinked from %', 'a b')).toBe(canon({ text: "SELECT 1 FROM facts f WHERE f.context LIKE '%entity relinked from %' AND f.slug = $1", params: ['a b'] }));
+  expect(like('%entity  relinked from %', 'a b')).not.toBe(like('%entity relinked from %', 'a b'));
+  expect(like('%entity relinked from %', 'a  b')).not.toBe(like('%entity relinked from %', 'a b'));
 });
