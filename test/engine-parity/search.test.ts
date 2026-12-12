@@ -440,6 +440,33 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector refuses a fractional offset whose whole part is past the int4 range as out of range',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // Postgres reads an integer's digits until the value overflows and only then looks for trailing text, so a number with a
+      // fraction is `out of range` when its whole part does not fit the type and `invalid input syntax` when it does.
+      // The index-walk statement binds its window as int4 (`-2147484000.125` is the window of the first offset below);
+      // the type-filtered statement binds bigint, which holds every one of these whole parts and refuses the fraction.
+      const OFFSETS = [-2147484100.125, -3000000000.25, -50000000000.5, -2147483748.5, -2147483747.5, -1073741924.5, 2147484100.125, 1073741923.5, 1.5];
+      const out: Record<string, string> = {};
+      for (const [form, opts] of [['walk', {}], ['narrowed', { type: 'note' }]] as Array<[string, Record<string, unknown>]>) {
+        for (const offset of OFFSETS) {
+          try {
+            const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, ...opts });
+            out[`${form} ${offset}`] = `ok ${rows.length} rows`;
+          } catch (e) {
+            out[`${form} ${offset}`] = `refused ${(e as Error).message}`;
+          }
+        }
+      }
+      expect(out['walk -2147484100.125']).toBe('refused value "-2147484000.125" is out of range for type integer');
+      expect(out['walk -2147483748.5']).toBe('refused invalid input syntax for type integer: "-2147483648.5"');
+      expect(out['narrowed -2147484100.125']).toBe('refused invalid input syntax for type bigint: "-2147484000.125"');
+      return out;
+    },
+  );
+
+  parityTest(
     'searchVector takes its offset statement from the column, not from the length of the query vector',
     { methods: ['searchVector'] },
     async (engine) => {

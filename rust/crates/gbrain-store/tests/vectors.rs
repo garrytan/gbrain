@@ -211,6 +211,39 @@ fn an_offset_the_index_walk_statement_cannot_hold_is_refused_not_saturated() {
 }
 
 #[test]
+fn a_fractional_window_whose_whole_part_is_past_int4_is_refused_as_out_of_range() {
+    // Captured from PGLite and Postgres 17 (unscoped, limit 20). Postgres reads an integer's digits until the value
+    // overflows and only then looks at trailing text, so a fraction is `out of range` when its whole part does not
+    // fit the type and `invalid input syntax` when it does. The window is the offset plus 100.
+    assert_eq!(
+        walk(json!(-2147484100.125)),
+        refused("value \"-2147484000.125\" is out of range for type integer")
+    );
+    assert_eq!(
+        walk(json!(-3000000000.25)),
+        refused("value \"-2999999900.25\" is out of range for type integer")
+    );
+    assert_eq!(
+        walk(json!(-50000000000.5)),
+        refused("value \"-49999999900.5\" is out of range for type integer")
+    );
+    // The whole part -2147483648 still fits an int4, so the fraction is what Postgres refuses.
+    assert_eq!(
+        walk(json!(-2147483748.5)),
+        refused("invalid input syntax for type integer: \"-2147483648.5\"")
+    );
+    assert_eq!(
+        walk(json!(-2147483747.5)),
+        refused("invalid input syntax for type integer: \"-2147483647.5\"")
+    );
+    // The bigint statement holds those whole parts and refuses the fraction.
+    assert_eq!(
+        joined(json!(-2147484100.125)),
+        refused("invalid input syntax for type bigint: \"-2147484000.125\"")
+    );
+}
+
+#[test]
 fn an_offset_whose_fraction_vanishes_in_the_window_is_refused_as_bigint_text() {
     // 100 + EPSILON is exactly 100 in a double, so the window is a whole number; the offset itself is bound as
     // bigint text, `2.220446049250313e-16`, which Postgres refuses.
