@@ -349,8 +349,17 @@ naming what it must become; rows only shrink. Rules: the script's header.
 in code and in comments, has a row in `scripts/remote-flag-reads-baseline.tsv`
 (`path`, unit, count, class, note; byte-sorted, no line numbers). A read is
 `ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===` /
-`remote !==`, a destructured `{ remote }` binding, or `isRemoteCaller(`,
-counted per (file, enclosing function or op name). A local
+`remote !==` (or written the other way round: `false === c.remote`), a destructured `{ remote }` binding (also a computed
+`{ ['remote']: r }` key and an assignment target `({ remote } = ctx)`),
+`ctx['remote']`, `.remote` on a parameter or variable typed as an operation
+context (OperationContext, ForwardedOperationContext, an alias or extension of
+one) or on an op `handler`'s first parameter, or `isRemoteCaller(` and
+`isRemoteCaller` under another name (an import or export alias, a destructured
+or assigned alias, every call of it, and a bare reference such as a callback
+argument), counted per (file, enclosing function or op name). The scan is
+syntactic, with no type checker: `const c = ctx; c.remote`, a callback typed
+only by context (other than `handler`), a non-literal computed key and a
+namespace-import alias call (`ns.alias(`) are not seen. A local
 `gbrain <op> --as <member>` preview runs handlers with `ctx.remote === false`,
 so a read-visibility decision keyed on the caller flag leaks to the preview;
 visibility is decided with `appliesHiddenCitationPolicy(ctx)`,

@@ -1,14 +1,16 @@
 # Remote flag read ratchet baseline (docs/ci-guards.md#remote-flag-reads).
 # Enforced by scripts/check-remote-flag-reads.ts via `bun run check:remote-flag-reads` (in verify).
-# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `isRemoteCaller(`), code and comments, per (path, enclosing unit).
+# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `ctx['remote']`, `.remote` on an operation-context typed parameter, `isRemoteCaller(` and its aliases), code and comments, per (path, enclosing unit).
 # Rows: path<TAB>unit<TAB>count<TAB>class<TAB>note, byte-sorted by path then unit.
 #   class  WRITE-TRUST | TRANSPORT | COMMENT | OPEN (an open read-visibility row, to be converted; see the script header); every row names its reason
 # The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.
 # ceiling-ops pins the rows under src/core/ops/ and src/core/verbs the same way, on its own.
-# Never raise a ceiling or a count or add a row; the check fails any commit that does, except the one scope-change commit.
-# ceiling: 749
-# ceiling-ops: 184
+# Never raise a ceiling or a count or add a row; the check fails any commit that does, except a scope change: a commit that widens the scanner (SCANNER_VERSION) and adds one marker line below.
+# A marker is `# scope-change: scanner=<N> ceiling=<from>-><to> <reason>`, matched by content and never edited or removed once committed.
 # scope-change: 3491526282f94143d00e83f36f03e5e3cd494634
+# scope-change: scanner=2 ceiling=749->758 the scan now also counts ctx['remote'], computed destructured keys, .remote on operation-context typed parameters, aliased, re-exported or bare isRemoteCaller, and a comparison written the other way round (=== x.remote); it found 9 new reads: 7 in src/core/rust-engine/served/remote-member-policy.ts (isRemoteCaller passed as a predicate), 1 in src/core/brain-repo-durability.ts and 1 in src/core/feedback/record.ts (comparisons); none under src/core/ops or src/core/verbs
+# ceiling: 758
+# ceiling-ops: 184
 src/cli/as-preview.ts	<module>	1	COMMENT	every counted read is in a comment: or access.members_read_lineage, and the owner's audience members; GBRA-108 design 1: a labelled-only member's 
 src/cli/enforced-member-classes.ts	EnforcedClass	1	COMMENT	every counted read is in a comment: - write: write-checked. A trusted local write (ctx.remote false, landing exactly where and as visible as it la
 src/cli/search-timings.ts	cliSearchTimings	1	TRANSPORT	out.remote is a recorded timing phase, not caller trust; computes CLI accounting without selecting stored data.
@@ -66,6 +68,7 @@ src/core/belief/append.ts	isOwnerWrite	1	WRITE-TRUST	Determines whether a stored
 src/core/belief/ledger.ts	finalizeBeliefEvents	1	WRITE-TRUST	Line 461 passes batch request authority (remote) and ownerEdit into appendBeliefEvents, where an owner release of a redaction needs a trusted local write (ledger.ts:53-54). Caller: withBeliefBatch (ledger.ts:119), whose batch options come from publicationBeliefOptions (ledger.ts:534-538).
 src/core/belief/ledger.ts	publicationBeliefOptions	2	WRITE-TRUST	publicationBeliefOptions derives write provenance/ownerEdit from the journaled mutation authority when publishing belief events, not from a reader.
 src/core/bootstrap/verify.ts	<module>	1	COMMENT	every counted read is in a comment: seam is: write via the REAL put_page op handler (ctx.remote:false) →
+src/core/brain-repo-durability.ts	headMatchesOrigin	1	TRANSPORT	`remote` is the sha git printed for origin/<branch>, compared with the local head sha; a git ref comparison, not OperationContext.remote or caller trust, and it selects no stored data.
 src/core/code-graph-readiness.ts	resolveCodeReadiness	3	TRANSPORT	input flag: code-intel.ts passes appliesHiddenCitationPolicy(ctx), and its wrapper refuses a preview before readiness reads (task E3).
 src/core/company-brain/admission.ts	assertCompanyBrainCaller	1	WRITE-TRUST	Authorizes company source administration/ingestion for trusted local writer authority and rejects remote job writers; mutation admission, not a preview read.
 src/core/config.ts	GBrainConfig	1	COMMENT	every counted read is in a comment: Local CLI callers (`ctx.remote === false`) bypass the gate entirely.
@@ -112,7 +115,7 @@ src/core/facts/subject-infer-write.ts	inferMissingSubjects	1	WRITE-TRUST	inferMi
 src/core/facts/write-single.ts	writeSingleFact	1	TRANSPORT	forwards to a preview-aware helper/policy answer: writeSingleFact passes resolveExcludePrivatePages(engine,input.remote) to factWithdrawnRefusal; this helper consults current preview ALS and suppresses withdrawal detail for --as. Its raw remote argument is accompanied by the aware exclusion floor on this call path.
 src/core/feedback/record.ts	canTeachSource	1	WRITE-TRUST	canTeachSource authorizes rating/feedback updates on the source. It is write permission, not which retrieval result is read.
 src/core/feedback/record.ts	captureContext	2	WRITE-TRUST	captureContext preserves actual remote mark and member claim for background insertRetrievalEvents/applyRatings jobs; ALS callerAccessRecord is independently captured including preview policy. This is write replay authorization.
-src/core/feedback/record.ts	sameContext	1	WRITE-TRUST	Batching key that compares captured job remote marks; captureContext (record.ts:123) sets remote from ctx.remote !== false, so a preview's queued retrieval-event and rating writes run under local trust and batch only with the same mark.
+src/core/feedback/record.ts	sameContext	2	WRITE-TRUST	Batching key that compares captured job remote marks; captureContext (record.ts:123) sets remote from ctx.remote !== false, so a preview's queued retrieval-event and rating writes run under local trust and batch only with the same mark. The count also holds the right-hand b.remote of the same comparison, counted since the scan reads a comparison written either way round.
 src/core/fence-repair/repair-io.ts	loadFenceSource	1	TRANSPORT	input flag for the owner refusal text (task G2); repair is CLI_ONLY and refuses --as (main.ts:370).
 src/core/fence-repair/repair-io.ts	writeFenceRepair	1	COMMENT	every counted read is in a comment: Writes one repaired candidate through its mode's path. Trusted local callers only (the caller checks `ctx.remo
 src/core/fix-routing.ts	routingFlagsFor	3	TRANSPORT	Decides whether --brain and --source are pinned into suggested argv (brain only when !opts.remote); pinRouting callers pass a transport fact (agent-output.ts:333 and :349 use ctx.transport === 'http') or nothing (extraction-lag.ts:177, persistence/write-wait.ts:145); this shapes the suggested command, not visibility.
@@ -400,8 +403,10 @@ src/core/rust-engine/owner-ipc/remote-check.ts	ownerRemoteRefusal	1	TRANSPORT	re
 src/core/rust-engine/owner-ipc/server.ts	runInCallerScope	1	TRANSPORT	restores the remote-caller context from the IPC frame; transport.
 src/core/rust-engine/owner-ipc/whole-op.ts	carriesUnforwardedAuthority	1	WRITE-TRUST	Called by forwardLocalOwnerWrite at :404-410 to decide eligibility for forwarding a local write under its writer registration.
 src/core/rust-engine/owner-ipc/whole-op.ts	forwardRemoteWholeOperation	1	COMMENT	every counted read is in a comment: without its token (a narrowing claim); the server runs the operation's own handler with ctx.remote true. A han
-src/core/rust-engine/served/remote-member-policy.ts	guardedMember	2	TRANSPORT	isRemoteCaller() selects the remote guard; a --as preview is routed through readsAs(member) on the next branch.
+src/core/rust-engine/served/remote-member-policy.ts	guardedCall	2	TRANSPORT	passes the isRemoteCaller predicate (not a flag value) to remoteTrustFloor and remoteTrustFloorGate, which refuse an unfilterable credential-floor read for a remote caller; they select the guard, not stored data, and a --as preview is routed separately by readsAs(member).
+src/core/rust-engine/served/remote-member-policy.ts	guardedMember	6	TRANSPORT	isRemoteCaller() selects the remote guard; a --as preview is routed through readsAs(member) on the next branch. Four more count the bare isRemoteCaller passed as the predicate to retrievalEventPolicy, remoteArgScope, remoteFactIdGuard and remoteOutputGuard, which call it to pick the guard, not to select stored data.
 src/core/rust-engine/served/remote-member-policy.ts	readsAs	1	TRANSPORT	helper: isRemoteCaller() or readsAsRemoteCaller() decides which served members get the member read guard (task B).
+src/core/rust-engine/served/remote-member-policy.ts	remoteMemberPolicy	1	TRANSPORT	passes the isRemoteCaller predicate to remoteTrustFloorGate, which refuses an unfilterable credential-floor read for a remote caller; it selects the guard, not stored data.
 src/core/rust-engine/served/remote-registry-guard.ts	remoteRegistryGuard	1	TRANSPORT	not --as reachable: Raw isRemoteCaller selects scoped source/config answers only when memberKey is also true (caller supplied by server.ts:797 or session-calls.ts:222).
 src/core/rust-engine/served/remote-whole-ops.ts	<module>	1	COMMENT	every counted read is in a comment: contract as in process, with `ctx.remote` true and the remote caller mark on, under the access record B3 prove
 src/core/rust-engine/served/stored-slug-claim.ts	storedSlugClaimHolds	1	WRITE-TRUST	The only caller is session-calls.ts:249 for a storedSlug claim; claimedSources returns null before reading for every non-listed member (:31-50).

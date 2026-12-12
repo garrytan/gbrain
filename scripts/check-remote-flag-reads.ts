@@ -23,11 +23,33 @@
  *     (regex `\b(?:ctx|opts)\??\.remote\b`);
  *   - any compared `remote` (`x.remote === ...`, `remote !== ...`; regex
  *     `\bremote\s*[!=]==`);
+ *   - a `remote` compared from the other side (`false === c.remote`, `true !== remote`;
+ *     regex `[!=]==\s*(?:[\w$]+\??\.)*remote\b`, not followed by `.`, `(` or `[`, so
+ *     `s !== remote.sha` on a git remote object is not a read);
  *   - `isRemoteCaller(` (its calls and its definition);
  *   - a destructured `remote` binding in code (`const { remote } = ctx`,
  *     `({ remote }: OperationContext) =>`, `{ remote: r }`), found with the
  *     TypeScript compiler API.
- * `ctx['remote']` and an uncompared `reader.remote` are not counted.
+ *   - `ctx['remote']`, `ctx["remote"]`, `opts['remote']`, `ctx?.['remote']`
+ *     (regex, at the `remote` token);
+ *   - a computed destructured key (`const { ['remote']: r } = ctx`) and an
+ *     assignment target (`({ remote: r } = ctx)`, `({ remote } = ctx)`);
+ *   - `.remote`, `?.remote` and `['remote']` on a parameter or annotated
+ *     variable whose type names an operation context (OperationContext,
+ *     ForwardedOperationContext, any `...OpCtx`, an import alias of one, a local
+ *     `type`/`interface` built on one, through Readonly/Partial/unions), and on
+ *     the first parameter of an operation object's `handler`;
+ *   - `isRemoteCaller` under another name: `import { isRemoteCaller as x }`,
+ *     `export { isRemoteCaller as y }` (and a re-export of y elsewhere),
+ *     `const { isRemoteCaller: q } = ...`, `const f = isRemoteCaller`: the
+ *     aliasing site counts one, and so does every call of the alias in that or
+ *     an importing file; a bare reference (`guard(member, fn, isRemoteCaller)`)
+ *     counts one too.
+ * An uncompared `reader.remote` is not counted. Limits of the syntactic scan
+ * (no type checker): a flag read through `const c = ctx; c.remote`, through a
+ * callback typed only by context (any callback other than `handler`), through a
+ * computed key that is not a literal, or through a namespace import's alias
+ * call (`ns.alias(`) is not seen.
  *
  * Keying: an occurrence belongs to its enclosing unit, named by the TypeScript
  * compiler API: an operation object (an object literal with a string `name` and
@@ -144,7 +166,7 @@ export const BASELINE_REL = 'scripts/remote-flag-reads-baseline.tsv';
 const ANCHOR = 'docs/ci-guards.md#remote-flag-reads';
 export const CLASSES = new Set(['WRITE-TRUST', 'TRANSPORT', 'COMMENT', 'OPEN']);
 /** The scanner's version. A scope-change marker names the version it was written for; the commit adding it must set this number to it. */
-export const SCANNER_VERSION = 1;
+export const SCANNER_VERSION = 2;
 const SCRIPT_REL = 'scripts/check-remote-flag-reads.ts';
 /** The one commit that widened the scope to all of src before markers existed; a `# scope-change: <sha>` line is only honoured as a note when it names this sha. */
 const PINNED_SCOPE_CHANGE = '3491526282f94143d00e83f36f03e5e3cd494634';
@@ -154,7 +176,9 @@ const OPS_SCOPE = (path: string): boolean => path.startsWith('src/core/ops/') ||
 /** Text patterns; each counts the position of its `remote` token (or of `isRemoteCaller`), so one token is one read. */
 const READS: Array<{ re: RegExp; at: (m: RegExpMatchArray) => number }> = [
   { re: /\b(?:ctx|opts)\??\.remote\b/g, at: (m) => (m.index ?? 0) + m[0].length - 'remote'.length },
+  { re: /\b(?:ctx|opts)(?:\?\.)?\[\s*(['"`])remote\1\s*\]/g, at: (m) => (m.index ?? 0) + m[0].indexOf('remote') },
   { re: /\bremote(?=\s*[!=]==)/g, at: (m) => m.index ?? 0 },
+  { re: /[!=]==\s*(?:[\w$]+\??\.)*remote\b(?!\s*[.(\[]|\?\.)/g, at: (m) => (m.index ?? 0) + m[0].length - 'remote'.length },
   { re: /\bisRemoteCaller\(/g, at: (m) => m.index ?? 0 },
 ];
 const FIX = 'decide read visibility with appliesHiddenCitationPolicy(ctx), worldOnlyFacts(...) or readerSourceScope(ctx), never with ctx.remote (a local `--as <member>` preview runs with ctx.remote === false)';
@@ -247,26 +271,160 @@ export function inComment(sf: ts.SourceFile, pos: number): boolean {
   }
 }
 
-/** The `remote` name of each destructured binding (`const { remote } = ctx`, `({ remote }: Ctx) =>`, `{ remote: r }`). */
-function destructuredRemote(sf: ts.SourceFile): number[] {
+const RC = 'isRemoteCaller';
+/** A type name that stands for an operation context: OperationContext, ForwardedOperationContext, OpCtx, ... */
+const CONTEXT_TYPE = /(?:Operation|Op)(?:Context|Ctx)$/;
+
+/** The string a property key or element argument spells, when it is a literal: `remote`, 'remote', "remote", `remote`, ['remote']. */
+function literalKey(n: ts.Node | undefined): string | null {
+  if (!n) return null;
+  if (ts.isComputedPropertyName(n)) return literalKey(n.expression);
+  return ts.isIdentifier(n) || ts.isStringLiteralLike(n) ? n.text : null;
+}
+const keyIsRemote = (n: ts.Node | undefined): boolean => !!n && (ts.isComputedPropertyName(n) ? literalKey(n) === 'remote' && !ts.isIdentifier(n.expression) : (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && n.text === 'remote');
+
+/** Whether an object literal is the target of a destructuring assignment (`({ remote: r } = ctx)`, `for ({ remote } of xs)`, a nested pattern). */
+function isAssignTarget(n: ts.Node): boolean {
+  const p = n.parent;
+  if (!p) return false;
+  if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === n;
+  if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === n;
+  if (ts.isPropertyAssignment(p)) return p.initializer === n && isAssignTarget(p.parent);
+  if (ts.isArrayLiteralExpression(p)) return isAssignTarget(p);
+  if (ts.isSpreadElement(p) || ts.isParenthesizedExpression(p)) return isAssignTarget(p);
+  return false;
+}
+
+/** The context-type names a file can use: the standard ones, their import aliases, and local aliases or extensions of them. */
+function contextTypes(sf: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  const mentions = (t: ts.Node | undefined): boolean => {
+    let hit = false;
+    const walk = (n: ts.Node): void => {
+      if (ts.isTypeReferenceNode(n)) {
+        const id = ts.isQualifiedName(n.typeName) ? n.typeName.right : n.typeName;
+        if (CONTEXT_TYPE.test(id.text) || names.has(id.text)) hit = true;
+      }
+      ts.forEachChild(n, walk);
+    };
+    if (t) walk(t);
+    return hit;
+  };
+  const decls: ts.Node[] = [];
+  const collect = (n: ts.Node): void => {
+    if (ts.isImportSpecifier(n) && CONTEXT_TYPE.test((n.propertyName ?? n.name).text)) names.add(n.name.text);
+    else if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n)) decls.push(n);
+    ts.forEachChild(n, collect);
+  };
+  collect(sf);
+  for (let round = 0; round < 4; round++) {
+    for (const d of decls) {
+      if (ts.isTypeAliasDeclaration(d) && mentions(d.type)) names.add(d.name.text);
+      else if (ts.isInterfaceDeclaration(d) && d.heritageClauses?.some((h) => h.types.some((t) => mentions(t)))) names.add(d.name.text);
+    }
+  }
+  (names as Set<string> & { mentions?: (t: ts.Node | undefined) => boolean }).mentions = mentions;
+  return names;
+}
+
+/**
+ * Every position of a `remote` read that only the syntax tree can see:
+ *   - a destructured binding or assignment target (`const { remote } = ctx`,
+ *     `({ remote: r }: OperationContext) =>`, `{ ['remote']: r }`, `({ remote } = ctx)`);
+ *   - `.remote`, `?.remote` and `['remote']` on an identifier declared with an operation-context type
+ *     (a parameter or a variable annotated OperationContext, an import alias of it, a local alias or
+ *     extension of it) and on the first parameter of an operation's `handler`;
+ *   - `isRemoteCaller` reached under another name: `import { isRemoteCaller as x }`,
+ *     `export { isRemoteCaller as y }` (also through a re-export in another file, by exported name),
+ *     `const { isRemoteCaller: q } = ...`, `const f = isRemoteCaller`, and every call of or bare
+ *     reference to such a name, or a bare reference to `isRemoteCaller` itself (`xs.filter(isRemoteCaller)`).
+ */
+function astReads(sf: ts.SourceFile, aliasExports: ReadonlySet<string>): { positions: number[]; exported: Set<string> } {
   const out: number[] = [];
+  const exported = new Set<string>();
+  const types = contextTypes(sf);
+  const mentions = (types as Set<string> & { mentions?: (t: ts.Node | undefined) => boolean }).mentions!;
+  const aliases = new Set<string>();
+  const typed: Array<{ name: string; scope: ts.Node }> = [];
+
+  // pass 1: aliases and typed names
+  const declare = (n: ts.Node): void => {
+    if (ts.isImportSpecifier(n)) {
+      const imported = (n.propertyName ?? n.name).text;
+      if (imported === RC && n.name.text !== RC) { aliases.add(n.name.text); out.push((n.propertyName ?? n.name).getStart(sf)); }
+      else if (aliasExports.has(imported)) aliases.add(n.name.text);
+    } else if (ts.isExportSpecifier(n)) {
+      const from = (n.propertyName ?? n.name).text;
+      if (from === RC && n.name.text !== RC) { exported.add(n.name.text); out.push((n.propertyName ?? n.name).getStart(sf)); }
+      else if (n.name.text !== from && (aliases.has(from) || aliasExports.has(from))) exported.add(n.name.text);
+    } else if (ts.isBindingElement(n) && n.propertyName && literalKey(n.propertyName) === RC && ts.isIdentifier(n.name) && n.name.text !== RC) {
+      aliases.add(n.name.text); out.push(n.propertyName.getStart(sf));
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isIdentifier(n.initializer) && (n.initializer.text === RC || aliases.has(n.initializer.text))) {
+      aliases.add(n.name.text);
+    }
+    if (ts.isParameter(n) && ts.isIdentifier(n.name) && (n.parent as ts.FunctionLikeDeclaration).body && mentions(n.type)) typed.push({ name: n.name.text, scope: (n.parent as ts.FunctionLikeDeclaration).body! });
+    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && mentions(n.type)) {
+      let scope: ts.Node = n.parent;
+      while (scope.parent && !ts.isBlock(scope) && !ts.isSourceFile(scope) && !ts.isModuleBlock(scope)) scope = scope.parent;
+      typed.push({ name: n.name.text, scope });
+    }
+    if (ts.isObjectLiteralExpression(n) && opName(n, sf) !== null) {
+      for (const p of n.properties) {
+        const fn = ts.isPropertyAssignment(p) && propName(p.name, sf) === 'handler' && isFn(p.initializer) ? (p.initializer as ts.ArrowFunction | ts.FunctionExpression)
+          : ts.isMethodDeclaration(p) && propName(p.name, sf) === 'handler' ? p : undefined;
+        const first = fn?.parameters[0];
+        if (fn?.body && first && ts.isIdentifier(first.name)) typed.push({ name: first.name.text, scope: fn.body });
+      }
+    }
+    ts.forEachChild(n, declare);
+  };
+  // alias declarations can follow their use in source order (hoisting), so run the declaration pass until it stops growing
+  let size = -1;
+  for (let round = 0; round < 3 && size !== aliases.size + exported.size; round++) { size = aliases.size + exported.size; out.length = 0; typed.length = 0; declare(sf); }
+
+  // pass 2: reads
   const visit = (n: ts.Node): void => {
-    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
-      const key = n.propertyName ?? n.name;
-      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === 'remote') out.push(key.getStart(sf));
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && keyIsRemote(n.propertyName ?? n.name)) out.push((n.propertyName ?? n.name).getStart(sf));
+    else if (ts.isObjectLiteralExpression(n) && isAssignTarget(n)) {
+      for (const p of n.properties) {
+        if (ts.isShorthandPropertyAssignment(p) && p.name.text === 'remote') out.push(p.name.getStart(sf));
+        else if (ts.isPropertyAssignment(p) && keyIsRemote(p.name)) out.push(p.name.getStart(sf));
+      }
+    } else if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && n.name.text === 'remote' && typed.some((t) => t.name === (n.expression as ts.Identifier).text && t.scope.pos <= n.pos && n.end <= t.scope.end)) {
+      out.push(n.name.getStart(sf));
+    } else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === 'remote') {
+      const id = n.expression;
+      if (ts.isIdentifier(id) && (id.text === 'ctx' || id.text === 'opts' || typed.some((t) => t.name === id.text && t.scope.pos <= n.pos && n.end <= t.scope.end))) out.push(n.argumentExpression.getStart(sf) + 1);
+    } else if (ts.isIdentifier(n) && (aliases.has(n.text) || n.text === RC) && isValueUse(n)) {
+      const call = (ts.isCallExpression(n.parent) && n.parent.expression === n) || (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n && ts.isCallExpression(n.parent.parent) && n.parent.parent.expression === n.parent);
+      if (!(call && n.text === RC)) out.push(n.getStart(sf)); // the textual scan already counts `isRemoteCaller(`
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  return out;
+  return { positions: out, exported };
 }
 
-export function scanSource(path: string, text: string): UnitReads[] {
-  if (!/remote|RemoteCaller/.test(text)) return [];
+/** Whether an identifier is a use of a value, not a declaration, an import/export specifier, or a key. */
+function isValueUse(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if (ts.isImportSpecifier(p) || ts.isExportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p)) return false;
+  if (ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isPropertySignature(p) || ts.isPropertyDeclaration(p) || ts.isParameter(p)) return p.name !== id;
+  if (ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p)) return false;
+  if (ts.isVariableDeclaration(p)) return p.name !== id;
+  if (ts.isBindingElement(p)) return p.name !== id && p.propertyName !== id;
+  if (ts.isPropertyAssignment(p)) return p.name !== id;
+  if (ts.isPropertyAccessExpression(p)) return p.name === id;
+  return true;
+}
+
+export function scanSource(path: string, text: string, aliasExports: ReadonlySet<string> = new Set()): UnitReads[] {
+  const aliasMentioned = [...aliasExports].some((a) => text.includes(a));
+  if (!/remote|RemoteCaller/.test(text) && !aliasMentioned) return [];
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const positions = new Set<number>();
   for (const { re, at } of READS) for (const m of text.matchAll(re)) positions.add(at(m));
-  if (/\bremote\b/.test(text)) for (const pos of destructuredRemote(sf)) positions.add(pos);
+  for (const pos of astReads(sf, aliasExports).positions) positions.add(pos);
   if (!positions.size) return [];
   const units = unitsOf(sf).sort((a, b) => (a.end - a.start) - (b.end - b.start));
   const out = new Map<string, UnitReads>();
@@ -286,8 +444,25 @@ function scopeFiles(root: string): string[] {
   return [...tsFiles(join(root, 'src')), ...tsFiles(join(root, 'plugins'))];
 }
 
+/** The names under which a file exports `isRemoteCaller` (or an alias of it), across the whole scope, until no new one appears. */
+function aliasExportsOf(files: Array<{ path: string; text: string }>): Set<string> {
+  const names = new Set<string>();
+  for (let round = 0; round < 5; round++) {
+    const before = names.size;
+    for (const f of files) {
+      if (!f.text.includes(RC) && ![...names].some((n) => f.text.includes(n))) continue;
+      const sf = ts.createSourceFile(f.path, f.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      for (const n of astReads(sf, names).exported) names.add(n);
+    }
+    if (names.size === before) break;
+  }
+  return names;
+}
+
 export function scanTree(root: string): UnitReads[] {
-  return scopeFiles(root).flatMap((abs) => scanSource(relative(root, abs).replace(/\\/g, '/'), readFileSync(abs, 'utf8')));
+  const files = scopeFiles(root).map((abs) => ({ path: relative(root, abs).replace(/\\/g, '/'), text: readFileSync(abs, 'utf8') }));
+  const aliasExports = aliasExportsOf(files);
+  return files.flatMap((f) => scanSource(f.path, f.text, aliasExports));
 }
 
 // ---- baseline ---------------------------------------------------------------
@@ -362,7 +537,7 @@ export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit
   return [
     '# Remote flag read ratchet baseline (docs/ci-guards.md#remote-flag-reads).',
     '# Enforced by scripts/check-remote-flag-reads.ts via `bun run check:remote-flag-reads` (in verify).',
-    '# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `isRemoteCaller(`), code and comments, per (path, enclosing unit).',
+    '# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `ctx[\'remote\']`, `.remote` on an operation-context typed parameter, `isRemoteCaller(` and its aliases), code and comments, per (path, enclosing unit).',
     '# Rows: path<TAB>unit<TAB>count<TAB>class<TAB>note, byte-sorted by path then unit.',
     '#   class  WRITE-TRUST | TRANSPORT | COMMENT | OPEN (an open read-visibility row, to be converted; see the script header); every row names its reason',
     '# The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.',
