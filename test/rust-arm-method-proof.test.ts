@@ -134,3 +134,23 @@ describe('a run in which the per-member proof was skipped', () => {
     expect(skippedProofError('x.test.ts', 3, 5, { GBRAIN_TEST_RUST_ADDON_REQUIRED: '0' }, bun)).toBeNull();
   });
 });
+
+describe('a filtered run says so with GBRAIN_TEST_RUST_FILTERED, not through argv', () => {
+  const required = { GBRAIN_TEST_RUST_ADDON_REQUIRED: '1' };
+
+  test('NEGATIVE: with the addon required and not every case reached, the run fails unless it says it is filtered', () => {
+    expect((skippedProofError as (...a: unknown[]) => string | null)('x.test.ts', 3, 5, required)).toContain('3 of 5');
+    expect((skippedProofError as (...a: unknown[]) => string | null)('x.test.ts', 3, 5, { ...required, GBRAIN_TEST_RUST_FILTERED: '0' })).toContain('3 of 5');
+  });
+
+  test('a run that says it is filtered passes, and so does one that reached every case or does not require the addon', () => {
+    const call = skippedProofError as (...a: unknown[]) => string | null;
+    expect(call('x.test.ts', 3, 5, { ...required, GBRAIN_TEST_RUST_FILTERED: '1' })).toBeNull();
+    expect(call('x.test.ts', 5, 5, required)).toBeNull();
+    expect(call('x.test.ts', 3, 5, {})).toBeNull();
+  });
+
+  test('NEGATIVE: the command line no longer excuses a skipped proof', () => {
+    expect((skippedProofError as (...a: unknown[]) => string | null)('x.test.ts', 3, 5, required, ['bun', 'test', '-t', 'one'])).toContain('3 of 5');
+  });
+});
