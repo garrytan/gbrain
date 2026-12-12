@@ -391,8 +391,23 @@ for (const backend of testBackends()) describe(`[${backend}] transient publicati
         if (preparing && this === engine && /shared_skill_packs/.test(sql) && cancelled < GUARD) { cancelled++; return Promise.reject(interruption('57014')); }
         return (direct as (...args: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
       } as BrainEngine['executeRaw'];
+      // The knowledge guard reads the same shared skillpack table through the typed sharedSkillPackTablePresent and
+      // listSharedSkillPackRoots, so those single-path reads are cancelled under the same condition as its statements.
+      const tablePresent = engine.sharedSkillPackTablePresent;
+      const packRoots = engine.listSharedSkillPackRoots;
+      engine.sharedSkillPackTablePresent = function (this: BrainEngine) {
+        if (preparing && this === engine && cancelled < GUARD) { cancelled++; return Promise.reject(interruption('57014')); }
+        return tablePresent.call(this);
+      };
+      engine.listSharedSkillPackRoots = function (this: BrainEngine, hostId: string) {
+        if (preparing && this === engine && cancelled < GUARD) { cancelled++; return Promise.reject(interruption('57014')); }
+        return packRoots.call(this, hostId);
+      };
       const settled = await importManagedFiles(engine, files, { sourceId, noEmbed: true })
-        .finally(() => { installFaultHook(undefined); engine.executeRaw = direct; });
+        .finally(() => {
+          installFaultHook(undefined); engine.executeRaw = direct;
+          engine.sharedSkillPackTablePresent = tablePresent; engine.listSharedSkillPackRoots = packRoots;
+        });
       const rows = await engine.executeRaw<{ slug: string; state: string; error_code: string | null; transient_interruptions: number }>(
         `SELECT slug,state,error_code,transient_interruptions FROM persistence_requests WHERE source_id=$1 AND slug LIKE $2 ORDER BY slug`, [sourceId, `${dir}/%`]);
       // Each cancelled read is charged to exactly one member (the first that settles with it), so the reads stop once every
