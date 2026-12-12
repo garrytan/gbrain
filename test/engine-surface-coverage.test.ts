@@ -160,6 +160,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Withdrawal fence check (engine-sql/withdrawal-fence.ts; SQL text pinned by test/withdrawal-fence-sql-pin.test.ts)
   'listSegmentedPages', 'invalidateWithdrawnPages',
   // Withdrawal page statements (engine-sql/withdrawal-pages.ts; SQL text pinned by test/withdrawal-pages-sql-pin.test.ts)
+  'listPagesTitledIn',
+  // The entity anchor's named-entity read (engine-sql/link-reads.ts; SQL text pinned by test/entity-anchor-sql-pin.test.ts)
   // Import writes (engine-sql/chunks.ts, tags.ts, pages.ts)
   'deleteChunksExcept', 'setChunkerVersion', 'writeTextProjectionSeal', 'moveChunkIndexes', 'getChunkReuseRows', 'pruneFrontmatterTags',
   'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin', 'bumpPageRetrievals',

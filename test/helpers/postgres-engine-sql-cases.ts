@@ -551,6 +551,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readPrefixDirs': 'out-of-scope:c1-resolve (typed entity resolver read; three-engine cases in test/engine-parity/c1-carry-resolve.test.ts)',
   'readPrefixTitleMatches': 'out-of-scope:c1-resolve (typed entity resolver read; three-engine cases in test/engine-parity/c1-carry-resolve.test.ts)',
   'findFuzzyEntityCandidates': 'out-of-scope:c1-resolve (typed entity resolver read; three-engine cases in test/engine-parity/c1-carry-resolve.test.ts)',
+  'listPagesTitledIn': 'out-of-scope:c1-entity-anchor (typed entity anchor read; SQL text pinned by test/entity-anchor-sql-pin.test.ts, three-engine cases in test/engine-parity/c1-carry-entity-anchor.test.ts)',
   'probeTargetRows': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'resolveFrozenHits': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'countPendingProjectionPages': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',

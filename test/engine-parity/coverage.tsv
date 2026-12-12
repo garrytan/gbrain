@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1493/1679
+# covered: 1494/1680
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -164,6 +164,7 @@
 # ontology_writes_direct: 3/3
 # sibling_reads_direct: 3/3
 # entity_resolver_reads: 6/6
+# entity_anchor_reads: 1/1
 # access_diagnostics_direct: 3/3
 # search_telemetry_direct: 2/2
 # retrieval_feedback_direct: 3/3
@@ -964,6 +965,7 @@ readPrefixCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 readPrefixDirs	entity_resolver_reads	yes	2	no	yes	yes	serves
 readPrefixTitleMatches	entity_resolver_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
+listPagesTitledIn	entity_anchor_reads	yes	2	no	yes	yes	serves
 readFeedbackStatus	access_diagnostics_direct	yes	1	no	yes	yes	serves
 listAccessMemberRows	access_diagnostics_direct	yes	1	no	yes	yes	serves
 isAccessStateUnreadable	access_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -1420,7 +1422,7 @@ getPage	pages	yes	122	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	545	yes	yes	yes	serves
+putPage	pages	yes	547	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves

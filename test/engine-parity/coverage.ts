@@ -223,6 +223,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   ontology_writes_direct: ['clearOntologySlots','repointSupersededToKept','deleteRekeyLosers'],
   sibling_reads_direct: ['findExactSlug','readIdentitySiblingCandidates','readSiblingGroupRows'],
   entity_resolver_reads: ['findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates'],
+  entity_anchor_reads: ['listPagesTitledIn'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
   search_telemetry_direct: ['recordSearchTelemetry','readSearchStats'],
   retrieval_feedback_direct: ['insertRetrievalEvents','readRetrievalEvent','applyRetrievalRatings'],

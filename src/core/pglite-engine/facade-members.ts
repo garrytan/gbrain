@@ -712,6 +712,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listPagesByOriginPath(sourceId: string) { return repairPlanScansImpl.listPagesByOriginPath(unscopedExecutor(this.engineSql, 'repair origin scans ran unscoped through executeRaw'), sourceId); }
     listAccessPrefixSlugs(sourceId: string, prefixes: string | readonly string[]) { return accessPolicyImpl.listAccessPrefixSlugs(this, sourceId, prefixes); }
     wordLexemes(words: string[]) { return linkReadsImpl.wordLexemes(this.linkRead, words); }
+    listPagesTitledIn(queryLower: string, scope: PageReadScope) { return linkReadsImpl.listPagesTitledIn(this.linkRead, queryLower, scope); }
     matchHeadStems(heads: readonly string[], terms: readonly string[]) { return factsTrustImpl.matchHeadStems(this.rawRead, heads, terms); }
     listUnboundTokenNames() { return accessSetupImpl.listUnboundTokenNames(this); }
     insertOauthCode(row: OauthCodeInsert) { return accessCredentials.insertOauthCode(this, row); }

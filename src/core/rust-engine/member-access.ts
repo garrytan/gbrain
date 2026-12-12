@@ -292,6 +292,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listUnboundTokenNames',
   'matchHeadStems',
   'wordLexemes',
+  'listPagesTitledIn',
   'listAccessPrefixSlugs',
   'listPagesByOriginPath',
   'readMcpLifetimeUsage',

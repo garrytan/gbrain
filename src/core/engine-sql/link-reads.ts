@@ -7,6 +7,8 @@ import { rows } from './search-reads.ts';
 import type { EntityTypeFilter } from '../schema-pack/entity-types.ts';
 import { entityTypePredicateSql } from '../schema-pack/entity-types.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { pageReadFilter } from '../search/read-policy-sql.ts';
+import type { PageReadScope } from '../types.ts';
 
 /** One returned link context worldLinkContexts checks (eligibility/fence-overlay.ts): its row index, stored edge and text. */
 export interface LinkContextMatch { i: number; link_source: string | null; context: string; page_id: number | null }
@@ -41,6 +43,27 @@ export async function readLinkContextMatches(exec: LegacyUnscopedRead, asks: rea
 export async function readLinkContextOriginPages(exec: LegacyUnscopedRead, ids: readonly number[]): Promise<LinkContextOriginPage[]> {
   if (ids.length === 0) return [];
   const found = await rows<LinkContextOriginPage>(exec, LINK_CONTEXT_ORIGIN_SQL(ids));
+  return found.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+/** One page `listPagesTitledIn` returns: an entity anchor candidate. */
+export interface TitledPage { id: number; slug: string; title: string; type: string | null; source_id: string }
+
+/**
+ * Pages `scope` reads live whose title (three characters or more) the lowercased query contains, by source and slug,
+ * at most 50 (search/entity-anchor.ts namedEntity). The statement is the one namedEntity sent through `executeRaw`,
+ * byte for byte (test/entity-anchor-sql-pin.test.ts). The order is the database collation's; the Rust store sorts
+ * by bytes, which agrees unless more than 50 titles match and the two orders keep different ones.
+ */
+export async function listPagesTitledIn(exec: LegacyUnscopedRead, queryLower: string, scope: PageReadScope): Promise<TitledPage[]> {
+  const params: unknown[] = [queryLower];
+  const filter = pageReadFilter('p', scope, params, true);
+  // The title match runs first over bare rows; the read filter (page visibility subqueries) then sees only the matches.
+  const found = await exec.executeRaw<TitledPage>(
+    `WITH titled AS MATERIALIZED (SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0)
+     SELECT p.id, p.slug, p.title, p.type, p.source_id FROM pages p
+     WHERE p.id IN (SELECT id FROM titled) AND ${filter}
+     ORDER BY p.source_id, p.slug LIMIT 50`, params);
   return found.map(r => ({ ...r, id: Number(r.id) }));
 }
 

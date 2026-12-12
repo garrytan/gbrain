@@ -252,6 +252,7 @@ readSourceChunkerVersion: cut17,
 setSourceChunkerVersion: cut18,
 probePageTypes: cut19,
 readLongPageSizes: cut20,
+listPagesTitledIn: cut20b,
 backfillSearchVectors: cut21,
 edgeValidityCounts: cut22,
 ensureFactsKeywordIndex: cut23,
@@ -308,6 +309,7 @@ import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';
 import { setSourceChunkerVersion as cut18 } from './part6a-import-members.ts';
 import { probePageTypes as cut19 } from './part6a-link-queries.ts';
 import { readLongPageSizes as cut20 } from './part6a-link-queries.ts';
+import { listPagesTitledIn as cut20b } from './part6a-link-queries.ts';
 import { backfillSearchVectors as cut21 } from './link-temporal.ts';
 import { edgeValidityCounts as cut22 } from './link-temporal.ts';
 import { ensureFactsKeywordIndex as cut23 } from './link-temporal.ts';
