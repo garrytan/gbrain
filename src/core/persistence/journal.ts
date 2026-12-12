@@ -317,16 +317,14 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
       // Source membership is locked before principal/counter/request guards. A
       // deleted/recreated source never receives work accepted for its old identity.
       async () => {
-        const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>(
-          'SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE', [input.sourceId]);
+        const source = await tx.readSourceMembership(input.sourceId, { lock: true });
         if (!source || source.archived || source.incarnation !== input.sourceIncarnation) {
           throw new OperationError('source_changed', 'The write source is missing, archived, or was replaced.', 'Resolve the source again and submit a new request.');
         }
       },
       () => authorizeWrite(tx, input.authority, input.operation, input.slug, true),
       () => lockCounters(tx, ['brain', principalKey(input.principal)]),
-      () => input.principal.kind === 'local_cli' ? tx.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [input.principal.id, requestId])
-        : Promise.resolve([]),
+      () => input.principal.kind === 'local_cli' ? tx.findTopologyChanges(input.principal.id, [requestId]) : Promise.resolve([]),
       () => getWriteRequest(tx, input.principal, requestId),
     ]) as [unknown, unknown, unknown, unknown, unknown, Counter[], unknown[], WriteRequest | null];
     if (topology.length) throw lifecycleIdConflict(requestId);
@@ -360,18 +358,12 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
     }
     if (origin === 'background') await assertBackgroundRoom(tx, counters, limits, 1, terminalBytes);
     // The request row and its counter reservation in one statement; the counters are already locked.
-    const [row] = await tx.executeRaw<WriteRequest>(`WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
-      intent_bytes=intent_bytes+$14,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$15 WHERE key=ANY($20::text[]))
-      INSERT INTO persistence_requests
-      (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,
-       worktree_id,topology_generation,digest,intent,authority,intent_bytes,terminal_reservation,target_kind,protocol_version,
-       admitter_version,admitter_host_id,client_request_id,admitter_segment_reader,state,deferred_refresh_id)
-      VALUES($1,$2,$3::uuid,$4,$5,$6::uuid,$7,$8,$9::uuid,$10,$11,$12::text::jsonb,$13::text::jsonb,$14,$15,$16,$17,$18,$19::uuid,$21,true,$22,$23::uuid)
-      RETURNING *`, [input.principal.kind, input.principal.id, requestId, input.operation, input.sourceId,
-      input.sourceIncarnation, input.pageId ?? null, input.slug, input.worktreeId ?? null, input.topologyGeneration ?? null,
-      fingerprint, JSON.stringify(input.intent), JSON.stringify(input.authority), bytes, terminalBytes, input.targetKind ?? 'page', input.protocolVersion ?? 1,
-      stamp.version, stamp.hostId, counters.map(c => c.key), input.clientRequestId ?? null, deferTo ? 'deferred' : 'queued', deferTo]);
-    return row;
+    return tx.insertWriteRequest({ principalKind: input.principal.kind, principalId: input.principal.id, requestId, operation: input.operation,
+      sourceId: input.sourceId, sourceIncarnation: input.sourceIncarnation, pageId: input.pageId ?? null, slug: input.slug, worktreeId: input.worktreeId ?? null,
+      topologyGeneration: input.topologyGeneration ?? null, digest: fingerprint, intent: input.intent, authority: input.authority, intentBytes: bytes,
+      terminalReservation: terminalBytes, targetKind: input.targetKind ?? 'page', protocolVersion: input.protocolVersion ?? 1, admitterVersion: stamp.version,
+      admitterHostId: stamp.hostId, counterKeys: counters.map(c => c.key), clientRequestId: input.clientRequestId ?? null, state: deferTo ? 'deferred' : 'queued',
+      deferredRefreshId: deferTo });
   } };
 }
 

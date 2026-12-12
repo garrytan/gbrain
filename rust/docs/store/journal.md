@@ -52,7 +52,7 @@ Callers 167–169 remain unmigrated.
 | `ownsSchemaTables()` | served: `true`, because the process that opens the store owns all of it | none |
 | `readLocalWriterRow(id, opts?)`, `insertLocalWriterRow(row)` | served (`store-members/persistence.ts`): read returns the registration with `revoked_at` as a Date, or `undefined`; insert returns whether it stored a new registration. `lock` changes nothing in the single-writer store | `brain.readLocalWriter`, `brain.insertLocalWriterRow` |
 | `revokeLocalWriterRow(id)` | served (`store-members/persistence.ts`): returns whether the registration exists and revokes it without removing it | `brain.revokeLocalWriter` |
-| `readJournalLimitRows()` | refuses (`members/persistence.ts:14`) | none by that name |
+| `readJournalLimitRows()` | served (`store-members/c1-journal.ts`): the `persistence.limits.*`, `pages.max_bytes` and `pages.segmented_storage` config rows by key, then `{ key: null, value }` with the largest segmented page's `body_bytes` as text (null when there is none). The store has no size index that can be invalid, so the value is never `'unindexed'`. The size is a scan of the body state rows | `Store::read_journal_limit_rows` (`gbrain-store/src/config.rs`), `max_segmented_body_bytes` (`page_body.rs`) |
 | `readHeldPageRows`, `readHeldCoverageRows`, `readGitHoldRecords` | `readGitHoldRecords` is a BrainEngine member served by `store-members/sync-hold-store.ts`; the other two are not BrainEngine members | `readGitHoldRecords` reads native checkpoint and source rows; no store method for the other two |
 | `listFenceHoldRows`, `clearFenceHoldRows` | `listFenceHoldRows` is served by `store-members/fence-holds.ts` and `clearFenceHoldRows` by `store-members/part7-facts.ts`; only `clearFenceHoldRows` has a caller (`generations/fence.ts`) | `brain.listFenceHoldRows`, `brain.clearFenceHoldRows` (`gbrain-store/src/generations.rs`; [generations.md](generations.md)) |
 | `lockGenerationKey` | a no-op adapter in `store-members/fence-holds.ts`; no code in `src/` calls it yet | also named in `gbrain-store/src/generations/activations.rs` |
@@ -75,6 +75,13 @@ The graduation connect gate and the retired-marker cleanup still skip their read
 (`lacksRawSql`, `src/core/engine-capabilities.ts:141`): `src/core/persistence/graduation-schema.ts:131` returns `null` and
 `src/core/persistence/deactivation.ts:361` returns its empty report. A Rust brain does not report `raw_sql`, so it takes those
 skips.
+
+On a Rust brain the graduation admission gate does not run, because a Rust brain cannot hold a graduation custody
+record. Graduation is PGLite to Postgres only. `assertGraduationAdmission` (`src/core/persistence/graduation-custody.ts`)
+returns first on a Rust brain (`isRustBrain`), so a write admission never reaches `hasPersistenceTable` or
+`readGraduationGateRow`, which still refuse there. Every custody write is raw SQL, which the Rust engine does not serve.
+PGLite and Postgres admit the same way they did: a brain with no custody row admits, and the target of a graduation still
+in progress refuses with `graduation_in_progress` (`test/engine-parity/c1-journal-remember.test.ts` pins both sides).
 
 ## Sync status reads
 

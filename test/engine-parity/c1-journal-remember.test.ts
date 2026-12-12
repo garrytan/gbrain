@@ -1,33 +1,37 @@
 /**
  * C1 journal parity: the journal reads a `remember` write makes before it admits (persistence/journal.ts
- * `getWriteRequest`, the replay lookup, and `assertPageRequestIdentity`, the lifecycle id check) and the journal limits
- * admission reads first (`readJournalLimitRows`), on every arm
+ * `getWriteRequest`, the replay lookup, and `assertPageRequestIdentity`, the lifecycle id check) and the admission
+ * itself (`admitWrite`: limits, declaration, source lock, graduation and schema gates, request row), on every arm
  * (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each helper returns the same answer on every arm: the admitted request for its own principal and
  *    request id, null for another principal or an unknown id, and an idempotency conflict only for a local writer's
- *    request id that a topology change already used. `readJournalLimitRows` returns the limit config rows (and no
- *    other key), then the largest segmented page body in bytes: null with none, 0 for a shell, the largest after a flip.
+ *    request id that a topology change already used. `admitWrite` admits once, replays the same row, charges the
+ *    counters once, and refuses a lifecycle id, a changed intent and a replaced source without charging them; the
+ *    request row it writes and the counters match on every arm. `readJournalLimitRows` returns the limit config rows,
+ *    then the largest segmented page body in bytes. The graduation gate is the one fork: it refuses on a PGLite or
+ *    Postgres graduation target in progress, and a Rust brain (which cannot hold a custody record) never reaches it.
  *  - Regression: on a Rust brain these helpers sent raw SQL through `executeRaw`, which the Rust engine never serves,
  *    so `gbrain remember` (CLI and MCP) stopped before it admitted anything.
  *  - Why existing coverage misses it: the member parity files cover `readWriteRequest` and `readTopologyChange`
  *    themselves, not the journal helpers that a write calls, and those helpers still sent their own statements.
- *  - Seam: none. Real engines; the helpers run as a write calls them. Generated ids and times are left out.
+ *  - Seam: none. Real engines; the helpers run as a write calls them. Generated ids, sequences and times are left out.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
  * Rust arm stops comparing a case.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { assertPageRequestIdentity, getWriteRequest } from '../../src/core/persistence/journal.ts';
+import { admitWrite, assertPageRequestIdentity, getWriteRequest, type WriteAdmission } from '../../src/core/persistence/journal.ts';
 import type { Principal } from '../../src/core/persistence/model.ts';
+import { setTargetState, withGraduationRun } from '../../src/core/persistence/graduation-schema.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms, resetArm } = parityArms(testBackends());
 
 const WRITER = 'a0000000-0000-4000-8000-0000000000a1';
 const OTHER = 'a0000000-0000-4000-8000-0000000000a2';
@@ -35,8 +39,17 @@ const KEYS = [`principal:local_cli:${WRITER}`, 'brain'];
 const ADMITTED = 'b0000000-0000-4000-8000-0000000000b1';
 const LIFECYCLE = 'b0000000-0000-4000-8000-0000000000b2';
 const UNKNOWN = 'b0000000-0000-4000-8000-0000000000bf';
+const GRANT = { sourceIds: ['default'], operations: ['remember'], scopes: ['read', 'write'], slugPrefixes: ['people/'] };
 const local = (id: string): Principal => ({ kind: 'local_cli', id });
 const remote = (id: string): Principal => ({ kind: 'oauth_client', id });
+
+/** A local writer's remember admission on `default` at `incarnation`, with `over` replacing any field. */
+function rememberAdmission(incarnation: string, requestId: string, over: Partial<WriteAdmission> = {}): WriteAdmission {
+  const intent = { kind: 'remember', slug: 'people/alice-example', fact: 'Alice prefers green tea' };
+  return { principal: local(WRITER), operation: 'remember', sourceId: 'default', sourceIncarnation: incarnation, slug: 'people/alice-example',
+    pageId: null, requestId, callerIntent: intent, intent, worktreeId: null, topologyGeneration: null,
+    authority: { version: 1, principal: local(WRITER), remote: false, scopes: ['write'], sourceId: 'default', sourceIncarnation: incarnation }, ...over } as WriteAdmission;
+}
 
 /** The typed refusal as a failure, not an expected stop. */
 async function strictly<T>(run: () => Promise<T>): Promise<T> {
@@ -129,11 +142,96 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     expect(segmented.at(-1)).toEqual({ key: null, value: String(new TextEncoder().encode('# Large\nfirst segment of the larger page\n## More\nsecond segment, so this page is the largest\n').byteLength) });
     return answers;
   });
+  parityTest('admitWrite admits a local remember once, replays it, and refuses a lifecycle id or a replaced source', {
+    // The graduation gate members (hasPersistenceTable, readGraduationGateRow) are not declared: SQL arms call them and
+    // Rust never does (a Rust brain cannot hold a custody record); the fork case below pins both sides.
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'insertTopologyChange', 'readCounterRows', 'readWriteRequest', 'readJournalLimitRows',
+      'declarePersistence', 'findTopologyChanges', 'insertWriteRequest'],
+  }, async engine => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const source = (await engine.readSourceMembership('default'))!;
+    const admission = (requestId: string, over: Partial<WriteAdmission> = {}) => rememberAdmission(source.incarnation, requestId, over);
+    // Every column admission writes that does not differ by construction (ids, times): the same row on every arm.
+    // `sequence` is a serial id too: a Postgres sequence is not reset with the brain, so it is compared within a run.
+    const shape = (row: object) => {
+      const { id: _id, sequence: _s, created_at: _c, updated_at: _u, admitted_at: _a, ...rest } = row as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, v instanceof Date ? '<time>' : typeof v === 'bigint' ? Number(v)
+          // The source incarnation is a fresh uuid per brain, in its column and inside the stored authority.
+          : v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v).replaceAll(source.incarnation, '<incarnation>'))
+          : v === source.incarnation ? '<incarnation>' : v]));
+    };
+    const counters = async () => (await engine.readCounterRows(['brain', `principal:local_cli:${WRITER}`]))
+      .map(c => ({ key: c.key, outstanding: Number(c.outstanding_count), lifetime: Number(c.lifetime_ids) })).sort((a, b) => a.key.localeCompare(b.key));
+    const first = await strictly(() => admitWrite(engine, admission(ADMITTED)));
+    const afterFirst = await counters();
+    let replayed = 0;
+    const replay = await strictly(() => admitWrite(engine, admission(ADMITTED), undefined, undefined, { onReplay: () => { replayed++; } }));
+    await engine.insertTopologyChange({ principalId: WRITER, requestId: LIFECYCLE, digest: 'lifecycle-digest', operation: 'remove', sourceId: 'default',
+      sourceIncarnation: null, worktreeIds: [], state: 'committed', terminalBytes: 20, outcome: null });
+    const answers = {
+      first: shape(first), sameRow: replay.id === first.id && replay.sequence === first.sequence, replayed, afterFirst, afterReplay: await counters(),
+      lifecycle: await outcome(() => admitWrite(engine, admission(LIFECYCLE))),
+      changedIntent: await outcome(() => admitWrite(engine, admission(ADMITTED, { callerIntent: { kind: 'remember', slug: 'people/alice-example', fact: 'other' } }))),
+      replacedSource: await outcome(() => admitWrite(engine, admission(UNKNOWN, { sourceIncarnation: 'c0000000-0000-4000-8000-0000000000c9' }))),
+      stored: await getWriteRequest(engine, local(WRITER), ADMITTED).then(row => ({ ...shape(row!), sameSequence: row!.sequence === first.sequence })),
+      afterRefusals: await counters(),
+    };
+    expect(answers).toMatchObject({ first: { request_id: ADMITTED, state: 'queued', operation: 'remember' }, sameRow: true, replayed: 1 });
+    expect(answers.lifecycle).toStartWith('idempotency_conflict: ');
+    expect(answers.replacedSource).toStartWith('source_changed: ');
+    return answers;
+  });
+});
+
+/** `engine` with every member call on it, and on its transaction handles, recorded in `seen`. */
+function observed(engine: BrainEngine, seen: string[]): BrainEngine {
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      return (...args: unknown[]) => {
+        seen.push(prop);
+        if (prop === 'transaction' && typeof args[0] === 'function') {
+          const fn = args[0] as (tx: BrainEngine) => unknown;
+          args = [(tx: BrainEngine) => fn(observed(tx, seen)), ...args.slice(1)];
+        }
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
+
+// The one admission step that forks by engine, pinned on both sides. A PGLite or Postgres brain that is the target
+// of a graduation still in progress refuses new writes, so the gate is live there. A Rust brain cannot hold a custody
+// record (graduation moves PGLite to Postgres only), so its admission never reaches the gate's reads and admits.
+test('admitWrite runs the graduation gate on PGLite and Postgres and never reaches it on Rust', async () => {
+  // The table probe is cached per engine once it saw the table, so only the row read is sure to run on a SQL arm.
+  const GATE = ['hasPersistenceTable', 'readGraduationGateRow'];
+  const RUN = 'c0000000-0000-4000-8000-0000000000c1';
+  expect(arms().length).toBeGreaterThan(0);
+  for (const arm of arms()) {
+    await resetArm(arm);
+    const engine = arm.engine;
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const source = (await engine.readSourceMembership('default'))!;
+    const admission = rememberAdmission(source.incarnation, ADMITTED);
+    if (arm.backend !== 'rust') await withGraduationRun(engine, RUN, tx => setTargetState(tx, RUN, 'copying'));
+    const seen: string[] = [];
+    const result = await outcome(() => admitWrite(observed(engine, seen), admission));
+    const reached = GATE.filter(m => seen.includes(m));
+    if (arm.backend === 'rust') {
+      expect({ backend: arm.backend, result, reached }).toEqual({ backend: arm.backend, result: 'ok', reached: [] });
+    } else {
+      expect({ backend: arm.backend, result: result.split(':')[0], reached }).toEqual({ backend: arm.backend, result: 'graduation_in_progress', reached: expect.arrayContaining(['readGraduationGateRow']) });
+      expect(await getWriteRequest(engine, local(WRITER), ADMITTED)).toBeNull();
+    }
+  }
 });
 
 // Every helper must run on the Rust store: a refusal in any of them fails here and in the cases.
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

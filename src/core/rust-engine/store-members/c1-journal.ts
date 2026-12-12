@@ -1,11 +1,13 @@
 /**
  * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request: the
- * journal's limit config rows. Each native store member is in gbrain-store; these adapters expose them.
+ * journal's limit config rows and its counter rows. Each native store member is in gbrain-store; these adapters
+ * expose them.
  *
  * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
  * module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
  */
 import type { BrainEngine } from '../../engine.ts';
+import type { CounterRow } from '../../engine-sql/persistence-journal.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -17,3 +19,8 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
  */
 export const readJournalLimitRows: Member<'readJournalLimitRows'> = async (brain) =>
   await storeCall({ member: 'readJournalLimitRows' }, () => brain.readJournalLimitRows()) as Array<{ key: string | null; value: string | null }>;
+
+
+/** The existing counter rows of `keys` in key byte order (`COLLATE "C"`), unlocked; a missing key has no row. */
+export const readCounterRows: Member<'readCounterRows'> = async (brain, keys) =>
+  await storeCall({ member: 'readCounterRows' }, () => brain.readCounterRows([...keys])) as CounterRow[];

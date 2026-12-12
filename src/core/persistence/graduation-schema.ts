@@ -88,9 +88,9 @@ function rootEngine(engine: object): object {
 }
 export async function graduationTablePresent(engine: BrainEngine, opts: { cached?: boolean } = {}): Promise<boolean> {
   if (opts.cached && tablePresent.has(rootEngine(engine))) return true;
-  const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('persistence_graduation') IS NOT NULL AS present`);
-  if (row?.present === true) tablePresent.add(rootEngine(engine));
-  return row?.present === true;
+  const present = await engine.hasPersistenceTable('persistence_graduation');
+  if (present) tablePresent.add(rootEngine(engine));
+  return present;
 }
 
 /** The engine's own custody row, or null on a normal brain (or before the migration). */
