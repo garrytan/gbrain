@@ -103,4 +103,16 @@ describe('engine parity: a refused transaction setting', () => {
     }).catch(() => undefined);
     return { seen, stored: await stored(engine, ['notes/failed-inner-a', 'notes/failed-inner-child', 'notes/failed-inner-later', 'notes/failed-inner-b']) };
   });
+
+  // The refusal names the value it refused: with one name given twice the later, refused value is the one reported.
+  parityTest('a name given twice reports the value the database refused, not the first one given', {
+    methods: ['transaction', 'applyTransactionSettings', 'readTransactionSettings'],
+  }, async (engine) => {
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      seen.refusal = await outcome(() => tx.applyTransactionSettings([PLANNER, PLANNER], ['auto', 'bogus_mode']), true);
+      seen.after = await outcome(() => tx.readTransactionSettings([PLANNER]));
+    }).catch(() => undefined);
+    return { seen };
+  });
 });
