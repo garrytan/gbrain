@@ -17,8 +17,9 @@
  *    the backend switch. Generated values (serial ids, incarnations, revisions, timestamps) are compared by shape or by
  *    a relation, never by value; reads with no ORDER BY are sorted before they are compared.
  */
-import { describe, expect } from 'bun:test';
-import { archiveSource, createSource, parityArms, sorted } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { archiveSource, createSource, parityArms, rustArmTally, sorted } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { pageActivationVerdicts } from '../../src/core/eligibility/activation.ts';
@@ -418,6 +419,53 @@ describe('engine parity: CLI import reads', () => {
     return { shape: CLOCK.test(at) };
   });
 
+  /** The whole row a link resolver reads, without the revision (a generated uuid, checked by shape). */
+  const linkMetadataView = (rows: Awaited<ReturnType<BrainEngine['listLinkPageMetadata']>>) => rows.map(r => {
+    expect(String(r.knowledge_revision)).toMatch(UUID);
+    const { knowledge_revision: _revision, ...rest } = r as unknown as Record<string, unknown>;
+    return JSON.parse(JSON.stringify(rest, (_k, v) => (v === undefined ? null : v)));
+  });
+
+  parityTest('listLinkPageMetadata lists live pages by source then slug, with aliases, attendance fields and the knowledge revision', { methods: ['putPage', 'replaceDerivedAliases', 'softDeletePage', 'listLinkPageMetadata'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'work');
+    await note(engine, 'b', 'default', {
+      aliases: ['Bee'], email: 'b@example.com', emails: ['b@example.com', 'bee@example.org'], subtype: 'friend', legacy_type: 'person',
+      category: 'people', source_type: 'meeting', tags: ['x', 'y'],
+    });
+    await engine.replaceDerivedAliases('b', 'default', [{ alias_norm: 'bee', origin: 'declared', case_sensitive: false, alias_text: 'Bee' },
+      { alias_norm: 'b example', origin: 'subject', case_sensitive: false, alias_text: 'B Example' }]);
+    await note(engine, 'a', 'work');
+    await note(engine, 'a');
+    await note(engine, 'gone');
+    await engine.softDeletePage('gone', { sourceId: 'default' });
+    const all = linkMetadataView(await engine.listLinkPageMetadata());
+    expect(all.map(r => `${r.source_id}/${r.slug}`)).toEqual(['default/a', 'default/b', 'work/a']);
+    expect(all[1]!.aliases).toEqual(['Bee']);
+    expect(all[1]!.email).toBe('b@example.com');
+    expect(all[1]!.tags).toEqual(['x', 'y']);
+    expect(all[0]!.page_aliases ?? null).toBeNull();
+    expect([...(all[1]!.page_aliases as string[])].sort()).toEqual(['b example', 'bee']);
+    const work = linkMetadataView(await engine.listLinkPageMetadata('work'));
+    expect(work.map(r => r.slug)).toEqual(['a']);
+    return { all: all.map(r => (r.page_aliases ? { ...r, page_aliases: [...(r.page_aliases as string[])].sort() } : r)), work };
+  });
+
+  parityTest('listLinkPageMetadataForSlugs reads only the named live pages of one source, by slug', { methods: ['putPage', 'softDeletePage', 'listLinkPageMetadataForSlugs'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'work');
+    await note(engine, 'b', 'default', { aliases: ['Bee'], emails: ['b@example.com'], tags: ['x'] });
+    await note(engine, 'a');
+    await note(engine, 'c');
+    await note(engine, 'b', 'work');
+    await note(engine, 'gone');
+    await engine.softDeletePage('gone', { sourceId: 'default' });
+    const view = linkMetadataView(await engine.listLinkPageMetadataForSlugs('default', ['b', 'a', 'gone', 'missing', 'a']));
+    expect(view.map(r => `${r.source_id}/${r.slug}`)).toEqual(['default/a', 'default/b']);
+    expect(view[1]!.aliases).toEqual(['Bee']);
+    expect(view[1]!.emails).toEqual(['b@example.com']);
+    expect(await engine.listLinkPageMetadataForSlugs('default', [])).toEqual([]);
+    return view;
+  });
+
   parityTest('listAttendedOriginSlugs names the pages of one source with a body or frontmatter self attended link', { methods: ['putPage', 'addLinksBatch', 'softDeletePage', 'listAttendedOriginSlugs'] }, async (engine, backend) => {
     await createSource(engine, backend, 'work');
     for (const slug of ['a', 'b', 'c', 'd', 'e', 'gone']) await note(engine, slug);
@@ -462,4 +510,13 @@ describe('engine parity: CLI import reads', () => {
     expect(missing).toEqual([]);
     return { view, missing };
   });
+});
+
+// The import's page-metadata reads are served by the Rust store. The ten refused cases are the trust-row reads
+// (readPageTrustRows, readRowTrustRows and the callers built on them), which the Rust adapters do not carry yet; the
+// pin moves to refused 0 when they do.
+test('the Rust arm compares the page-metadata reads and refuses only the trust-row reads', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/cli-reads-import.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 10, diverged: 0 });
 });

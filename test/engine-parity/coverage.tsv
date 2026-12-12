@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1433/1633
+# covered: 1435/1635
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -256,7 +256,7 @@
 # page_visibility: 0/2
 # write_guards: 0/3
 # access_members: 1/1
-# cli_reads_import: 9/9
+# cli_reads_import: 11/11
 # lifecycle: 9/9
 # pages: 41/48
 # search: 7/7
@@ -1356,6 +1356,8 @@ listGuestSourceIds	cli_reads_import	yes	1	no	yes	yes	refuses:pages
 readPageTrustRows	cli_reads_import	yes	5	no	yes	yes	refuses:pages
 readRowTrustRows	cli_reads_import	yes	11	no	yes	yes	refuses:timeline
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
+listLinkPageMetadata	cli_reads_import	yes	1	no	yes	yes	serves
+listLinkPageMetadataForSlugs	cli_reads_import	yes	1	no	yes	yes	serves
 hasGuestSource	cli_reads_import	yes	2	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
 disconnect	lifecycle	yes	1	yes	yes	yes	serves
@@ -1370,17 +1372,17 @@ getPage	pages	yes	113	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	478	yes	yes	yes	serves
+putPage	pages	yes	480	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	138	yes	yes	yes	serves
+softDeletePage	pages	yes	140	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
-listPages	pages	yes	17	yes	yes	yes	serves
+listPages	pages	yes	18	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
@@ -1412,7 +1414,7 @@ listCorpusSample	pages	yes	3	no	yes	yes	serves
 bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
 listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
-refreshPageOrigin	pages	yes	2	no	yes	yes	refuses:pages
+refreshPageOrigin	pages	yes	2	no	yes	yes	serves
 readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
 searchKeyword	search	yes	35	yes	yes	yes	serves
 countKeywordPages	search	yes	6	no	yes	yes	serves
@@ -1434,7 +1436,7 @@ livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	30	yes	yes	yes	serves
 sealChunks	chunks	yes	45	no	yes	yes	serves
-getChunks	chunks	yes	35	yes	yes	yes	serves
+getChunks	chunks	yes	36	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1448,11 +1450,11 @@ listChunklessPagesWithContent	chunks	yes	3	yes	yes	yes	serves
 readEmbeddingStateCounts	chunks	yes	2	no	yes	yes	serves
 listEmbeddingStateRows	chunks	yes	2	no	yes	yes	serves
 deleteChunks	chunks	yes	3	no	yes	yes	serves
-deleteChunksExcept	chunks	yes	1	no	yes	yes	refuses:chunks
+deleteChunksExcept	chunks	yes	1	no	yes	yes	serves
 setChunkerVersion	chunks	yes	4	no	yes	yes	serves
-writeTextProjectionSeal	chunks	yes	2	no	yes	yes	refuses:chunks
-moveChunkIndexes	chunks	yes	2	no	yes	yes	refuses:chunks
-getChunkReuseRows	chunks	yes	2	no	yes	yes	refuses:chunks
+writeTextProjectionSeal	chunks	yes	2	no	yes	yes	serves
+moveChunkIndexes	chunks	yes	2	no	yes	yes	serves
+getChunkReuseRows	chunks	yes	2	no	yes	yes	serves
 readSegmentRegions	chunks	yes	2	no	yes	yes	serves
 readPageEmbeddingBudget	chunks	no	0	no	-	-	-
 recordPageEmbeddingHold	chunks	no	0	no	-	-	-
@@ -1519,7 +1521,7 @@ addTag	tags	yes	12	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
-getTags	tags	yes	6	yes	yes	yes	serves
+getTags	tags	yes	7	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
@@ -1658,7 +1660,7 @@ resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
 setPageAliases	sync_aliases	yes	13	no	yes	yes	serves
-replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
+replaceDerivedAliases	sync_aliases	yes	7	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves

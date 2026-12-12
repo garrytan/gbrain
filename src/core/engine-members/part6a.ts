@@ -15,6 +15,7 @@ import type { RelationshipKey } from "../link-relationships.ts";
 import type * as LinkTemporalSql from "../engine-sql/link-temporal.ts";
 import type { VectorBackfillOpts } from "../search-vector-backfill.ts";
 import type { ChatUsageLogRow, ChatUsageWindow } from "../engine-sql/chat-usage.ts";
+import type { LinkPageMetadataRow } from "../engine.ts";
 export interface Part6aMembers {
 listMalformedReaderPages(limit: number): Promise<DoctorAccSql.MalformedReaderPageRow[]>;
 listUnknownReaders(limit: number): Promise<DoctorAccSql.UnknownReaderRow[]>;
@@ -56,6 +57,10 @@ lockAllSourceRows(mode: 'update' | 'share'): Promise<void>;
 readSourceChunkerVersion(sourceId: string): Promise<string | null>;
 setSourceChunkerVersion(sourceId: string, version: string): Promise<void>;
 writeSourceUpstreamObservation(sourceId: string, observed: SourceUpstreamObservation): Promise<void>;
+/** Every live page (of one source when given) with the metadata link resolution reads, by source then slug in byte order. */
+listLinkPageMetadata(sourceId?: string): Promise<LinkPageMetadataRow[]>;
+/** The live pages of one source whose slug is in `slugs`, by slug in byte order (a sync's link extraction). */
+listLinkPageMetadataForSlugs(sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]>;
 listAttendedOriginSlugs(sourceId: string, slugs?: readonly string[]): Promise<string[]>;
 linkRelationshipKeysForPages(pageIds: readonly number[]): Promise<RelationshipKey[]>;
 staleLinkRelationshipKeys(limit: number): Promise<RelationshipKey[]>;

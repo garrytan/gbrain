@@ -20,6 +20,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readExtractionLagCounts',
   'readOntologyRival',
   'filterPagesAtRevision',
+  'listLinkPageMetadata',
+  'listLinkPageMetadataForSlugs',
   'listAttendanceMatches',
   'listExtractionPendingPages',
   'readExtractKindRollup7d',

@@ -315,7 +315,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   page_visibility: ['readWriterSlugFence', 'readWriteVisibilityProbe'],
   write_guards: ['sealImportedPage', 'readPageOrigin', 'readPageIndexingState'],
   access_members: ['readLinkedMember'],
-  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow', 'filterPagesAtRevision'],
+  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow', 'filterPagesAtRevision', 'listLinkPageMetadata', 'listLinkPageMetadataForSlugs'],
   lifecycle: ['connect', 'disconnect', 'reconnect', 'initSchema', 'holdSchemaMigrationLock', 'transaction', 'transactionDirect',
     'registerBeforeDisconnect', 'withReservedConnection'],
   pages: ['readLivePageIdBySlug', 'lockSourceRow', 'readSourceRow', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages',

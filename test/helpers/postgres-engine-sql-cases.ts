@@ -799,6 +799,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'listStagingPartEdges': OOS.part5_facts_purge,
   'listStagingsHoldingClaim': OOS.part5_facts_purge,
   'listStoredTimelineRows': OOS.part5_cli_reads_import,
+  'listLinkPageMetadata': OOS.part5_cli_reads_import,
+  'listLinkPageMetadataForSlugs': OOS.part5_cli_reads_import,
   'listTakeIdsLeavingFence': OOS.part5_takes_reads,
   'listTimelineHistoryPages': OOS.part5_timeline_repair_reads,
   'listTimelineVersionWitnesses': OOS.part5_timeline_repair_reads,

@@ -264,6 +264,8 @@ moveTwinRelationships: cut37,
 deleteVolunteerEventsOlderThan: cut38,
 insertVolunteerEvents: cut39,
 readVolunteerUsage: cut40,
+listLinkPageMetadata: cut41,
+listLinkPageMetadataForSlugs: cut42,
 renameSource: renameSource6a,
 readChatUsage: readChatUsage6a,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
@@ -318,6 +320,8 @@ import { moveTwinRelationships as cut37 } from './twin-merge.ts';
 import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
 import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
 import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
+import { listLinkPageMetadata as cut41 } from './part6a-cli-reads-import.ts';
+import { listLinkPageMetadataForSlugs as cut42 } from './part6a-cli-reads-import.ts';
 
 import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
 

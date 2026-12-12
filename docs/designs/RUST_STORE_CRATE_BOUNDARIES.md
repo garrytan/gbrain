@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,878 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,879 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,395 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,396 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -1067,7 +1067,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `chat_usage` | `pages` | 1 | `pages::next_id` | dep ops → pages |
 | `cli_reads` | `alias_fanout_reads` | 3 | `alias_fanout_reads::reject_nul` | dep ops → pages |
-| `cli_reads` | `aliases` | 17 | `aliases::alias_row_slugs`, `aliases::alias_row_targets`, `aliases::alias_rows`, `aliases::all_alias_rows`, +3 | dep ops → pages |
+| `cli_reads` | `aliases` | 18 | `aliases::alias_row_slugs`, `aliases::alias_row_targets`, `aliases::alias_rows`, `aliases::all_alias_rows`, +3 | dep ops → pages |
 | `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us` | dep ops → pages |
 | `cli_reads` | `generations` | 26 | `generations::fact_hidden_by_rederive`, `generations::page_marked`, `generations::timeline_hidden_by_rederive` | dep ops → pages |
 | `cli_reads` | `page_body` | 52 | `page_body::ManifestRow`, `page_body::body_storage_columns`, `page_body::has_published_facts_slot`, `page_body::health::Derivation`, +10 | dep ops → pages |

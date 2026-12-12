@@ -21,7 +21,7 @@
 //! Keys: none of its own. It reads the source, page, timeline, fact, take, trust proposal and
 //! write-gate receipt records.
 
-use crate::cli_reads::pg_text::jsonb_value;
+use crate::cli_reads::pg_text::{fm_text, fm_value, jsonb_value};
 use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::read_fact;
@@ -121,7 +121,8 @@ pub struct RowTrustRow {
     pub precedence: Option<String>,
 }
 
-/// A live page with its aliases and knowledge revision (`listLinkPageMetadata`).
+/// A live page with its aliases, the frontmatter fields attendance linking reads and its knowledge
+/// revision (`listLinkPageMetadata`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LinkPageMetadataRow {
     pub slug: String,
@@ -130,6 +131,15 @@ pub struct LinkPageMetadataRow {
     pub page_type: String,
     pub title: String,
     pub aliases: Value,
+    /// `jsonb_agg(alias_norm)` of the page's `page_aliases` rows, null when it has none.
+    pub page_aliases: Value,
+    pub email: Option<String>,
+    pub emails: Value,
+    pub subtype: Option<String>,
+    pub legacy_type: Option<String>,
+    pub category: Option<String>,
+    pub source_type: Option<String>,
+    pub tags: Value,
     pub knowledge_revision: String,
 }
 
@@ -187,15 +197,32 @@ fn trust_row(read: &dyn KvRead, page: &PageRecord, by_id: bool) -> Result<PageTr
     })
 }
 
-fn link_page_metadata_row(p: PageRecord) -> LinkPageMetadataRow {
-    LinkPageMetadataRow {
-        aliases: p.frontmatter.get("aliases").cloned().unwrap_or(Value::Null),
+fn link_page_metadata_row(read: &dyn KvRead, p: PageRecord) -> Result<LinkPageMetadataRow> {
+    let page_aliases: Vec<Value> = crate::aliases::page_alias_rows(read, &p.source_id, &p.slug)?
+        .into_iter()
+        .map(|(alias, _)| Value::String(alias))
+        .collect();
+    let fm = &p.frontmatter;
+    Ok(LinkPageMetadataRow {
+        aliases: fm.get("aliases").cloned().unwrap_or(Value::Null),
+        page_aliases: if page_aliases.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(page_aliases)
+        },
+        email: fm_text(fm, "email"),
+        emails: fm_value(fm, "emails"),
+        subtype: fm_text(fm, "subtype"),
+        legacy_type: fm_text(fm, "legacy_type"),
+        category: fm_text(fm, "category"),
+        source_type: fm_text(fm, "source_type"),
+        tags: fm_value(fm, "tags"),
         slug: p.slug,
         source_id: p.source_id,
         page_type: p.page_type,
         title: p.title,
         knowledge_revision: p.knowledge_revision,
-    }
+    })
 }
 
 fn live(page: &PageRecord) -> bool {
@@ -415,7 +442,10 @@ impl Store {
             .filter(|p| live(p) && source_id.is_none_or(|s| p.source_id == s))
             .collect();
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
-        Ok(pages.into_iter().map(link_page_metadata_row).collect())
+        pages
+            .into_iter()
+            .map(|p| link_page_metadata_row(&*read, p))
+            .collect()
     }
 
     /// The live pages of `source_id` whose slug is in `slugs`, by slug (byte order); a slug given
@@ -433,7 +463,7 @@ impl Store {
             if let Some(page) = read_page(&*read, source_id, slug)?
                 && live(&page)
             {
-                rows.push(link_page_metadata_row(page));
+                rows.push(link_page_metadata_row(&*read, page)?);
             }
         }
         Ok(rows)
