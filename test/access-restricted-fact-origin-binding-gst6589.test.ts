@@ -775,5 +775,56 @@ for (const kind of testBackends()) {
         rmSync(dir, { recursive: true, force: true });
       }
     }, 120_000);
+
+    test('raw-only rule (covers_derived: false): extracted facts stay on target entity unless the page has readable_by or a covering rule', async () => {
+      const sourceId = `rawonly-${kind}-${randomUUID().slice(0, 8)}`;
+      const rawSlug = 'transcripts/raw-note';
+      const rdrSlug = 'transcripts/rdr-note';
+      const covSlug = 'transcripts/vault/cov-note';
+      const rawCanary = 'canary6589rawonlyopen';
+      const rdrCanary = 'canary6589rawonlyrdr';
+      const covCanary = 'canary6589rawonlycov';
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+      await engine.setConfig('facts.default_visibility', 'world');
+      try {
+        await engine.putPage(TARGET, { type: 'person', title: 'Target Example', compiled_truth: 'Target profile.', timeline: '', frontmatter: {} }, { sourceId });
+        await engine.putPage(rawSlug, { type: 'note', title: 'Raw Transcript', compiled_truth: 'Transcript text.', timeline: '', frontmatter: {} }, { sourceId });
+        await engine.putPage(rdrSlug, { type: 'note', title: 'Reader Transcript', compiled_truth: 'Reader text.', timeline: '', frontmatter: { readable_by: [`member:${ALICE}`] } }, { sourceId });
+        await engine.putPage(covSlug, { type: 'note', title: 'Covered Transcript', compiled_truth: 'Covered text.', timeline: '', frontmatter: {} }, { sourceId });
+
+        const rawOnlyRules: FolderRule[] = [
+          { id: 'transcripts', prefix: 'transcripts/', readable_by: [`member:${ALICE}`], covers_derived: false },
+          { id: 'vault', prefix: 'transcripts/vault/', readable_by: [`member:${ALICE}`] },
+        ];
+        await proposeRevision(engine, sourceId, rawOnlyRules, { origin: 'cli', store: 'database' });
+
+        const tokens = await seedMembersAndTokens(engine, sourceId);
+
+        stubFacts([{ fact: `Target Example raw-only shareable fact ${rawCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const rawRes = await runFactsPipeline(`Raw transcript note about Target Example (${rawCanary}).`, { engine, sourceId, sourceSlug: rawSlug, source: 'mcp:extract_facts' });
+        expect(rawRes.inserted).toBe(1);
+
+        stubFacts([{ fact: `Target Example reader-restricted fact ${rdrCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const rdrRes = await runFactsPipeline(`Reader transcript note about Target Example (${rdrCanary}).`, { engine, sourceId, sourceSlug: rdrSlug, source: 'mcp:extract_facts' });
+        expect(rdrRes.inserted).toBe(1);
+
+        stubFacts([{ fact: `Target Example overlapping covering-rule fact ${covCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const covRes = await runFactsPipeline(`Covered transcript note about Target Example (${covCanary}).`, { engine, sourceId, sourceSlug: covSlug, source: 'mcp:extract_facts' });
+        expect(covRes.inserted).toBe(1);
+
+        const rows = await engine.executeRaw<{ entity_slug: string | null; visibility: string; fact: string }>(
+          'SELECT entity_slug, visibility, fact FROM facts WHERE source_id = $1 AND expired_at IS NULL', [sourceId]);
+        expect(rows.find(r => r.fact.includes(rawCanary))).toMatchObject({ entity_slug: TARGET, visibility: 'world' });
+        expect(rows.find(r => r.fact.includes(rdrCanary))).toMatchObject({ entity_slug: rdrSlug, visibility: 'private' });
+        expect(rows.find(r => r.fact.includes(covCanary))).toMatchObject({ entity_slug: covSlug, visibility: 'private' });
+
+        const ownerRead = await remoteRead(engine, sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 });
+        expect(ownerRead).toContain(rawCanary);
+        expect(ownerRead).not.toContain(rdrCanary);
+        expect(ownerRead).not.toContain(covCanary);
+      } finally {
+        await engine.setConfig('facts.default_visibility', 'private');
+      }
+    }, 120_000);
   });
 }

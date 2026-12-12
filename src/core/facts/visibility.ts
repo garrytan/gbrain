@@ -20,6 +20,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isRawOnlyFolderOrigin } from '../access/policy.ts';
 import { hasReaders } from '../access/principals.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 
@@ -81,19 +82,26 @@ export async function tightenToStoredPage(engine: Pick<BrainEngine, 'executeRaw'
 }
 
 /**
- * GST-6589: whether `slug` in `sourceId` carries a member-access restriction
- * (applied folder or exact page rule, pending coverage, unreadable access
- * state, or frontmatter `readable_by`, failing closed on lookup errors).
- * Plain `visibility: private` pages without member-access restrictions return
- * false so normal owner cross-entity facts remain unaffected.
+ * GST-6589: whether `slug` in `sourceId` carries a derived-covering member-access
+ * restriction (applied folder or exact page rule with `covers_derived !== false`,
+ * pending coverage, unreadable access state, or frontmatter `readable_by`,
+ * failing closed on lookup errors). Plain `visibility: private` pages and
+ * `--raw-only` (`covers_derived: false`) pages without `readable_by` or an
+ * overlapping covering rule return false so their derived facts stay unbound.
  */
 export async function originAccessRestricted(
-  engine: Pick<BrainEngine, 'isFolderRestricted' | 'readPageSnapshot'>,
+  engine: Pick<BrainEngine, 'isFolderRestricted' | 'readPageSnapshot' | 'executeRaw'>,
   sourceId: string,
   slug: string,
   frontmatter?: unknown,
 ): Promise<boolean> {
-  if (await folderRestricted(engine, sourceId, slug)) return true;
+  if (await folderRestricted(engine, sourceId, slug)) {
+    try {
+      if (!await isRawOnlyFolderOrigin(engine, sourceId, slug)) return true;
+    } catch {
+      return true;
+    }
+  }
   if (frontmatter !== undefined) return hasReaders(frontmatter);
   try {
     const snap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
