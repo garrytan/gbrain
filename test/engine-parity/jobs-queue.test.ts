@@ -420,6 +420,32 @@ describe('engine parity: minion queue members', () => {
       };
     });
 
+  parityTest('listJobs breaks a created_at tie by id, newest first, and pages across the tie',
+    { methods: ['admitJob', 'listJobs'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const before = await add(engine, 'work');
+      // One transaction: the SQL engines stamp every row with the same transaction-start created_at.
+      const tied = await engine.transaction(async tx => {
+        const out: number[] = [];
+        for (let i = 0; i < 4; i++) out.push(Number((await admit(tx, { insert: values('work') })).row.id));
+        return out;
+      });
+      const after = await add(engine, 'work');
+      const rel = (rows: JobRow[]) => rows.map(r => Number(r.id) - before);
+      const all = await engine.listJobs();
+      const tie = new Set(all.filter(r => tied.includes(Number(r.id))).map(r => new Date(r.created_at as unknown as string).getTime()));
+      if (backend !== 'rust') expect(tie.size).toBe(1);
+      expect(rel(all)).toEqual([5, 4, 3, 2, 1, 0]);
+      return {
+        tied: tied.map(id => id - before),
+        after: after - before,
+        all: rel(all),
+        firstPage: rel(await engine.listJobs({ limit: 3 })),
+        secondPage: rel(await engine.listJobs({ limit: 3, offset: 3 })),
+        insideTie: rel(await engine.listJobs({ limit: 2, offset: 2 })),
+      };
+    });
+
   parityTest('readJobInsight reads the submitter, queue position, slot holders, live children and live leases of the described jobs',
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'acquireCycleLock', 'readJobInsight'] }, async (raw, backend) => {
       const engine = strict(raw, backend);

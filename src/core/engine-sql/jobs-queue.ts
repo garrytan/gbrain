@@ -200,7 +200,7 @@ export interface ListJobsFilter {
   offset?: number;
 }
 
-/** Jobs matching every given filter, newest first (default 50 from offset 0). */
+/** Jobs matching every given filter, newest first, a created_at tie newest id first (default 50 from offset 0). */
 export async function listJobs(tx: Raw, filter: ListJobsFilter = {}): Promise<JobRow[]> {
   const conditions: SqlFragment[] = [];
   if (filter.status) conditions.push(sqlFragment`status = ${filter.status}`);
@@ -208,7 +208,7 @@ export async function listJobs(tx: Raw, filter: ListJobsFilter = {}): Promise<Jo
   if (filter.name) conditions.push(sqlFragment`name = ${filter.name}`);
   if (filter.ownerClientId) conditions.push(sqlFragment`data->>'__owner_client_id' = ${filter.ownerClientId}`);
   const where = conditions.length > 0 ? sqlFragment`WHERE ${joinFragments(conditions, ' AND ')} ` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT * FROM minion_jobs ${where}ORDER BY created_at DESC LIMIT ${filter.limit ?? 50} OFFSET ${filter.offset ?? 0}`);
+  const { text, params } = renderFragment(sqlFragment`SELECT * FROM minion_jobs ${where}ORDER BY created_at DESC, id DESC LIMIT ${filter.limit ?? 50} OFFSET ${filter.offset ?? 0}`);
   return tx.executeRaw<JobRow>(text, params);
 }
 

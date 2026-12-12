@@ -69,7 +69,7 @@ function refuseNegativePage(filter: ListJobsFilter | undefined): void {
   if (bad) throw Object.assign(new Error(bad.message), { code: bad.code });
 }
 
-/** The store breaks a created_at tie by id, newest first; the SQL engines leave a tie in table order. */
+/** Newest first, a created_at tie newest id first, as the SQL statement orders it. */
 export const listJobs: StoreMember<[filter?: ListJobsFilter], JobRow[]> = async (brain, filter) => {
   refuseNegativePage(filter);
   return (await call<JobRow[]>('listJobs', () => brain.listJobs(filter ?? null))).map(r => jobRow(r)!);
