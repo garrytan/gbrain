@@ -742,16 +742,11 @@ impl Store {
                 page.slug.clone().into_bytes(),
             );
             let identity_links = if input.include_copy_meta {
-                Some(
-                    match crate::entity_identities::record(&*read, page.id)?
-                        .filter(|r| r.source_id == page.source_id)
-                    {
-                        Some(r) => crate::jsonb::order(
-                            serde_json::json!([{"entity_id": r.entity_id, "canonical": r.canonical}]),
-                        ),
-                        None => Value::Null,
-                    },
-                )
+                Some(crate::link_queries::page_identity_links(
+                    &*read,
+                    page.id,
+                    &page.source_id,
+                )?)
             } else {
                 None
             };
