@@ -254,6 +254,31 @@ mod tests {
         assert_eq!(utf16_cmp("", ""), Ordering::Equal);
     }
 
+    /// One row of tests/fixtures/js_numbers.json: the double (by its bits) and the text this
+    /// JavaScript runtime prints for `String(n)`, written by rust/scripts/js-number-fixture.ts.
+    #[derive(serde::Deserialize)]
+    struct NumberRow {
+        name: String,
+        bits: String,
+        text: String,
+    }
+
+    #[test]
+    fn js_number_prints_every_row_of_the_javascript_table() {
+        let rows: Vec<NumberRow> =
+            serde_json::from_str(include_str!("../tests/fixtures/js_numbers.json")).unwrap();
+        assert!(rows.len() > 400, "{} rows", rows.len());
+        let wrong: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let value = f64::from_bits(u64::from_str_radix(&row.bits, 16).unwrap());
+                let got = js_number(value);
+                (got != row.text).then(|| format!("{} ({}): got {got}, JavaScript {}", row.name, row.bits, row.text))
+            })
+            .collect();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     #[test]
     fn js_number_prints_the_text_javascript_prints() {
         assert_eq!(js_number(101.5), "101.5");
@@ -262,20 +287,13 @@ mod tests {
         assert_eq!(js_number(1e20), "100000000000000000000");
         assert_eq!(js_number(f64::NEG_INFINITY), "-Infinity");
         assert_eq!(js_number(f64::NAN), "NaN");
-        assert_eq!(js_number(-0.0), "-0");
-    }
-
-    #[test]
-    fn js_number_plain_keeps_the_facts_warning_text() {
-        assert_eq!(js_number_plain(7.0), "7");
-        assert_eq!(js_number_plain(-0.0), "0");
-        assert_eq!(js_number_plain(101.5), "101.5");
-        assert_eq!(js_number_plain(1e21), "1000000000000000000000");
-        assert_eq!(js_number_plain(1e-7), "0.0000001");
-        assert_eq!(js_number_plain(f64::INFINITY), "inf");
-        assert_eq!(
-            js_number_plain(123456789012345680000.0),
-            "123456789012345683968"
-        );
+        // JavaScript's `String(-0)` is "0".
+        assert_eq!(js_number(-0.0), "0");
+        assert_eq!(js_number(7.0), "7");
+        assert_eq!(js_number(1e21), "1e+21");
+        assert_eq!(js_number(1e-6), "0.000001");
+        assert_eq!(js_number(f64::INFINITY), "Infinity");
+        // A whole number past 2^53 prints its shortest digits, then zeros, not its exact value.
+        assert_eq!(js_number(123456789012345680000.0), "123456789012345680000");
     }
 }

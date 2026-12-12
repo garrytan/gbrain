@@ -314,6 +314,38 @@ fn insert_facts_links_superseded_rows_and_warns_on_bad_references() {
 }
 
 #[test]
+fn insert_facts_warnings_spell_a_huge_target_row_as_javascript_does() {
+    // The fence parser reads `superseded by #<digits>` with parseInt, so these digit strings reach
+    // the store as the doubles 1e20, 1e21 and 1.2345678901234568e20. JavaScript's `String(n)` prints
+    // `100000000000000000000`, `1e+21` and `123456789012345680000` for them; the warning bytes
+    // are compared to the same texts by test/engine-parity/facts.test.ts on the SQL arms.
+    let b = brain("facts-huge-targets");
+    let page = "people/pat-example";
+    let row = |n: i32, by: f64| {
+        json!({ "fact": format!("row {n}"), "source": "s", "source_markdown_slug": page, "row_num": n,
+            "superseded_by_row": by, "expired_at": "2026-01-01T00:00:00.000Z" })
+    };
+    let out = batch(
+        &b,
+        json!([
+            row(3, 1e21),
+            row(4, 123456789012345680000.0),
+            row(5, 1e20),
+        ]),
+    );
+    let absent = "names a row absent from the fence — leaving superseded_by NULL";
+    assert_eq!(
+        out["warnings"],
+        json!([
+            format!("{page} row 3: \"superseded by #1e+21\" {absent}"),
+            format!("{page} row 4: \"superseded by #123456789012345680000\" {absent}"),
+            format!("{page} row 5: \"superseded by #100000000000000000000\" {absent}"),
+        ])
+    );
+    assert_eq!(out["inserted"], 3);
+}
+
+#[test]
 fn delete_for_page_first_replaces_a_page_and_spares_excluded_sources() {
     let b = brain("facts-replace");
     batch(
