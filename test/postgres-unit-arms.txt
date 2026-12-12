@@ -181,6 +181,7 @@ test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/attendance-pages.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
+test/engine-parity/belief-ledger.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
@@ -209,11 +210,13 @@ test/engine-parity/client-name-lock-direct.test.ts
 test/engine-parity/client-source-reads-direct.test.ts
 test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts
+test/engine-parity/collate-belief-cycle-walks.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connector-attempt-direct.test.ts
 test/engine-parity/credential-bindings-direct.test.ts
 test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts
+test/engine-parity/cycle-reads.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/derivation-claim-forms-direct.test.ts
@@ -252,12 +255,14 @@ test/engine-parity/fact-subject-reads-direct.test.ts
 test/engine-parity/fact-withdrawal-subject.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
 test/engine-parity/facts-quoted-page-matches.test.ts
+test/engine-parity/facts-trust-owner.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-callers.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/fence-fact-writes-direct.test.ts
 test/engine-parity/fence-facts-direct.test.ts
 test/engine-parity/fence-holds-direct.test.ts
+test/engine-parity/fence-overlay.test.ts
 test/engine-parity/fence-position-writes-direct.test.ts
 test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
@@ -267,6 +272,7 @@ test/engine-parity/field-usage.test.ts
 test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/filter-pages-at-revision.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
+test/engine-parity/forget-commit.test.ts
 test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
@@ -325,6 +331,7 @@ test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/origin-pages-direct.test.ts
 test/engine-parity/origin-purge-scan-direct.test.ts
+test/engine-parity/orphan-lifetimes.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
@@ -497,8 +504,12 @@ test/engine-parity/token-rows-direct.test.ts
 test/engine-parity/topology-receipts-direct.test.ts
 test/engine-parity/topology-store-direct.test.ts
 test/engine-parity/traversal-cache.test.ts
+test/engine-parity/trust-flagged-pages.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
+test/engine-parity/trust-proposals.test.ts
+test/engine-parity/trust-reads.test.ts
 test/engine-parity/trust-tier-reads.test.ts
+test/engine-parity/trust-write-gate.test.ts
 test/engine-parity/unattributed-facts-direct.test.ts
 test/engine-parity/unbound-tokens-direct.test.ts
 test/engine-parity/uncomparable-facts-direct.test.ts
@@ -585,6 +596,7 @@ test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/forget-door-landed-gst2517.test.ts
+test/forget-expiry-zone.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
 test/function-search-path-upgrade-parity.test.ts

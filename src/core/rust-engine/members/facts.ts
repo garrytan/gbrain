@@ -245,18 +245,18 @@ export const FACTS_MEMBERS = {
   listSlotRows: 'facts',
   readUnslottedTransitionRows: 'facts',
   insertFactWithdrawal: 'facts',
-  isFactPurged: 'pages', // held: no Rust store member yet; served later as 'facts'
+  isFactPurged: 'facts',
   readSourcePurgeFlags: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgedTakeRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listPurgedTakeRows: 'facts',
   // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
-  upsertWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
-  upsertPageWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listWriteGateReceiptsFor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  upsertWriteGateHold: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listWriteGateHoldRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  getWriteGateHoldRow: 'pages', // held: no Rust store member yet; served later as 'facts'
+  upsertWriteGateReceipt: 'facts',
+  upsertPageWriteGateReceipt: 'facts',
+  listWriteGateReceiptsFor: 'facts',
+  upsertWriteGateHold: 'facts',
+  listWriteGateHoldRows: 'facts',
+  getWriteGateHoldRow: 'facts',
   // trust: the trust decision queue (engine-sql/trust-proposals.ts)
-  insertTrustProposal: 'pages', // held: no Rust store member yet; served later as 'facts'
-  getTrustProposal: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listTrustProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
+  insertTrustProposal: 'facts',
+  getTrustProposal: 'facts',
+  listTrustProposals: 'facts',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

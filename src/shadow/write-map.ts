@@ -347,6 +347,10 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'selectClaimableWrite',
   'sweepJournalChunk',
   'wordLexemes',
+  // @gen85:ro
+  // Part 8.5 read-only members
+  'pendingTrustProposalsFor',
+  // @gen85-end:ro
 ]);
 export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema' | 'mapped' | 'unmapped';
 
@@ -391,6 +395,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'claimTakeProposal', 'deleteTakeGrade', 'deleteTakeProposalTombstones', 'insertTakeGrade', 'insertTakeNudge', 'insertTakeProposal',
   'purgeTakeNudgesByWave', 'rejectTakeProposal', 'releaseTakeProposalClaim', 'revertWaveTakeResolutions', 'setTakeProposalPromotedRow',
   'supersedeStaleTakeProposals', 'unapplyWaveTakeGrades', 'writeOpCheckpointDoc',
+  // Part 8.5: a belief page lifetime opens through its own statement.
+  'mintBeliefLifetime',
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
@@ -605,6 +611,11 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writerReleaseStore',
 
   'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
+  // @gen85:unmapped
+  // Part 8.5 typed writes
+  'appendFactForgetReason', 'decideWriteGateHold', 'deleteChunksForPages', 'deleteStalePageWriteGateReceipts',
+  'deleteStaleWriteGateReceipts', 'insertBeliefRedaction', 'releaseBeliefRedactions',
+  // @gen85-end:unmapped
 ]);
 
 export function memberKind(name: string): MemberKind {

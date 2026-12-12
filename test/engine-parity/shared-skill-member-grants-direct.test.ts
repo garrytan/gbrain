@@ -6,7 +6,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: join_brain and sync_brain_skills read the grant ceiling of the principal they authorize (a local
  *    writer's ceiling with its revocation time, revoked or not; a live OAuth client's scope, source, federated reads,
- *    allowed operations and grant revision), and restore_brain expires every OAuth token and code. Every engine arm
+ *    allowed operations and grant revision), and restore_brain expires every OAuth token (access and refresh) and code. Every engine arm
  *    (PGLite always; Postgres with DATABASE_URL; the Rust arm through test/engine-parity/harness.ts) gives the same answers.
  *  - Regression: these reads ran through executeRaw, so on a Rust brain join_brain and restore ended in
  *    engine_capability_missing. Each filter is an access cut: a case puts the row a dropped clause would let through
@@ -79,7 +79,7 @@ describe('engine parity: membership grants and restore expiry', () => {
   });
 
   parityTest('expireAllOauthCredentials expires every OAuth token and code of every client, live or not, and a second call changes nothing', {
-    methods: ['insertOauthClient', 'insertOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'readOauthCodeChallenge', 'expireAllOauthCredentials'],
+    methods: ['insertOauthClient', 'insertOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'readOauthRefreshTokenForUpdate', 'readOauthCodeChallenge', 'expireAllOauthCredentials'],
   }, async (engine) => {
     const now = Math.floor(Date.now() / 1000);
     for (const id of ['expire-a', 'expire-b']) await engine.insertOauthClient({ client_id: id, client_name: id, scope: 'read', client_id_issued_at: NOW } as never);
@@ -92,8 +92,12 @@ describe('engine parity: membership grants and restore expiry', () => {
     }
     // The bearer read returns an expired token too (the caller checks the time), so a token is expired when its expires_at is 0.
     const access = async (secret: string) => (await engine.readOauthAccessTokenRows(hashToken(secret), 0)).map(r => Number(r.expires_at) > 0 ? 'live' : 'expired');
+    const refresh = async (secret: string, client: string) => {
+      const row = await engine.readOauthRefreshTokenForUpdate(hashToken(secret), client);
+      return row === null ? 'missing' : Number(row.expires_at) > 0 ? 'live' : 'expired';
+    };
     const code = async (secret: string, client: string) => (await engine.readOauthCodeChallenge(hashToken(secret), client, now)) ?? null;
-    const state = async () => ({ a: await access('ex-live-a'), b: await access('ex-live-b'),
+    const state = async () => ({ a: await access('ex-live-a'), b: await access('ex-live-b'), refresh: await refresh('ex-refresh', 'expire-a'),
       codeA: isSet(await code('ex-code-a', 'expire-a')), codeB: isSet(await code('ex-code-b', 'expire-b')) });
     const before = await state();
     await engine.expireAllOauthCredentials();
@@ -101,8 +105,8 @@ describe('engine parity: membership grants and restore expiry', () => {
     await engine.expireAllOauthCredentials();
     const again = await state();
     const result = { before, after, again };
-    expect(before).toEqual({ a: ['live'], b: ['live'], codeA: true, codeB: true });
-    expect(after).toEqual({ a: ['expired'], b: ['expired'], codeA: false, codeB: false });
+    expect(before).toEqual({ a: ['live'], b: ['live'], refresh: 'live', codeA: true, codeB: true });
+    expect(after).toEqual({ a: ['expired'], b: ['expired'], refresh: 'expired', codeA: false, codeB: false });
     expect(again).toEqual(after);
     return result;
   });

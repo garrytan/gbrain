@@ -6,6 +6,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { readFilter, rows } from './search-reads.ts';
 import type { CodeReadScope } from '../code-intel/read-scope.ts';
+import type { SqlExecutor } from './executor.ts';
 
 /** The search filters `hasUnsealedPages` reads beside the page read scope. */
 export type UnsealedPageScope = PageReadScope & { types?: string[]; excludeSlugPrefixes?: string[] };
@@ -179,4 +180,31 @@ export async function listWalkChunkRows(exec: LegacyUnscopedRead, chunkIds: read
   const at = new Map(chunkIds.map((id, i) => [Number(id), i] as const));
   return found.map(r => ({ ...r, page_id: Number(r.page_id), chunk_id: Number(r.chunk_id), chunk_index: Number(r.chunk_index) }))
     .sort((a, b) => (at.get(a.chunk_id) ?? 0) - (at.get(b.chunk_id) ?? 0));
+}
+
+/** One withdrawal key: a subject slug (`*` for every page) and the LIKE patterns a chunk's lowered text must all match. */
+export interface WithdrawalChunkKey { subject: string; patterns: string[] }
+
+export interface WithdrawalChunkRow { id: number; page_id: number; slug: string; chunk_text: string }
+
+/**
+ * Chunks of `sourceId` after chunk id `after`, in id order, at most `limit`, on pages named in `subjects` (every page
+ * when null) whose lowered text matches every pattern of some key for the page (withdrawal discovery).
+ */
+export async function listWithdrawalChunks(
+  exec: LegacyUnscopedRead, sourceId: string, keys: WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null },
+): Promise<WithdrawalChunkRow[]> {
+  const keyText = JSON.stringify(keys.map(k => ({ subject: k.subject, patterns: k.patterns })));
+  return rows<WithdrawalChunkRow>(exec,
+    // chunk-visibility-ok: withdrawal strikes the claim from every stored chunk row, any generation
+    sqlFragment`SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id
+        WHERE p.source_id=${sourceId} AND c.id>${opts.after} AND (${opts.subjects}::text[] IS NULL OR p.slug=ANY(${opts.subjects}::text[]))
+          AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${keyText}::text::jsonb) k(subject text,patterns text[])
+            WHERE (k.subject='*' OR k.subject=p.slug) AND lower(c.chunk_text) LIKE ALL(k.patterns))
+        ORDER BY c.id LIMIT ${opts.limit}`);
+}
+
+/** Deletes every chunk of the pages with these ids; seals nothing (withdrawal). */
+export async function deleteChunksForPages(exec: SqlExecutor, pageIds: readonly number[]): Promise<void> {
+  await exec.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [[...pageIds]]);
 }

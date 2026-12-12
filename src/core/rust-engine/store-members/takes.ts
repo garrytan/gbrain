@@ -58,7 +58,7 @@ function emptyAwareSourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }
 }
 
 /** The store's eligibility fields: the base clauses whenever a policy is given, plus its floor and flag suppression. */
-function eligibilityScope(policy: ReadEligibility | undefined) {
+export function eligibilityScope(policy: ReadEligibility | undefined) {
   return { eligible_only: Boolean(policy), min_trust: policy?.floor ?? null, suppress_flagged: policy?.suppressFlagged === true };
 }
 

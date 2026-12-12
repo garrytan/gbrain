@@ -66,12 +66,12 @@ export const LEDGER_MEMBERS = {
 
   // Group D (trust tier reads)
   listCorePageRows: 'pages',
-  listTrustScanRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countUnscannedTrustRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  writeTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listClaimPendingSourceIds: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readTrustScanCeilings: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listTrustScanRows: 'facts',
+  countUnscannedTrustRows: 'facts',
+  readTrustScanCursor: 'facts',
+  writeTrustScanCursor: 'facts',
+  listClaimPendingSourceIds: 'facts',
+  readTrustScanCeilings: 'facts',
   readBeliefHistoryRows: 'belief_ledger',
   listVisibleBeliefLifetimes: 'belief_ledger',
   insertBeliefEvents: 'belief_ledger',
@@ -87,9 +87,9 @@ export const LEDGER_MEMBERS = {
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',
   listValidTimeIdentities: 'pages',
-  pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  pickValidTimeEdition: 'page_versions',
   listAmendmentsNotApplied: 'links',
-  readPageVersionEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
-  readCursorEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  readPageVersionEdition: 'page_versions',
+  readCursorEdition: 'page_versions',
   pageAwaitsRederive: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

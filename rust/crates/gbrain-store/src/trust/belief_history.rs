@@ -17,16 +17,23 @@
 
 use super::belief_events::{CLAIMS, EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
+use super::fingerprint::WithdrawalMatcher;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
-use crate::facts::{OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with};
+use crate::facts::{
+    OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with, source_rows,
+};
+use crate::generations::needs_rederive::{
+    fact_hidden_by_rederive, marked_at, page_marked, take_hidden_by_rederive,
+};
 use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, prefix_end, scan_prefix};
 use crate::links::no_nul;
-use crate::pages::{PageRecord, read_page};
+use crate::pages::{PageRecord, read_page, read_page_by_id};
 use crate::sources::{all_sources, read_source};
+use crate::takes::all_takes;
 use crate::{Store, get_json, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -149,6 +156,30 @@ fn holder(value: &Option<Value>) -> Option<String> {
         .and_then(arrow_text)
 }
 
+fn value_text<'a>(value: &'a Option<Value>, field: &str) -> Option<&'a str> {
+    value.as_ref()?.as_object()?.get(field)?.as_str()
+}
+
+fn subject_part(event: &EventRecord, at: usize) -> Option<String> {
+    event
+        .subject_key
+        .parse::<Value>()
+        .ok()?
+        .as_array()?
+        .get(at)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn event_needs_rederive(event: &EventRecord) -> bool {
+    event
+        .cause
+        .as_object()
+        .and_then(|cause| cause.get("needs_rederive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// The live page of an open lifetime: same source and slug, not soft-deleted, and the lifetime's
 /// page id when it has one.
 fn live_page(read: &dyn KvRead, lifetime: &str) -> Result<Option<PageRecord>> {
@@ -171,13 +202,121 @@ struct RowFacts<'a> {
     owner_only: OwnerOnlySources,
     /// The open lifetime's page judged: `None` with no live page, else `(passes floor, quarantined)`.
     streams: HashMap<String, Option<(bool, bool)>>,
-    /// The `derived.hidden` event ids of each `(subject_kind, subject_key)`, every incarnation.
-    hidden: HashMap<(String, String), Vec<u64>>,
+    /// The store's claim fingerprint (`gbrain_fact_fingerprint`).
+    matcher: WithdrawalMatcher,
 }
 
 const OP: &str = "readBeliefHistoryRows";
 
 impl RowFacts<'_> {
+    /// The `rederiveHiddenSql` history safeguards: a live marked page, or an active matching marked fact or take,
+    /// hides the event until a fresh derived state is recorded. `derived.hidden` itself stays as the disclosure.
+    fn hidden_by_rederive(&mut self, e: &EventRecord) -> Result<bool> {
+        if e.event_type == HIDDEN {
+            return Ok(false);
+        }
+        if let Some(lifetime) = &e.page_lifetime {
+            let visible_page = match get_json::<LifetimeRecord>(self.read, &record_key(lifetime))?
+                .and_then(|l| l.page_id.and_then(|id| u64::try_from(id).ok()))
+            {
+                Some(page_id) => !page_marked(self.read, page_id)?,
+                None => true,
+            };
+            if !visible_page {
+                return Ok(true);
+            }
+        }
+        if e.subject_kind == "fact" {
+            let lifetime_slug = e
+                .page_lifetime
+                .as_ref()
+                .and_then(|lifetime| {
+                    get_json::<LifetimeRecord>(self.read, &record_key(lifetime))
+                        .ok()
+                        .flatten()
+                })
+                .map(|lifetime| lifetime.slug);
+            for fact in source_rows(self.read, &e.source_id)? {
+                let stream_slug = fact
+                    .source_markdown_slug
+                    .as_deref()
+                    .or(fact.entity_slug.as_deref());
+                let stream =
+                    stream_slug == Some(e.slug.as_str()) || stream_slug == lifetime_slug.as_deref();
+                let simple = subject_part(e, 0).as_deref() == Some("f")
+                    && fact.dimension.is_none()
+                    && fact.visibility == e.visibility
+                    && self.matcher.current(&fact.fact)
+                        == e.claim_fp
+                            .clone()
+                            .or_else(|| subject_part(e, 3))
+                            .unwrap_or_default();
+                let ontology = subject_part(e, 0).as_deref() == Some("o")
+                    && fact.dimension == subject_part(e, 2)
+                    && fact.value_hash == subject_part(e, 3)
+                    && fact.visibility == e.visibility;
+                let hash = subject_part(e, 0).as_deref() == Some("h")
+                    && self.matcher.current(&fact.fact) == subject_part(e, 3).unwrap_or_default();
+                let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
+                    && e.event_type == "fact.asserted"
+                    && !event_needs_rederive(e)
+                    && marked_at(self.read, "facts", fact.id)?
+                        .is_some_and(|marked| e.recorded_at_us > marked);
+                if stream
+                    && (simple || ontology || hash)
+                    && fact.expired_at_us.is_none()
+                    && (fact_hidden_by_rederive(self.read, &fact)? || asserted_after_mark)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        if e.subject_kind == "take" {
+            let lifetime_page_id = e
+                .page_lifetime
+                .as_ref()
+                .and_then(|lifetime| {
+                    get_json::<LifetimeRecord>(self.read, &record_key(lifetime))
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|lifetime| u64::try_from(lifetime.page_id?).ok());
+            for take in all_takes(self.read)? {
+                let Some(page) = read_page_by_id(self.read, take.page_id)? else {
+                    continue;
+                };
+                let holder = value_text(&e.value, "holder")
+                    .map(str::to_owned)
+                    .or_else(|| self.take_holder(e).ok().flatten());
+                let kind = value_text(&e.value, "kind")
+                    .map(str::to_owned)
+                    .or_else(|| self.take_value(e, "kind").ok().flatten());
+                let matches = (subject_part(e, 0).as_deref() == Some("t")
+                    && self.matcher.current(&take.claim) == e.claim_fp.clone().unwrap_or_default()
+                    && Some(take.holder.as_str()) == holder.as_deref()
+                    && Some(take.kind.as_str()) == kind.as_deref())
+                    || (subject_part(e, 0).as_deref() == Some("h")
+                        && self.matcher.current(&take.claim)
+                            == subject_part(e, 3).unwrap_or_default());
+                let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
+                    && e.event_type == "take.asserted"
+                    && !event_needs_rederive(e)
+                    && marked_at(self.read, "takes", take.id)?
+                        .is_some_and(|marked| e.recorded_at_us > marked);
+                if take.source_id == e.source_id
+                    && take.active
+                    && (page.slug == e.slug || Some(take.page_id) == lifetime_page_id)
+                    && matches
+                    && (take_hidden_by_rederive(self.read, take.id, take.page_id)?
+                        || asserted_after_mark)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn stream_visible(&mut self, e: &EventRecord) -> Result<Option<bool>> {
         let Some(lifetime) = &e.page_lifetime else {
             return Ok(None);
@@ -197,21 +336,82 @@ impl RowFacts<'_> {
         }))
     }
 
-    fn hidden_by_later(&mut self, e: &EventRecord) -> Result<bool> {
-        let subject = (e.subject_kind.clone(), e.subject_key.clone());
-        if !self.hidden.contains_key(&subject) {
-            let prefix = subject_prefix(&e.source_id, &e.subject_kind, &e.subject_key);
-            let mut ids = Vec::new();
-            for (inc, id) in index_entries(self.read, id_range(&prefix, 0, None), false)? {
-                if load_event(self.read, OP, &e.source_id, &inc, id)?.event_type == HIDDEN {
-                    ids.push(id);
-                }
-            }
-            self.hidden.insert(subject.clone(), ids);
+    fn hidden_by_later(&self, e: &EventRecord) -> Result<bool> {
+        if event_needs_rederive(e) {
+            return Ok(true);
         }
-        Ok(self.hidden[&subject]
+        let prefix = part_key(
+            &[keys::TRUST, EVENTS, EVENT],
+            &[&e.source_id, &e.source_incarnation],
+            None,
+        );
+        let mut events = Vec::new();
+        let mut failure = None;
+        scan_prefix(self.read, &prefix, false, &mut |_, value| {
+            match serde_json::from_slice::<EventRecord>(value) {
+                Ok(event) => events.push(event),
+                Err(error) => failure = Some(StoreError::from(error)),
+            }
+            failure.is_none()
+        })?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        for hidden in events
             .iter()
-            .any(|&h| h != e.id && (h > e.id || e.origin == "backfill")))
+            .filter(|h| h.id != e.id && (h.event_type == HIDDEN || event_needs_rederive(h)))
+        {
+            let page_match = e.page_lifetime.is_some()
+                && hidden.subject_kind == "page"
+                && hidden.page_lifetime == e.page_lifetime;
+            let subject_match = e.subject_kind != "page"
+                && hidden.subject_kind == e.subject_kind
+                && hidden.subject_key == e.subject_key;
+            if !(page_match || subject_match) {
+                continue;
+            }
+            let reopened = e.id > hidden.id
+                && e.origin != "backfill"
+                && events.iter().any(|r| {
+                    r.id > hidden.id
+                        && r.id <= e.id
+                        && matches!(r.origin.as_str(), "live" | "unmanaged")
+                        && !event_needs_rederive(r)
+                        && if page_match {
+                            r.subject_kind == "page"
+                                && r.page_lifetime == hidden.page_lifetime
+                                && (r.event_type == "page.published"
+                                    || (r.event_type == "page.restored"
+                                        && value_text(&Some(r.cause.clone()), "op")
+                                            != Some("restore_page")))
+                                && value_text(&r.value, "deleted") != Some("true")
+                        } else {
+                            r.subject_kind == hidden.subject_kind
+                                && r.subject_key == hidden.subject_key
+                                && matches!(
+                                    r.event_type.as_str(),
+                                    "fact.asserted"
+                                        | "fact.revised"
+                                        | "fact.adopted"
+                                        | "fact.transferred"
+                                        | "take.asserted"
+                                        | "take.revised"
+                                        | "take.resolved"
+                                        | "take.unresolved"
+                                        | "take.transferred"
+                                        | "link.asserted"
+                                        | "link.revised"
+                                        | "link.transferred"
+                                        | "link.transition_added"
+                                        | "link.transition_revised"
+                                )
+                        }
+                });
+            if !reopened {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn later_private(&self, e: &EventRecord) -> Result<bool> {
@@ -246,6 +446,25 @@ impl RowFacts<'_> {
             }
             if let Some(h) = holder(&load_event(self.read, OP, &e.source_id, &inc, id)?.value) {
                 return Ok(Some(h));
+            }
+        }
+        Ok(None)
+    }
+
+    fn take_value(&self, e: &EventRecord, field: &str) -> Result<Option<String>> {
+        if let Some(value) = value_text(&e.value, field) {
+            return Ok(Some(value.to_owned()));
+        }
+        let prefix = subject_prefix(&e.source_id, "take", &e.subject_key);
+        for (inc, id) in index_entries(self.read, id_range(&prefix, 0, Some(e.id)), true)? {
+            if inc != e.source_incarnation {
+                continue;
+            }
+            if let Some(value) = value_text(
+                &load_event(self.read, OP, &e.source_id, &inc, id)?.value,
+                field,
+            ) {
+                return Ok(Some(value.to_owned()));
             }
         }
         Ok(None)
@@ -337,7 +556,7 @@ impl Store {
             floor: &q.floor,
             owner_only: OwnerOnlySources::read(&*read)?,
             streams: HashMap::new(),
-            hidden: HashMap::new(),
+            matcher: WithdrawalMatcher::load(&*read)?,
         };
         let mut out = Vec::new();
         while out.len() < limit && high.is_none_or(|h| low < h) {
@@ -366,7 +585,7 @@ impl Store {
                 if out.len() == limit {
                     break;
                 }
-                if !facts.hidden_by_later(&e)? {
+                if !facts.hidden_by_later(&e)? && !facts.hidden_by_rederive(&e)? {
                     out.push(facts.row(e)?);
                 }
             }
@@ -397,6 +616,7 @@ impl Store {
         let mut out = Vec::new();
         for lifetime in lifetimes {
             if let Some(page) = live_page(&*read, &lifetime)?
+                && !page_marked(&*read, page.id)?
                 && !page_hidden_with(&*read, &page, &q.floor, &owner_only)?
             {
                 out.push(lifetime);
@@ -605,6 +825,49 @@ mod tests {
             bad.unwrap_err()
                 .message
                 .contains("timestamp with time zone")
+        );
+    }
+
+    #[test]
+    fn a_page_marked_for_rederive_hides_its_private_history_events() {
+        let store = store();
+        let id = page(&store, "notes/private-history", json!({}));
+        mint(&store, L1, "notes/private-history", id);
+        event(
+            &store,
+            "a0b1c2d3",
+            json!({
+                "slug": "notes/private-history", "page_lifetime": L1, "subject_kind": "page",
+                "subject_key": "[\"page\"]", "event_type": "page.published",
+                "visibility": "private", "value": "{\"deleted\": false}",
+            }),
+        );
+        let read = |store: &Store| {
+            store
+                .read_belief_history_rows(&query(json!({"slug": "notes/private-history"})))
+                .unwrap()
+        };
+        assert_eq!(pick(&read(&store), "id"), [Value::from(1)]);
+        store
+            .mark_needs_rederive(&crate::generations::needs_rederive::MarkRederiveArgs {
+                table: "pages".into(),
+                ids: vec![id.to_string()],
+                source_id: Some("default".into()),
+                request_id: None,
+                reason: "input_purged".into(),
+                hidden_now: vec![],
+            })
+            .unwrap();
+        assert!(read(&store).is_empty());
+        let visible = VisibleLifetimesQuery {
+            lifetimes: vec![L1.into()],
+            floor: floor(),
+        };
+        assert!(
+            store
+                .list_visible_belief_lifetimes(&visible)
+                .unwrap()
+                .is_empty()
         );
     }
 

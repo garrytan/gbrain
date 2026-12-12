@@ -299,15 +299,11 @@ src/core/backup/coverage.ts	execute_raw	1
 src/core/backup/quarantine.ts	execute_raw	9
 src/core/backup/snapshot.ts	execute_raw	5
 src/core/behavior-change-notice.ts	execute_raw	1
-src/core/belief/append.ts	execute_raw	6
 src/core/belief/backfill.ts	execute_raw	8
 src/core/belief/changes.ts	execute_raw	2
-src/core/belief/coverage-report.ts	execute_raw	13	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass to eliminate N+1 belief-ledger coverage queries in takes scorecard --group-by holder; converts with belief/coverage-report.ts
-src/core/belief/coverage.ts	execute_raw	5
-src/core/belief/history.ts	execute_raw	2
+src/core/belief/coverage-report.ts	execute_raw	9	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass to eliminate N+1 belief-ledger coverage queries in takes scorecard --group-by holder; converts with belief/coverage-report.ts
 src/core/belief/identity.ts	execute_raw	2
 src/core/belief/ledger.ts	execute_raw	1
-src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
 src/core/belief/purge.ts	execute_raw	19
@@ -398,7 +394,6 @@ src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
 src/core/eligibility/activation.ts	execute_raw	1
 src/core/eligibility/explain.ts	execute_raw	3
-src/core/eligibility/scan.ts	execute_raw	7
 src/core/eligibility/stamp.ts	execute_raw	1	came from master #9574 (held private restatements), which landed before this ratchet
 src/core/embed-backfill-stall.ts	execute_raw	1
 src/core/embed-backfill-submit.ts	execute_raw	2
@@ -439,7 +434,6 @@ src/core/facts/forget.ts	execute_raw	3
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	1
 src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
-src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	2
@@ -991,7 +985,6 @@ src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/exact-scan.ts	execute_raw	2
 src/core/search/fact-relevance.ts	execute_raw	16	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit; GST-5166: +1 readUnslottedTransitionRows and +1 readMentionedEntityDatedFacts, slot-transition and cross-entity mention reads reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
-src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/private-visibility.ts	execute_raw	1
 src/core/search/projection-statistics.ts	execute_raw	11
 src/core/search/query-cache-gate.ts	execute_raw	2
@@ -1061,7 +1054,7 @@ src/core/transcripts/ingest.ts	execute_raw	3
 src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/allow-rules.ts	execute_raw	6
-src/core/trust/backfill.ts	execute_raw	15
+src/core/trust/backfill.ts	execute_raw	7
 src/core/trust/channel.ts	execute_raw	1
 src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
@@ -1073,18 +1066,15 @@ src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
-src/core/trust/owner-actions.ts	execute_raw	7
+src/core/trust/owner-actions.ts	execute_raw	2
 src/core/trust/page-write.ts	execute_raw	7
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/trust/propagation.ts	execute_raw	4
-src/core/trust/proposals.ts	execute_raw	4
 src/core/trust/provenance-drift.ts	execute_raw	3
-src/core/trust/refs.ts	execute_raw	1
 src/core/trust/release-publish.ts	execute_raw	2
-src/core/trust/review.ts	execute_raw	18
+src/core/trust/review.ts	execute_raw	11
 src/core/trust/supersede-handlers.ts	execute_raw	11	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/trust/taint.ts	execute_raw	5
-src/core/trust/timeline-projection.ts	execute_raw	2
 src/core/url-source-origin.ts	execute_raw	1
 src/core/value/card.ts	execute_raw	6	value card (roadmap PR 3): read-only whole-brain counts for the trusted local CLI (pages by kind, links, facts by state, search_telemetry, context_volunteer_events with page_retrievals); converts with the stats domain
 src/core/vector-index.ts	execute_raw	11	dropAndRebuild sends its index swap (DROP INDEX, ALTER INDEX RENAME) through the transaction engine executeRaw instead of the driver handle (its two driver_call sites removed), so a shadowed transaction sees it

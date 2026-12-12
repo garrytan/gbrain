@@ -23,12 +23,13 @@ import { JOBS_MEMBERS } from '../src/core/rust-engine/members/jobs.ts';
 import { LEDGER_MEMBERS } from '../src/core/rust-engine/members/ledgers.ts';
 import { PART7B_MEMBERS } from '../src/core/rust-engine/members/part7b.ts';
 import { PART886_MEMBERS } from '../src/core/rust-engine/members/part8-86.ts';
+import { PART885_MEMBERS } from '../src/core/rust-engine/members/part8-85.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 
 const FAMILIES: Record<string, Record<string, unknown>> = {
   foundation: FOUNDATION_MEMBERS, pages: PAGES_MEMBERS, content: CONTENT_MEMBERS, facts: FACTS_MEMBERS, doctor: DOCTOR_MEMBERS,
   cycle: CYCLE_MEMBERS, persistence: PERSISTENCE_MEMBERS, access: ACCESS_MEMBERS, jobs: JOBS_MEMBERS,
-  ledgers: LEDGER_MEMBERS, part7b: PART7B_MEMBERS, part886: PART886_MEMBERS,
+  ledgers: LEDGER_MEMBERS, part7b: PART7B_MEMBERS, part886: PART886_MEMBERS, part885: PART885_MEMBERS,
 };
 
 describe('Rust engine member families', () => {

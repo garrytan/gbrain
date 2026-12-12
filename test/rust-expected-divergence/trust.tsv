@@ -1,0 +1,3 @@
+# Parity cases of the trust family (cut 8.5) where the Rust engine is expected to answer differently from PGLite. Edited by hand.
+# Columns (tab separated): parity file, case name, normaliser, why the answer differs. See test/rust-expected-divergence/search.tsv.
+test/engine-parity/trust-reads.test.ts	listTrustColumns lists the trust columns of the classified tables	trust-columns-reported	The Rust store reports the trust columns it keeps (trust_tier and write_origin of pages, facts, takes and timeline entries; sources.config), not every column of the six tables: the answer only gates the backfill classifier's raw SQL, which the store does not run.

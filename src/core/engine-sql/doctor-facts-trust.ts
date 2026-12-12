@@ -103,7 +103,7 @@ export async function countLegacyUnknownBySource(raw: EngineRawRead | Pick<Brain
 /** A column of one of the tables the trust backfill classifies. */
 export interface TrustColumnRow { table_name: string; column_name: string }
 
-const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests'];
+const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs'];
 
 const LIST_TRUST_COLUMNS_SQL = `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`;
@@ -118,8 +118,8 @@ export type TrustClaimTargetMode = 'owned' | 'named' | 'claimed';
 /** A non-connector source and whether it is claimed. */
 export interface TrustClaimTargetRow { id: string; claimed: boolean }
 
-const TRUST_OWNED_SQL = `SELECT s.id, (s.config ? 'trust_claimed_at' AND s.config->>'trust_tier' = 'operator_curated' AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}) AS claimed FROM sources s WHERE COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}`;
-const TRUST_CLAIMED_COLUMN_SQL = `(s.config ? 'trust_claimed_at' AND s.config->>'trust_tier' = 'operator_curated' AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL})`;
+const TRUST_OWNED_SQL = `SELECT s.id, COALESCE(s.config ? 'trust_claimed_at' AND s.config->>'trust_tier' = 'operator_curated' AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}, false) AS claimed FROM sources s WHERE COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}`;
+const TRUST_CLAIMED_COLUMN_SQL = `COALESCE(s.config ? 'trust_claimed_at' AND s.config->>'trust_tier' = 'operator_curated' AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}, false)`;
 const TRUST_NOT_CONNECTOR_SQL = `COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}`;
 function trustNamedStatement(sourceIds: readonly string[]): { text: string; params: unknown[] } {
   return renderFragment(sqlFragment`SELECT s.id, ${trustedSql(TRUST_CLAIMED_COLUMN_SQL)} AS claimed FROM sources s

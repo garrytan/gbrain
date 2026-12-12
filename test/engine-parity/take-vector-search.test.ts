@@ -129,7 +129,7 @@ describe('engine parity: take vector search', () => {
     return view;
   });
 
-  parityTest('searchTakesVector applies the allow-list, source scope, limit, excludePrivate, a reader identity and the eligibility policy', {
+  parityTest('searchTakesVector applies the allow-list, source scope, limit and the eligibility policy without a floor', {
     methods: ['putPage', 'softDeletePage', 'transaction', 'applyTransactionSettings', 'addTakesBatch', 'listTakes',
       'updateTakeEmbeddings', 'supersedeTake', 'upsertWriteGateReceipt', 'searchTakesVector'],
   }, async (engine, backend) => {
@@ -143,13 +143,8 @@ describe('engine parity: take vector search', () => {
       other: await claims({ sourceIds: ['vec-other'] }),
       arrayWins: await claims({ sourceId: 'default', sourceIds: ['vec-other'] }),
       emptyArray: await claims({ sourceId: 'vec-other', sourceIds: [] }),
-      hidden: await claims({ excludePrivate: true }),
-      reader: await withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => claims({ excludePrivate: true })),
       eligible: await claims({ eligibility: {} }),
-      agentFloor: await claims({ eligibility: { floor: 'agent_written' } }),
-      curatedFloor: await claims({ eligibility: { floor: 'operator_curated' } }),
-      unflagged: await claims({ eligibility: { suppressFlagged: true } }),
-      combined: await claims({ excludePrivate: true, eligibility: {}, sourceIds: ['default'], takesHoldersAllowList: ['garry'] }),
+      combined: await claims({ eligibility: {}, sourceIds: ['default'], takesHoldersAllowList: ['garry'] }),
     };
     expect(view).toEqual({
       limit: ['private take', 'quarantined take'],
@@ -158,13 +153,50 @@ describe('engine parity: take vector search', () => {
       other: ['other source take'],
       arrayWins: ['other source take'],
       emptyArray: ['other source take'],
+      eligible: ['private take', 'open curated take', 'readers take', 'open agent take', 'open flagged take', 'other source take'],
+      combined: ['open curated take', 'readers take', 'open flagged take'],
+    });
+    return view;
+  });
+
+  // The Rust store applies the page policy to a take's page, so this case compares on the Rust arm.
+  parityTest('searchTakesVector applies excludePrivate, a reader identity and excludePrivate beside the other filters', {
+    methods: ['putPage', 'softDeletePage', 'transaction', 'applyTransactionSettings', 'addTakesBatch', 'listTakes',
+      'updateTakeEmbeddings', 'supersedeTake', 'upsertWriteGateReceipt', 'searchTakesVector'],
+  }, async (engine, backend) => {
+    await fixture(engine, backend);
+    const claims = async (opts: Parameters<BrainEngine['searchTakesVector']>[1]) =>
+      (await engine.searchTakesVector(QUERY, opts)).map(h => h.claim);
+    const view = {
+      hidden: await claims({ excludePrivate: true }),
+      reader: await withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => claims({ excludePrivate: true })),
+      combined: await claims({ excludePrivate: true, eligibility: {}, sourceIds: ['default'], takesHoldersAllowList: ['garry'] }),
+    };
+    expect(view).toEqual({
       hidden: ['quarantined take', 'open curated take', 'gone take', 'open agent take', 'open flagged take', 'other source take'],
       reader: ['quarantined take', 'open curated take', 'gone take', 'readers take', 'open agent take', 'open flagged take', 'other source take'],
-      eligible: ['private take', 'open curated take', 'readers take', 'open agent take', 'open flagged take', 'other source take'],
+      combined: ['open curated take', 'open flagged take'],
+    });
+    return view;
+  });
+
+  // The Rust store takes the floor and the flag filter over a take's stored tier, so this case compares on the Rust arm.
+  parityTest('searchTakesVector filters on the take tier floor and the write-gate flag', {
+    methods: ['putPage', 'softDeletePage', 'transaction', 'applyTransactionSettings', 'addTakesBatch', 'listTakes',
+      'updateTakeEmbeddings', 'supersedeTake', 'upsertWriteGateReceipt', 'searchTakesVector'],
+  }, async (engine, backend) => {
+    await fixture(engine, backend);
+    const claims = async (opts: Parameters<BrainEngine['searchTakesVector']>[1]) =>
+      (await engine.searchTakesVector(QUERY, opts)).map(h => h.claim);
+    const view = {
+      agentFloor: await claims({ eligibility: { floor: 'agent_written' } }),
+      curatedFloor: await claims({ eligibility: { floor: 'operator_curated' } }),
+      unflagged: await claims({ eligibility: { suppressFlagged: true } }),
+    };
+    expect(view).toEqual({
       agentFloor: ['open curated take', 'open agent take', 'open flagged take'],
       curatedFloor: ['open curated take'],
       unflagged: ['private take', 'open curated take', 'readers take', 'open agent take', 'other source take'],
-      combined: ['open curated take', 'open flagged take'],
     });
     return view;
   });
@@ -180,9 +212,10 @@ describe('engine parity: take vector search', () => {
   });
 });
 
-// Part 8.6 pin: the fixture writes a write-gate receipt (upsertWriteGateReceipt, part 8.5). A case that starts refusing, or stops refusing, fails here.
-test('the Rust arm compares 0 cases and stops on a typed refusal in 3', () => {
+// Every case compares on the Rust arm: the adapter serves excludePrivate, the take-tier floor and the flag filter. A case
+// that starts refusing, or diverges, fails here.
+test('the Rust arm compares all 5 cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-vector-search.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 0, refused: 3, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });

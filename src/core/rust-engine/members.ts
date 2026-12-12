@@ -20,6 +20,7 @@ import { LEDGER_MEMBERS } from './members/ledgers.ts';
 import { PART7B_MEMBERS } from './members/part7b.ts';
 import { PART8_MEMBERS } from './members/part8.ts';
 import { PART886_MEMBERS } from './members/part8-86.ts';
+import { PART885_MEMBERS } from './members/part8-85.ts';
 
 export type MemberClass = 'implemented' | Capability;
 
@@ -360,8 +361,8 @@ export const RUST_ENGINE_MEMBERS = {
   deleteCycleLock: 'minion_queue',
   deleteCycleLockIfStale: 'minion_queue',
   // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  listSegmentedPages: 'raw_sql',
-  invalidateWithdrawnPages: 'raw_sql',
+  listSegmentedPages: 'facts',
+  invalidateWithdrawnPages: 'facts',
   hasWithdrawnFenceClaim: 'raw_sql',
   // N3 reads the Rust store does not serve through this engine yet (engine-sql/{alias-fanout-reads,export-reads,trust-tier-reads,
   // withdrawal-discovery,belief}.ts): refused as the raw SQL they replace, so the reported capabilities stay as before.
@@ -472,6 +473,7 @@ export const RUST_ENGINE_MEMBERS = {
   ...PART7B_MEMBERS,
   ...PART8_MEMBERS,
   ...PART886_MEMBERS,
+  ...PART885_MEMBERS,
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;

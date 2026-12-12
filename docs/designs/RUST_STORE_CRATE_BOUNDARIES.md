@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,900 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,925 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,419 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,436 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,878 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,886 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -562,9 +562,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `shared_skill_members` | `sources` | 1 | `sources::all_sources` | dep access → pages |
 | `shared_skill_publication` | `sources` | 2 | `sources::all_sources` | dep access → pages |
 | `trust` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep access → pages |
-| `trust` | `generations` | 1 | `generations::page_marked` | dep access → pages |
+| `trust` | `generations` | 13 | `generations::needs_rederive::MarkRederiveArgs`, `generations::needs_rederive::fact_hidden_by_rederive`, `generations::needs_rederive::marked_at`, `generations::needs_rederive::page_marked`, +7 | dep access → pages |
 | `trust` | `page_body` | 7 | `page_body::purge_scan::page_is_segmented`, `page_body::segmented_reference` | dep access → pages |
-| `trust` | `pages` | 141 |  | dep access → pages |
+| `trust` | `pages` | 146 |  | dep access → pages |
 | `trust` | `sources` | 47 |  | dep access → pages |
 | `trust` | `version_prune` | 3 | `version_prune::PAGE_INLINE_MAX_BYTES` | dep access → pages |
 | `write_attribution` | `pages` | 13 | `pages::PageInput`, `pages::PutPageOptions` | dep access → pages |
@@ -583,7 +583,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `guest_sources` | `links` | 4 | `links::no_nul` | facade (call moves up) |
 | `owner_only_marks` | `links` | 5 | `links::AddLinkOptions`, `links::in_links` | facade (call moves up) |
 | `trust` | `link_queries` | 8 | `link_queries::all_links`, `link_queries::link_temporal::transitions_owned_by`, `link_queries::origin_links` | facade (call moves up) |
-| `trust` | `links` | 96 | `links::LinkRecord`, `links::no_nul`, `links::out_links` | facade (call moves up) |
+| `trust` | `links` | 97 | `links::LinkRecord`, `links::no_nul`, `links::out_links` | facade (call moves up) |
 
 ### access → search (3 module pairs, against the target order)
 
@@ -607,9 +607,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `owner_only` | `takes` | 2 | `takes::read_take` | facade (call moves up) |
 | `owner_only` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
 | `page_visibility` | `facts` | 14 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows`, `facts::stamped_rules` | facade (call moves up) |
-| `trust` | `facts` | 215 |  | facade (call moves up) |
+| `trust` | `facts` | 219 |  | facade (call moves up) |
 | `trust` | `memory_mutation_reads` | 11 | `memory_mutation_reads::RemoteFloor`, `memory_mutation_reads::WithdrawalClaimQuery`, `memory_mutation_reads::floor_hides` | facade (call moves up) |
-| `trust` | `takes` | 35 |  | facade (call moves up) |
+| `trust` | `takes` | 38 |  | facade (call moves up) |
 | `trust` | `timeline` | 5 | `timeline::TimelineRecord` | core (type moves down) |
 | `trust` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
 | `write_attribution` | `facts` | 11 | `facts::InsertFactArgs`, `facts::OwnerOnlyCache` | facade (call moves up) |
