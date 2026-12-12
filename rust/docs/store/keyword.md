@@ -56,9 +56,12 @@ the fallback arms), so a hidden page never takes a result slot and a limit count
   `searchTitles` and `searchKeywordPages` serve a caller beyond the no-caller policy. They serve a record of only a
   reader identity and a private-readable grant (the `callerReaders` opt-in) and a remote caller's record (the
   `callerRecord` opt-in), such as the no-grant MCP stdio caller. On a seeded copy (a store a shadow seed wrote, not a
-  native store) they refuse a caller record on a restricted brain (`folder_rules_unseeded`), and `searchKeyword`,
-  `searchTitles` and `searchKeywordPages`, which return page rows (the `pageRows` opt-in, as `getPage` and `listPages`
-  take it), also refuse a caller with a private-readable grant (`private_grant`). Under the lineage form all four refuse
+  native store) every read with a page policy refuses (`folder_rules_unseeded`, `refuseSeededCopyRead`), whatever the
+  caller, an unrestricted caller with no grant included, because the copy holds no folder rules. The one exemption is a
+  store stamped comparison-only (the shadow runner's child, whose answers are comparison records): there they refuse a
+  caller record on a restricted brain (`folder_rules_unseeded`), and `searchKeyword`, `searchTitles` and
+  `searchKeywordPages`, which return page rows (the `pageRows` opt-in, as `getPage` and `listPages` take it), also
+  refuse a caller with a private-readable grant (`private_grant`). Under the lineage form all four refuse
   while a global owner-only mark stands (`owner_only_closed`), and any caller policy the store does not render (lineage,
   an owner read) still refuses. `searchKeywordChunks` refuses a truthy `excludePrivate` outright.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??

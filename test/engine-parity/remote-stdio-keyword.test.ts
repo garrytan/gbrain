@@ -5,14 +5,18 @@
  *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
  *    an unrestricted stdio caller with no grant (the access src/mcp/dispatch.ts builds for a stdio read, private pages
  *    hidden) gets the same rows as on PGLite, with a matching private page kept hidden, from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
- *    the keyword-path reads of `query` on a brain with no embeddings, and from searchVector, its vector arm. MCP stdio `query` itself answers on PGLite and
- *    Postgres; on the Rust engine it may stop only on the one listed member below, which has no Rust store member yet.
+ *    the keyword-path reads of `query` on a brain with no embeddings, and from searchVector, its vector arm. MCP stdio
+ *    `query`, plain `search` and keyword `search` answer the same on PGLite and Postgres and record the returned pages'
+ *    last_retrieved_at; on the Rust engine, which has no raw SQL for their coverage reads, each refuses up front with a
+ *    typed raw_sql refusal: no member refusal swallowed, no bumpPageRetrievals call, no last_retrieved_at change.
  *  - Regression: on the Rust engine those five members built their store page policy without the caller tiers that
  *    searchKeywordPages passes, so the stdio caller record (member-access short form, private pages hidden) matched no
  *    callerless baseline and the read refused with "<member> (excludePrivate for a caller whose member pages, grants or
  *    lineage widen the policy)". MCP `query` refused on searchKeyword; the alias hop swallowed the resolveAliases
  *    refusal, so the aliases were lost silently. MCP `search` refused too, except with match "keyword", which reads
- *    through searchKeywordPages and already reached the readPageTrustRows stop below.
+ *    through searchKeywordPages. Once those reads served, MCP `query` and `search` on Rust recorded last_retrieved_at
+ *    for the returned pages, swallowed member refusals (the remaining ranking and coverage reads) and then stopped on
+ *    countEmbeddingHeldPages, so a failed call wrote; they now refuse before any read or write.
  *  - Why existing coverage misses it: the keyword and alias parity cases call the engine without a caller record in
  *    scope, and the MCP dispatch cases run as a trusted local caller or never reach searchKeyword.
  *  - Seam: the pages and chunks `gbrain import <dir> --no-embed` writes are seeded with putPage and sealChunks, because
