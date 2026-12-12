@@ -19,7 +19,7 @@
 //! `blankPurgeCoreEditNotices` blanks nothing, as no core edit notice is ever stored (the core
 //! guard writes them through `executeRaw`, which this engine refuses).
 
-use super::{delete_fact, read_fact};
+use super::{delete_fact, page_rows, read_fact};
 use crate::Store;
 use crate::chunks::{clear_chunks, read_chunks};
 use crate::embeddings::signature_key;
@@ -172,6 +172,29 @@ impl Store {
                 if let Some(row) = read_fact(&*tx, *id)?
                     && row.source_id == source_id
                 {
+                    delete_fact(tx, trust, &row)?;
+                    deleted += 1;
+                }
+            }
+            Ok(deleted)
+        })
+    }
+
+    /// `deleteProbePageFacts(sourceId, slugs)`: deletes every fact row on these probe pages of the
+    /// source, the rows on each slug at delete time (bootstrap verify's cleanup); how many.
+    pub fn delete_probe_page_facts(&self, source_id: &str, slugs: &[String]) -> Result<u64> {
+        no_nul("deleteProbePageFacts", &[("sourceId", source_id)])?;
+        for slug in slugs {
+            no_nul("deleteProbePageFacts", &[("slug", slug)])?;
+        }
+        if slugs.is_empty() {
+            return Ok(0);
+        }
+        let trust = &self.write_trust()?;
+        self.write(|tx| {
+            let mut deleted = 0;
+            for slug in slugs.iter().collect::<BTreeSet<_>>() {
+                for row in page_rows(tx, source_id, slug)? {
                     delete_fact(tx, trust, &row)?;
                     deleted += 1;
                 }
