@@ -653,8 +653,8 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, the Rust reads
   are compared with a third PGLite brain that holds only the setup writes the Rust brain completed. A command ends
   `equal` (the same exit code and the same stdout bytes, where only the volatile values, such as temporary paths and
-  clock values, are normalised in place, and a decayed score may differ by one part per million, relative, on the named score keys of the commands that compute
-  them; the stderr of a failed command is
+  clock values, are normalised in place, and the named score keys (`DECAYED_KEYS` in `test/rust-cli-parity-compare.ts`: salience `score`; whoknows `score`,
+  `expertise`, `recency_decay`, `recency_factor`) may differ by one part per million, relative; the stderr of a failed command is
   compared too), `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped
   error). `diverged` fails, and so does a refusal that names no member or is not allowed, and a `no-engine` answer after
   the setup chose the Rust engine. A refusal passes only for a member on the documented unsupported list or for a
