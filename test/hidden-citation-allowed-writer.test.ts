@@ -19,7 +19,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, type CallerAccess } from '../src/core/search/private-visibility.ts';
 import { storedWriterCallerAccess } from '../src/core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../src/core/persistence/model.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
@@ -214,7 +214,8 @@ describe.skipIf(!rustArmRequested())('an allowed writer saves what it read (rust
       const plain = await insert('rust-plain');
       const revoked = await insert('rust-revoked', true);
       for (const t of [granted, revoked]) await typed.writeAccessTokenPrivateGrant(t.id, 'private_pages', 'granted_sources');
-      const view = (id: string) => storedWriterCallerAccess(engine, { version: 1, remote: true, principal: { kind: 'legacy_token', id }, scopes: ['read', 'write'] } as WriteAuthority);
+      const view = async (id: string): Promise<Partial<CallerAccess>> =>
+        storedWriterCallerAccess(engine, { version: 1, remote: true, principal: { kind: 'legacy_token', id }, scopes: ['read', 'write'] } as WriteAuthority);
       expect((await view(granted.id)).privateReadableSources).toEqual(['default']);
       expect((await view(plain.id)).privateReadableSources).toEqual([]);
       expect((await view(revoked.id)).privateReadableSources).toEqual([]);
