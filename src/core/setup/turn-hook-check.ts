@@ -29,6 +29,8 @@ import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
 import { isOtherGbrainEntry, isTurnRuleEntry, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnHookPaths } from './turn-hook.ts';
 
+export const OPENCLAW_CLAWHUB_PLUGIN_ID = 'gbrain';
+
 export const TURN_HOOK_NATIVE_INSPECT: Record<string, string> = {
   'claude-code': '/hooks (inside a Claude Code session)',
   codex: '/hooks (inside a Codex session)',
@@ -101,12 +103,40 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
   }
   if (harness === 'openclaw') {
     const dir = openclawTurnPluginDir();
-    const cfg = existsSync(openclawConfigPath()) ? parseJson5ish(readFileSync(openclawConfigPath(), 'utf8')) as { plugins?: { entries?: Record<string, { enabled?: unknown; hooks?: { allowConversationAccess?: unknown } }> } } | undefined : undefined;
-    const entry = cfg?.plugins?.entries?.[OPENCLAW_TURN_PLUGIN_ID];
+    const cfgPath = openclawConfigPath();
+    const cfg = existsSync(cfgPath) ? parseJson5ish(readFileSync(cfgPath, 'utf8')) as {
+      plugins?: {
+        enabled?: unknown;
+        allow?: unknown;
+        deny?: unknown;
+        entries?: Record<string, { enabled?: unknown; hooks?: { allowConversationAccess?: unknown }; config?: { brainFirstHook?: unknown } }>;
+      };
+    } | undefined : undefined;
+    const plugins = cfg?.plugins;
+    const policyAllows = (id: string) =>
+      plugins?.enabled !== false
+      && !(Array.isArray(plugins?.deny) && plugins.deny.includes(id))
+      && !(Array.isArray(plugins?.allow) && plugins.allow.length > 0 && !plugins.allow.includes(id));
+
+    const entry = plugins?.entries?.[OPENCLAW_TURN_PLUGIN_ID];
+    if (existsSync(join(dir, 'index.js')) && policyAllows(OPENCLAW_TURN_PLUGIN_ID) && entry && entry.enabled !== false) {
+      if (entry.hooks?.allowConversationAccess !== true) {
+        return { harness, state: 'untrusted', via: 'native', detail: `${OPENCLAW_TURN_PLUGIN_ID} is enabled without plugins.entries.${OPENCLAW_TURN_PLUGIN_ID}.hooks.allowConversationAccess, so OpenClaw skips its before_prompt_build hook`, native_inspect };
+      }
+      return { harness, state: 'wired', via: 'native', detail: `${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) enabled in ${cfgPath}`, native_inspect };
+    }
+
+    const clawhubEntry = plugins?.entries?.[OPENCLAW_CLAWHUB_PLUGIN_ID];
+    if (policyAllows(OPENCLAW_CLAWHUB_PLUGIN_ID) && clawhubEntry && clawhubEntry.enabled !== false && clawhubEntry.config?.brainFirstHook !== false) {
+      const clawhubInspect = `openclaw plugins inspect ${OPENCLAW_CLAWHUB_PLUGIN_ID} --runtime --json`;
+      if (clawhubEntry.hooks?.allowConversationAccess === false) {
+        return { harness, state: 'untrusted', via: 'plugin', detail: `${OPENCLAW_CLAWHUB_PLUGIN_ID} ClawHub plugin has plugins.entries.${OPENCLAW_CLAWHUB_PLUGIN_ID}.hooks.allowConversationAccess set to false, so OpenClaw skips its before_prompt_build hook`, native_inspect: clawhubInspect };
+      }
+      return { harness, state: 'wired', via: 'plugin', detail: `${OPENCLAW_CLAWHUB_PLUGIN_ID} ClawHub plugin (before_prompt_build) enabled in ${cfgPath}`, native_inspect: clawhubInspect };
+    }
+
     if (!existsSync(join(dir, 'index.js'))) return { harness, state: 'missing', detail: `no per-turn rule plugin at ${dir}`, native_inspect };
-    if (!entry || entry.enabled === false) return { harness, state: 'missing', detail: `${dir} exists but ${openclawConfigPath()} does not enable ${OPENCLAW_TURN_PLUGIN_ID}`, native_inspect };
-    if (entry.hooks?.allowConversationAccess !== true) return { harness, state: 'untrusted', via: 'native', detail: `${OPENCLAW_TURN_PLUGIN_ID} is enabled without plugins.entries.${OPENCLAW_TURN_PLUGIN_ID}.hooks.allowConversationAccess, so OpenClaw skips its before_prompt_build hook`, native_inspect };
-    return { harness, state: 'wired', via: 'native', detail: `${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) enabled in ${openclawConfigPath()}`, native_inspect };
+    return { harness, state: 'missing', detail: `${dir} exists but ${cfgPath} does not enable ${OPENCLAW_TURN_PLUGIN_ID}`, native_inspect };
   }
   if (harness === 'hermes') {
     const target = brainFirstTarget('hermes');

@@ -478,4 +478,49 @@ describe('per-turn rule: OpenClaw before_prompt_build plugin', () => {
       expect(existsSync(join(openclawTurnPluginDir(), 'index.js'))).toBe(true);
     });
   });
+
+  test('inspectTurnHook recognizes the ClawHub gbrain plugin (via: plugin) when enabled and honors allowConversationAccess, brainFirstHook, and plugin policy', async () => {
+    const st = state();
+    await withEnv({ OPENCLAW_STATE_DIR: st, OPENCLAW_PROFILE: undefined, OPENCLAW_CONFIG_PATH: undefined }, async () => {
+      const cfgPath = join(st, 'openclaw.json');
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true } } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'wired',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      // OpenClaw >= 2026.12 records contracts.conversationAccess consent in its SQLite trust registry
+      // without writing hooks.allowConversationAccess into openclaw.json; leaving it undefined stays wired.
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'wired',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: false } } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'untrusted',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true }, config: { brainFirstHook: false } } } },
+      }));
+      expect(inspectTurnHook('openclaw').state).toBe('missing');
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { deny: ['gbrain'], entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true } } } },
+      }));
+      expect(inspectTurnHook('openclaw').state).toBe('missing');
+    });
+  });
 });
