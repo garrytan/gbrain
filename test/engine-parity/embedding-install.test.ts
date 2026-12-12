@@ -12,7 +12,7 @@
  *  - Why existing coverage misses it: embedPage (persistence/effects.ts) and installPageEmbeddings
  *    (page-state/projections.ts) sent these statements through `executeRaw`, which the parity cases cannot call (D18).
  *  - Seam: none. Chunk ids differ by arm, so answers carry chunk indexes; the claim row of a running effect is covered
- *    end to end by test/persistence-embedding-effects.test.ts and test/rust-embedding-effect.test.ts.
+ *    end to end by test/persistence-embedding-effects.test.ts.
  */
 import { describe, expect } from 'bun:test';
 import { basisEmbedding, parityArms } from './harness.ts';
