@@ -280,6 +280,7 @@ describe('belief ledger restore (pglite archive)', () => {
       await fb.open(async b => {
         await b.engine.executeRaw('DROP TABLE belief_events, belief_page_lifetimes, belief_commit_marks, belief_retier_manifest, belief_redactions');
         await b.engine.executeRaw('ALTER TABLE sources DROP COLUMN purge_epoch');
+        await b.engine.executeRaw('ALTER TABLE persistence_effects DROP COLUMN claim_owner');
         await b.engine.setConfig('version', '248');
       });
       await createPgliteBackup({ root: fb.home, output: archive });
