@@ -179,6 +179,18 @@ describe('a request that may still fail after its held call answered', () => {
     expect(started).toEqual(['hold-only', 'deferred']);
   });
 
+  test('a write no held call made still starts after the request gave up, as a timed-out SQL read\'s late bump did', async () => {
+    const started: string[] = [];
+    await expect(withHeldTimeout(async () => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      deferUntilResponse(() => started.push('late'));
+      holdUntilSettled(() => started.push('late hold-only'));
+      return 'late';
+    }, 5, 'gbrain search')).rejects.toBeInstanceOf(OperationTimeoutError);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(started).toEqual(['late', 'late hold-only']);
+  });
+
   test('an accepted inner request hands its writes to an outer one, which drops them when it fails', async () => {
     const started: string[] = [];
     const outer = runAbandonable(async () => { await startsWritesOnSuccess(async () => { await heldAnswer(started, 'inner'); return { isError: false }; }); });

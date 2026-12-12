@@ -77,8 +77,8 @@ export function deferUntilResponse(start: () => void): void {
  */
 function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean): void {
   for (let s = scope; s; s = s.hold?.parent ?? null) {
-    if (s.hold?.failed) { dropped([start]); return; }
     if (s.request && s === scope) continue; // a request scope keeps only the writes its held calls let go
+    if (s.hold?.failed) { dropped([start]); return; }
     if (!s.released && (s.hold || !holdOnly)) { s.queue.push(start); return; }
   }
   start();
