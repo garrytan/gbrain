@@ -104,6 +104,18 @@ async function attendanceVerdict(
   }
 }
 
+test('settle compares the error class and code as well as the message', async () => {
+  class CodedError extends Error {
+    constructor(message: string, readonly code: string) {
+      super(message);
+    }
+  }
+  const refuse = (error: Error) => settle(async () => { throw error; });
+  expect(await refuse(new TypeError('same message'))).not.toEqual(await refuse(new Error('same message')));
+  expect(await refuse(new CodedError('same message', 'one'))).not.toEqual(await refuse(new CodedError('same message', 'two')));
+  expect(await refuse(new CodedError('same message', 'one'))).toEqual(await refuse(new CodedError('same message', 'one')));
+});
+
 test('units keeps every UTF-16 code unit, so adjacent supplementary characters differ and a lone half shows', () => {
   expect(units(GRINNING_FACE)).toBe('d83d de00');
   expect(units(BEAMING_FACE)).toBe('d83d de01');
