@@ -19,7 +19,10 @@ export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], 
 
 import type { HeldGenerationRow } from '../../engine-sql/derived-generations.ts';
 import { checkHeldGenerationRow } from '../../engine-sql/derived-generations.ts';
+import { checkPgInteger } from './pg-integer.ts';
 export const recordHeldGenerationRow: StoreMember<[key: GenerationRowKey, row: HeldGenerationRow], void> = async (brain, key, row) => {
   checkHeldGenerationRow(row);
+  // `input_size` is a bigint column: Postgres reads the digits `String(n)` prints, so past 2^53 the store needs the same text.
+  if (row.inputSize != null) checkPgInteger('int8', row.inputSize);
   await storeCall({ member: 'recordHeldGenerationRow', sourceId: key.sourceId }, () => brain.recordHeldGenerationRow(key, row));
 };
