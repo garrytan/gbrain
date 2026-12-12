@@ -42,9 +42,15 @@ for (const kind of testBackends()) {
     }, 120_000);
     afterAll(async () => { await brain?.close(); });
 
+    /** The card's shape. A reply with no card (a miss, a refusal, an error) throws: an absent card must never read as "lean". */
     const shape = (out: unknown) => {
-      const card = payloadOf(out).card ?? {};
-      const edgeContexts = (card.edges ?? []).filter((e: { context?: unknown }) => e.context !== undefined).length;
+      const payload = payloadOf(out);
+      expect(payload?.found).toBe(true);
+      const card = payload.card;
+      expect(card?.entity?.slug).toBe('people/zqlean-example');
+      expect(Array.isArray(card.edges)).toBe(true);
+      expect(card.edges.length).toBeGreaterThan(0);
+      const edgeContexts = card.edges.filter((e: { context?: unknown }) => e.context !== undefined).length;
       return { referencedBy: card.referenced_by !== undefined, edgeContext: edgeContexts > 0, akaSources: card.aka_sources !== undefined };
     };
 
