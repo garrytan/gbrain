@@ -722,8 +722,19 @@ impl Store {
             .max(c.entity_slugs.len())
             .max(c.sources.len())
             .max(c.valid_froms.len());
-        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold.
+        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold, and the claim
+        // arrays are text parameters too: a NUL in any element is refused before a timestamp is cast.
         no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
+        for list in [
+            &c.facts,
+            &c.visibilities,
+            &c.entity_slugs,
+            &c.sources,
+            &c.valid_froms,
+        ] {
+            let texts: Vec<&str> = list.iter().flatten().map(String::as_str).collect();
+            no_nul_pg(&texts)?;
+        }
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
         // `$7::timestamptz[]`: every element is parsed before any row is answered, as the array cast does.
         let valid_froms = (0..len)
