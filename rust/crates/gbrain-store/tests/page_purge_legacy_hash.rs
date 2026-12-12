@@ -166,3 +166,26 @@ fn a_page_with_its_own_hash_is_not_refused_for_the_store_hash_of_a_page_without_
     tagged_write.content_hash = Some(SUPPLIED.to_string());
     assert!(write(&store, "notes/purged", &tagged_write).is_ok());
 }
+
+#[test]
+fn a_page_purged_with_a_negative_zero_in_its_frontmatter_is_refused_when_the_engine_normalized_it()
+{
+    // The engine member turns -0 into 0 (as JSON does on the SQL engines) and lists where the -0 was, so the store can
+    // still hash the page the way it did before and find a purge recorded then.
+    let dir = TempDir::new("legacy-hash-negative-zero");
+    let store = open(&dir);
+    let before = input(json!({ "frontmatter": { "zero": -0.0, "list": [1, -0.0] } }));
+    store
+        .record_page_purge("default", &[content_hash(&before)], "notes/purged", None)
+        .unwrap();
+    let mut again = input(json!({
+        "frontmatter": { "zero": 0, "list": [1, 0] },
+        "negative_zero_paths": [["zero"], ["list", 1]],
+    }));
+    again.content_hash = Some(SUPPLIED.to_string());
+    again.content_hash_from_engine = true;
+    assert_eq!(
+        write(&store, "notes/purged", &again).unwrap_err().code,
+        PURGED_CONTENT
+    );
+}

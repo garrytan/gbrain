@@ -616,6 +616,25 @@ describe('engine parity: purged content and the page hash', () => {
   }
 
   parityTest(
+    'content purged with a negative zero in its frontmatter is refused when written again',
+    { methods: ['putPage', 'getPage'] },
+    async (engine, backend) => {
+      // A Rust brain written before the member normalized the frontmatter stored -0 and hashed it as -0.0; JSON spells it 0.
+      const input = page('Purge negative zero', { frontmatter: { zero: -0 } });
+      const oldRustHash = createHash('sha256').update(JSON.stringify({
+        title: input.title, type: input.type, compiled_truth: input.compiled_truth, timeline: '', frontmatter: { zero: 0 }, tags: [],
+      }).replace('"zero":0', '"zero":-0.0')).digest('hex');
+      const hash = backend === 'rust' ? oldRustHash : contentHash(input);
+      const target = backend === 'rust' ? (engine as unknown as { openStore(m: string): { brain: any } }).openStore('putPage').brain : (engine as any);
+      await target.upsertPagePurges({ sourceId: 'default', contentHashes: [hash], slug: 'notes/edge-purged-zero', requestId: null });
+      const written = await settle(() => engine.putPage('notes/edge-purged-zero', input));
+      const read = await engine.getPage('notes/edge-purged-zero');
+      expect({ backend, refused: typeof written === 'string' && written.includes('purged_content: this page content was purged') }).toEqual({ backend, refused: true });
+      return { refused: true, stored: read !== null };
+    },
+  );
+
+  parityTest(
     'a page written with its own hash is not refused for the hash of the same text without the tags',
     { methods: ['putPage', 'getPage'] },
     async (engine, backend) => {
@@ -660,5 +679,5 @@ test('the Rust arm compares every edge-input case, refusing on none and divergin
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 86, refused: 0, diverged: 3 });
+    .toEqual({ compared: 87, refused: 0, diverged: 3 });
 });
