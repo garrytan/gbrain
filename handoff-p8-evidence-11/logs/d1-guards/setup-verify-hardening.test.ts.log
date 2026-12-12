@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/setup-verify-hardening.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #1: preserves caller cwd files when source local_path is relative (.) [1781.40ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #2: fails roundtrip when local_path is null and configured sync.repo_path is missing (repo_not_found) [1055.28ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #3: retains HOME_WORKSPACE refusal when bootstrap receipt is newer (v2) or malformed [10899.94ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #4: propagates invalid GBRAIN_SOURCE refusal and rejects archived source without touching default [1809.62ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #5: configures AI gateway on keyed installs so embedding_plane catches vector-dimension mismatch instead of warning [1894.50ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #6: fails doctor_green when thin-client remote_mcp endpoint is unreachable [646.47ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #7a & #7b: fails on prepared (incomplete) receipt and on disabled historical mcp_plugin receipt [15206.25ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #7c: detects missing second project registration instead of aliasing across projects [28625.86ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #7d: passes turn_hook on a --no-instructions setup install [12531.94ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #8: refuses to execute tampered stdio command and never passes operator API keys to smoke child [12555.76ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #9: honors --brain <mount> to verify a mounted brain and refuses unknown mounts [2387.25ms]
+(pass) gbrain setup verify hardening (GST-4898 Step 11 findings) > #10: refuses without deleting or overwriting an existing user page at the verify probe slug [1511.89ms]
+  Setting up brain schema (v350)...
+(pass) gbrain setup verify hardening (R147 review blockers) > #7: a project-scope receipt reads only projects[<dir>] in the Claude config, never an unrelated .mcp.json [1.59ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > #8: a tampered hook launcher is never trusted, in the launcher form or named directly [1.11ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > #8: the stdio smoke child starts in the trusted directory it is given, never the caller cwd [46.88ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > #9: a host receipt beside a mounted-brain receipt is a conflict, and a receipt never lends its source to another brain [0.33ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > #10: a user page that only shares the probe title is refused and survives [68.99ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) gbrain setup verify hardening (R147 review blockers) > #10: a page another writer puts on the probe slug mid-run is preserved with a warning [731.05ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > #10: genuine probes an interrupted run left behind are still recognized and swept [847.71ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > disk guard: an unindexed file on the probe path is refused before any write and left untouched, write-through on or off [2.92ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > disk guard: a probe file another writer replaces mid-run is not unlinked [377.71ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > Windows: a Git Bash /c/... launcher path resolves to its native drive path, and is left alone elsewhere [0.17ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > mcp_surface names an installed plugin-managed receipt instead of "no harness registered" [0.25ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > B1: probe markdown with appended user notes is rejected in DB and on disk (whole-body equality) [10.08ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > B2: unmanaged cleanup guards against TOCTOU replacement and skips delete when readPageSnapshot throws [869.35ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > B3: probe cleanup preserves prior user purge tombstones at the verify probe slug [422.50ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > B3b: hash-only probe unpurge never expands across a shared user request_id to clear edited-version or fact/take tombstones [372.08ms]
+(pass) gbrain setup verify hardening (R147 review blockers) > fix-routing: setup stays out of CLI_ROUTING_FLAGS so doctor setup fixes never append --brain host [0.34ms]
+
+ 28 pass
+ 0 fail
+ 143 expect() calls
+Ran 28 tests across 1 file. [108.94s]

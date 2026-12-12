@@ -1,0 +1,254 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-verification.serial.test.ts:
+62 |   rmSync(remote, { recursive: true });
+63 |   expect(git(root, 'rev-parse', 'origin/main')).toBe(git(root, 'rev-parse', 'HEAD'));
+64 |   const result = await computeBackupCoverage(engine([root]), verified);
+65 |   expect(result.overall).toBe('warn');
+66 |   expect(result.totals.recoverable_repos).toBe(0);
+67 |   expect(result.totals.configured_repos).toBe(1);
+                                              ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:67:42)
+(fail) a deleted remote cannot be verified by a surviving tracking ref [33.02ms]
+69 | });
+70 | 
+71 | test('only a clean matching remote commit is verified, and git never covers the full database', async () => {
+72 |   const { root } = await repository();
+73 |   const result = await computeBackupCoverage(engine([root]), verified);
+74 |   expect(result.overall).toBe('ok');
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:74:26)
+(fail) only a clean matching remote commit is verified, and git never covers the full database [25.49ms]
+80 | test('a removed remote branch and a changed remote commit invalidate local tracking evidence', async () => {
+81 |   const { root, remote } = await repository();
+82 |   git(remote, 'update-ref', '-d', 'refs/heads/main');
+83 |   let result = await computeBackupCoverage(engine([root]), verified);
+84 |   expect(result.totals.recoverable_repos).toBe(0);
+85 |   expect(result.assets[0].verification?.state).toBe('missing_ref');
+                            ^
+TypeError: undefined is not an object (evaluating 'result.assets[0].verification')
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:85:24)
+(fail) a removed remote branch and a changed remote commit invalidate local tracking evidence [26.40ms]
+ 95 | test('unpushed, dirty and failed-push states are never fully recoverable', async () => {
+ 96 |   const { root } = await repository();
+ 97 |   git(root, 'commit', '--allow-empty', '-m', 'not pushed');
+ 98 |   let result = await computeBackupCoverage(engine([root]), verified);
+ 99 |   expect(result.overall).toBe('warn');
+100 |   expect(result.totals.unpushed).toBe(1);
+                                       ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:100:34)
+(fail) unpushed, dirty and failed-push states are never fully recoverable [26.85ms]
+116 | });
+117 | 
+118 | test('local-only checks cannot certify a configured remote', async () => {
+119 |   const { root } = await repository();
+120 |   const result = await computeBackupCoverage(engine([root]), { localGitProbes: true, now });
+121 |   expect(result.totals.configured_repos).toBe(1);
+                                               ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:121:42)
+(fail) local-only checks cannot certify a configured remote [25.43ms]
+130 |   const check = await checkBackupCoverage(untouched, { now: new Date(now.getTime() + 2 * 60 * 60 * 1000) });
+131 |   expect(check.status).toBe('warn');
+132 |   expect(check.message).toContain('not verified');
+133 |   expect(JSON.stringify(check)).not.toContain(root);
+134 |   expect((check.details as { totals: { recoverable_repos: number } }).totals.recoverable_repos).toBe(0);
+135 |   expect(loadBackupStatus()?.totals.recoverable_repos).toBe(1);
+                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:135:56)
+(fail) remote doctor reads aggregate cache only and downgrades expired evidence [26.42ms]
+136 | });
+137 | 
+138 | test('failed refresh cannot silently reuse verified cache as a fresh success', async () => {
+139 |   const { root } = await repository();
+140 |   await getBackupStatus(engine([root]), { ...verified, forceRefresh: true });
+141 |   const before = readFileSync(join(tmp, 'status.json'), 'utf8');
+                       ^
+ENOENT: no such file or directory, open '/tmp/gbrain-backup-evidence-qssGRy/status.json'
+    path: "/tmp/gbrain-backup-evidence-qssGRy/status.json",
+ syscall: "open",
+   errno: -2,
+    code: "ENOENT"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:141:18)
+(fail) failed refresh cannot silently reuse verified cache as a fresh success [26.15ms]
+155 |     commands.push(args);
+156 |     return (run as Function)(file, args, options, callback);
+157 |   }) as typeof childProcess.execFile);
+158 |   try {
+159 |     const result = await getBackupStatus(engine(roots), verified);
+160 |     expect(commands).toHaveLength(BACKUP_REMOTE_PROBE_CAP);
+                           ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 8
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:160:22)
+(fail) remote-ref readback is capped, cached, and never performed for untrusted or background readers [260.48ms]
+184 |     expect(timeouts.length).toBeLessThanOrEqual(Math.ceil(BACKUP_REMOTE_BUDGET_MS / BACKUP_REMOTE_TIMEOUT_MS));
+185 |     expect(timeouts.every(ms => ms > 0 && ms <= BACKUP_REMOTE_TIMEOUT_MS)).toBe(true);
+186 |     expect(Date.now() - started).toBeLessThan(BACKUP_REMOTE_BUDGET_MS + 3_000);
+187 |     expect(result.totals.recoverable_repos).toBe(0);
+188 |     expect(result.overall).toBe('warn');
+189 |     expect(result.assets.some(a => a.verification?.state === 'budget_exhausted')).toBe(true);
+                                                                                        ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:189:83)
+(fail) timeouts spend a sweep-wide deadline, return no credentials, and never verify offline remotes [114.25ms]
+194 | 
+195 | test('a fresh aggregate cache never exposes commit or source identities to MCP', async () => {
+196 |   const { root } = await repository();
+197 |   await getBackupStatus(engine([root]), verified);
+198 |   const check = await checkBackupCoverage(engine([root]), { now });
+199 |   expect(check.status).toBe('ok');
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:199:24)
+(fail) a fresh aggregate cache never exposes commit or source identities to MCP [23.24ms]
+207 |   const statusPath = pushStatusPathForRoot(root);
+208 |   mkdirSync(join(statusPath, '..'), { recursive: true });
+209 |   writeFileSync(statusPath, JSON.stringify({ ok: false, reason: 'https://fixture-user:fixture-password@example.invalid/private', ts: now.toISOString(), repoRoot: root }));
+210 |   const before = readFileSync(statusPath, 'utf8');
+211 |   let result = await getBackupStatus(engine([root]), { ...verified, forceRefresh: true });
+212 |   expect(result.overall).toBe('ok');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:212:26)
+(fail) fresh remote evidence supersedes a historical failed push but a new mismatch does not [23.44ms]
+233 |     commands.push(args);
+234 |     return (run as Function)(file, args, options, callback);
+235 |   }) as typeof childProcess.execFile);
+236 |   try {
+237 |     const first = await getBackupStatus(engine(roots), { ...verified, forceRefresh: true });
+238 |     expect(first.totals.recoverable_repos).toBe(BACKUP_REMOTE_PROBE_CAP);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: 8
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:238:44)
+(fail) successive bounded checks prioritize pending roots and retain identity-bound fresh evidence [227.73ms]
+(pass) retained evidence is invalidated by local identity, source, commit, remote, push and clock changes [484.67ms]
+(pass) the remote probe reads the user git config through HOME, so an insteadOf rewrite reaches the remote (#5794) [39.89ms]
+339 |   const roots = await Promise.all(Array.from({ length: 5 }, async (_, i) => (await repository(`slow-${i}`)).root));
+340 |   const timeouts: number[] = [];
+341 |   const probe = virtualSlowRemote(1_700, timeouts);
+342 |   try {
+343 |     const result = await computeBackupCoverage(engine(roots), verified);
+344 |     expect(timeouts).toEqual([BACKUP_REMOTE_TIMEOUT_MS, BACKUP_REMOTE_TIMEOUT_MS, BACKUP_REMOTE_TIMEOUT_MS, BACKUP_REMOTE_TIMEOUT_MS]);
+                           ^
+error: expect(received).toEqual(expected)
+
+- [
+-   2000,
+-   2000,
+-   2000,
+-   2000,
+- ]
++ []
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:344:22)
+(fail) a remote that would not get its full slot is deferred as budget_exhausted, never probed on a sub-slot (#6499) [124.63ms]
+350 | }, 20_000);
+351 | 
+352 | test('a deferred probe keeps first-pass verified evidence; a transport failure still supersedes it (#6499)', async () => {
+353 |   const roots = await Promise.all(Array.from({ length: 5 }, async (_, i) => (await repository(`keep-${i}`)).root));
+354 |   const first = await getBackupStatus(engine(roots), { ...verified, forceRefresh: true });
+355 |   expect(first.assets.filter(a => a.verification?.state === 'verified')).toHaveLength(5);
+                                                                               ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 5
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:355:74)
+(fail) a deferred probe keeps first-pass verified evidence; a transport failure still supersedes it (#6499) [124.98ms]
+(pass) assessBackupRepository with less than a full slot left starts no git process; a killed full-slot probe says cause: timeout (#6499) [2039.13ms]
+406 |   let slow = timeOutLocalGit(args => args.includes('status'));
+407 |   try {
+408 |     const failed = await assessBackupRepository(root, 'source_repo', 'source-id', now);
+409 |     expect(failed).toMatchObject({ state: 'failing', detail: 'last_push_failed' });
+410 |     const result = await computeBackupCoverage(engine([root]), verified);
+411 |     expect(result.totals.failing).toBe(1);
+                                        ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:411:35)
+(fail) a local git probe that times out keeps an established bad verdict and never certifies a repository [36.97ms]
+428 |   const worktree = join(tmp, 'detached-wt');
+429 |   git(root, 'worktree', 'add', '--detach', worktree, 'HEAD');
+430 |   const head = git(worktree, 'rev-parse', 'HEAD');
+431 | 
+432 |   const result = await computeBackupCoverage(engine([worktree]), verified);
+433 |   expect(result.overall).toBe('ok');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:433:26)
+(fail) #9112: a detached-HEAD linked worktree on a commit backed up on origin verifies as ok [31.81ms]
+507 |   const refCommands = Array.from({ length: 1150 }, (_, i) => `create refs/heads/branch-${String(i).padStart(4, '0')}-padding-ref-name ${firstCommit}`).join('\n') + '\n';
+508 |   execFileSync('git', ['-C', remote, 'update-ref', '--stdin'], { input: refCommands, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+509 |   git(root, 'checkout', '--detach', targetHead);
+510 | 
+511 |   const result = await computeBackupCoverage(engine([root]), verified);
+512 |   expect(result.overall).toBe('ok');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-verification.serial.test.ts:512:26)
+(fail) detached-HEAD verification streams ls-remote --heads beyond 64 KiB and verifies a matching tip at the tail [83.71ms]
+
+ 3 pass
+ 17 fail
+ 73 expect() calls
+Ran 20 tests across 1 file. [4.24s]

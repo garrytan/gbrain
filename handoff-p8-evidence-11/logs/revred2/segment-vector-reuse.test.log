@@ -1,0 +1,43 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/large-pages/segment-vector-reuse.test.ts:
+  Setting up brain schema (v350)...
+67 |       const getChunks = spyOn(engine, 'getChunks');
+68 |       let reused: number;
+69 |       try {
+70 |         reused = await reuseSegmentChunkVectors(engine, { pageId, retiredOccurrences: [20], chunks, title: TITLE, corpusGeneration: null, tier: 'title' });
+71 |         const reads = exec.mock.calls.map(([sql]) => String(sql)).filter(sql => /content_chunks/.test(sql));
+72 |         expect(reads).toHaveLength(1);
+                           ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/large-pages/segment-vector-reuse.test.ts:72:23)
+(fail) segment vector reuse (pglite) > only the retired occurrences rows are read, and only matching text keeps its vector [4.13ms]
+(pass) segment vector reuse (pglite) > no retired occurrences reads nothing [0.16ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+67 |       const getChunks = spyOn(engine, 'getChunks');
+68 |       let reused: number;
+69 |       try {
+70 |         reused = await reuseSegmentChunkVectors(engine, { pageId, retiredOccurrences: [20], chunks, title: TITLE, corpusGeneration: null, tier: 'title' });
+71 |         const reads = exec.mock.calls.map(([sql]) => String(sql)).filter(sql => /content_chunks/.test(sql));
+72 |         expect(reads).toHaveLength(1);
+                           ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/large-pages/segment-vector-reuse.test.ts:72:23)
+(fail) segment vector reuse (postgres) > only the retired occurrences rows are read, and only matching text keeps its vector [1.86ms]
+(pass) segment vector reuse (postgres) > no retired occurrences reads nothing [0.06ms]
+
+ 2 pass
+ 2 fail
+ 6 expect() calls
+Ran 4 tests across 1 file. [3.27s]
+=== TOTAL: 2 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

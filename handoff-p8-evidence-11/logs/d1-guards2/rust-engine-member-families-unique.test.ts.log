@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-member-families-unique.test.ts:
+(pass) Rust engine member families > each member is classified in exactly one family file, and the composed map keeps each family class [1.64ms]
+
+ 1 pass
+ 0 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [101.00ms]

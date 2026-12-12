@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/guest-derived-registry.test.ts:
+(pass) guest derived-producer registry > every cycle phase is classified, and every none entry says why [0.73ms]
+45 |       if (entry.guest !== 'skip') continue;
+46 |       for (const site of entry.sites) {
+47 |         if (site === 'src/core/cycle.ts') { viaCycle.push(key); continue; }
+48 |         const text = readFileSync(join(ROOT, site), 'utf8');
+49 |         const called = HELPERS.some(helper => new RegExp(`${helper}\\([^;]*?'${key}'`, 's').test(text));
+50 |         expect({ key, site, called }).toEqual({ key, site, called: true });
+                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "called": true,
++   "called": false,
+    "key": "propose_takes",
+    "site": "src/core/cycle/propose-takes.ts",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/guest-derived-registry.test.ts:50:39)
+(fail) guest derived-producer registry > each skip site calls a guest helper with its own key; the cycle gate covers the cycle.ts sites [4.46ms]
+  Setting up brain schema (v350)...
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) guest pages feed no derived rows (pglite, repo-less) > stale extraction never lists a guest page and links only the owner page [122.06ms]
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) guest pages feed no derived rows (pglite, repo-less) > the timeline walk and fact extraction skip the guest source [15.90ms]
+(pass) guest pages feed no derived rows (pglite, repo-less) > an unscoped propose_takes run never reads a guest page and proposes nothing from it [19.58ms]
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+(pass) guest pages feed no derived rows (pglite, repo-less) > a cycle scoped to the guest source reports the derived phases skipped [104.87ms]
+
+ 5 pass
+ 1 fail
+ 126 expect() calls
+Ran 6 tests across 1 file. [3.12s]

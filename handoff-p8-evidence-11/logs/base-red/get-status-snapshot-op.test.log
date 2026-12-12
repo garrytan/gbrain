@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/get-status-snapshot-op.test.ts:
+(pass) get_status_snapshot op definition > exists and is registered in the operations array [0.44ms]
+(pass) get_status_snapshot op definition > scope is admin [0.07ms]
+(pass) get_status_snapshot op definition > localOnly is false (must be remote-callable for thin-client status) [0.06ms]
+(pass) get_status_snapshot op definition > takes no params [0.05ms]
+28 |  */
+29 | export async function sourceRecordsRawConfig(
+30 |   engine: Pick<BrainEngine, 'listSourceRecords'>,
+31 |   opts: { includeArchived?: boolean } = {},
+32 | ): Promise<SourceRecordRow[]> {
+33 |   const rows = await engine.listSourceRecords();
+                                 ^
+TypeError: engine.listSourceRecords is not a function. (In 'engine.listSourceRecords()', 'engine.listSourceRecords' is undefined)
+      at sourceRecordsRawConfig (/var/tmp/p8/wt-base/src/core/source-rows.ts:33:29)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/ops/skills-catalog.ts:372:42)
+      at async <anonymous> (/var/tmp/p8/wt-base/test/get-status-snapshot-op.test.ts:80:30)
+(fail) get_status_snapshot handler shape (schema_version 2) > returns {schema_version: 2, version, sync, cycle, queue, workers} (no Locks/Autopilot) [0.73ms]
+(pass) get_status_snapshot handler shape (schema_version 2) > #10205: detects live embedded Autopilot worker for default queue without widening schema_version 2 detected_via [13.58ms]
+28 |  */
+29 | export async function sourceRecordsRawConfig(
+30 |   engine: Pick<BrainEngine, 'listSourceRecords'>,
+31 |   opts: { includeArchived?: boolean } = {},
+32 | ): Promise<SourceRecordRow[]> {
+33 |   const rows = await engine.listSourceRecords();
+                                 ^
+TypeError: engine.listSourceRecords is not a function. (In 'engine.listSourceRecords()', 'engine.listSourceRecords' is undefined)
+      at sourceRecordsRawConfig (/var/tmp/p8/wt-base/src/core/source-rows.ts:33:29)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/ops/skills-catalog.ts:372:42)
+      at async <anonymous> (/var/tmp/p8/wt-base/test/get-status-snapshot-op.test.ts:179:30)
+(fail) get_status_snapshot handler shape (schema_version 2) > amendment 26: a failing queue section degrades to {error: unavailable} without failing the snapshot [0.32ms]
+
+ 5 pass
+ 2 fail
+ 10 expect() calls
+Ran 7 tests across 1 file. [488.00ms]

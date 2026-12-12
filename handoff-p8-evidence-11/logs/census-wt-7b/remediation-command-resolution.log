@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/remediation-command-resolution.test.ts:
+(pass) #3697 — remediation text resolves against the live CLI surface > CHANGELOG top entry: every gbrain verb resolves [8.92ms]
+193 |     const violations = scanChangelogFragments();
+194 |     expect(
+195 |       violations,
+196 |       `Unreleased changelog.d fragments name gbrain commands that do not resolve:\n${violations.join('\n')}\n` +
+197 |       `Fix the command text (or, if the command should exist, wire it).`,
+198 |     ).toEqual([]);
+            ^
+error: Unreleased changelog.d fragments name gbrain commands that do not resolve:
+changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap
+Fix the command text (or, if the command should exist, wire it).
+
+- []
++ [
++   "changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-7b/test/remediation-command-resolution.test.ts:198:7)
+(fail) #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [0.51ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > src strings: every `gbrain <verb> --flag` uses a real verb + registered flags [199.96ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > scanner self-check: the historical rot shapes would have been caught [0.45ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > changelog.d fragment scanner catches bogus verbs and accepts live route aliases [0.62ms]
+
+ 4 pass
+ 1 fail
+ 22 expect() calls
+Ran 5 tests across 1 file. [593.00ms]

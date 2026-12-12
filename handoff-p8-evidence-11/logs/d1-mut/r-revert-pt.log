@@ -1,0 +1,53 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/generations-deprecated-fact-writers.test.ts:
+21 | }
+22 | 
+23 | test('no production code calls the deprecated fact writers', () => {
+24 |   const callers = files(join(root, 'src')).map(path => relative(root, path)).filter(path => !IMPLEMENTERS.has(path))
+25 |     .flatMap(path => [...readFileSync(join(root, path), 'utf8').matchAll(CALL)].map(match => `${path}: ${match[0]}`));
+26 |   expect(callers, 'Retire facts through publishFenceGeneration or publishExtractedFacts (docs/architecture/generations.md).').toEqual([]);
+                                                                                                                                   ^
+error: Retire facts through publishFenceGeneration or publishExtractedFacts (docs/architecture/generations.md).
+
+- []
++ [
++   "src/core/bootstrap/verify.ts: .deleteFactsForPage(",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/generations-deprecated-fact-writers.test.ts:26:127)
+(fail) no production code calls the deprecated fact writers [126.30ms]
+(pass) the guard sees a planted call [0.23ms]
+
+test/bootstrap-verify-probe-facts.test.ts:
+  Setting up brain schema (v350)...
+(pass) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [33.70ms]
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [14.21ms]
+75 |             return out;
+76 |           };
+77 |         } })));
+78 |       } });
+79 |       await removeProbeFacts(wrapped, 'default', false, [VERIFY_PROBE_SLUG]);
+80 |       expect(await slugOf(moved)).toBe(USER_PAGE);
+                                       ^
+error: expect(received).toBe(expected)
+
+Expected: "notes/user-page"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt/test/bootstrap-verify-probe-facts.test.ts:80:35)
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [3.29ms]
+
+ 3 pass
+ 1 skip
+ 2 fail
+ 11 expect() calls
+Ran 6 tests across 2 files. [4.98s]
+=== TOTAL: 3 pass, 2 fail, rc=1 (2 shared + 0 serial processes)

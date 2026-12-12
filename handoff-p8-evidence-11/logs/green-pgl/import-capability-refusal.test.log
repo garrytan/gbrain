@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/import-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-refusal-OtfoYL strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] done
+(pass) a capability refusal on a file ends the import with that refusal, no partial result and no ledger row [285.95ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-refusal-qZUdVh strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+  Warning: skipped notes/page-2.md: disk on fire
+  Warning: skipped notes/page-1.md: disk on fire
+  Warning: skipped notes/page-0.md: disk on fire
+[import.files] 3/3 (100%) imported=0 skipped=3 errors=3
+[import.files] 3/3 (100%) done
+(pass) any other per-file failure still ends the run partial with its failures and ledger rows [150.41ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-refusal-BX6id1 strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+(pass) an engine that serves every member imports the same files [505.38ms]
+
+ 3 pass
+ 0 fail
+ 10 expect() calls
+Ran 3 tests across 1 file. [3.92s]

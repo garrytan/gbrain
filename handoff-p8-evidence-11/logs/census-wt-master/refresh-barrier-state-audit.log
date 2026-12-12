@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/refresh-barrier-state-audit.test.ts:
+(pass) every open-state list of write requests either names deferred or is a recorded decision [57.96ms]
+
+ 1 pass
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [137.00ms]

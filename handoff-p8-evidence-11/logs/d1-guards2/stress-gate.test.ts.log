@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/stress-gate.test.ts:
+(pass) gate plan > outside pull_request and merge_group the gate succeeds with "not a PR event" [0.84ms]
+(pass) gate plan > a pull request plans every changed test file at 10 iterations, and lists paid-provider files as not stressed [24.36ms]
+(pass) gate plan > a changed file with no measured weight is planned at its lane p95 and split under the 12-minute budget [16.53ms]
+(pass) gate plan > a plan past 256 shards at 12 minutes is re-planned at 25 minutes so GitHub accepts the matrix [52.54ms]
+(pass) gate plan > a plan still past 256 shards at 25 minutes fails with a named error instead of a matrix GitHub refuses [112.79ms]
+(pass) gate plan > a missing merge base fails the plan with the fetch next step [12.10ms]
+(pass) gate plan > dispatch inputs are validated before use and the run is labeled diagnostic [19.73ms]
+(pass) PostgreSQL arm routing > a file whose arm runs through a test/e2e wrapper is stressed with that wrapper [55.57ms]
+(pass) PostgreSQL arm routing > a listed unit-lane arm runs both arms against a fresh database [10.32ms]
+(pass) race hunt plan > every listed file runs 10 iterations when the set fits 12 shards of 55 minutes [11.57ms]
+(pass) race hunt plan > past 12 shards depth drops to no fewer than 3 nightly and the spare capacity rotates by day [12.30ms]
+(pass) race hunt plan > a 3-iteration floor past 12 shards runs every file in a second group of up to 24 shards [11.23ms]
+(pass) race hunt plan > a 3-iteration floor past 24 shards runs every file in a third group of up to 36 shards [14.45ms]
+(pass) race hunt plan > a set that does not fit at 3 iterations fails "race hunt over budget" naming the unrun files [11.08ms]
+(pass) race hunt plan > listed arms take the 3-iteration floor before helper importers that sort ahead of them [16.18ms]
+(pass) race hunt plan > warm 1,250-arm nightly replay preserves slow-DC headroom below the 65-minute job cutoff (run 48736990463) [213.78ms]
+(pass) race hunt plan > evicted stress cache with live pg-arms fallback fits the 56-shard floor with zero unrun files and intact 3-iteration items [249.41ms]
+(pass) race hunt plan > 27,500 ms partial pg-arms fallback with an isolated addon keeps all 1,250 listed arms grouped with or without optional E2E importers [626.82ms]
+(pass) race hunt plan > all weight caches empty stays explicitly over budget without dropping files silently [261.41ms]
+(pass) report > a failure fails the check with file, iteration, reproduce line and the root-cause rule; credentials never print [0.73ms]
+(pass) report > more than three failing files are each listed [0.25ms]
+(pass) report > a matching unexpired exemption passes that failure only; a new signature still fails [0.17ms]
+(pass) report > an iteration without a receipt is incomplete and fails, never a pass [0.09ms]
+(pass) report > p95 queue and completion come from the shard jobs only [0.21ms]
+(pass) exemption trust > blocks parse from issue bodies; malformed or incomplete rows grant nothing [0.24ms]
+(pass) exemption trust > bot- or maintainer-opened issues that predate the PR exempt; a forged flake issue from a non-maintainer does not [0.80ms]
+(pass) exemption trust > a maintainer label makes a contributor-opened issue count; a non-maintainer comment block is ignored [0.15ms]
+(pass) exemption trust > an API failure is incomplete evidence and grants no exemption [0.17ms]
+(pass) docs anchors > every anchor the runner and the gate print resolves [0.18ms]
+
+ 29 pass
+ 0 fail
+ 1403 expect() calls
+Ran 29 tests across 1 file. [1.96s]

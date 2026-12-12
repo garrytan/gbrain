@@ -1,0 +1,542 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-coverage.serial.test.ts:
+220 |     const engine = stubEngine({ sources: [srcRow('src-a', repo)] });
+221 | 
+222 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+223 | 
+224 |     const asset = s.assets.find((a) => a.kind === 'source_repo');
+225 |     expect(asset).toBeDefined();
+                        ^
+error: expect(received).toBeDefined()
+
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:225:19)
+(fail) computeBackupCoverage — source repos > repo without origin → no_remote asset, overall warn [49.79ms]
+243 | 
+244 |     const engine = stubEngine({ sources: [srcRow('src-work', work)] });
+245 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+246 | 
+247 |     const asset = s.assets.find((a) => a.kind === 'source_repo');
+248 |     expect(asset?.state).toBe('unpushed');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "unpushed"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:248:26)
+(fail) computeBackupCoverage — source repos > repo one commit ahead of a local bare origin → unpushed, overall stays ok [91.64ms]
+261 |     const engine = stubEngine({ sources: [srcRow('src-np', repo)] });
+262 | 
+263 |     const s = await getBackupStatus(engine, { localGitProbes: false });
+264 | 
+265 |     const asset = s.assets.find((a) => a.kind === 'source_repo');
+266 |     expect(asset?.state).toBe('unknown');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "unknown"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:266:26)
+(fail) computeBackupCoverage — source repos > localGitProbes:false → unknown assets and getBackupStatus never persists [50.85ms]
+284 | 
+285 |     // The most disk-loss-adjacent state of all: a registered path that is GONE
+286 |     // is surfaced ('unknown' — it may live on another machine), never silently
+287 |     // skipped. Archived and null-path rows still produce nothing.
+288 |     const repos = s.assets.filter((a) => a.kind === 'source_repo');
+289 |     expect(repos).toHaveLength(1);
+                        ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:289:19)
+(fail) computeBackupCoverage — source repos > archived + null-path sources are skipped; a MISSING local_path surfaces as an unknown asset [47.04ms]
+308 | 
+309 |     const engine = stubEngine({ sources: [srcRow('src-never-pushed', work)] });
+310 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+311 | 
+312 |     const asset = s.assets.find((a) => a.kind === 'source_repo');
+313 |     expect(asset?.id).toBe('src-never-pushed');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "src-never-pushed"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:313:23)
+(fail) computeBackupCoverage — source repos > remote added but NOTHING pushed → no_remote (nothing pushed), overall warn [65.89ms]
+328 |     const engine = stubEngine({ sources: [srcRow('tiered-src', repo)] });
+329 | 
+330 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+331 | 
+332 |     const asset = s.assets.find((a) => a.kind === 'db_only');
+333 |     expect(asset).toBeDefined();
+                        ^
+error: expect(received).toBeDefined()
+
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:333:19)
+(fail) computeBackupCoverage — source repos > gbrain.yml storage.db_only tiering → info asset with the export fix [54.47ms]
+  Setting up brain schema (v350)...
+[export.pages] start
+[export.pages] 1/1 (100%)
+[export.pages] 1/1 (100%) done
+[export.pages] start
+[export.pages] 1/1 (100%)
+[export.pages] 1/1 (100%) done
+(pass) computeBackupCoverage — source repos > following each db_only fix dumps every source, even when two share a slug [2195.25ms]
+382 |   test('pglite brain with pages but no sources/receipt → db_content no_remote, pages at risk', async () => {
+383 |     const engine = stubEngine({ kind: 'pglite', pages: 42 });
+384 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+385 | 
+386 |     const asset = s.assets.find((a) => a.kind === 'db_content');
+387 |     expect(asset?.state).toBe('no_remote');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "no_remote"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:387:26)
+(fail) computeBackupCoverage — db_content and empty brain > pglite brain with pages but no sources/receipt → db_content no_remote, pages at risk [0.67ms]
+394 |   test('postgres brain with pages but no sources/receipt → db_content info, overall ok', async () => {
+395 |     const engine = stubEngine({ kind: 'postgres', pages: 42 });
+396 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+397 | 
+398 |     const asset = s.assets.find((a) => a.kind === 'db_content');
+399 |     expect(asset?.state).toBe('info');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "info"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:399:26)
+(fail) computeBackupCoverage — db_content and empty brain > postgres brain with pages but no sources/receipt → db_content info, overall ok [0.35ms]
+402 |   });
+403 | 
+404 |   test('empty brain (0 pages, no sources, no receipt) → ok and never warn', async () => {
+405 |     const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+406 | 
+407 |     expect(s.overall).toBe('ok');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:407:23)
+(fail) computeBackupCoverage — db_content and empty brain > empty brain (0 pages, no sources, no receipt) → ok and never warn [0.36ms]
+(pass) computeBackupCoverage — bootstrap workspace > receipt without repo_url → bootstrap_workspace no_remote names both bootstrap repo and attach, fix_argv null [0.63ms]
+(pass) computeBackupCoverage — bootstrap workspace > receipt with repo_url and no failing push statuses → bootstrap_workspace ok [3.96ms]
+458 | 
+459 | describe('getBackupStatus — cache choke point', () => {
+460 |   test('probed compute persists; fresh cache short-circuits; forceRefresh recomputes', async () => {
+461 |     const t0 = new Date('2026-08-01T00:00:00.000Z');
+462 |     const first = await getBackupStatus(stubEngine({}), { localGitProbes: true, now: t0 });
+463 |     expect(existsSync(statusPath)).toBe(true);
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:463:36)
+(fail) getBackupStatus — cache choke point > probed compute persists; fresh cache short-circuits; forceRefresh recomputes [0.60ms]
+494 |   });
+495 | 
+496 |   test('a failed compute never clobbers — the prior cached verdict is returned', async () => {
+497 |     const t0 = new Date('2026-08-01T00:00:00.000Z');
+498 |     const first = await getBackupStatus(stubEngine({}), { localGitProbes: true, now: t0 });
+499 |     expect(loadBackupStatus()?.checked_at).toBe(first.checked_at);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "2026-08-01T00:00:00.000Z"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:499:44)
+(fail) getBackupStatus — cache choke point > a failed compute never clobbers — the prior cached verdict is returned [0.43ms]
+537 |         return [];
+538 |       },
+539 |     } as unknown as BrainEngine;
+540 |     const status = await computeBackupCoverage(engine, { localGitProbes: true });
+541 |     expect(typedCalls).toBe(1);
+542 |     expect(status.degraded).not.toBe(true);
+                                      ^
+error: expect(received).not.toBe(expected)
+
+Expected: not true
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:542:33)
+(fail) computeBackupCoverage — pages count unestablished > reads the live-page count through the typed engine member [0.33ms]
+(pass) computeBackupCoverage — pages count unestablished > empty rowset for the pages query → degraded verdict, never persisted [0.56ms]
+(pass) computeBackupCoverage — pages count unestablished > non-numeric n → degraded verdict, never persisted [0.32ms]
+587 |     process.env.GBRAIN_BRAIN_ID = 'some-team';
+588 |     const out = await getBackupStatus(stubEngine({}), { localGitProbes: true });
+589 | 
+590 |     // The mounted-brain call computed FRESH from the empty stub (ok), instead
+591 |     // of returning the host cache's warn…
+592 |     expect(out.overall).toBe('ok');
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:592:25)
+(fail) getBackupStatus — host-brain cache scoping > non-host GBRAIN_BRAIN_ID: computes fresh (never reads the cache) and never persists [0.70ms]
+604 | 
+605 |   test('non-host brain + absent cache: a probed compute leaves the cache file absent', async () => {
+606 |     process.env.GBRAIN_BRAIN_ID = 'some-team';
+607 |     expect(existsSync(statusPath)).toBe(false);
+608 |     const out = await getBackupStatus(stubEngine({}), { localGitProbes: true, forceRefresh: true });
+609 |     expect(out.overall).toBe('ok');
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:609:25)
+(fail) getBackupStatus — host-brain cache scoping > non-host brain + absent cache: a probed compute leaves the cache file absent [0.37ms]
+612 |   });
+613 | 
+614 |   test("GBRAIN_BRAIN_ID='host' behaves exactly like unset (reads + persists)", async () => {
+615 |     process.env.GBRAIN_BRAIN_ID = 'host';
+616 |     const out = await getBackupStatus(stubEngine({}), { localGitProbes: true });
+617 |     expect(out.overall).toBe('ok');
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:617:25)
+(fail) getBackupStatus — host-brain cache scoping > GBRAIN_BRAIN_ID='host' behaves exactly like unset (reads + persists) [0.41ms]
+630 |     const engine = stubEngine({ sources: [srcRow('src-refresh', repo)] });
+631 | 
+632 |     expect(existsSync(statusPath)).toBe(false);
+633 |     maybeRefreshBackupStatusInProcess(engine);
+634 | 
+635 |     expect(await pollUntil(() => existsSync(statusPath))).toBe(true);
+                                                                ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:635:59)
+(fail) maybeRefreshBackupStatusInProcess > absent cache → computes with probes and persists a serve-stamped verdict [2020.62ms]
+644 |     const engine = stubEngine({ onCall: () => calls++ });
+645 | 
+646 |     maybeRefreshBackupStatusInProcess(engine);
+647 |     maybeRefreshBackupStatusInProcess(engine);
+648 | 
+649 |     expect(await pollUntil(() => existsSync(statusPath))).toBe(true);
+                                                                ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:649:59)
+(fail) maybeRefreshBackupStatusInProcess > two synchronous calls single-flight into one compute [2011.02ms]
+(pass) maybeRefreshBackupStatusInProcess > fresh ok cache → does nothing (engine never touched) [151.20ms]
+669 |     let calls = 0;
+670 |     const engine = stubEngine({ onCall: () => calls++ });
+671 | 
+672 |     maybeRefreshBackupStatusInProcess(engine);
+673 | 
+674 |     expect(await pollUntil(() => loadBackupStatus()?.checked_at !== old)).toBe(true);
+                                                                                ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:674:75)
+(fail) maybeRefreshBackupStatusInProcess > warn cache older than 24h → recomputes even though the cache is not interval-stale [2015.75ms]
+694 | 
+695 |     const engine = stubEngine({ sources: [srcRow('src-dirty', work)] });
+696 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+697 | 
+698 |     const asset = s.assets.find((a) => a.kind === 'source_repo');
+699 |     expect(asset?.id).toBe('src-dirty');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "src-dirty"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:699:23)
+(fail) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > origin-backed pushed repo with a modified tracked file → dirty, overall stays ok [24.76ms]
+717 |       sources: [srcRow('root-src', repo), srcRow('sub-src', join(repo, 'docs'))],
+718 |     });
+719 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+720 | 
+721 |     const repos = s.assets.filter((a) => a.kind === 'source_repo');
+722 |     expect(repos).toHaveLength(1); // one git root → one probed asset
+                        ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:722:19)
+(fail) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > two sources in the SAME git repo (root + subdir) dedupe to ONE probed asset with joined ids [9.70ms]
+738 |       sources: [srcRow('plain-src', plain), srcRow('plain-src-dup', plain)],
+739 |     });
+740 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+741 | 
+742 |     const repos = s.assets.filter((a) => a.kind === 'source_repo');
+743 |     expect(repos).toHaveLength(2);
+                        ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 2
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:743:19)
+(fail) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > existing plain directory (not a git repo) → unknown/not_a_git_repo; memoized per path, one asset PER SOURCE [0.54ms]
+780 | 
+781 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+782 | 
+783 |     expect(s.assets.filter((a) => a.kind === 'source_repo')).toEqual([]);
+784 |     const asset = s.assets.find((a) => a.id === 'conn-src');
+785 |     expect(asset).toMatchObject(connectorRow('conn-src'));
+                        ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:785:19)
+(fail) computeBackupCoverage: API connector sources > managed + unbound Google source (connector_database) → connector info asset, not an unrecoverable repo [0.53ms]
+780 | 
+781 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+782 | 
+783 |     expect(s.assets.filter((a) => a.kind === 'source_repo')).toEqual([]);
+784 |     const asset = s.assets.find((a) => a.id === 'conn-src');
+785 |     expect(asset).toMatchObject(connectorRow('conn-src'));
+                        ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:785:19)
+(fail) computeBackupCoverage: API connector sources > managed + unbound GitHub source whose cache dir is gone → connector info asset, not an unrecoverable repo [0.25ms]
+780 | 
+781 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+782 | 
+783 |     expect(s.assets.filter((a) => a.kind === 'source_repo')).toEqual([]);
+784 |     const asset = s.assets.find((a) => a.id === 'conn-src');
+785 |     expect(asset).toMatchObject(connectorRow('conn-src'));
+                        ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:785:19)
+(fail) computeBackupCoverage: API connector sources > unmanaged Google source with a plain cache dir → connector info asset, not an unrecoverable repo [0.26ms]
+780 | 
+781 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+782 | 
+783 |     expect(s.assets.filter((a) => a.kind === 'source_repo')).toEqual([]);
+784 |     const asset = s.assets.find((a) => a.id === 'conn-src');
+785 |     expect(asset).toMatchObject(connectorRow('conn-src'));
+                        ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:785:19)
+(fail) computeBackupCoverage: API connector sources > unmanaged Google source whose cache dir is gone → connector info asset, not an unrecoverable repo [0.26ms]
+795 |       sources: [srcRow('conn-bound', localPath, { config: { kind: 'google' } })],
+796 |     });
+797 | 
+798 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+799 | 
+800 |     expect(s.assets.find((a) => a.id === 'conn-bound')).toMatchObject({ kind: 'source_repo', state: 'unknown', detail: 'not_a_git_repo' });
+                                                              ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:800:57)
+(fail) computeBackupCoverage: API connector sources > managed + BOUND connector keeps the canonical-root Git contract (plain dir → not_a_git_repo) [0.38ms]
+807 |   ] as const)('connector-only $engine brain with pages → db_content $state (no git-backed asset)', async ({ engine: kind, state, overall }) => {
+808 |     const engine = stubEngine({ kind, managed: true, pages: 7, sources: [srcRow('conn-src', null, { config: { kind: 'google' } })] });
+809 | 
+810 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+811 | 
+812 |     expect(s.assets.find((a) => a.id === 'conn-src')).toMatchObject({ kind: 'connector', state: 'info' });
+                                                            ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:812:55)
+(fail) computeBackupCoverage: API connector sources > connector-only pglite brain with pages → db_content no_remote (no git-backed asset) [0.33ms]
+807 |   ] as const)('connector-only $engine brain with pages → db_content $state (no git-backed asset)', async ({ engine: kind, state, overall }) => {
+808 |     const engine = stubEngine({ kind, managed: true, pages: 7, sources: [srcRow('conn-src', null, { config: { kind: 'google' } })] });
+809 | 
+810 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+811 | 
+812 |     expect(s.assets.find((a) => a.id === 'conn-src')).toMatchObject({ kind: 'connector', state: 'info' });
+                                                            ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:812:55)
+(fail) computeBackupCoverage: API connector sources > connector-only postgres brain with pages → db_content info (no git-backed asset) [0.30ms]
+(pass) computeBackupCoverage: API connector sources > a failing persistence read degrades the verdict instead of exempting the connector [0.34ms]
+838 |     commitFile(repo, 'a.md', 'x', 'init');
+839 |     const engine = stubEngine({ sources: [srcRow('gh-src', repo, { config: { kind: 'github' } })] });
+840 | 
+841 |     const s = await computeBackupCoverage(engine, { localGitProbes: true });
+842 | 
+843 |     expect(s.assets.find((a) => a.id === 'gh-src')).toMatchObject({ kind: 'source_repo', state: 'no_remote' });
+                                                          ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:843:53)
+(fail) computeBackupCoverage: API connector sources > unmanaged connector whose local_path IS a git repo is probed like any repo [9.15ms]
+(pass) computeBackupCoverage — bootstrap workspace failing push > receipt WITH repo_url + a failing per-root push-status → failing asset with sanitized detail [1.67ms]
+(pass) computeBackupCoverage — bootstrap workspace failing push > a failing push status for a DIFFERENT root leaves the workspace ok [1.49ms]
+940 |     expect(rows).toHaveLength(1);
+941 |     expect(rows[0]?.id).toBe('1 harness skill dir(s)');
+942 |     expect(rows[0]?.state).toBe('info');
+943 |     expect(rows[0]?.detail).toContain('installed copies');
+944 |     expect(rows[0]?.fix_argv).toBeNull();
+945 |     expect(s.overall).toBe('ok'); // info never warns
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:945:23)
+(fail) computeBackupCoverage — harness_skills info row > bridge state with one entry → one harness_skills info asset [1.09ms]
+(pass) degraded verdict never clobbers a probed cache > forceRefresh against a broken engine keeps the prior warn cache [0.67ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a failed maturity read degrades the verdict instead of reading as a young brain [0.46ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a degraded maturity verdict never overwrites a probed cache [0.47ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a cached young-brain verdict whose recount fails is degraded and drops the stale young count [0.49ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a failed full refresh falls back to the cache without its stale young count [0.51ms]
+1063 | 
+1064 | describe('computeBackupCoverage — receipt read', () => {
+1065 |   test('a missing receipt is legitimately empty: no bootstrap asset, verdict ok', async () => {
+1066 |     const s = await computeBackupCoverage(stubEngine({}), { localGitProbes: true });
+1067 |     expect(s.assets.find((a) => a.kind === 'bootstrap_workspace')).toBeUndefined();
+1068 |     expect(s.overall).toBe('ok');
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1068:23)
+(fail) computeBackupCoverage — receipt read > a missing receipt is legitimately empty: no bootstrap asset, verdict ok [0.31ms]
+(pass) computeBackupCoverage — receipt read > an unreadable receipt (invalid JSON) is an unknown bootstrap asset that keeps the verdict in warn [0.46ms]
+(pass) computeBackupCoverage — receipt read > an unreadable receipt (written by a newer gbrain) is an unknown bootstrap asset that keeps the verdict in warn [0.20ms]
+1088 |     mkdirSync(dir, { recursive: true });
+1089 |     writeFileSync(join(dir, 'receipt.json'), '{ not json');
+1090 | 
+1091 |     const s = await computeBackupCoverage(stubEngine({ pages: 7 }), { localGitProbes: true });
+1092 | 
+1093 |     expect(s.assets.find((a) => a.kind === 'db_content')).toMatchObject({ state: 'no_remote' });
+                                                                 ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1093:59)
+(fail) computeBackupCoverage — receipt read > an unreadable receipt does not hide pages that live only in the local DB [0.35ms]
+(pass) computeBackupCoverage — receipt read > an unresolvable gbrain home is an unknown bootstrap asset, not an empty receipt [0.25ms]
+(pass) computeBackupCoverage — receipt directory that cannot be searched > a receipt behind a directory that cannot be searched is unknown, not an absent receipt [0.29ms]
+1129 |     commitFile(repo, 'a.md', 'x', 'init');
+1130 |     mkdirSync(join(repo, 'gbrain.yml')); // exists but cannot be read as a file
+1131 | 
+1132 |     const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('bad-yml-src', repo)] }), { localGitProbes: true });
+1133 | 
+1134 |     expect(s.assets.find((a) => a.kind === 'db_only')).toMatchObject({
+                                                              ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1134:56)
+(fail) computeBackupCoverage — storage config read > an unreadable gbrain.yml is an unknown db_only row, not "no db_only tiering" [9.21ms]
+1152 |   const probes = { localGitProbes: true, verifyRemoteRefs: true } as const;
+1153 |   const asRoot = typeof process.getuid === 'function' && process.getuid() === 0; // root ignores directory modes
+1154 | 
+1155 |   test('an unreadable gbrain.yml keeps an otherwise verified verdict in warn', async () => {
+1156 |     const healthy = await computeBackupCoverage(stubEngine({ sources: [srcRow('ok-src', mkVerified('repo-ok'))] }), probes);
+1157 |     expect(healthy.overall).toBe('ok'); // control: the same verified repo with no gbrain.yml
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1157:29)
+(fail) computeBackupCoverage — storage config read > an unreadable gbrain.yml keeps an otherwise verified verdict in warn [22.55ms]
+1168 |     const ws = mkVerified('workspace-repo');
+1169 |     writeReceipt(ws, { repo_url: 'https://example.com/acme-example/brain.git' });
+1170 |     const engine = (id: string) => stubEngine({ sources: [srcRow(id, ws)] });
+1171 | 
+1172 |     const healthy = await computeBackupCoverage(engine('ws-ok'), probes);
+1173 |     expect(healthy.overall).toBe('ok'); // control: verified workspace repo, no gbrain.yml
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1173:29)
+(fail) computeBackupCoverage — storage config read > an unreadable gbrain.yml in the bootstrap workspace is a warning, not ok [45.94ms]
+1186 |     writeFileSync(join(cfgDir, 'real.yml'), 'storage:\n  db_tracked:\n    - people/\n  db_only:\n    - media/\n');
+1187 |     symlinkSync(join(cfgDir, 'real.yml'), join(repo, 'gbrain.yml'));
+1188 |     const engine = stubEngine({ sources: [srcRow('link-src', repo)] });
+1189 | 
+1190 |     const before = await computeBackupCoverage(engine, probes);
+1191 |     expect(before.assets.find((a) => a.kind === 'db_only')).toMatchObject({ state: 'info' }); // control: the config is read
+                                                                   ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1191:61)
+(fail) computeBackupCoverage — storage config read > a symlinked gbrain.yml behind a denied directory keeps the db_only row and warns [22.89ms]
+1209 |     g(repo, ['push', 'origin', 'main']); // keep the tree clean and the remote current
+1210 | 
+1211 |     const s = await computeBackupCoverage(stubEngine({ sources: [srcRow('dangling-src', repo)] }), probes);
+1212 | 
+1213 |     expect(s.assets.find((a) => a.kind === 'db_only')).toBeUndefined();
+1214 |     expect(s.overall).toBe('ok');
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-coverage.serial.test.ts:1214:23)
+(fail) computeBackupCoverage — storage config read > a dangling gbrain.yml symlink (ENOENT) still means no config [34.44ms]
+(pass) computeBackupCoverage — storage config read > a repo with no gbrain.yml has no db_only row at all [8.80ms]
+
+ 19 pass
+ 37 fail
+ 119 expect() calls
+Ran 56 tests across 1 file. [9.29s]

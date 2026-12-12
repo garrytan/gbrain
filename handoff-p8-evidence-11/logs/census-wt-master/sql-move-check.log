@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/sql-move-check.test.ts:
+(pass) sql-move-check > passes a copy whose statements are byte-identical to the caller text, quoted strings included [261.11ms]
+(pass) sql-move-check > fails a copy that changes one character of a template statement [239.58ms]
+(pass) sql-move-check > fails a copy that changes a statement written as a quoted string [243.90ms]
+(pass) sql-move-check > flags a statement removed from a caller that has no new home [231.67ms]
+(pass) sql-move-check > fails a lowercase copy that drops a predicate [250.64ms]
+(pass) sql-move-check > still checks a statement written after an escaped slash on the same line [257.25ms]
+(pass) sql-move-check > still checks a statement written after a slash inside a character class on the same line [245.35ms]
+(pass) sql-move-check > still checks a statement written after a regular expression after return on the same line [255.46ms]
+(pass) sql-move-check > still checks a statement written after a regular expression after an if condition on the same line [246.89ms]
+(pass) sql-move-check > still checks a statement written after a regular expression after a while condition on the same line [244.47ms]
+(pass) sql-move-check > still skips a real line comment that follows a division [274.81ms]
+(pass) sql-move-check: the real engine-sql copies > lists eleven statements [0.17ms]
+(pass) sql-move-check: the real engine-sql copies > code-traversal-cache: "SELECT response_json, computed_at" equals its origin in code-intel/traversal-cache.ts byte for byte [0.20ms]
+(pass) sql-move-check: the real engine-sql copies > code-traversal-cache: "INSERT INTO code_traversal_cache" equals its origin in code-intel/traversal-cache.ts byte for byte [0.07ms]
+(pass) sql-move-check: the real engine-sql copies > code-traversal-cache: "WITH deleted AS (DELETE FROM code_traversal_" equals its origin in code-intel/traversal-cache.ts byte for byte [0.05ms]
+(pass) sql-move-check: the real engine-sql copies > code-traversal-cache: "WITH deleted AS (        DELETE FROM code_tr" equals its origin in code-intel/traversal-cache.ts byte for byte [0.05ms]
+(pass) sql-move-check: the real engine-sql copies > wanted-links: "SELECT id FROM sources WHERE id = ANY" equals its origin in wanted-links-store.ts byte for byte [0.07ms]
+(pass) sql-move-check: the real engine-sql copies > wanted-links: "DELETE FROM wanted_links w" equals its origin in wanted-links-store.ts byte for byte [0.07ms]
+(pass) sql-move-check: the real engine-sql copies > wanted-links: "INSERT INTO wanted_links " equals its origin in wanted-links-store.ts byte for byte [0.05ms]
+(pass) sql-move-check: the real engine-sql copies > takes: "SELECT k.row_num FROM takes k" equals its origin in persistence/canonical-projections.ts byte for byte [0.15ms]
+(pass) sql-move-check: the real engine-sql copies > takes: "DELETE FROM takes WHERE page_id=$1 AND row_n" equals its origin in persistence/canonical-projections.ts byte for byte [0.14ms]
+(pass) sql-move-check: the real engine-sql copies > timeline: "DELETE FROM timeline_entries t USING jsonb_t" equals its origin in persistence/canonical-projections.ts byte for byte [0.14ms]
+(pass) sql-move-check: the real engine-sql copies > timeline: "UPDATE timeline_entries t SET detail=r.next" equals its origin in persistence/canonical-projections.ts byte for byte [1.00ms]
+(pass) sql-move-check: the real engine-sql copies > a one-character change to a copied statement is caught [2.53ms]
+
+ 24 pass
+ 0 fail
+ 77 expect() calls
+Ran 24 tests across 1 file. [2.87s]

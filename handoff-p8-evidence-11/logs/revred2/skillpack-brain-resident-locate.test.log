@@ -1,0 +1,163 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/skillpack-brain-resident-locate.test.ts:
+65 |     const engine = fakeEngine([
+66 |       { id: 'default', local_path: packDir, config: { remote_url: 'https://github.com/u/deal-brain.git' } },
+67 |       { id: 'plain', local_path: plainDir },
+68 |     ]);
+69 |     const result = await loadResidentPacksForServer(ctxFor(engine, { remote: false }));
+70 |     expect(result.packs).toHaveLength(1);
+                              ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:70:26)
+(fail) loadResidentPacksForServer > finds brain_resident packs, skips plain sources [3.25ms]
+84 |     const engine = fakeEngine(
+85 |       [{ id: 'default', local_path: packDir }],
+86 |       { 'schema_pack.source.default': 'gbrain-other' },
+87 |     );
+88 |     const result = await loadResidentPacksForServer(ctxFor(engine, { remote: false }));
+89 |     expect(result.packs[0]!.active_schema_pack).toBe('gbrain-other');
+                             ^
+TypeError: undefined is not an object (evaluating 'result.packs[0].active_schema_pack')
+      at <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:89:25)
+(fail) loadResidentPacksForServer > computes schema_pack_match server-side against per-source config (#7) [1.57ms]
+91 |   });
+92 | 
+93 |   test('local-only source (no git remote) → scaffold_spec null', async () => {
+94 |     const engine = fakeEngine([{ id: 'default', local_path: packDir }]);
+95 |     const result = await loadResidentPacksForServer(ctxFor(engine, { remote: false }));
+96 |     expect(result.packs[0]!.scaffold_spec).toBeNull();
+                             ^
+TypeError: undefined is not an object (evaluating 'result.packs[0].scaffold_spec')
+      at <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:96:25)
+(fail) loadResidentPacksForServer > local-only source (no git remote) → scaffold_spec null [1.41ms]
+(pass) loadResidentPacksForServer > source scoping: out-of-scope source is excluded [1.14ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Could not enumerate sources.
+ suggestion: "The brain could not read its sources table; this is a server-side storage failure, not a caller mistake. Run the doctor check on the brain host; if it repeats, report it to the user.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: undefined,
+        why: undefined,
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  why: "Checks the brain's database connection and schema.",
+  requires_exclusive: false,
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "storage_error"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at getResidentSkillDetail (/var/tmp/p8/wt-rr/src/core/skillpack/brain-resident-locate.ts:214:11)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:111:26)
+(fail) getResidentSkillDetail > returns the SKILL.md body for an in-pack slug [1.66ms]
+(pass) getResidentSkillDetail > throws not_found for an unknown slug [1.20ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "../x" with invalid_params, zero engine calls [1.42ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "a/../b" with invalid_params, zero engine calls [1.12ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "" with invalid_params, zero engine calls [1.23ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects an over-long slug (65 chars > the 64-char regex cap) pre-engine [1.16ms]
+127 | async function expectOpError(p: Promise<unknown>, code: string): Promise<OperationError> {
+128 |   try {
+129 |     await p;
+130 |   } catch (e) {
+131 |     expect(e).toBeInstanceOf(OperationError);
+132 |     expect((e as OperationError).code).toBe(code);
+                                             ^
+error: expect(received).toBe(expected)
+
+Expected: "not_found"
+Received: "storage_error"
+
+      at expectOpError (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:132:40)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:184:11)
+(fail) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > boundary: a 64-char slug passes the shape gate (fails later as not_found) [1.17ms]
+(pass) getResidentSkillDetail — source scoping (anti-enumeration) > federated-array scope pointing away from the source → not_found [1.16ms]
+(pass) getResidentSkillDetail — source scoping (anti-enumeration) > scalar ctx.sourceId pointing away from the source → not_found [1.04ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Could not enumerate sources.
+ suggestion: "The brain could not read its sources table; this is a server-side storage failure, not a caller mistake. Run the doctor check on the brain host; if it repeats, report it to the user.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: undefined,
+        why: undefined,
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "user",
+  why: "Checks the brain's database connection and schema.",
+  user_message: "This needs the gbrain CLI in a terminal on this machine. Please run the command shown.",
+  requires_exclusive: false,
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "storage_error"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at getResidentSkillDetail (/var/tmp/p8/wt-rr/src/core/skillpack/brain-resident-locate.ts:214:11)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:207:23)
+(fail) getResidentSkillDetail — source scoping (anti-enumeration) > anti-vacuity: the same skill IS fetchable by in-scope callers [1.24ms]
+234 |     const engine = fakeEngine([{ id: 'default', local_path: packDir }]);
+235 |     const err = await expectOpError(
+236 |       getResidentSkillDetail(ctxFor(engine, { remote: false }), 'default', 'diligence'),
+237 |       'storage_error',
+238 |     );
+239 |     expect(err.message).toContain('escaped');
+                              ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "escaped"
+Received: "Could not enumerate sources."
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate.test.ts:239:25)
+(fail) getResidentSkillDetail — symlink escape confinement > a skill directory symlinked outside the pack root → storage_error [1.23ms]
+(pass) deriveBrainId > prefers git remote; falls back to path hash [1.08ms]
+
+ 9 pass
+ 7 fail
+ 29 expect() calls
+Ran 16 tests across 1 file. [468.00ms]
+=== TOTAL: 9 pass, 7 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,54 @@
+### green
+rc=0
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 6 pass, 0 fail, rc=0 (3 shared + 0 serial processes)
+### M1 race
+ src/core/bootstrap/verify.ts | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+rc=1
+(fail) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [20.32ms]
+(fail) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [9.32ms]
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [6.07ms]
+=== TOTAL: 0 pass, 3 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+=== TOTAL: 3 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+### m2-literal
+-  await raw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${slugs.map((_, i) => `$${i + 2}`).join(', ')})`, [sourceId, ...slugs]);
++  await raw(`DELETE FROM facts WHERE source_markdown_slug = ANY($2::text[])`, [sourceId, [...slugs]]);
+rc=1
+(fail) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [145.90ms]
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 1 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+### m2-semantic
+-  await raw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${slugs.map((_, i) => `$${i + 2}`).join(', ')})`, [sourceId, ...slugs]);
++  await raw(`DELETE FROM facts WHERE $1::text IS NOT NULL AND source_markdown_slug = ANY($2::text[])`, [sourceId, [...slugs]]);
+rc=1
+(fail) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [145.37ms]
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 1 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+### revert-red
+ src/core/bootstrap/verify.ts | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+rc=1
+(fail) no production code calls the deprecated fact writers [115.90ms]
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [1.98ms]
+=== TOTAL: 3 pass, 2 fail, rc=1 (2 shared + 0 serial processes)
+rc=0
+=== TOTAL: 5 pass, 0 fail, rc=0 (2 shared + 0 serial processes)
+### d1extra on fresh DB gbrain_test_p8_d1bx
+rc=0
+[rust arm] test/engine-parity/derived-link-options.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 121 pass, 0 fail, rc=0 (6 shared + 0 serial processes)
+### pce alone on fresh DB gbrain_test_p8_pce2
+rc=0
+=== TOTAL: 20 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+ M rust/crates/gbrain-store/src/facts/purge_writes.rs
+ M src/core/bootstrap/verify.ts
+ M src/core/engine-sql/facts-purge.ts

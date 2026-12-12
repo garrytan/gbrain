@@ -1,0 +1,31 @@
+=== process: 3 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/generations-deprecated-fact-writers.test.ts:
+(pass) no production code calls the deprecated fact writers [116.37ms]
+(pass) the guard sees a planted call [0.16ms]
+
+test/bootstrap-verify-probe-facts.test.ts:
+  Setting up brain schema (v350)...
+(pass) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [18.67ms]
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [9.83ms]
+(pass) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [5.01ms]
+
+test/engine-parity/probe-page-facts-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [275.59ms]
+[pglite arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 1 skip
+ 0 fail
+ 30 expect() calls
+Ran 7 tests across 3 files. [6.43s]
+=== TOTAL: 6 pass, 0 fail, rc=0 (3 shared + 0 serial processes)

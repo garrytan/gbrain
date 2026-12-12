@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-early-stop-golden.serial.test.ts:
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-no-config [421.97ms]
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-fast [267.65ms]
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-connect-error [236.39ms]
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-connection-failure [318.95ms]
+
+ 4 pass
+ 0 fail
+ 16 expect() calls
+Ran 4 tests across 1 file. [2.02s]

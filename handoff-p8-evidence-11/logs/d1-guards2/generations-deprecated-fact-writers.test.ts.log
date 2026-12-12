@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/generations-deprecated-fact-writers.test.ts:
+(pass) no production code calls the deprecated fact writers [114.71ms]
+(pass) the guard sees a planted call [0.16ms]
+
+ 2 pass
+ 0 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [211.00ms]

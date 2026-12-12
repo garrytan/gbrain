@@ -1,0 +1,46 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-pending-continuation.serial.test.ts:
+33 | }
+34 | 
+35 | test('#6614 ordinary (non-forced) checks continue budget_exhausted roots inside the hour', async () => {
+36 |   const roots = await Promise.all(Array.from({ length: BACKUP_REMOTE_PROBE_CAP + 2 }, (_, i) => repository(`r${i}`)));
+37 |   const first = await getBackupStatus(engine(roots), verified);
+38 |   expect(first.assets.filter(a => a.verification?.state === 'budget_exhausted')).toHaveLength(2);
+                                                                                      ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 2
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/backup-pending-continuation.serial.test.ts:38:82)
+(fail) #6614 ordinary (non-forced) checks continue budget_exhausted roots inside the hour [256.21ms]
+58 |   } finally { spy.restore(); }
+59 | 
+60 |   const root = await repository('broken');
+61 |   git(root, 'remote', 'set-url', 'origin', join(tmp, 'missing.git'));
+62 |   const failed = await getBackupStatus(engine([root]), { ...verified, forceRefresh: true });
+63 |   expect(failed.assets[0].verification?.state).toBe('unavailable');
+                            ^
+TypeError: undefined is not an object (evaluating 'failed.assets[0].verification')
+      at <anonymous> (/var/tmp/p8/wt/test/backup-pending-continuation.serial.test.ts:63:24)
+(fail) continuation is throttled and never retries real remote failures [279.17ms]
+76 |   saveBackupStatus({ ...s, remote_check_at: new Date(now.getTime() + 40 * 60_000).toISOString(), checked_at: new Date(now.getTime() + 40 * 60_000).toISOString() });
+77 |   const spy = spyLsRemote();
+78 |   try {
+79 |     const at = new Date(now.getTime() + 65 * 60_000);
+80 |     const check = await checkBackupCoverage(engine([root]), { localOnly: true, now: at });
+81 |     expect(spy.commands.length).toBeGreaterThan(0);
+                                     ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/backup-pending-continuation.serial.test.ts:81:33)
+(fail) #6687 doctor relabels a retained verified row stale and never re-probes while remote_check_at is fresh [28.44ms]
+
+ 0 pass
+ 3 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [985.00ms]

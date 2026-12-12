@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/eval-contradictions/no-valid-until-write.test.ts:
+(pass) R1 — contradiction probe never writes valid_until > no file under src/core/eval-contradictions/ writes facts.valid_until [0.57ms]
+(pass) R1 — contradiction probe never writes valid_until > no src/commands/eval-suspected-contradictions* file writes facts.valid_until [0.31ms]
+(pass) R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list [65.80ms]
+(pass) R8 — only reviewed temporal and user-retraction writers may write valid_until > VALID_UNTIL_WRITE_ALLOWLIST is non-empty (consolidate is on it) [0.12ms]
+
+ 4 pass
+ 0 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [146.00ms]

@@ -1,0 +1,121 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-cli.serial.test.ts:
+(pass) runBackupCli — usage > --help → exit 0 with the help text [2.80ms]
+(pass) runBackupCli — usage > no args → exit 0 with the help text [0.21ms]
+(pass) runBackupCli — usage > unknown subcommand → exit 2 on stderr [0.16ms]
+(pass) runBackupCli status — cache policy > fresh ok cache → exit 0 and the connect thunk is NEVER called [0.84ms]
+240 |     const { connect, calls } = thunkFor(stubEngine({}));
+241 | 
+242 |     const r = await run(['status'], connect);
+243 | 
+244 |     expect(calls()).toBe(1);
+245 |     expect(r.exitCode).toBe(0); // NEW verdict, not the stale warn
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:245:24)
+(fail) runBackupCli status — cache policy > fresh warn cache → recomputes (forceRefresh), exit reflects the NEW verdict [2.84ms]
+259 |     const { connect, calls } = thunkFor(stubEngine({}));
+260 | 
+261 |     const r = await run(['check'], connect);
+262 | 
+263 |     expect(calls()).toBe(1);
+264 |     expect(r.exitCode).toBe(0);
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:264:24)
+(fail) runBackupCli check > check always computes, even over a fresh ok cache; exit 0 when ok [0.62ms]
+271 |     const r = await run(['check'], connect);
+272 | 
+273 |     expect(calls()).toBe(1);
+274 |     expect(r.exitCode).toBe(1);
+275 |     expect(r.stdout).toContain('WARN');
+276 |     expect(loadBackupStatus()?.overall).toBe('warn');
+                                              ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:276:41)
+(fail) runBackupCli check > check exits 1 on a warn compute (pglite pages-only brain) [0.52ms]
+285 |     expect(calls()).toBe(1); // still computes + caches
+286 |     expect(r.exitCode).toBe(0); // always 0 in quiet mode, even on warn
+287 |     expect(r.stdout).toBe('');
+288 |     expect(r.log).toBe('');
+289 |     const persisted = loadBackupStatus();
+290 |     expect(persisted?.overall).toBe('warn');
+                                     ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:290:32)
+(fail) runBackupCli check > --quiet → exit 0 and no stdout (detached-spawn mode) [0.43ms]
+(pass) runBackupCli — PGLite lock fallback > lock error + warn cache → exit 1 with the DB-locked note [0.55ms]
+(pass) runBackupCli — PGLite lock fallback > lock error + NO cache → exit 0 (unknown, fail-open) [0.19ms]
+(pass) runBackupCli — PGLite lock fallback > source-text contract pin: pglite-engine still throws the literal isLockError matches [7.44ms]
+(pass) runBackupCli — non-lock connect errors > no cache → runBackupCli rejects (the failure propagates) [0.23ms]
+(pass) runBackupCli — non-lock connect errors > with cache → falls back to the cached verdict + note [0.39ms]
+(pass) runBackupCli — disabled > check → exit 0 + refusal on stderr, no compute [0.24ms]
+(pass) runBackupCli — disabled > status with warn cache → cache-only reader (thunk never called), exit 0 (cron-safe), no impression [0.46ms]
+(pass) runBackupCli status: fix commands for dirty and unverified rows > dirty repo, deduped dirty root, dirty workspace and unverified repo each name a fix [0.52ms]
+412 |   test('recovery field carries recoverable_repos / pages_at_risk / statement', async () => {
+413 |     const { connect } = thunkFor(stubEngine({}));
+414 | 
+415 |     const r = await run(['check', '--json'], connect);
+416 | 
+417 |     expect(r.exitCode).toBe(0);
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:417:24)
+(fail) runBackupCli --json > recovery field carries recoverable_repos / pages_at_risk / statement [0.67ms]
+(pass) runBackupCli --json > degraded compute passes degraded:true through and is never persisted [0.51ms]
+(pass) runBackupCli — nag impression > a warn verdict records a 'status' impression in backup-nag-state.json [0.47ms]
+464 |   });
+465 | 
+466 |   test('an ok verdict records nothing', async () => {
+467 |     const { connect } = thunkFor(stubEngine({}));
+468 |     const r = await run(['check'], connect);
+469 |     expect(r.exitCode).toBe(0);
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/backup-cli.serial.test.ts:469:24)
+(fail) runBackupCli — nag impression > an ok verdict records nothing [0.60ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > --json: a thrown {code:"EPERM"} gets a nonempty message, its legacy keys and the v1 contract [65.61ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > human: the same error renders code, message, fix and why, never undefined or [object Object] [0.49ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > a secret-bearing message-less object is described by safe fields only [0.66ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > #6649: a preflight refusal keeps its own code, fix and legacy reason instead of becoming storage_error [0.93ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > GBRA-585: on a Postgres brain the refusal names a pg_dump/pg_restore database dump, not doctor [1.47ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > an error message keeps its text with URL credentials redacted; retryable is preserved [0.65ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > null and an empty object still produce a nonempty message [0.58ms]
+
+6 tests failed:
+(fail) runBackupCli status — cache policy > fresh warn cache → recomputes (forceRefresh), exit reflects the NEW verdict [2.84ms]
+(fail) runBackupCli check > check always computes, even over a fresh ok cache; exit 0 when ok [0.62ms]
+(fail) runBackupCli check > check exits 1 on a warn compute (pglite pages-only brain) [0.52ms]
+(fail) runBackupCli check > --quiet → exit 0 and no stdout (detached-spawn mode) [0.43ms]
+(fail) runBackupCli --json > recovery field carries recoverable_repos / pages_at_risk / statement [0.67ms]
+(fail) runBackupCli — nag impression > an ok verdict records nothing [0.60ms]
+
+ 21 pass
+ 6 fail
+ 105 expect() calls
+Ran 27 tests across 1 file. [440.00ms]

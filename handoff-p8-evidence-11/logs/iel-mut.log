@@ -1,0 +1,3 @@
+(fail) gbrain import extracts wikilink and frontmatter graph edges by default > extractImportLinks on an unmanaged brain without raw_sql extracts the links through typed members [279.38ms]
+ 13 pass
+ 1 fail

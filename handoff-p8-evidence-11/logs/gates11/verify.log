@@ -1,0 +1,44 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=600s, logs=/tmp/gbrain-verify-Euu2eo)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 44s, typecheck 43s, check:newlines 26s, check:module-size 24s, check:test-placeholders 17s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 3/112 checks did not pass
+Failed: check:rust-engine-status check:engine-sql-dynamic check:regen-all
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:rust-engine-status (rc=1) ---
+$ bun scripts/build-rust-engine-status.ts --check
+internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+error: script "check:rust-engine-status" exited with code 1
+
+--- check:engine-sql-dynamic (rc=1) ---
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/facts-purge.ts:912 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/facts-purge.ts:912 expanded IN (...) list built from a substitution
+      Fix: bind the array as one parameter: `= ANY(${ids}::text[])` in sqlFragment (renders `= ANY($n::text[])`)
+FAIL: src/core/engine-sql/facts-purge.ts:912 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 3 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1
+
+--- check:regen-all (rc=1) ---
+$ bun scripts/regen-all.ts --check
+STALE Rust engine status page (internal/docs/designs/rust-engine/status.md) (check: bun scripts/build-rust-engine-status.ts --check)
+  | internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+regen:all --check: 1 generated artifact(s) stale: Rust engine status page (internal/docs/designs/rust-engine/status.md)
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=59s | pass=108 fail=3 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-Euu2eo (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

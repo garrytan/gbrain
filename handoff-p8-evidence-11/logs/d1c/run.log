@@ -1,0 +1,28 @@
+cw green rc=0 4/0 
+cw red-rows-reverted rc=1 3/1 "src/core/engine-sql/facts-purge.ts: 10 write references; reviewed ceiling 9"
+cw red-verify-pre-d1 rc=1 3/1 "src/core/bootstrap/verify.ts: 2 write references; reviewed ceiling 1"
+cw restored rc=0 4/0 
+pin green rc=0 1/0
+ src/core/rust-engine/store-members/links.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+pin red-drop-disabled rc=1 0/1
+ src/core/link-validity.ts | 1 +
+ 1 file changed, 1 insertion(+)
+pin red-new-field rc=1 0/1
+pin restored rc=0 1/0
+rc=0
+=== TOTAL: 104 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+ src/core/rust-engine/store-members/links.ts | 1 -
+ 1 file changed, 1 deletion(-)
+rc=1
+(fail) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > a caller whose policy is wider than the store's, top-level minTrust and suppressFlagged, and link paging still refuse [3.92ms]
+(fail) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > a caller whose policy is wider than the store's, top-level minTrust and suppressFlagged, and link paging still refuse [3.92ms]
+=== TOTAL: 103 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+=== TOTAL: 104 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+box master 6d413dd17d
+ DATABASE_URL only rc=1 
+ DATABASE_URL+ALLOW rc=1 23pass 1fail
+box head 829c63a036
+ DATABASE_URL only rc=1 
+ DATABASE_URL+ALLOW rc=1 23pass 1fail

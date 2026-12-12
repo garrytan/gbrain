@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/advisor-backup-coverage.serial.test.ts:
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=advisor)
+(pass) collectBackupCoverage local (remote:false) > #5505: a non-Git source path holds the warn → one backup_recovery_unverified finding naming it [8.50ms]
+[backup] checked 2 asset(s): 1 without a git remote (computed_by=advisor)
+(pass) collectBackupCoverage local (remote:false) > no-remote source repo → backup_source_no_remote:<id> warn with the recipe; unpushed repo → backup_unpushed_work info [120.32ms]
+(pass) collectBackupCoverage local (remote:false) > receipt-less DB-only brain (pages, no sources, no workspace) → backup_db_content_unbacked warn [0.50ms]
+(pass) collectBackupCoverage remote (remote:true) > warn cache → exactly ONE aggregate finding; no source ids, no local paths, no nag-state write [0.41ms]
+(pass) collectBackupCoverage remote (remote:true) > #5505: warn cache held only by a dirty repo → reason counts, never "0 of N ... no git remote" [0.38ms]
+(pass) collectBackupCoverage remote (remote:true) > ok cache → zero findings and still no nag write [0.34ms]
+(pass) collectBackupCoverage remote (remote:true) > NO cache → zero findings [0.18ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > fresh verified proof (10 minutes old) → zero findings [0.30ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > expired verified proof (2 hours old) under a cached ok → aggregate warn naming the stale remote check [0.29ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > future-dated cache and proof → aggregate warn, never trusted as ok [0.25ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > degraded cache with a fresh proof → aggregate warn [0.23ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=advisor)
+(pass) collectBackupCoverage nag ceiling > 4 runs spaced +25h in the same month: 3 surfaced batches, then [] [20.72ms]
+(pass) collectBackupCoverage local — workspace and db_only findings > receipt without repo_url → backup_workspace_no_repo warn, no single-command fix (ambiguous between repo/attach) [0.62ms]
+[backup] checked 3 asset(s): 2 without a git remote (computed_by=advisor)
+(pass) collectBackupCoverage local — workspace and db_only findings > db_only source alongside a no-remote repo → backup_db_only_caveat info rides the warn batch [56.31ms]
+(pass) collectBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled → [] on local AND remote branches even with a warn cache; engine untouched, no nag write [0.42ms]
+(pass) advisor registration > COLLECTORS includes backup-coverage [0.23ms]
+
+ 16 pass
+ 0 fail
+ 88 expect() calls
+Ran 16 tests across 1 file. [693.00ms]

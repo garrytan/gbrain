@@ -1,0 +1,22 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/generations-deprecated-fact-writers.test.ts:
+(pass) no production code calls the deprecated fact writers [114.57ms]
+(pass) the guard sees a planted call [0.18ms]
+
+test/bootstrap-verify-probe-facts.test.ts:
+  Setting up brain schema (v350)...
+(pass) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [17.44ms]
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [10.07ms]
+(pass) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [5.03ms]
+
+ 5 pass
+ 1 skip
+ 0 fail
+ 11 expect() calls
+Ran 6 tests across 2 files. [3.52s]
+=== TOTAL: 5 pass, 0 fail, rc=0 (2 shared + 0 serial processes)

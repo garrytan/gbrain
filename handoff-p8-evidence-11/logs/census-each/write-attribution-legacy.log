@@ -1,0 +1,76 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-attribution-legacy.test.ts:
+  Setting up brain schema (v350)...
+(pass) write attribution on an unmanaged brain > direct markdown, code and image imports stamp the local maintenance principal on the revision and the archived version [378.67ms]
+(pass) write attribution on an unmanaged brain > an unmanaged extract_facts cycle stamps the facts it reconciles [86.02ms]
+(pass) write attribution on an unmanaged brain > extract-takes stamps the takes it upserts [23.65ms]
+(pass) write attribution on an unmanaged brain > gbrain repair stale-atoms --apply stamps the retirement on the atom revision and its archived version [67.24ms]
+200 |     const unattributed = documentedList('write-attribution-unattributed');
+201 |     const attributed = documentedList('write-attribution-covered');
+202 |     expect(Object.keys(unattributed).filter(path => path in attributed)).toEqual([]);
+203 |     expect({ ...attributed, ...unattributed }, 'A direct writer moved. Run it in maintenanceTransaction (or route it through the coordinator) and list it under '
+204 |       + '"attributed" with its new count, or list it under "unattributed" in docs/architecture/system-of-record.md.')
+205 |       .toEqual(directWriters());
+             ^
+error: A direct writer moved. Run it in maintenanceTransaction (or route it through the coordinator) and list it under "attributed" with its new count, or list it under "unattributed" in docs/architecture/system-of-record.md.
+
+@@ -24,10 +24,11 @@
+    "src/core/facts/embedding-stale-members.ts": 2,
+    "src/core/facts/fence-fact-append.ts": 1,
+    "src/core/facts/fence-write.ts": 1,
+    "src/core/facts/file-body-guard.ts": 2,
+    "src/core/facts/forget.ts": 4,
++   "src/core/facts/ontology-rekey.ts": 2,
+    "src/core/facts/owner-relink.ts": 1,
+    "src/core/facts/proposal-supersede.ts": 4,
+    "src/core/facts/purge.ts": 3,
+    "src/core/facts/write-single.ts": 1,
+    "src/core/generations/adapters/atoms.ts": 1,
+@@ -41,11 +42,11 @@
+    "src/core/output/writer.ts": 4,
+    "src/core/page-body/segment-rewrite.ts": 2,
+    "src/core/page-body/streamed-import.ts": 1,
+    "src/core/page-state/materialize.ts": 1,
+    "src/core/page-state/rename-alias.ts": 5,
+-   "src/core/page-state/versions.ts": 2,
++   "src/core/page-state/versions.ts": 3,
+    "src/core/people/moves.ts": 2,
+    "src/core/persistence/canonical-projections.ts": 8,
+    "src/core/persistence/change-reason.ts": 1,
+    "src/core/persistence/connector-fact-retirement.ts": 1,
+    "src/core/persistence/connector-google-receipts.ts": 2,
+@@ -69,19 +70,21 @@
+    "src/core/persistence/sync-streamed.ts": 1,
+    "src/core/persistence/takes-prepare.ts": 3,
+    "src/core/persistence/twin-merge.ts": 5,
+    "src/core/repair/atoms-restore.ts": 3,
+    "src/core/repair/consolidate-ties.ts": 1,
+-   "src/core/repair/conversation-labels.ts": 1,
++   "src/core/repair/conversation-labels.ts": 4,
+    "src/core/repair/frontmatter.ts": 1,
+    "src/core/repair/ghost-pages.ts": 2,
+    "src/core/repair/moved-pages.ts": 1,
+    "src/core/repair/open-facts.ts": 2,
++   "src/core/repair/redacted-facts.ts": 1,
+    "src/core/repair/rename-identity.ts": 5,
+    "src/core/repair/secret-spans.ts": 11,
+    "src/core/repair/segmented-tiling.ts": 1,
+    "src/core/repair/slug-spelling.ts": 1,
++   "src/core/repair/unwithdrawn-facts.ts": 1,
+    "src/core/repair/url-clone-fences.ts": 1,
+    "src/core/repair/visibility.ts": 2,
+    "src/core/schema-pack/page-to-alias.ts": 1,
+    "src/core/schema-pack/page-to-link.ts": 1,
+    "src/core/schema-pack/retype.ts": 1,
+
+- Expected  - 2
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/write-attribution-legacy.test.ts:205:8)
+(fail) write attribution inventory > every direct writer is either attributed or listed as unattributed until Foundations 2 [269.01ms]
+
+ 4 pass
+ 1 fail
+ 16 expect() calls
+Ran 5 tests across 1 file. [3.36s]

@@ -1,0 +1,36 @@
+ src/core/bootstrap/verify.ts | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+rc=1
+(fail) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [40.24ms]
+(fail) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [13.84ms]
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [7.65ms]
+=== TOTAL: 0 pass, 3 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+=== TOTAL: 3 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+ src/core/engine-sql/facts-purge.ts | 7 +++++++
+ 1 file changed, 7 insertions(+)
+rc=1
+(fail) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [146.57ms]
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+rc=0
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 1 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+ src/core/bootstrap/verify.ts | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+rc=1
+(fail) no production code calls the deprecated fact writers [126.30ms]
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [3.29ms]
+=== TOTAL: 3 pass, 2 fail, rc=1 (2 shared + 0 serial processes)
+rc=0
+=== TOTAL: 5 pass, 0 fail, rc=0 (2 shared + 0 serial processes)
+ M src/core/bootstrap/verify.ts
+ M src/core/engine-members/facts-statements.ts
+ M src/core/engine-sql/facts-purge.ts
+ M src/core/pglite-engine/facade-members.ts
+ M src/core/postgres-engine/facade-members.ts
+ M src/core/rust-engine/member-access.ts
+ M src/core/rust-engine/members/facts.ts
+ M src/core/rust-engine/owner-ipc/confirming-reads.ts
+ M src/core/rust-engine/store-members/facts-purge.ts
+ M src/shadow/write-map.ts

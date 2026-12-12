@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/large-pages/segment-vector-reuse.test.ts:
+  Setting up brain schema (v350)...
+67 |       const getChunks = spyOn(engine, 'getChunks');
+68 |       let reused: number;
+69 |       try {
+70 |         reused = await reuseSegmentChunkVectors(engine, { pageId, retiredOccurrences: [20], chunks, title: TITLE, corpusGeneration: null, tier: 'title' });
+71 |         const reads = exec.mock.calls.map(([sql]) => String(sql)).filter(sql => /content_chunks/.test(sql));
+72 |         expect(reads).toHaveLength(1);
+                           ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/large-pages/segment-vector-reuse.test.ts:72:23)
+(fail) segment vector reuse (pglite) > only the retired occurrences rows are read, and only matching text keeps its vector [4.43ms]
+(pass) segment vector reuse (pglite) > no retired occurrences reads nothing [0.19ms]
+
+ 1 pass
+ 1 fail
+ 3 expect() calls
+Ran 2 tests across 1 file. [2.06s]

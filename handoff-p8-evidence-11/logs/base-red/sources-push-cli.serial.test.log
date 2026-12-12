@@ -1,0 +1,64 @@
+bun test v1.4.5 (a7733435c)
+
+test/sources-push-cli.serial.test.ts:
+(pass) usage errors → exit 2 > neither <id> nor --path → exit 2 with usage line; engine untouched [31.64ms]
+(pass) usage errors → exit 2 > BOTH <id> and --path → exit 2 (mutually exclusive) [27.04ms]
+(pass) usage errors → exit 2 > unknown flag → exit 2 naming the flag [36.25ms]
+129 | const parseConfig = parseSourceConfig;
+130 | const isFederated = isSourceFederated;
+131 | 
+132 | async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
+133 |   // getSource also returns the retrieval and trust columns; only these seven reach the subcommands' output.
+134 |   const row = await engine.getSource(id);
+                                 ^
+TypeError: engine.getSource is not a function. (In 'engine.getSource(id)', 'engine.getSource' is undefined)
+      at fetchSource (/var/tmp/p8/wt-base/src/commands/sources.ts:134:28)
+      at runPush (/var/tmp/p8/wt-base/src/commands/sources.ts:625:23)
+      at runSources (/var/tmp/p8/wt-base/src/commands/sources.ts:1990:31)
+      at runPushCli (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:113:11)
+      at <anonymous> (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:168:21)
+(fail) <id> resolution failures > unknown source id → exit 4 [26.02ms]
+129 | const parseConfig = parseSourceConfig;
+130 | const isFederated = isSourceFederated;
+131 | 
+132 | async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
+133 |   // getSource also returns the retrieval and trust columns; only these seven reach the subcommands' output.
+134 |   const row = await engine.getSource(id);
+                                 ^
+TypeError: engine.getSource is not a function. (In 'engine.getSource(id)', 'engine.getSource' is undefined)
+      at fetchSource (/var/tmp/p8/wt-base/src/commands/sources.ts:134:28)
+      at runPush (/var/tmp/p8/wt-base/src/commands/sources.ts:625:23)
+      at runSources (/var/tmp/p8/wt-base/src/commands/sources.ts:1990:31)
+      at runPushCli (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:113:11)
+      at <anonymous> (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:174:21)
+(fail) <id> resolution failures > source with NULL local_path → exit 1 (nothing to push) [28.44ms]
+129 | const parseConfig = parseSourceConfig;
+130 | const isFederated = isSourceFederated;
+131 | 
+132 | async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
+133 |   // getSource also returns the retrieval and trust columns; only these seven reach the subcommands' output.
+134 |   const row = await engine.getSource(id);
+                                 ^
+TypeError: engine.getSource is not a function. (In 'engine.getSource(id)', 'engine.getSource' is undefined)
+      at fetchSource (/var/tmp/p8/wt-base/src/commands/sources.ts:134:28)
+      at runPush (/var/tmp/p8/wt-base/src/commands/sources.ts:625:23)
+      at runSources (/var/tmp/p8/wt-base/src/commands/sources.ts:1990:31)
+      at runPushCli (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:113:11)
+      at <anonymous> (/var/tmp/p8/wt-base/test/sources-push-cli.serial.test.ts:187:21)
+(fail) <id> → local_path resolution > resolves the source row local_path and pushes THAT dir; exit 0 [25.97ms]
+(pass) exit 0 — pushed and clean skip > --path push succeeds → exit 0, human summary, no DB access [115.68ms]
+(pass) exit 0 — pushed and clean skip > push already in flight → clean skip, exit 0 [G14/A5] [29.59ms]
+(pass) exit 5 — blocked and refused > secret-scan findings → exit 5, names file+pattern+allowlist hint [39.46ms]
+(pass) exit 5 — blocked and refused > tracked deny-glob match → exit 5 with the git rm --cached hint [34.56ms]
+(pass) exit 5 — blocked and refused > unverifiable remote WITHOUT --allow-unverified-remote → exit 5, PUSH REFUSED [53.11ms]
+(pass) exit 5 — blocked and refused > unscannable staged blob (over the scan ceiling) → exit 5, fail-closed [2757.86ms]
+(pass) exit 1 — push failure > unreachable origin → exit 1 with the failure status [90.99ms]
+(pass) --json output > pushed → single JSON payload on stdout, human lines suppressed, exit 0 [116.39ms]
+(pass) --json output > blocked_secrets → exit 5 AND machine-readable findings on stdout [44.25ms]
+(pass) AI-provider keys (#7959) block the push > each bare key is one finding under its own rule with its since; no key reaches stdout or stderr [49.50ms]
+(pass) blocked_secrets guidance — runnable from outside the source dir > a source path with spaces: absolute quoted allowlist path, append + retry commands, docs; JSON parity; the printed commands work [158.24ms]
+
+ 14 pass
+ 3 fail
+ 84 expect() calls
+Ran 17 tests across 1 file. [4.18s]

@@ -1,0 +1,87 @@
+bun test v1.4.5 (a7733435c)
+
+test/advisor-backup-coverage.serial.test.ts:
+187 |     const { engine } = makeEngine({ sources: [{ id: 'plain-src', local_path: plain }], pageCount: 0 });
+188 | 
+189 |     const findings = await collectBackupCoverage.collect(ctx(engine));
+190 | 
+191 |     const f = findings.find((x) => x.id === 'backup_recovery_unverified');
+192 |     expect(f?.severity).toBe('warn');
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt/test/advisor-backup-coverage.serial.test.ts:192:25)
+(fail) collectBackupCoverage local (remote:false) > #5505: a non-Git source path holds the warn → one backup_recovery_unverified finding naming it [7.88ms]
+205 |     });
+206 | 
+207 |     const findings = await collectBackupCoverage.collect(ctx(engine));
+208 | 
+209 |     const noRemoteFinding = findings.find((f) => f.id === 'backup_source_no_remote:zebra-no-remote-src');
+210 |     expect(noRemoteFinding).toBeDefined();
+                                  ^
+error: expect(received).toBeDefined()
+
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt/test/advisor-backup-coverage.serial.test.ts:210:29)
+(fail) collectBackupCoverage local (remote:false) > no-remote source repo → backup_source_no_remote:<id> warn with the recipe; unpushed repo → backup_unpushed_work info [119.59ms]
+233 |   test('receipt-less DB-only brain (pages, no sources, no workspace) → backup_db_content_unbacked warn', async () => {
+234 |     const { engine } = makeEngine({ sources: [], pageCount: 42 });
+235 | 
+236 |     const findings = await collectBackupCoverage.collect(ctx(engine));
+237 | 
+238 |     expect(findings).toHaveLength(1);
+                           ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/advisor-backup-coverage.serial.test.ts:238:22)
+(fail) collectBackupCoverage local (remote:false) > receipt-less DB-only brain (pages, no sources, no workspace) → backup_db_content_unbacked warn [1.14ms]
+(pass) collectBackupCoverage remote (remote:true) > warn cache → exactly ONE aggregate finding; no source ids, no local paths, no nag-state write [2.00ms]
+(pass) collectBackupCoverage remote (remote:true) > #5505: warn cache held only by a dirty repo → reason counts, never "0 of N ... no git remote" [0.33ms]
+(pass) collectBackupCoverage remote (remote:true) > ok cache → zero findings and still no nag write [0.30ms]
+(pass) collectBackupCoverage remote (remote:true) > NO cache → zero findings [0.16ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > fresh verified proof (10 minutes old) → zero findings [0.31ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > expired verified proof (2 hours old) under a cached ok → aggregate warn naming the stale remote check [0.31ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > future-dated cache and proof → aggregate warn, never trusted as ok [0.23ms]
+(pass) collectBackupCoverage remote — cached evidence age (#6942) > degraded cache with a fresh proof → aggregate warn [0.21ms]
+396 |       const now = new Date(t0 + i * 25 * hour);
+397 |       const findings = await collectBackupCoverage.collect(ctx(engine, { now }));
+398 |       runs.push(findings.length);
+399 |     }
+400 | 
+401 |     expect(runs[0]).toBeGreaterThan(0);
+                          ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/advisor-backup-coverage.serial.test.ts:401:21)
+(fail) collectBackupCoverage nag ceiling > 4 runs spaced +25h in the same month: 3 surfaced batches, then [] [6.17ms]
+(pass) collectBackupCoverage local — workspace and db_only findings > receipt without repo_url → backup_workspace_no_repo warn, no single-command fix (ambiguous between repo/attach) [0.96ms]
+479 |       pageCount: 0,
+480 |     });
+481 |     const findings = await collectBackupCoverage.collect(ctx(engine));
+482 | 
+483 |     const caveat = findings.find((f) => f.id === 'backup_db_only_caveat');
+484 |     expect(caveat).toBeDefined();
+                         ^
+error: expect(received).toBeDefined()
+
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt/test/advisor-backup-coverage.serial.test.ts:484:20)
+(fail) collectBackupCoverage local — workspace and db_only findings > db_only source alongside a no-remote repo → backup_db_only_caveat info rides the warn batch [11.29ms]
+(pass) collectBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled → [] on local AND remote branches even with a warn cache; engine untouched, no nag write [0.26ms]
+(pass) advisor registration > COLLECTORS includes backup-coverage [0.10ms]
+
+ 11 pass
+ 5 fail
+ 52 expect() calls
+Ran 16 tests across 1 file. [3.38s]

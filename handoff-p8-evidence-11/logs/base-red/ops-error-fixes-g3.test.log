@@ -1,0 +1,47 @@
+bun test v1.4.5 (a7733435c)
+
+test/ops-error-fixes-g3.test.ts:
+(pass) sources ops > sources_add path over MCP: names `url`, never --url; host fix registers the local directory [3.82ms]
+(pass) sources ops > managed lifecycle refusal names the owner CLI command (B6) [0.64ms]
+(pass) sources ops > an unsafe source id is never interpolated [0.40ms]
+(pass) sync_brain > '__all__' refusal lists sources and renders the flag per surface [30.68ms]
+(pass) request_tools > an out-of-range surface lists the choices [2.09ms]
+(pass) request_tools > above the ceiling: the host restart command, not a bare --surface [0.36ms]
+(pass) skillopt / connectors / receipts / files > run_onboard auto without max_usd says to ask before spending [116.32ms]
+(pass) skillopt / connectors / receipts / files > connector_sync over MCP names the host command with the provider filled [0.66ms]
+(pass) skillopt / connectors / receipts / files > get_write_request not_found points at the caller's own receipts [0.59ms]
+105 |     expect(env.suggestion).toContain('request_id');
+106 |   });
+107 | 
+108 |   test('file_url not found lists stored files', async () => {
+109 |     const env = await envelopeOf('file_url', ctx('cli'), { storage_path: 'x/y.png' });
+110 |     expect(env.fix).toMatchObject({ argv: ['gbrain', 'files', 'list'], next: 'run' });
+                          ^
+error: expect(received).toMatchObject(expected)
+
+  {
++   "actor": "agent",
+    "argv": [
+      "gbrain",
+-     "files",
+-     "list",
++     "doctor",
++     "--json",
+    ],
++   "command": "gbrain doctor --json",
++   "consent": [],
+    "next": "run",
++   "requires_exclusive": false,
++   "why": "Doctor checks the brain host for the failing dependency.",
+  }
+
+- Expected  - 2
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-base/test/ops-error-fixes-g3.test.ts:110:21)
+(fail) skillopt / connectors / receipts / files > file_url not found lists stored files [2.33ms]
+
+ 9 pass
+ 1 fail
+ 21 expect() calls
+Ran 10 tests across 1 file. [740.00ms]

@@ -1,0 +1,135 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/persistence-contextual-embedding.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: coordinated deferred contextual embeddings > global title [359.13ms]
+(pass) pglite: coordinated deferred contextual embeddings > source none [181.12ms]
+(pass) pglite: coordinated deferred contextual embeddings > source title overrides conservative [160.16ms]
+(pass) pglite: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [155.79ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted frontmatter none [159.67ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [149.79ms]
+(pass) pglite: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [152.22ms]
+(pass) pglite: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [151.77ms]
+(pass) pglite: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [921.61ms]
+(pass) pglite: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [271.14ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > global title [183.12ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > source none [105.17ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > source title overrides conservative [88.96ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [90.10ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > trusted frontmatter none [101.14ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [113.42ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [68.39ms]
+112 |         return texts.map(() => new Float32Array(1536).fill(0.01));
+113 |       });
+114 |       expect(calls).toBe(1);
+115 |       const chunks = await engine.getChunks('notes/context', { sourceId });
+116 |       expect(chunks.length).toBeGreaterThan(0);
+117 |       expect(chunks.every(chunk => chunk.embedding_is_null === false)).toBe(true);
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-contextual-embedding.test.ts:117:72)
+(fail) postgres: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [80.72ms]
+(pass) postgres: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [853.11ms]
+(pass) postgres: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [135.11ms]
+
+ 12 pass
+ 8 fail
+ 228 expect() calls
+Ran 20 tests across 1 file. [6.92s]
+=== TOTAL: 12 pass, 8 fail, rc=1 (1 shared + 0 serial processes)

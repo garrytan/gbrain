@@ -1,0 +1,31 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/coordinated-write-census.test.ts:
+75 |   for (const [key, row] of census) {
+76 |     expect(CLASSES, key).toContain(row.klass);
+77 |     expect(row.reason.length, key).toBeGreaterThan(30);
+78 |   }
+79 |   // test-reads-source-ok[structural]: the census is a source-text tripwire by design.
+80 |   expect(gaps(sitesOf(tree()), census), 'Classify the call site in docs/architecture/coordinated-writes.tsv; authored content goes through the page-mutation door instead.').toEqual([]);
+                                                                                                                                                                                  ^
+error: Classify the call site in docs/architecture/coordinated-writes.tsv; authored content goes through the page-mutation door instead.
+
+- []
++ [
++   "src/core/bootstrap/verify.ts removeProbeFacts: 1 coordinated write(s); classified 0",
++   "src/core/bootstrap/verify.ts removeProbes: classified but no longer a call site",
++ ]
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/coordinated-write-census.test.ts:80:174)
+(fail) every withCoordinatedWrite / coordinatedDatabaseWrite call site is classified [273.25ms]
+(pass) a planted coordinated write in a new function, a new file or behind an alias fails the census [1.40ms]
+
+ 1 pass
+ 1 fail
+ 87 expect() calls
+Ran 2 tests across 1 file. [485.00ms]
+=== TOTAL: 1 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,73 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/bootstrap-verify-probe-facts.test.ts:
+  Setting up brain schema (v350)...
+51 |       const fence = await seed(VERIFY_PROBE_SLUG, 'probe fence fact', { rowNum: 1, source: 'test' });
+52 |       const cli = await seed(VERIFY_PROBE_SLUG, 'probe cli fact', { rowNum: 2, source: 'cli:probe' });
+53 |       const expiredLegacy = await seed(VERIFY_PROBE_SLUG, 'probe expired legacy fact', { rowNum: null, source: 'test', expired: true });
+54 |       const user = await seed(USER_PAGE, 'user page fact', { rowNum: 1, source: 'test' });
+55 |       expect(await removeProbeFacts(engine, 'default', false, [VERIFY_PROBE_SLUG])).toEqual([]);
+56 |       expect([await slugOf(fence), await slugOf(cli), await slugOf(expiredLegacy)]).toEqual([undefined, undefined, undefined]);
+                                                                                         ^
+error: expect(received).toEqual(expected)
+
+  [
+    undefined,
+-   undefined,
+-   undefined,
++   "wiki/bootstrap-verify-probe",
++   "wiki/bootstrap-verify-probe",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/bootstrap-verify-probe-facts.test.ts:56:85)
+(fail) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [20.32ms]
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+51 |       const fence = await seed(VERIFY_PROBE_SLUG, 'probe fence fact', { rowNum: 1, source: 'test' });
+52 |       const cli = await seed(VERIFY_PROBE_SLUG, 'probe cli fact', { rowNum: 2, source: 'cli:probe' });
+53 |       const expiredLegacy = await seed(VERIFY_PROBE_SLUG, 'probe expired legacy fact', { rowNum: null, source: 'test', expired: true });
+54 |       const user = await seed(USER_PAGE, 'user page fact', { rowNum: 1, source: 'test' });
+55 |       expect(await removeProbeFacts(engine, 'default', false, [VERIFY_PROBE_SLUG])).toEqual([]);
+56 |       expect([await slugOf(fence), await slugOf(cli), await slugOf(expiredLegacy)]).toEqual([undefined, undefined, undefined]);
+                                                                                         ^
+error: expect(received).toEqual(expected)
+
+  [
+    undefined,
+-   undefined,
+-   undefined,
++   "wiki/bootstrap-verify-probe",
++   "wiki/bootstrap-verify-probe",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/bootstrap-verify-probe-facts.test.ts:56:85)
+(fail) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [9.32ms]
+75 |             return out;
+76 |           };
+77 |         } })));
+78 |       } });
+79 |       await removeProbeFacts(wrapped, 'default', false, [VERIFY_PROBE_SLUG]);
+80 |       expect(await slugOf(moved)).toBe(USER_PAGE);
+                                       ^
+error: expect(received).toBe(expected)
+
+Expected: "notes/user-page"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt/test/bootstrap-verify-probe-facts.test.ts:80:35)
+(fail) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [6.07ms]
+
+ 0 pass
+ 1 skip
+ 3 fail
+ 5 expect() calls
+Ran 4 tests across 1 file. [3.55s]
+=== TOTAL: 0 pass, 3 fail, rc=1 (1 shared + 0 serial processes)

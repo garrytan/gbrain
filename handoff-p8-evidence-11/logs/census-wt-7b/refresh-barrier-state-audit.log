@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/refresh-barrier-state-audit.test.ts:
+80 |     if (count) found[file] = count;
+81 |   }
+82 |   const undecided = Object.entries(found).filter(([file, count]) => DECIDED[file]?.count !== count)
+83 |     .map(([file, count]) => `${file}: ${count} list(s) without 'deferred' (recorded: ${DECIDED[file]?.count ?? 0})`);
+84 |   const stale = Object.keys(DECIDED).filter(file => !found[file]);
+85 |   expect({ undecided, stale }).toEqual({ undecided: [], stale: [] });
+                                    ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "stale": [],
+-   "undecided": [],
++   "stale": [
++     "src/core/cycle/synthesize-postprocess.ts",
++   ],
++   "undecided": [
++     "src/core/engine-sql/part7b-76.ts: 1 list(s) without 'deferred' (recorded: 0)",
++     "src/core/engine-sql/part7b-7375-text.ts: 2 list(s) without 'deferred' (recorded: 0)",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-7b/test/refresh-barrier-state-audit.test.ts:85:32)
+(fail) every open-state list of write requests either names deferred or is a recorded decision [61.60ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [142.00ms]

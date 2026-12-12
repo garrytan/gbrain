@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/get-status-snapshot-op.test.ts:
+(pass) get_status_snapshot op definition > exists and is registered in the operations array [0.47ms]
+(pass) get_status_snapshot op definition > scope is admin [0.07ms]
+(pass) get_status_snapshot op definition > localOnly is false (must be remote-callable for thin-client status) [0.06ms]
+(pass) get_status_snapshot op definition > takes no params [0.06ms]
+(pass) get_status_snapshot handler shape (schema_version 2) > returns {schema_version: 2, version, sync, cycle, queue, workers} (no Locks/Autopilot) [11.61ms]
+(pass) get_status_snapshot handler shape (schema_version 2) > #10205: detects live embedded Autopilot worker for default queue without widening schema_version 2 detected_via [1.99ms]
+(pass) get_status_snapshot handler shape (schema_version 2) > amendment 26: a failing queue section degrades to {error: unavailable} without failing the snapshot [0.38ms]
+
+ 7 pass
+ 0 fail
+ 29 expect() calls
+Ran 7 tests across 1 file. [474.00ms]

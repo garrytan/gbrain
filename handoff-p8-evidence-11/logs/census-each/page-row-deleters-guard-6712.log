@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/page-row-deleters-guard-6712.test.ts:
+59 |   const raw = scan(PATTERN), segments = scan(SEGMENTS);
+60 |   const unexpected = [...[...raw].filter(([path, hits]) => REVIEWED[path]?.count !== hits.length)
+61 |     .map(([path, hits]) => `${path}: ${hits.length} page-row deletion(s); expected ${REVIEWED[path]?.count ?? 0}`),
+62 |   ...[...segments].filter(([path, hits]) => MARKED[path] !== hits.length)
+63 |     .map(([path, hits]) => `${path}: ${hits.length} deletePageWithSegments call(s); expected ${MARKED[path] ?? 0}`)];
+64 |   expect(unexpected).toEqual([]);
+                          ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "src/core/engine-sql/pages.ts: 4 page-row deletion(s); expected 3",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/page-row-deleters-guard-6712.test.ts:64:22)
+(fail) no page-row deleter outside the reviewed callers [346.91ms]
+(pass) the deleters a managed Git source reaches write the deletion marker right before the delete [156.93ms]
+
+ 1 pass
+ 1 fail
+ 3 expect() calls
+Ran 2 tests across 1 file. [616.00ms]

@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/schema-error-write-paths.test.ts:
+(pass) rename write paths rethrow an unrelated schema error (1.1) > recordRenameAlias: a missing column on slug_aliases throws; a missing slug_aliases table is skipped [0.76ms]
+(pass) rename write paths rethrow an unrelated schema error (1.1) > moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped [0.68ms]
+(pass) alias resolution rethrows an unrelated schema error (1.1) > a missing column under slug_aliases throws; a missing slug_aliases table reads as no alias [0.29ms]
+
+ 3 pass
+ 0 fail
+ 8 expect() calls
+Ran 3 tests across 1 file. [120.00ms]

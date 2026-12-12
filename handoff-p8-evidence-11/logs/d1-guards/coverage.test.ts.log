@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+567 |     }
+568 |   }
+569 |   const unassigned = methods.filter((m) => !family.has(m));
+570 |   const stale = [...family.keys()].filter((m) => !methods.includes(m));
+571 |   if (unassigned.length || stale.length) {
+572 |     throw new Error(`engine-parity coverage: FAMILIES out of date. Unassigned: ${unassigned.join(', ') || '-'}; not in BrainEngine: ${stale.join(', ') || '-'}`);
+                                                                                                                                                                     ^
+error: engine-parity coverage: FAMILIES out of date. Unassigned: deleteProbePageFacts; not in BrainEngine: -
+      at buildCoverage (/var/tmp/p8/wt/test/engine-parity/coverage.ts:572:160)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/coverage.test.ts:29:20)
+(fail) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [65.43ms]
+567 |     }
+568 |   }
+569 |   const unassigned = methods.filter((m) => !family.has(m));
+570 |   const stale = [...family.keys()].filter((m) => !methods.includes(m));
+571 |   if (unassigned.length || stale.length) {
+572 |     throw new Error(`engine-parity coverage: FAMILIES out of date. Unassigned: ${unassigned.join(', ') || '-'}; not in BrainEngine: ${stale.join(', ') || '-'}`);
+                                                                                                                                                                     ^
+error: engine-parity coverage: FAMILIES out of date. Unassigned: deleteProbePageFacts; not in BrainEngine: -
+      at buildCoverage (/var/tmp/p8/wt/test/engine-parity/coverage.ts:572:160)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/coverage.test.ts:34:20)
+(fail) engine parity coverage list > every family member is a BrainEngine method and every method has one family [35.64ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [22.92ms]
+53 |       const file = join(dir, 'augmentation.ts');
+54 |       const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
+55 |       writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { unimplementedReceiptProbe(): Promise<void>; } }`);
+56 |       const methods = Reflect.apply(interfaceMethods, undefined, [[file]]) as string[];
+57 |       expect(methods).not.toContain('unimplementedReceiptProbe');
+58 |       expect(() => buildCoverage([...methods, 'unimplementedReceiptProbe'])).toThrow('Unassigned: unimplementedReceiptProbe');
+                                                                                  ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "Unassigned: unimplementedReceiptProbe"
+Received message: "engine-parity coverage: FAMILIES out of date. Unassigned: deleteProbePageFacts, unimplementedReceiptProbe; not in BrainEngine: -"
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/coverage.test.ts:58:78)
+(fail) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [27.11ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [23.20ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [24.80ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [23.40ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [329.56ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.09ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.13ms]
+
+ 8 pass
+ 3 fail
+ 3964 expect() calls
+Ran 11 tests across 1 file. [1019.00ms]

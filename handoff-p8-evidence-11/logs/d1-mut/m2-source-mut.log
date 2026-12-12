@@ -1,0 +1,51 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/probe-page-facts-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+1 | import{b as ne,e as r,f as h,g as d,h as p,i as re,j as y}from"./chunk-QY3QWFKW.js";var dn={};ne(dn,{ABSTIME:()=>xt,ACLITEM:()=>Ot,BIT:()=>Vt,BOOL:()=>fe,BPCHAR:()=>Ge,BYTEA:()=>me,CHAR:()=>mt,CID:()=>gt,CIDR:()=>It,CIRCLE:()=>Et,DATE:()=>Qe,FLOAT4:()=>Ve,FLOAT8:()=>Fe,GTSVECTOR:()=>Zt,INET:()=>Nt,INT2:()=>ke,INT4:()=>Ue,INT8:()=>ye,INTERVAL:()=>Ut,JSON:()=>be,JSONB:()=>_e,MACADDR:()=>Pt,MACADDR8:()=>Ct,MONEY:()=>Tt,NUMERIC:()=>Gt,OID:()=>Le,PATH:()=>Bt,PG_DEPENDENCIES:()=>Jt,PG_LSN:()=>Wt,PG_NDISTINCT:()=>Kt,PG_NODE_TREE:()=>At,POLYGON:()=>Dt,REFCURSOR:()=>vt,REGCLASS:()=>zt,REGCONFIG:()=>en,REGDICTIONARY:()=>tn,REGNAMESPACE:()=>nn,REGOPER:()=>Ht,REGOPERATOR:()=>_t,REGPROC:()=>yt,REGPROCEDURE:()=>Qt,REGROLE:()=>rn,REGTYPE:()=>Yt,RELTIME:()=>Mt,SMGR:()=>St,TEXT:()=>he,TID:()=>ht,TIME:()=>kt,TIMESTAMP:()=>He,TIMESTAMPTZ:()=>ge,TIMETZ:()=>Lt,TINTERVAL:()=>Rt,TSQUERY:()=>Xt,TSVECTOR:()=>$t,TXID_SNAPSHOT:()=>qt,UUID:()=>jt,VARBIT:()=>Ft,VARCHAR:()=>ve,XID:()=>bt,XML:()=>wt,arrayParser:()=>pn,arraySerializer:()=>Y
+
+error: [pglite] could not determine data type of parameter $1
+     length: 124,
+   severity: "ERROR",
+     detail: undefined,
+       hint: undefined,
+   position: undefined,
+ internalPosition: undefined,
+ internalQuery: undefined,
+      where: undefined,
+     schema: undefined,
+      table: undefined,
+   dataType: undefined,
+ constraint: undefined,
+       file: "postgres.c",
+    routine: "pg_analyze_and_rewrite_varparams",
+      query: "DELETE FROM facts WHERE source_markdown_slug IN ($2, $3)",
+     params: [
+  "default", "wiki/bootstrap-verify-probe", "wiki/bootstrap-verify-probe"
+],
+ queryOptions: undefined,
+       code: "42P18"
+
+      at Oe (/var/tmp/p8/wt/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:17620)
+      at parse (/var/tmp/p8/wt/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:13757)
+      at /var/tmp/p8/wt/node_modules/@electric-sql/pglite/dist/index.js:3:281689
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at execProtocolRawSync (/var/tmp/p8/wt/node_modules/@electric-sql/pglite/dist/index.js:3:274446)
+(fail) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [146.57ms]
+[pglite arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [3.58s]
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

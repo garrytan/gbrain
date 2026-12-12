@@ -1,0 +1,44 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/probe-page-facts-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+47 |   const afterEmpty = await left();
+48 |   await engine.deleteProbePageFacts('default', [VERIFY_PROBE_SLUG, VERIFY_PROBE_SLUG]);
+49 |   const after = await left();
+50 |   expect(before.map(r => r.name)).toEqual(['cli', 'expiredLegacy', 'fence', 'otherSource', 'user']);
+51 |   expect(afterEmpty).toEqual(before);
+52 |   expect(after).toEqual([{ name: 'otherSource', source_id: OTHER, expired: false }, { name: 'user', source_id: 'default', expired: false }]);
+                     ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+    {
+      "expired": false,
+-     "name": "otherSource",
+-     "source_id": "probe-other",
+-   },
+-   {
+-     "expired": false,
+      "name": "user",
+      "source_id": "default",
+    },
+  ]
+
+- Expected  - 5
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/probe-page-facts-direct.test.ts:52:17)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:443:25)
+(fail) deleteProbePageFacts deletes every fact row on the probe page in that source and keeps the user page and the other source [145.37ms]
+[pglite arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/probe-page-facts-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [3.50s]
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

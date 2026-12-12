@@ -1,0 +1,107 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/config-set.test.ts:
+(pass) KNOWN_CONFIG_KEYS > contains the canonical embedding keys [0.35ms]
+(pass) KNOWN_CONFIG_KEYS > contains the search-mode keys (v0.32.3) [0.06ms]
+(pass) KNOWN_CONFIG_KEYS > contains sources.default (read by the resolver, written by `sources default`) [0.04ms]
+(pass) KNOWN_CONFIG_KEYS > does not bless arbitrary sources.* keys [0.03ms]
+(pass) KNOWN_CONFIG_KEYS > contains the models-tier keys (v0.31.12) [0.03ms]
+(pass) KNOWN_CONFIG_KEYS > allows the contextual synopsis model key [0.02ms]
+(pass) KNOWN_CONFIG_KEYS > contains the dream synthesize timeout keys (#1594) [0.04ms]
+(pass) KNOWN_CONFIG_KEYS > registers cycle.timezone for local-day dream bucketing (#4348) [0.03ms]
+(pass) KNOWN_CONFIG_KEYS > contains the spend-control keys (v0.42.42.0, #2139) — no --force archaeology [0.04ms]
+(pass) KNOWN_CONFIG_KEYS > includes the gateway-loop toggle and provider API keys the wave wires [0.03ms]
+(pass) KNOWN_CONFIG_KEYS > contains the working-tree sync toggle (untracked-gap fix) [0.02ms]
+(pass) KNOWN_CONFIG_KEYS > contains the local extract-atoms knobs [0.04ms]
+(pass) KNOWN_CONFIG_KEYS > registers only the live conversation-parser fallback key [0.05ms]
+(pass) KNOWN_CONFIG_KEYS > contains orphan-reporting override keys [0.04ms]
+(pass) KNOWN_CONFIG_KEYS > no duplicate entries [0.06ms]
+(pass) KNOWN_CONFIG_KEY_PREFIXES > includes the well-known prefixes [0.04ms]
+(pass) KNOWN_CONFIG_KEY_PREFIXES > prefixes end in `.` (consistent shape) [0.07ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > bug-reporter case: embedding.model → embedding_model [0.70ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > bug-reporter case: embedding.dimensions → embedding_dimensions [0.69ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > bug-reporter case: embedding.provider has no perfect match [0.40ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > typo: chat_modle → chat_model [0.05ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > typo: search.modes → search.mode [0.11ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > completely-unrelated key returns null [0.89ms]
+(pass) Levenshtein suggestion against KNOWN_CONFIG_KEYS > exact match returns identity (no suggestion noise) [0.22ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > explicit known key → "known" [0.04ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > search.foo.bar (under prefix) → "prefix" [0.05ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > models.custom.x (under prefix) → "prefix" [0.03ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > provider_chat_options.anthropic (under prefix) → "prefix" [0.03ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > bug-reporter: embedding.provider → "unknown" (no prefix match) [0.03ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > bug-reporter: embedding.model → "unknown" [0.02ms]
+(pass) prefix vs known-key gate logic (mirrored from runConfig) > bug-reporter: embedding.dimensions → "unknown" [0.03ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: refuses an id that is not a valid source id [7.04ms]
+259 |  */
+260 | export async function fetchSource(
+261 |   engine: BrainEngine,
+262 |   id: string,
+263 | ): Promise<SourceRow | null> {
+264 |   return (await engine.listSourceRecords()).find(row => row.id === id) ?? null;
+                             ^
+TypeError: engine.listSourceRecords is not a function. (In 'engine.listSourceRecords()', 'engine.listSourceRecords' is undefined)
+      at fetchSource (/var/tmp/p8/wt-rr/src/core/sources-load.ts:264:24)
+      at runConfig (/var/tmp/p8/wt-rr/src/commands/config.ts:1374:25)
+      at async runConfigCapture (/var/tmp/p8/wt-rr/test/config-set.test.ts:264:13)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/config-set.test.ts:304:34)
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: refuses an unregistered source instead of writing it [0.39ms]
+259 |  */
+260 | export async function fetchSource(
+261 |   engine: BrainEngine,
+262 |   id: string,
+263 | ): Promise<SourceRow | null> {
+264 |   return (await engine.listSourceRecords()).find(row => row.id === id) ?? null;
+                             ^
+TypeError: engine.listSourceRecords is not a function. (In 'engine.listSourceRecords()', 'engine.listSourceRecords' is undefined)
+      at fetchSource (/var/tmp/p8/wt-rr/src/core/sources-load.ts:264:24)
+      at runConfig (/var/tmp/p8/wt-rr/src/commands/config.ts:1374:25)
+      at async runConfigCapture (/var/tmp/p8/wt-rr/test/config-set.test.ts:264:13)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/config-set.test.ts:312:34)
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: accepts a registered source without --force [0.33ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > cycle.timezone: rejects an invalid IANA timezone before writing (#4348) [3.02ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > persistence.limits.*: accepted without --force and never called unread (#5470) [4.03ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > persistence.limits.*: rejects a value every admission would refuse (#5470) [0.26ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > cycle.timezone: accepts a valid IANA timezone (#4348) [2.55ms]
+372 |     } as unknown as BrainEngine;
+373 |     // The real error must escape rather than be reshaped into a validation
+374 |     // message, so this rejects instead of returning an exit code.
+375 |     await expect(
+376 |       runConfigCapture(engine, ['set', 'sources.default', 'wiki']),
+377 |     ).rejects.toThrow('connection terminated unexpectedly');
+                    ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "connection terminated unexpectedly"
+Received message: "engine.listSourceRecords is not a function. (In 'engine.listSourceRecords()', 'engine.listSourceRecords' is undefined)"
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/config-set.test.ts:377:15)
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: a lookup failure propagates instead of reading as unregistered [0.29ms]
+(pass) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > doctor-proposed command round-trips through `config set` without --force [1.47ms]
+(pass) #3748 — budget.* rejection routes to the live spend controls > budget.daily_cap_usd is rejected AND the error names spend.posture + the guide [0.34ms]
+(pass) #3748 — budget.* rejection routes to the live spend controls > --force still writes but warns that budget.* is not a spend cap [0.25ms]
+(pass) #3748 — budget.* rejection routes to the live spend controls > budget.* stays unregistered — no readerless key gets blessed [0.18ms]
+(pass) #2753 — doctor and the subagent worker share one truthiness set > accepts the documented on-values, case- and whitespace-insensitively [0.06ms]
+(pass) #2753 — doctor and the subagent worker share one truthiness set > fails closed on unset, non-string, and anything else [0.03ms]
+(pass) #6231 facts.page_write_notability_filter > the key is registered [0.02ms]
+(pass) #6231 facts.page_write_notability_filter > "all" is written as given [1.48ms]
+(pass) #6231 facts.page_write_notability_filter > "medium-and-up" is written as given [0.15ms]
+(pass) #6231 facts.page_write_notability_filter > "high-only" is written as given [0.10ms]
+(pass) #6231 facts.page_write_notability_filter > "low" is refused and nothing is written [1.20ms]
+(pass) #6231 facts.page_write_notability_filter > "medium" is refused and nothing is written [0.25ms]
+(pass) GST-4915 default-on config validation, unset warnings, and legacy brain_first.policy_line unset > google_contacts.identity_links refuses typos and accepts on/off/true/false/1/0 [1.66ms]
+(pass) GST-4915 default-on config validation, unset warnings, and legacy brain_first.policy_line unset > config unset warns that cycle.purge.mcp_request_log_retention_days and google_contacts.identity_links default to on [0.64ms]
+(pass) GST-4915 default-on config validation, unset warnings, and legacy brain_first.policy_line unset > config unset --pattern warns when unsetting default-on retention or contacts keys [0.39ms]
+(pass) GST-4915 default-on config validation, unset warnings, and legacy brain_first.policy_line unset > config unset brain_first.policy_line removes a legacy file-plane entry and tolerates primitive brain_first values [1.75ms]
+
+3 tests failed:
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: refuses an unregistered source instead of writing it [0.39ms]
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: accepts a registered source without --force [0.33ms]
+(fail) #2753 — the doctor-proposed gateway-loop command is accepted by `config set` > sources.default: a lookup failure propagates instead of reading as unregistered [0.29ms]
+
+ 52 pass
+ 3 fail
+ 187 expect() calls
+Ran 55 tests across 1 file. [667.00ms]
+=== TOTAL: 52 pass, 3 fail, rc=1 (1 shared + 0 serial processes)

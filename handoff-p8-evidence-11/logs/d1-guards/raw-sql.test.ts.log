@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: raw_sql > executeRaw binds parameters, returns typed rows and sees the typed writes [103.73ms]
+(pass) engine parity: raw_sql > executeRawDirect answers like executeRaw and joins an open transaction [54.59ms]
+(pass) engine parity: raw_sql > runMigration runs every statement of a multi-statement script [41.27ms]
+(pass) engine parity: raw_sql > keywordBoundedRead runs the read and returns its value; a throw propagates and the engine stays usable [52.25ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) engine parity: raw_sql > entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal) [117.72ms]
+(skip) engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement
+[pglite arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+
+ 5 pass
+ 1 skip
+ 0 fail
+ 15 expect() calls
+Ran 6 tests across 1 file. [2.51s]

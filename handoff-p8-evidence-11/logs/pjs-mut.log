@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-journal-statements.test.ts:
+27 |   'execution_token',${a}.execution_token::text,'claim_lapsed',COALESCE(${a}.claim_expires_at<now(),false),'publication_started',COALESCE(${a}.publication_started,false),
+28 |   'recovery',${a}.recovery IS NOT NULL,'principal_kind',${a}.principal_kind,'principal_id',${a}.principal_id)`;
+29 |     for (const value of [true, false, null]) {
+30 |       const priority = foregroundPriorityText(value);
+31 |       const rendered = renderFragment(headBlockerRowsFragment(value, 'host', ['id']));
+32 |       expect(rendered.text).toBe(`SELECT r.id::text AS id, r.request_id::text AS request_id, r.worktree_id::text AS worktree_id, w.owner_host_id::text AS owner_host_id, w.state AS worktree_state,
+                                 ^
+error: expect(received).toBe(expected)
+
+@@ -50,11 +50,11 @@
+        (SELECT jsonb_agg(jsonb_build_object('request_id',e.request_id::text,'state',e.state,'claim_phase',e.claim_phase,
+    'execution_token',e.execution_token::text,'claim_lapsed',COALESCE(e.claim_expires_at<now(),false),'publication_started',COALESCE(e.publication_started,false),
+    'recovery',e.recovery IS NOT NULL,'principal_kind',e.principal_kind,'principal_id',e.principal_id) ORDER BY e.sequence) FROM persistence_requests e
+          WHERE ((r.worktree_id IS NOT NULL AND e.worktree_id=r.worktree_id) OR (r.worktree_id IS NULL AND e.worktree_id IS NULL AND e.source_incarnation=r.source_incarnation))
+          AND (e.sequence<r.sequence
+-         AND e.state IN ('queued','running','recovering') AND NOT ((true) AND NOT COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%'
++         AND e.state IN ('queued','running') AND NOT ((true) AND NOT COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%'
+    AND (e.state='queued' OR (e.state='running' AND e.intent ? 'lane'
+      AND e.worktree_id::text=ANY('{}'::text[])))
+    AND e.recovery IS NULL AND COALESCE(e.intent->>'kind','') LIKE 'managed_sync_%' AND NOT (e.source_id=r.source_id AND (e.slug=r.slug
+    OR e.page_id=r.page_id OR e.intent->'renameFrom'->>'slug'=r.slug))) OR e.sequence<r.sequence AND (e.state='deferred' AND (e.deferred_refresh_id IS NOT NULL OR e.deferred_import_from IS NOT NULL)
+          AND (e.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/persistence-journal-statements.test.ts:32:29)
+(fail) written-out write-journal statements > the head-blocker probe copies the journal's claimable test, earlier-head, sync-kind and backoff fragments [0.85ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [298.00ms]

@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/extraction-lag-jit-off.test.ts:
+(pass) extraction-lag census disables Postgres JIT (#11243) > readExtractionLag and heldExtractionReport pass jitOff: true alongside timeoutMs [3.02ms]
+(pass) extraction-lag census disables Postgres JIT (#11243) > jitOff: true survives deadlineBoundEngine wrapper and schema-fallback retry [1.32ms]
+(pass) extraction-lag census disables Postgres JIT (#11243) > PostgresEngine.executeRaw with timeoutMs and jitOff pipelines SET LOCAL jit = off directly without an unbounded needsJitOff pool probe [0.99ms]
+
+ 3 pass
+ 0 fail
+ 13 expect() calls
+Ran 3 tests across 1 file. [228.00ms]

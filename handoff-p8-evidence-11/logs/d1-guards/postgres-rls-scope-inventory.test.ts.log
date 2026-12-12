@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/postgres-rls-scope-inventory.test.ts:
+FAIL: golden /var/tmp/p8/wt/test/fixtures/goldens/rls-scope-inventory.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -4217,10 +4217,11 @@
+          "deleteOwnedLinks": "none",
+          "deletePage": "none",
+          "deletePageStagings": "none",
+          "deletePageViewDigests": "none",
+          "deletePages": "none",
++         "deleteProbePageFacts": "none",
+          "deleteProjectionJob": "none",
+          "deletePurgeDecideProposals": "none",
+          "deletePurgeOpenLoops": "none",
+          "deletePurgeReviewProposals": "none",
+          "deletePurgeReviewQueue": "none",
+
+- Expected  - 0
++ Received  + 1
+
+      at expectGolden (/var/tmp/p8/wt/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/p8/wt/test/postgres-rls-scope-inventory.test.ts:219:5)
+(fail) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [270.46ms]
+
+ 0 pass
+ 1 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [568.00ms]

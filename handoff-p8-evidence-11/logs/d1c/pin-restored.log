@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-private-reads.test.ts:
+  Setting up brain schema (v350)...
+(pass) the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts) [0.39ms]
+
+ 1 pass
+ 103 filtered out
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [3.69s]

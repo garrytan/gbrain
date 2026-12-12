@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/generations-deprecated-fact-writers.test.ts:
+21 | }
+22 | 
+23 | test('no production code calls the deprecated fact writers', () => {
+24 |   const callers = files(join(root, 'src')).map(path => relative(root, path)).filter(path => !IMPLEMENTERS.has(path))
+25 |     .flatMap(path => [...readFileSync(join(root, path), 'utf8').matchAll(CALL)].map(match => `${path}: ${match[0]}`));
+26 |   expect(callers, 'Retire facts through publishFenceGeneration or publishExtractedFacts (docs/architecture/generations.md).').toEqual([]);
+                                                                                                                                   ^
+error: Retire facts through publishFenceGeneration or publishExtractedFacts (docs/architecture/generations.md).
+
+- []
++ [
++   "src/core/bootstrap/verify.ts: .deleteFactsForPage(",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/generations-deprecated-fact-writers.test.ts:26:127)
+(fail) no production code calls the deprecated fact writers [121.52ms]
+(pass) the guard sees a planted call [0.14ms]
+
+ 1 pass
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [204.00ms]

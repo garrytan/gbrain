@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/ops-error-fixes-g3.test.ts:
+(pass) sources ops > sources_add path over MCP: names `url`, never --url; host fix registers the local directory [2.44ms]
+(pass) sources ops > managed lifecycle refusal names the owner CLI command (B6) [0.39ms]
+(pass) sources ops > an unsafe source id is never interpolated [0.26ms]
+(pass) sync_brain > '__all__' refusal lists sources and renders the flag per surface [21.66ms]
+(pass) request_tools > an out-of-range surface lists the choices [1.67ms]
+(pass) request_tools > above the ceiling: the host restart command, not a bare --surface [0.25ms]
+(pass) skillopt / connectors / receipts / files > run_onboard auto without max_usd says to ask before spending [86.44ms]
+(pass) skillopt / connectors / receipts / files > connector_sync over MCP names the host command with the provider filled [0.51ms]
+(pass) skillopt / connectors / receipts / files > get_write_request not_found points at the caller's own receipts [0.63ms]
+(pass) skillopt / connectors / receipts / files > file_url not found lists stored files [0.77ms]
+
+ 10 pass
+ 0 fail
+ 21 expect() calls
+Ran 10 tests across 1 file. [552.00ms]

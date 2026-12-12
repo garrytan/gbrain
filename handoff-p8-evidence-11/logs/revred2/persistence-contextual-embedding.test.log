@@ -1,0 +1,59 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/persistence-contextual-embedding.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: coordinated deferred contextual embeddings > global title [369.48ms]
+(pass) pglite: coordinated deferred contextual embeddings > source none [169.23ms]
+(pass) pglite: coordinated deferred contextual embeddings > source title overrides conservative [157.03ms]
+(pass) pglite: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [148.78ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted frontmatter none [150.73ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [145.69ms]
+(pass) pglite: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [143.97ms]
+(pass) pglite: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [152.49ms]
+130 |         }
+131 |         return original.call(this, sql, params);
+132 |       } as BrainEngine['executeRaw'];
+133 |       try {
+134 |         const requestId = await publish(sourceId, 'Source Policy');
+135 |         expect(policyReads).toBeGreaterThanOrEqual(2);
+                                  ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/persistence-contextual-embedding.test.ts:135:29)
+(fail) pglite: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [108.84ms]
+(pass) pglite: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [263.98ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: coordinated deferred contextual embeddings > global title [183.60ms]
+(pass) postgres: coordinated deferred contextual embeddings > source none [112.93ms]
+(pass) postgres: coordinated deferred contextual embeddings > source title overrides conservative [88.39ms]
+(pass) postgres: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [113.78ms]
+(pass) postgres: coordinated deferred contextual embeddings > trusted frontmatter none [91.85ms]
+(pass) postgres: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [79.23ms]
+(pass) postgres: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [69.29ms]
+(pass) postgres: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [94.70ms]
+130 |         }
+131 |         return original.call(this, sql, params);
+132 |       } as BrainEngine['executeRaw'];
+133 |       try {
+134 |         const requestId = await publish(sourceId, 'Source Policy');
+135 |         expect(policyReads).toBeGreaterThanOrEqual(2);
+                                  ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/persistence-contextual-embedding.test.ts:135:29)
+(fail) postgres: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [57.35ms]
+(pass) postgres: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [133.42ms]
+
+ 18 pass
+ 2 fail
+ 238 expect() calls
+Ran 20 tests across 1 file. [6.21s]
+=== TOTAL: 18 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

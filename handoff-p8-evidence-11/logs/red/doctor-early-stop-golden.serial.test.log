@@ -1,0 +1,48 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-early-stop-golden.serial.test.ts:
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-no-config [1685.95ms]
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-fast [191.72ms]
+(pass) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-null-engine-connect-error [198.39ms]
+FAIL: golden /var/tmp/p8/wt/test/fixtures/goldens/doctor/early-stop-connection-failure.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -315,10 +315,16 @@
+        "message": "No abandoned PGLite store under the gbrain home (engine: postgres).",
+        "name": "pglite_leftovers",
+        "status": "ok"
+      },
+      {
++       "elapsed_ms": "<volatile>",
++       "message": "default source is DB-only (no local_path, no resolvable sync.repo_path, undefined page(s) with no file of record) — nothing demonstrably broken.",
++       "name": "default_source_local_path",
++       "status": "ok"
++     },
++     {
+        "details": {
+          "docs": "docs/guides/repair.md#embedding-key-source",
+          "embedding_key": {
+            "config_key": "voyage_api_key",
+            "kind": "missing",
+
+- Expected  - 0
++ Received  + 6
+
+      at expectGolden (/var/tmp/p8/wt/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/p8/wt/test/doctor-early-stop-golden.serial.test.ts:130:7)
+(fail) doctor early-stop goldens (buildChecks seam, T-G10) > doctor/early-stop-connection-failure [236.20ms]
+
+ 3 pass
+ 1 fail
+ 16 expect() calls
+Ran 4 tests across 1 file. [3.46s]

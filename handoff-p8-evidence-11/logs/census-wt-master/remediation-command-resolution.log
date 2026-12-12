@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/remediation-command-resolution.test.ts:
+(pass) #3697 — remediation text resolves against the live CLI surface > CHANGELOG top entry: every gbrain verb resolves [7.82ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [0.60ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > src strings: every `gbrain <verb> --flag` uses a real verb + registered flags [198.70ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > scanner self-check: the historical rot shapes would have been caught [0.52ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > changelog.d fragment scanner catches bogus verbs and accepts live route aliases [0.64ms]
+
+ 5 pass
+ 0 fail
+ 22 expect() calls
+Ran 5 tests across 1 file. [596.00ms]

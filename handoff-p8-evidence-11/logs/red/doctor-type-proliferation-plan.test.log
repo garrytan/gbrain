@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-type-proliferation-plan.test.ts:
+  Setting up brain schema (v350)...
+43 |   try {
+44 |     await withEnv({ GBRAIN_HOME: emptyHome(), GBRAIN_SCHEMA_PACK: undefined }, () => checkTypeProliferation(engine));
+45 |   } finally { engine.executeRaw = raw; }
+46 | 
+47 |   const pageReads = statements.filter(sql => /\bpages\b/i.test(sql) && /^\s*(WITH|SELECT)/i.test(sql));
+48 |   expect(pageReads.length).toBe(1);
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: 1
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt/test/doctor-type-proliferation-plan.test.ts:48:28)
+(fail) the check reads pages once, through index probes only, and gets every live typed pair [16.24ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [4.13s]

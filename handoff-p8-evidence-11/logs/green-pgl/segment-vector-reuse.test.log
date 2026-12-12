@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/large-pages/segment-vector-reuse.test.ts:
+  Setting up brain schema (v350)...
+(pass) segment vector reuse (pglite) > only the retired occurrences rows are read, and only matching text keeps its vector [6.86ms]
+(pass) segment vector reuse (pglite) > no retired occurrences reads nothing [0.18ms]
+
+ 2 pass
+ 0 fail
+ 12 expect() calls
+Ran 2 tests across 1 file. [3.10s]

@@ -1,0 +1,144 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/import-extract-links.test.ts:
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-imp-links-notes-GMeO0o strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.3,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":5}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > classic keyless brain: import extracts wikilink + frontmatter edges and clears doctor pending lag [584.75ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-imp-noext-notes-HuxMX9 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > internal noExtract option skips inline link extraction and leaves links_extracted_at NULL [239.85ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-imp-att-notes-7XQis3 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > small-brain doctor links_extraction_lag does not report attendance-blocked meetings as pending [209.03ms]
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-managed-b1-nWwGeW strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+{"status":"success","duration_s":0.3,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-managed-b2-TdMw36 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+{"status":"success","duration_s":0.2,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":2}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > managed brain: single and two-step cross-folder imports resolve wikilinks, frontmatter, and wanted_links with 0 doctor lag [2346.28ms]
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > fresh HOME CLI quickstart: init --pglite --no-embedding + import --no-embed populates backlinks, graph, and clears doctor lag [14329.50ms]
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > managed git-source CLI import extracts links and keeps queued git effects intact for doctor foreign_writers [14669.36ms]
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-managed-micros-EPgI9G strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+{"status":"success","duration_s":0.2,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > managed opts.slugs stamps exact Postgres microsecond updated_at without ms truncation or future overshoot [2054.89ms]
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-managed-mentions-VxK449 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+{"status":"success","duration_s":0.2,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > managed extractStaleFromDB forwards mentions: false to skip mention pass [2085.08ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-imp-priority-2yAbaz strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[extract.stale] start
+[extract.stale] 2/7 (28%) done
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > unmanaged extractImportLinks prioritizes importedSlugs ahead of older stale backlog under maxPages [286.67ms]
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-managed-pause-ycFeQc strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+{"status":"success","duration_s":0.4,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":5}
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > withBackgroundEffectsPaused hides queued persistence_effects from hasWork() until resumed [2095.80ms]
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > extractImportLinks handles non-fatal errors, capability refusals, aborts, and staleRemaining formatting [47.80ms]
+[extract.stale] start
+[extract.stale] done
+(pass) gbrain import extracts wikilink and frontmatter graph edges by default > unmanaged extractStaleFromDB bounds maxPages by attempted rows even when pages are attendance-blocked [78.39ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-imp-rawless-BQqYa3 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default"}
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at <anonymous> (/var/tmp/p8/wt-rr/test/import-extract-links.test.ts:572:57)
+      at readManagedMode (/var/tmp/p8/wt-rr/src/core/persistence/managed-mode.ts:77:29)
+      at managedPersistenceEnabled (/var/tmp/p8/wt-rr/src/core/persistence/ownership.ts:72:10)
+      at extractStaleFromDB (/var/tmp/p8/wt-rr/src/commands/extract.ts:2174:25)
+      at async extractImportLinks (/var/tmp/p8/wt-rr/src/commands/import-links.ts:68:21)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/import-extract-links.test.ts:582:23)
+(fail) gbrain import extracts wikilink and frontmatter graph edges by default > extractImportLinks returns null cleanly when engine lacks raw_sql (Rust engine) [218.15ms]
+
+ 12 pass
+ 1 fail
+ 90 expect() calls
+Ran 13 tests across 1 file. [41.78s]
+=== TOTAL: 12 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,43 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-verification.serial.test.ts:
+(pass) a deleted remote cannot be verified by a surviving tracking ref [53.65ms]
+(pass) only a clean matching remote commit is verified, and git never covers the full database [49.79ms]
+(pass) a removed remote branch and a changed remote commit invalidate local tracking evidence [74.88ms]
+(pass) unpushed, dirty and failed-push states are never fully recoverable [97.42ms]
+(pass) local-only checks cannot certify a configured remote [33.31ms]
+(pass) remote doctor reads aggregate cache only and downgrades expired evidence [46.21ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+(pass) failed refresh cannot silently reuse verified cache as a fresh success [46.80ms]
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+(pass) remote-ref readback is capped, cached, and never performed for untrusted or background readers [515.33ms]
+(pass) timeouts spend a sweep-wide deadline, return no credentials, and never verify offline remotes [6191.19ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+(pass) a fresh aggregate cache never exposes commit or source identities to MCP [50.02ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+(pass) fresh remote evidence supersedes a historical failed push but a new mismatch does not [85.40ms]
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+(pass) successive bounded checks prioritize pending roots and retain identity-bound fresh evidence [1328.34ms]
+(pass) retained evidence is invalidated by local identity, source, commit, remote, push and clock changes [497.41ms]
+(pass) the remote probe reads the user git config through HOME, so an insteadOf rewrite reaches the remote (#5794) [40.01ms]
+(pass) a remote that would not get its full slot is deferred as budget_exhausted, never probed on a sub-slot (#6499) [219.69ms]
+[backup] checked 5 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 5 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 5 asset(s): 0 without a git remote (computed_by=cli)
+(pass) a deferred probe keeps first-pass verified evidence; a transport failure still supersedes it (#6499) [479.69ms]
+(pass) assessBackupRepository with less than a full slot left starts no git process; a killed full-slot probe says cause: timeout (#6499) [2042.96ms]
+(pass) a local git probe that times out keeps an established bad verdict and never certifies a repository [79.19ms]
+(pass) #9112: a detached-HEAD linked worktree on a commit backed up on origin verifies as ok [223.96ms]
+(pass) detached-HEAD verification streams ls-remote --heads beyond 64 KiB and verifies a matching tip at the tail [110.17ms]
+
+ 20 pass
+ 0 fail
+ 149 expect() calls
+Ran 20 tests across 1 file. [12.71s]

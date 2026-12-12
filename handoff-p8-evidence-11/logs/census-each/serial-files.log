@@ -1,0 +1,46 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/serial-files.test.ts:
+warning: weights missing at /var/tmp/p8/wt/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) run-serial-tests.sh contract > discovers every *.serial.test.ts file [77.49ms]
+(pass) run-serial-tests.sh contract > passes --max-concurrency=1 to bun test [0.92ms]
+warning: weights missing at /var/tmp/p8/wt/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) run-serial-tests.sh contract > disjoint from run-unit-shard.sh (a file is never in both passes) [172.07ms]
+warning: weights missing at /var/tmp/p8/wt/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > every exclusive entry exists on disk and is discovered by the runner [62.19ms]
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > the exclusive list does not silently grow (quarantine-growth guard) [0.10ms]
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > a missing exit sentinel is a failure, never a silent pass [0.11ms]
+110 |       manifest: readFileSync(resolve(REPO_ROOT, 'scripts/serial-files.tsv'), 'utf-8'),
+111 |       serialFiles: trackedSerial(),
+112 |       exclusiveFiles: exclusive(),
+113 |       read: path => readFileSync(resolve(REPO_ROOT, path), 'utf-8'),
+114 |     });
+115 |     expect(errors.join('\n\n')).toBe('');
+                                      ^
+error: expect(received).toBe(expected)
+
+- ""
++ "test/rust-init-db-only.serial.test.ts is a serial test file with no row in scripts/serial-files.tsv.
++ Why: every file in the serial lane needs a recorded reason, so the lane only grows deliberately.
++ Fix: bash scripts/check-test-isolation.sh --as-parallel test/rust-init-db-only.serial.test.ts; if it passes and the file touches no process-wide state, rename it to *.test.ts; otherwise add the row "test/rust-init-db-only.serial.test.ts<TAB><R1|R2|global-state|exclusive><TAB><why>" to scripts/serial-files.tsv.
++ Docs: docs/TESTING.md#when-to-quarantine-instead-of-fix
++ 
++ test/rust-init-embedding-width.serial.test.ts is a serial test file with no row in scripts/serial-files.tsv.
++ Why: every file in the serial lane needs a recorded reason, so the lane only grows deliberately.
++ Fix: bash scripts/check-test-isolation.sh --as-parallel test/rust-init-embedding-width.serial.test.ts; if it passes and the file touches no process-wide state, rename it to *.test.ts; otherwise add the row "test/rust-init-embedding-width.serial.test.ts<TAB><R1|R2|global-state|exclusive><TAB><why>" to scripts/serial-files.tsv.
++ Docs: docs/TESTING.md#when-to-quarantine-instead-of-fix"
+
+- Expected  - 1
++ Received  + 9
+
+      at <anonymous> (/var/tmp/p8/wt/test/scripts/serial-files.test.ts:115:33)
+(fail) scripts/serial-files.tsv (serial lane manifest) > lists exactly the serial files on disk, each with a class and a real reason [16.65ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > a complete manifest passes [0.27ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > an unlisted serial file fails with the isolation check and the row to add [0.14ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > a listed file that no longer exists fails with the row to delete [0.06ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > boilerplate, empty and wrong-evidence rows fail [0.12ms]
+
+ 10 pass
+ 1 fail
+ 537 expect() calls
+Ran 11 tests across 1 file. [430.00ms]

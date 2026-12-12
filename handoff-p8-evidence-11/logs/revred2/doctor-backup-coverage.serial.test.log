@@ -1,0 +1,121 @@
+=== process: test/doctor-backup-coverage.serial.test.ts (serial, own process)
+bun test v1.4.5 (a7733435c)
+
+test/doctor-backup-coverage.serial.test.ts:
+149 |     });
+150 | 
+151 |     expect(check.name).toBe('backup_coverage');
+152 |     expect(check.status).toBe('warn');
+153 |     expect(check.message).toContain('gbrain backup status');
+154 |     expect(check.message).toContain('src-a');
+                                ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "src-a"
+Received: "Backup verdict is not current: the database was unreadable during the check. Git evidence covers committed repository files only, not the full database. Run `gbrain backup status` for each asset's fix command."
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:154:27)
+(fail) checkBackupCoverage — localOnly (trusted, probes run) > no-origin source repo → warn naming the asset, points at gbrain backup status [11.77ms]
+166 |     const check = await checkBackupCoverage(makeEngine([{ id: 'src-b', local_path: repo }], 3), {
+167 |       localOnly: true,
+168 |     });
+169 | 
+170 |     expect(check.name).toBe('backup_coverage');
+171 |     expect(check.status).toBe('ok');
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: "ok"
+Received: "warn"
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:171:26)
+(fail) checkBackupCoverage — localOnly (trusted, probes run) > healthy repo (origin, pushed, clean) → ok with recoverable count [21.01ms]
+190 |       ]),
+191 |       { localOnly: true },
+192 |     );
+193 | 
+194 |     expect(check.status).toBe('warn');
+195 |     expect(check.message).toContain('src-dirty (dirty)');
+                                ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "src-dirty (dirty)"
+Received: "Backup verdict is not current: the database was unreadable during the check. Git evidence covers committed repository files only, not the full database. Run `gbrain backup status` for each asset's fix command."
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:195:27)
+(fail) checkBackupCoverage — localOnly (trusted, probes run) > warn with zero no_remote assets names the assets and reasons that caused it [20.44ms]
+205 |       return { id: `plain-${i}`, local_path: dir };
+206 |     });
+207 | 
+208 |     const check = await checkBackupCoverage(makeEngine(sources), { localOnly: true });
+209 | 
+210 |     expect(check.message).toContain('6 knowledge asset(s) lack verified recovery:');
+                                ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "6 knowledge asset(s) lack verified recovery:"
+Received: "Backup verdict is not current: the database was unreadable during the check. Git evidence covers committed repository files only, not the full database. Run `gbrain backup status` for each asset's fix command."
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:210:27)
+(fail) checkBackupCoverage — localOnly (trusted, probes run) > more than five blocking assets → the first five are named, the rest counted [0.65ms]
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > degraded compute with no assets leads with the unreadable database [0.29ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > no cache → ok, "not checked from this surface", engine untouched [0.20ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > warn cache → AGGREGATE-ONLY warn from cache; zero git subprocesses, zero engine calls [6.62ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: dirty repo [0.37ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: remote set, nothing pushed [0.24ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: no remote at all [0.16ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: ok without remote evidence [0.23ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: known unknown code [0.17ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: free-text unknown detail [0.15ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > stale cache with no blocking asset leads with the staleness, never "0 of N" [0.29ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > ok cache → ok from cache with the cache-only note [0.25ms]
+(pass) checkBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled → ok with "disabled" message, no probes, no engine, no cache write [0.14ms]
+(pass) checkBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled shadows even a stale warn cache on the remote surface [0.21ms]
+(pass) checkBackupCoverage — localOnly catch branch > compute throws with NO cache → warn "backup coverage unreadable", nothing persisted [1.13ms]
+(pass) checkBackupCoverage — localOnly catch branch > broken compute WITH a cache → the cached verdict is returned, not the unreadable warn [0.56ms]
+(pass) checkBackupCoverage — GBRA-585 item 7 > a cached verdict from the empty brain reports the current page+fact count, not 0 [0.77ms]
+447 |   test('PGLite: a content directory with no git repo is fixed by gbrain backup create, never gbrain export', async () => {
+448 |     const plain = join(tmp, 'default');
+449 |     mkdirSync(plain, { recursive: true });
+450 |     const check = await checkBackupCoverage(makeCountingEngine('pglite', [{ id: 'default', local_path: plain }], 27, 7), { localOnly: true });
+451 |     expect(check.status).toBe('warn');
+452 |     expect(check.fix?.argv).toEqual(['gbrain', 'backup', 'create', '--output', '<BACKUP_FILE>']);
+                                  ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "gbrain",
+-   "backup",
+-   "create",
+-   "--output",
+-   "<BACKUP_FILE>",
+- ]
++ undefined
+
+- Expected  - 7
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:452:29)
+(fail) checkBackupCoverage — GBRA-585 item 7 > PGLite: a content directory with no git repo is fixed by gbrain backup create, never gbrain export [0.40ms]
+455 |   test('Postgres: the same asset is fixed by a pg_dump of the brain database, never gbrain export', async () => {
+456 |     const plain = join(tmp, 'default');
+457 |     mkdirSync(plain, { recursive: true });
+458 |     const check = await checkBackupCoverage(makeCountingEngine('postgres', [{ id: 'default', local_path: plain }], 27, 7), { localOnly: true });
+459 |     expect(check.status).toBe('warn');
+460 |     expect(check.fix?.argv?.[0]).toBe('pg_dump');
+                                       ^
+error: expect(received).toBe(expected)
+
+Expected: "pg_dump"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p8/wt-rr/test/doctor-backup-coverage.serial.test.ts:460:34)
+(fail) checkBackupCoverage — GBRA-585 item 7 > Postgres: the same asset is fixed by a pg_dump of the brain database, never gbrain export [0.41ms]
+(pass) checkBackupCoverage — unreadable receipt and maturity > a healthy repo with an unreadable install receipt warns instead of reading ok [20.15ms]
+(pass) checkBackupCoverage — unreadable receipt and maturity > a failed maturity read says the database was unreadable instead of reading as a young brain [6.14ms]
+
+ 18 pass
+ 6 fail
+ 79 expect() calls
+Ran 24 tests across 1 file. [528.00ms]
+=== TOTAL: 18 pass, 6 fail, rc=1 (0 shared + 1 serial processes)

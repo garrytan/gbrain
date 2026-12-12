@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/extraction-lag-jit-off.test.ts:
+83 |     const callStartedAt = Date.now();
+84 |     const timeoutMs = resolveLagTimeoutMs(opts);
+85 |     const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
+86 |     const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
+87 |     try {
+88 |       return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
+                               ^
+TypeError: engine.readExtractionLagCounts is not a function. (In 'engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs })', 'engine.readExtractionLagCounts' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:88:27)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:101:24)
+      at readLagRow (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:111:22)
+      at async <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:69:42)
+      at async withRequestConfigSnapshot (/var/tmp/p8/wt-base/src/core/config-snapshot.ts:136:27)
+(fail) extraction-lag census disables Postgres JIT (#11243) > readExtractionLag and heldExtractionReport pass jitOff: true alongside timeoutMs [3.47ms]
+83 |     const callStartedAt = Date.now();
+84 |     const timeoutMs = resolveLagTimeoutMs(opts);
+85 |     const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
+86 |     const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
+87 |     try {
+88 |       return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
+                               ^
+TypeError: engine.readExtractionLagCounts is not a function. (In 'engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs })', 'engine.readExtractionLagCounts' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:88:27)
+      at <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:101:24)
+      at readLagRow (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:111:22)
+      at async <anonymous> (/var/tmp/p8/wt-base/src/core/extraction-lag.ts:69:42)
+      at async withRequestConfigSnapshot (/var/tmp/p8/wt-base/src/core/config-snapshot.ts:136:27)
+(fail) extraction-lag census disables Postgres JIT (#11243) > jitOff: true survives deadlineBoundEngine wrapper and schema-fallback retry [1.10ms]
+(pass) extraction-lag census disables Postgres JIT (#11243) > PostgresEngine.executeRaw with timeoutMs and jitOff pipelines SET LOCAL jit = off directly without an unbounded needsJitOff pool probe [1.35ms]
+
+ 1 pass
+ 2 fail
+ 4 expect() calls
+Ran 3 tests across 1 file. [273.00ms]

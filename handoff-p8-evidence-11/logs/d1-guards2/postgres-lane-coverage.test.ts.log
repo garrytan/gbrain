@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/postgres-lane-coverage.test.ts:
+(pass) check-postgres-lane-coverage.ts > a testBackends() loop with no Postgres lane fails with code, location, why, the exact fix and docs [128.60ms]
+(pass) check-postgres-lane-coverage.ts > a pathologicalArms() loop with no Postgres lane fails with code, location, why, the exact fix and docs [127.89ms]
+(pass) check-postgres-lane-coverage.ts > a skipIf on DATABASE_URL with no Postgres lane fails with code, location, why, the exact fix and docs [129.66ms]
+(pass) check-postgres-lane-coverage.ts > a variable holding DATABASE_URL with no Postgres lane fails with code, location, why, the exact fix and docs [127.32ms]
+(pass) check-postgres-lane-coverage.ts > an if-gated connection with no Postgres lane fails with code, location, why, the exact fix and docs [131.16ms]
+(pass) check-postgres-lane-coverage.ts > a workflow step without DATABASE_URL is not a Postgres lane [129.46ms]
+(pass) check-postgres-lane-coverage.ts > arms named by a DATABASE_URL workflow step, an e2e wrapper or a heavy script pass [131.48ms]
+(pass) check-postgres-lane-coverage.ts > a test/postgres-unit-arms.txt row is a Postgres lane [131.16ms]
+(pass) check-postgres-lane-coverage.ts > a list row for a missing file or a file with no gated arm is stale and names the line to delete [129.87ms]
+(pass) check-postgres-lane-coverage.ts > duplicate, unsorted and malformed list rows fail with their line numbers [127.64ms]
+(pass) check-postgres-lane-coverage.ts > save-and-restore reads, assertions and a self-supplied DATABASE_URL are not arms [134.95ms]
+(pass) check-postgres-lane-coverage.ts > an allowlist row for a laned file is stale and names the row to delete [129.40ms]
+(pass) check-postgres-lane-coverage.ts > every DATABASE_URL-gated arm in this repository runs in a Postgres lane or is allowlisted [5416.26ms]
+(pass) check-postgres-lane-coverage.ts > the docs anchors the guard prints exist [0.32ms]
+
+ 14 pass
+ 0 fail
+ 47 expect() calls
+Ran 14 tests across 1 file. [7.07s]

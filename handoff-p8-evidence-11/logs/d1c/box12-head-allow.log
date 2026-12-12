@@ -1,0 +1,61 @@
+bun test v1.4.5 (a7733435c)
+
+test/migration-host-work-owed.test.ts:
+  Setting up brain schema (v350)...
+(pass) apply-migrations with a wedged migration that still owes host work > --list never calls it history, names the inspect step first and does not say up to date [560.23ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --list --json lists it with the read-only inspect as its fix, never as superseded [559.92ms]
+(pass) apply-migrations with a wedged migration that still owes host work > the inspect step it names runs on the wedged version and changes nothing [572.94ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes leaves it untouched and still exits 0 when a newer migration ran past it [564.48ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes still fails migrations_pending (exit 1) when nothing ran past it, with the inspect step as its fix [566.85ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a superseded wedge of another migration that recorded host TODOs stays history, never owed host work [557.15ms]
+(pass) apply-migrations with a wedged migration that still owes host work > post-upgrade leaves it untouched and keeps its exit status [1734.93ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a named run of it refuses with the read-only inspect as its fix, never a forced retry, and changes nothing [569.62ms]
+(pass) the other surfaces say the same thing > the connect and serve notice says nothing about it once a newer migration ran past it, as apply-migrations does [2.88ms]
+(pass) the other surfaces say the same thing > with nothing past it the notice names the read-only inspect and asks nothing [0.70ms]
+(pass) the other surfaces say the same thing > ordinary commands say nothing about it when it is all that is left, even with nothing past it; doctor still warns [222.16ms]
+(pass) the other surfaces say the same thing > with nothing past it an ordinary command still names a migration that has not run, never the wedge [0.49ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (a newer migration ran past it) [142.66ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (nothing ran past it) [140.01ms]
+(pass) the other surfaces say the same thing > the remote doctor reports it as a warning on the brain host [286.49ms]
+(pass) the other surfaces say the same thing > a superseded wedge of another migration that recorded host TODOs is not reported as owed host work [283.11ms]
+(pass) the other surfaces say the same thing > the doctor code has a registry row: gbrain errors explains it, its default fix is read-only and it never advises a forced retry [102.36ms]
+(pass) the other surfaces say the same thing > upgrade's failure line names the inspect step and no forced retry [0.62ms]
+299 |     ['recall', 'zebracorn', '--json'],
+300 |   ];
+301 |   async function expectQuiet(): Promise<void> {
+302 |     for (const args of ordinary) {
+303 |       const run = await cli(args);
+304 |       expect({ args, exitCode: run.exitCode }).toEqual({ args, exitCode: 0 });
+                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "args": [
+      "config",
+      "get",
+      "search.mode",
+    ],
+-   "exitCode": 0,
++   "exitCode": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at expectQuiet (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:304:48)
+      at async <anonymous> (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:312:11)
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [379.86ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > every command the advice names runs and exits 0 [2186.70ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > with a source in conflict, --dry-run and --yes name it with its code, never a forced retry, and ordinary commands stay quiet [3758.77ms]
+  Setting up brain schema (v350)...
+(pass) doctor, connected, reads which sources are in conflict now > names each source in conflict with its code and the user's decision, never a forced retry; quiet once none is left [76.22ms]
+(pass) doctor, connected, reads which sources are in conflict now > a source whose policy read fails is not inspected, so doctor keeps the warning with the inspect step [25.19ms]
+(pass) the advice for each conflict code > skills nobody declared: declare them, or take the source out with sources shared-skills <id> off [0.21ms]
+
+1 tests failed:
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [379.86ms]
+
+ 23 pass
+ 1 fail
+ 154 expect() calls
+Ran 24 tests across 1 file. [22.38s]

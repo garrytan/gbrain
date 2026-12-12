@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-orphans.test.ts:
+(pass) a write whose caller stopped waiting while the owner still runs it > after a timeout, the advised read waits for the write, sees it, and the caller does not insert it again [264.75ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > after a cancel, the advised read waits for the write, sees it, and the caller does not insert it again [163.24ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a held read that reaches its own deadline ends earlier_call_running, not retryable, and never ran [213.77ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a member the orphan cannot change still runs while it is held [81.48ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > reads held behind an orphan fill maxQueued with permits free: the next one is refused queue_full [94.80ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a read on another connection waits for a started write even before the owner sees its cancel [123.91ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a write whose connection closed holds the read on another connection until it settles [213.11ms]
+(pass) which members an orphan holds back > the confirming read members, the write itself for executeRaw, and nothing for a no-op rerun [0.14ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned insertPeoplePromotionReceipt and sees its row [233.85ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned patchPeoplePromotionReceipt and sees its row [233.35ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned acquirePeoplePromotionLease and sees its row [236.06ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned releasePeoplePromotionLease and sees its row [233.34ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readNoopEmbeddingCandidates on another connection waits for an orphaned settleNoopEmbeddingRows and sees its row [233.31ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > membersWaitingFor names the read each of these writes held on master [0.17ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a held read that times out behind one of these writes gives the operator advice, the same on every engine kind [3060.66ms]
+
+ 15 pass
+ 0 fail
+ 95 expect() calls
+Ran 15 tests across 1 file. [5.60s]

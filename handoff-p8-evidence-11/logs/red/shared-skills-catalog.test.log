@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/shared-skills-catalog.test.ts:
+  Setting up brain schema (v350)...
+(pass) sealed revision, exact assets, CAS replay and tombstone use the real canonical coordinator [3954.68ms]
+  Setting up brain schema (v350)...
+(pass) legacy true is prose only, policy narrowing hides asset metadata and editor cannot approve disclosure [2793.64ms]
+  Setting up brain schema (v350)...
+(pass) scoped views ignore hidden-source changes, bind cursors and disambiguate qualified identities [2934.91ms]
+  Setting up brain schema (v350)...
+(pass) one-slug editor cannot modify a shared dependency pinned by another skill [2730.29ms]
+  Setting up brain schema (v350)...
+[persistence] phase=preparation reason=invalid_params message="The shared edit introduces a dependency absent from another affected skill; use a declared shared dependency or a skill-local fork." request_id=9a820453-c100-45b8-80bf-218b72b22473 operation=put_skill source=default slug=skills/alpha/SKILL.md principal=local_cli elapsed_ms=50; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) shared convention edits rebuild complete dependent closures and reject cross-skill local pointers [2917.11ms]
+  Setting up brain schema (v350)...
+(pass) private and audience-restricted metadata never enters the remote catalog [2619.97ms]
+  Setting up brain schema (v350)...
+(pass) valid YAML privacy keys stay private and malformed or duplicate consent fails closed [2725.90ms]
+  Setting up brain schema (v350)...
+(pass) ordinary editors cannot adopt or erase unsealed disk packs through one-skill publication [1862.04ms]
+  Setting up brain schema (v350)...
+(pass) reviewed local proposals publish human edits and preserve edits made after review [1857.38ms]
+  Setting up brain schema (v350)...
+(pass) adoption publishes existing bytes only through journal and memory-only writers remain denied [1933.85ms]
+(pass) manifest rejects undeclared closure, traversal, case aliases, cycles and oversized prose [0.88ms]
+  Setting up brain schema (v350)...
+[persistence] phase=preparation reason=permission_denied message="Shared skill publication requires an explicit skill_editor grant and write scope." request_id=84ffb4bf-713e-4fe9-ad30-8cd1a8839d0d operation=put_skill source=default slug=skills/alpha/SKILL.md principal=oauth_client elapsed_ms=806; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) CAS race commits one complete revision and queued editor revocation cannot publish [2548.91ms]
+  Setting up brain schema (v350)...
+[persistence] phase=publication reason=approval_required message="Publication policy changed after this request was accepted." request_id=4deb84b7-8cce-4e14-8a1e-ab6d0b430979 operation=put_skill source=default slug=skills/alpha/SKILL.md principal=oauth_client elapsed_ms=68; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+334 |       };
+335 |       const value = Reflect.get(tx, prop); return typeof value === 'function' ? value.bind(tx) : value;
+336 |     } }));
+337 |     const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+338 |   } });
+339 |   await expect(listSharedSkills({ ...f.reader, engine: failing })).rejects.toMatchObject({ code: 'catalog_unavailable' });
+                                                                                 ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/shared-skills-catalog.test.ts:339:76)
+      at async <anonymous> (/var/tmp/p8/wt/test/shared-skills-catalog.test.ts:62:13)
+      at async withEnv (/var/tmp/p8/wt/test/helpers/with-env.ts:73:18)
+      at async fixture (/var/tmp/p8/wt/test/shared-skills-catalog.test.ts:44:9)
+(fail) queued publication policy changes reject before file effects and enumeration errors are not empty [1704.71ms]
+  Setting up brain schema (v350)...
+(pass) initial pack artifacts and all revisions commit together and replay after compaction [1725.47ms]
+  Setting up brain schema (v350)...
+(pass) compacted shared edits retain every affected slug authorization [2051.24ms]
+  Setting up brain schema (v350)...
+(pass) legacy reader operation snapshots intersect live grants without breaking absent snapshots [1673.51ms]
+  Setting up brain schema (v350)...
+(pass) historical requirements narrowed by publisher are unusable even if tool grant remains [1721.73ms]
+  Setting up brain schema (v350)...
+(pass) publication policy requires reviewed CAS and only one concurrent approval wins [1550.40ms]
+  Setting up brain schema (v350)...
+(pass) reviewed legacy adoption inventory replays generated manifest changes but rejects human drift [1634.00ms]
+  Setting up brain schema (v350)...
+(pass) retention preserves active heads, tombstones, delivery, explicit pins and pending publications until expiry [2555.81ms]
+  Setting up brain schema (v350)...
+(pass) retention operator authority and bounded pin quota never extend fetch permission [1673.71ms]
+  Setting up brain schema (v350)...
+[persistence] phase=publication reason=skill_retention_capacity message="Retained skill revisions exceed this source storage budget." request_id=8a8cc2b5-d154-4de8-b168-a80155534c6e operation=put_skill source=default slug=skills/alpha/SKILL.md principal=local_cli elapsed_ms=167; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) retention budget provides real backpressure before canonical file effects [2855.35ms]
+(skip) Postgres retention serializes delivery issuance against pruning and exact fetch
+(skip) Postgres parity: canonical bundle, exact immutable asset and replay
+
+2 tests skipped:
+(skip) Postgres retention serializes delivery issuance against pruning and exact fetch
+(skip) Postgres parity: canonical bundle, exact immutable asset and replay
+
+
+1 tests failed:
+(fail) queued publication policy changes reject before file effects and enumeration errors are not empty [1704.71ms]
+
+ 21 pass
+ 2 skip
+ 1 fail
+ 169 expect() calls
+Ran 24 tests across 1 file. [48.62s]

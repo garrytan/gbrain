@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/coordinated-write-census.test.ts:
+(pass) every withCoordinatedWrite / coordinatedDatabaseWrite call site is classified [289.79ms]
+(pass) a planted coordinated write in a new function, a new file or behind an alias fails the census [1.40ms]
+
+ 2 pass
+ 0 fail
+ 87 expect() calls
+Ran 2 tests across 1 file. [507.00ms]

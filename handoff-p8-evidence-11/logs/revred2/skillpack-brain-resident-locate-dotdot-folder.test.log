@@ -1,0 +1,190 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/skillpack-brain-resident-locate-dotdot-folder.test.ts:
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Could not enumerate sources.
+ suggestion: "The brain could not read its sources table; this is a server-side storage failure, not a caller mistake. Run the doctor check on the brain host; if it repeats, report it to the user.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: undefined,
+        why: undefined,
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  why: "Checks the brain's database connection and schema.",
+  requires_exclusive: false,
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "storage_error"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at getResidentSkillDetail (/var/tmp/p8/wt-rr/src/core/skillpack/brain-resident-locate.ts:214:11)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:88:26)
+(fail) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill reached through a symlink into an in-pack ..shared folder [3.66ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Could not enumerate sources.
+ suggestion: "The brain could not read its sources table; this is a server-side storage failure, not a caller mistake. Run the doctor check on the brain host; if it repeats, report it to the user.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: undefined,
+        why: undefined,
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  why: "Checks the brain's database connection and schema.",
+  requires_exclusive: false,
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "storage_error"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at getResidentSkillDetail (/var/tmp/p8/wt-rr/src/core/skillpack/brain-resident-locate.ts:214:11)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:96:26)
+(fail) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill when the whole skills folder is a symlink to an in-pack ..skills folder [1.61ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Could not enumerate sources.
+ suggestion: "The brain could not read its sources table; this is a server-side storage failure, not a caller mistake. Run the doctor check on the brain host; if it repeats, report it to the user.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: undefined,
+        why: undefined,
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  why: "Checks the brain's database connection and schema.",
+  requires_exclusive: false,
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "storage_error"
+
+      at opError (/var/tmp/p8/wt-rr/src/core/ops/contract.ts:206:13)
+      at getResidentSkillDetail (/var/tmp/p8/wt-rr/src/core/skillpack/brain-resident-locate.ts:214:11)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:106:26)
+(fail) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill when the pack root itself sits under a ..drafts folder [2.47ms]
+69 |   try {
+70 |     await p;
+71 |   } catch (e) {
+72 |     expect(e).toBeInstanceOf(OperationError);
+73 |     expect((e as OperationError).code).toBe('storage_error');
+74 |     expect((e as OperationError).message).toContain('escaped');
+                                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "escaped"
+Received: "Could not enumerate sources."
+
+      at expectEscape (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:74:43)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:119:11)
+(fail) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked to an outside folder with a plain name [1.37ms]
+69 |   try {
+70 |     await p;
+71 |   } catch (e) {
+72 |     expect(e).toBeInstanceOf(OperationError);
+73 |     expect((e as OperationError).code).toBe('storage_error');
+74 |     expect((e as OperationError).message).toContain('escaped');
+                                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "escaped"
+Received: "Could not enumerate sources."
+
+      at expectEscape (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:74:43)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:129:11)
+(fail) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked to an outside folder whose name starts with two dots [1.26ms]
+69 |   try {
+70 |     await p;
+71 |   } catch (e) {
+72 |     expect(e).toBeInstanceOf(OperationError);
+73 |     expect((e as OperationError).code).toBe('storage_error');
+74 |     expect((e as OperationError).message).toContain('escaped');
+                                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "escaped"
+Received: "Could not enumerate sources."
+
+      at expectEscape (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:74:43)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:139:11)
+(fail) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked into a sibling folder that shares the pack root name prefix [1.25ms]
+69 |   try {
+70 |     await p;
+71 |   } catch (e) {
+72 |     expect(e).toBeInstanceOf(OperationError);
+73 |     expect((e as OperationError).code).toBe('storage_error');
+74 |     expect((e as OperationError).message).toContain('escaped');
+                                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "escaped"
+Received: "Could not enumerate sources."
+
+      at expectEscape (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:74:43)
+      at async <anonymous> (/var/tmp/p8/wt-rr/test/skillpack-brain-resident-locate-dotdot-folder.test.ts:149:11)
+(fail) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skills folder that is a symlink to an outside folder [1.28ms]
+
+ 0 pass
+ 7 fail
+ 12 expect() calls
+Ran 7 tests across 1 file. [454.00ms]
+=== TOTAL: 0 pass, 7 fail, rc=1 (1 shared + 0 serial processes)

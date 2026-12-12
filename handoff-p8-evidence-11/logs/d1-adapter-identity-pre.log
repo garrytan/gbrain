@@ -1,0 +1,218 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-adapter-identity.test.ts:
+46 | describe('the generated adapter digests', () => {
+47 |   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
+48 |     const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', 'relationship-refresh.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
+49 |     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
+50 |     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
+51 |     for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path), 'utf8').replace(/\r\n/g, '\n')).digest('hex'));
+                                                                           ^
+error: expect(received).toBe(expected)
+
+Expected: "7c581f1ac1f2c83b7896e97bc86e19c8c0a79399f14e0ba7d204839d4fd50e2c"
+Received: "4f6689924c588577c55400fb9ed9deb4d3c1b190ecba3e36348b493563a9a277"
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:51:71)
+(fail) the generated adapter digests > list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else [1.83ms]
+52 |     expect(ADAPTER_FILE_DIGESTS).toEqual(collectAdapterDigests());
+53 |   });
+54 | 
+55 |   test('the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not)', () => {
+56 |     // test-reads-source-ok[generated-artifact]: freshness check of a generated file against its generator
+57 |     expect(readFileSync(ADAPTER_DIGESTS_PATH, 'utf8').replace(/\r\n/g, '\n')).toBe(renderAdapterDigests(collectAdapterDigests()));
+                                                                                   ^
+error: expect(received).toBe(expected)
+
+@@ -13,11 +13,11 @@
+  
+    ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
+  
+    ["members/doctor.ts", "9406d9416a8e1941842e3fd59eb1a9d9386aecb7f027ae9a738e705a139f5b5a"],
+  
+-   ["members/facts.ts", "7c581f1ac1f2c83b7896e97bc86e19c8c0a79399f14e0ba7d204839d4fd50e2c"],
++   ["members/facts.ts", "4f6689924c588577c55400fb9ed9deb4d3c1b190ecba3e36348b493563a9a277"],
+  
+    ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
+  
+    ["members/jobs.ts", "a22b4fe270cf75b67a4990a4327c6e0e742e363aea7c20d5066db92c9f21b052"],
+  
+@@ -157,11 +157,11 @@
+  
+    ["store-members/fact-codec.ts", "3e136ccf73f301ed51dff1b6cac49c04933faf1f046b1a4a11e1d9ecbf771a75"],
+  
+    ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
+  
+-   ["store-members/facts-purge.ts", "238b8e6e25005505b0afba86d0f1fd9d4e3d3ae44c67864e64433c6104c72dd5"],
++   ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
+  
+    ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
+  
+    ["store-members/facts-trust-reads.ts", "437c3d6975bd5e75bcacf923ceb33e3c3db107bea13d6588b453576752f14010"],
+  
+@@ -219,11 +219,11 @@
+  
+    ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
+  
+    ["store-members/link-temporal.ts", "f43bf08f8d893578350f7be6203dd1943a4a6317fb22f47dfd2dd4c7dfd4fdeb"],
+  
+-   ["store-members/links.ts", "d970dca8a81c53d5a95e158f3316a6592e31dcd65ee0196495eb2d9104ac9b8c"],
++   ["store-members/links.ts", "1289e4be178b5b3ab6fd3bcde84cbcce25e5e4abde2faa8db009b7ad706d719f"],
+  
+    ["store-members/list-reads.ts", "77038b1e530cfc873023ad02e2f3086250d53a85ee62fb9e451beb21166261e4"],
+  
+    ["store-members/managed-hold.ts", "1652b10ea86d448389f57eedb406280433e01f1c574917250489c488a7c7b614"],
+  
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:57:79)
+(fail) the generated adapter digests > the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not) [9.78ms]
+(pass) the generated adapter digests > the chunk-input, store-error and member capability mappings are part of the adapter [0.50ms]
+(pass) the generated adapter digests > store.ts (the follower and reconcile calls into the addon) is part of the adapter [0.18ms]
+(pass) the generated adapter digests > a file name with a quote or a backslash still renders a table that loads [1.62ms]
+(pass) the generated adapter digests > a store-members file missing from the digest list changes the adapter digest [0.91ms]
+(pass) the computed adapter version > one changed byte in an adapter file gives a new version and opens a new epoch [2.16ms]
+(pass) the computed adapter version > a changed rule tag, with the same adapter source, gives a new version and opens a new epoch [0.90ms]
+(pass) the computed adapter version > the version does not depend on the order the sources are listed in [0.19ms]
+109 |   test('the version does not depend on the order the sources are listed in', () => {
+110 |     expect(computeAdapterVersion([...FAKE_SOURCES].reverse(), BASE_TAGS)).toBe(computeAdapterVersion(FAKE_SOURCES, BASE_TAGS));
+111 |   });
+112 | 
+113 |   test('this build computes its version from the generated file digests and the rule tags', () => {
+114 |     expect(shadowAdapterVersion()).toBe(computeAdapterVersion(ADAPTER_FILE_DIGESTS, SHADOW_RULE_TAGS));
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: "-db6a8475962a52b3.rules-7cf5ff9c"
+Received: "-21c87829bc18e823.rules-7cf5ff9c"
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:114:36)
+(fail) the computed adapter version > this build computes its version from the generated file digests and the rule tags [4.43ms]
+120 |   test('equals the generated table on the same tree, and is what this process uses', () => {
+121 |     expect(adapterSourcesOnDisk()).toBe(true);
+122 |     const t0 = performance.now();
+123 |     const fromDisk = runtimeAdapterDigests();
+124 |     const ms = performance.now() - t0;
+125 |     expect(fromDisk).toEqual(ADAPTER_FILE_DIGESTS);
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -23,11 +23,11 @@
+      "members/doctor.ts",
+      "9406d9416a8e1941842e3fd59eb1a9d9386aecb7f027ae9a738e705a139f5b5a",
+    ],
+    [
+      "members/facts.ts",
+-     "4f6689924c588577c55400fb9ed9deb4d3c1b190ecba3e36348b493563a9a277",
++     "7c581f1ac1f2c83b7896e97bc86e19c8c0a79399f14e0ba7d204839d4fd50e2c",
+    ],
+    [
+      "members/foundation.ts",
+      "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41",
+    ],
+@@ -311,11 +311,11 @@
+      "store-members/facts-cycle.ts",
+      "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a",
+    ],
+    [
+      "store-members/facts-purge.ts",
+-     "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5",
++     "238b8e6e25005505b0afba86d0f1fd9d4e3d3ae44c67864e64433c6104c72dd5",
+    ],
+    [
+      "store-members/facts-remember.ts",
+      "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753",
+    ],
+@@ -435,11 +435,11 @@
+      "store-members/link-temporal.ts",
+      "f43bf08f8d893578350f7be6203dd1943a4a6317fb22f47dfd2dd4c7dfd4fdeb",
+    ],
+    [
+      "store-members/links.ts",
+-     "1289e4be178b5b3ab6fd3bcde84cbcce25e5e4abde2faa8db009b7ad706d719f",
++     "d970dca8a81c53d5a95e158f3316a6592e31dcd65ee0196495eb2d9104ac9b8c",
+    ],
+    [
+      "store-members/list-reads.ts",
+      "77038b1e530cfc873023ad02e2f3086250d53a85ee62fb9e451beb21166261e4",
+    ],
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:125:22)
+(fail) the run-time hash of a source checkout > equals the generated table on the same tree, and is what this process uses [3.50ms]
+(pass) the run-time hash of a source checkout > a source checkout hashes its files at run time, so an edit with a stale table still moves the version [69.75ms]
+(pass) a shadow from the last hand-numbered build > the real adapter 54 build (store.ts included) still maps to 54, so this change opens no new evidence epoch [0.49ms]
+(pass) a shadow from the last hand-numbered build > keeps its epoch while the adapter source and rule tags are that build's, and re-epochs on the first change [1.86ms]
+(pass) a shadow from the last hand-numbered build > a removed or renamed rule area is a change, not a kept epoch [0.20ms]
+(pass) a shadow from the last hand-numbered build > the committed rule tags are still the tags the legacy build had [0.06ms]
+(pass) a shadow from the last hand-numbered build > the legacy pin is a full SHA-256 and a whole number [0.10ms]
+(pass) an epoch file written by an older build > with a hand-numbered adapter (adapter47...) loads without error and opens a new epoch through the normal path [1.61ms]
+(pass) an epoch file written by an older build > with a bare number loads without error and opens a new epoch through the normal path [0.99ms]
+(pass) an epoch file written by an older build > with null loads without error and opens a new epoch through the normal path [0.99ms]
+(pass) an epoch file written by an older build > with an object loads without error and opens a new epoch through the normal path [0.99ms]
+(pass) an epoch file written by an older build > with an empty string loads without error and opens a new epoch through the normal path [1.21ms]
+(pass) an epoch file written by an older build > with a missing field loads without error and opens a new epoch through the normal path [1.78ms]
+(pass) an epoch file written by an older build > with an unreadable manifest opens a new epoch without throwing [0.97ms]
+(pass) parallel branches > two branches that edit different adapter files merge with no conflict, and the merge gets its own version [389.63ms]
+293 |   test('a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean', () => {
+294 |     const root = repo();
+295 |     const toCrlf = (rel: string): void => { const p = join(root, rel); writeFileSync(p, readFileSync(p, 'utf8').replace(/\r?\n/g, '\r\n')); };
+296 |     for (const rel of ['src/core/rust-engine/members.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/members/access.ts', 'src/core/rust-engine/store-members/pages.ts', 'src/shadow/adapter-digests.generated.ts']) toCrlf(rel);
+297 |     expect(collectAdapterDigests(root)).toEqual(collectAdapterDigests());
+298 |     expect(regenerate(root, true)).toBe(0);
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:298:36)
+(fail) parallel branches > a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean [93.09ms]
+299 |   }, 60_000);
+300 | 
+301 |   test('an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file', () => {
+302 |     for (const rel of ['src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/members/access.ts']) {
+303 |       const root = repo();
+304 |       expect(regenerate(root, true)).toBe(0);
+                                           ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:304:38)
+(fail) parallel branches > an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file [86.12ms]
+307 |     }
+308 |   }, 60_000);
+309 | 
+310 |   test('an adapter edit committed without regenerating the digests is caught', () => {
+311 |     const root = repo();
+312 |     expect(regenerate(root, true)).toBe(0);
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/shadow-adapter-identity.test.ts:312:36)
+(fail) parallel branches > an adapter edit committed without regenerating the digests is caught [84.72ms]
+(pass) parallel branches > two branches that change different rule areas merge with no conflict, for every pair of areas [482.75ms]
+(pass) relationship refresh alone rotates adapter identity without changing comparator rules [5.33ms]
+
+7 tests failed:
+(fail) the generated adapter digests > list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else [1.83ms]
+(fail) the generated adapter digests > the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not) [9.78ms]
+(fail) the computed adapter version > this build computes its version from the generated file digests and the rule tags [4.43ms]
+(fail) the run-time hash of a source checkout > equals the generated table on the same tree, and is what this process uses [3.50ms]
+(fail) parallel branches > a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean [93.09ms]
+(fail) parallel branches > an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file [86.12ms]
+(fail) parallel branches > an adapter edit committed without regenerating the digests is caught [84.72ms]
+
+ 23 pass
+ 7 fail
+ 155 expect() calls
+Ran 30 tests across 1 file. [1.66s]
