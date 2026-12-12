@@ -80,8 +80,9 @@ describe('the Rust arm check', () => {
 
   // A write the coordinator refuses inside the store returns write_pending; the case's own assertion then throws.
   const pending = async () => { throw new Error('expected committed, received { code: "write_pending" }'); };
+  const pendingByCode = async () => { throw Object.assign(new Error('the write is queued'), { code: 'write_pending' }); };
   const preimage = Object.assign(refusal('page_versions'), { detail: 'member=createVersion (option preimage) capability=page_versions outcome=none' });
-  const pendingPin = { capability: 'page_versions', member: 'createVersion (option preimage)', site: 's', owner: 'o', due: 'd' } as const;
+  const pendingPin = { capability: 'page_versions', member: 'createVersion (option preimage)', site: 's', owner: 'o', due: '2099-12-31' } as const;
 
   test('a write_pending behind exactly the pinned refusal is counted refused', async () => {
     const t = tally();
@@ -97,6 +98,36 @@ describe('the Rust arm check', () => {
     for (const wrong of [{ ...pendingPin, capability: 'raw_sql' }, { ...pendingPin, member: 'putPage' }]) {
       await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: wrong }, refusals: [preimage], run: pending }),
         tally())).rejects.toThrow('rustPendingStop');
+    }
+  });
+
+  test('a write_pending carried as an error code is counted refused', async () => {
+    const t = tally();
+    await checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: pendingPin }, refusals: [preimage], run: pendingByCode }), t);
+    expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+  });
+
+  test('FALSE PASS 3: another failure that only mentions write_pending, or carries another code, is not the pinned stop', async () => {
+    const misleading = async () => { throw new Error('unexpected failure while checking write_pending handling'); };
+    const otherCode = async () => { throw Object.assign(new Error('write_pending was expected'), { code: 'internal' }); };
+    for (const run of [misleading, otherCode]) {
+      await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: pendingPin }, refusals: [preimage], run }),
+        tally())).rejects.toThrow('rustPendingStop');
+    }
+  });
+
+  test('FALSE PASS 4: an extra unrelated typed refusal in the case voids the pin', async () => {
+    const other = Object.assign(refusal('raw_sql'), { detail: 'member=executeRaw capability=raw_sql outcome=none' });
+    for (const refusals of [[preimage, other], [other, preimage], []]) {
+      await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: pendingPin }, refusals, run: pending }),
+        tally())).rejects.toThrow('rustPendingStop');
+    }
+  });
+
+  test('FALSE PASS 5: a pin past its due date, or with a due that is not an ISO date, no longer excuses the stop', async () => {
+    for (const due of ['2020-01-01', 'soon', '2099-13-45', '2099-1-1']) {
+      await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: { ...pendingPin, due } }, refusals: [preimage], run: pending }),
+        tally())).rejects.toThrow('rustPendingStop pin');
     }
   });
 
