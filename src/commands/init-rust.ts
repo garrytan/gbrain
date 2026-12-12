@@ -7,9 +7,9 @@ import { configureGateway } from '../core/ai/gateway.ts';
 import { resolveSchemaEmbeddingDim } from '../core/embedding-dim-check.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { recordInitEmbedding } from './init-embedding-plane.ts';
-import { setInitJsonResult } from './init-json.ts';
+import { initJsonError, setInitJsonResult } from './init-json.ts';
 import { convertedLocalConfig } from './init-existing-engine.ts';
-import type { ResolvedAIOptions } from './init.ts';
+import { INIT_EMBEDDING_HINT, type ResolvedAIOptions } from './init.ts';
 
 /** Explicit opt-in creates a local store only: managed content requires its own Rust capability. */
 export async function initRust(opts: {
@@ -23,7 +23,11 @@ export async function initRust(opts: {
   const ai = opts.aiOpts;
   const pre = !ai.noEmbedding && ai.embedding_model
     ? resolveSchemaEmbeddingDim({ embedding_model: ai.embedding_model, embedding_dimensions: ai.embedding_dimensions }) : null;
-  if (pre && !pre.ok) throw new Error(pre.error);
+  if (pre && !pre.ok) {
+    console.error(`\nRefusing to init: ${pre.error}\n`);
+    if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: 'preflight_failed', error: pre.error }, 'config_error', pre.error, INIT_EMBEDDING_HINT));
+    process.exit(1);
+  }
   const identity = pre?.ok ? { embedding_model: pre.model, embedding_dimensions: pre.dim } : {};
   configureGateway({ ...identity, expansion_model: ai.expansion_model, chat_model: ai.chat_model, env: { ...process.env } });
   const embedding_check = await runInitEmbedCheck({ resolvedModel: identity.embedding_model, resolvedDim: identity.embedding_dimensions,
@@ -48,5 +52,7 @@ export async function initRust(opts: {
     saveConfig(config);
     if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check });
     else console.log(`Rust brain ready at ${database_path}. Managed storage is not enabled.`);
-  } finally { await engine.disconnect(); }
+  } finally {
+    try { await engine.disconnect(); } catch { /* best-effort: never hide the init outcome */ }
+  }
 }
