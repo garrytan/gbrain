@@ -20,7 +20,7 @@ import {
 import { registerGuardrailProvider, unregisterGuardrailProvider, type GuardrailInput } from '../src/core/guardrails.ts';
 import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
 import { runSourceScopedImageOcr } from '../src/core/import-background-chat.ts';
-import { embedStaleImages } from '../src/core/embed-stale-images.ts';
+import { embedStaleImages, planStaleImageWork } from '../src/core/embed-stale-images.ts';
 import { extractIncrementalF6ForSync } from '../src/core/facts/f6-incremental.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { JobDeferredError } from '../src/core/minions/errors.ts';
@@ -252,8 +252,16 @@ for (const backend of testBackends() as TestBackend[]) {
         await seedImg('source-b', 'b-vec.png', true);
         await seedImg('source-b', 'b-novec.png', false);
 
-        const dryA = await embedStaleImages(engine, { sourceId: 'source-a', dryRun: true });
-        const dryB = await embedStaleImages(engine, { sourceId: 'source-b', dryRun: true });
+        const planA = await planStaleImageWork(engine, { sourceId: 'source-a' });
+        const planB = await planStaleImageWork(engine, { sourceId: 'source-b' });
+        expect(planA.candidates).toBe(1);
+        expect(planA.ocrCount).toBe(1);
+        expect(planB.candidates).toBe(1);
+        expect(planB.imageEmbedCount).toBe(1);
+        expect(planB.ocrCount).toBe(0);
+
+        const dryA = await embedStaleImages(engine, { sourceId: 'source-a', dryRun: true, frozenPlan: planA });
+        const dryB = await embedStaleImages(engine, { sourceId: 'source-b', dryRun: true, frozenPlan: planB });
         // source-a image missing OCR IS a candidate; source-b image with visual vector is NOT a candidate;
         // source-b image missing its visual vector STILL IS a candidate (embeddings stay intact!).
         expect(dryA.candidates).toBe(1);
