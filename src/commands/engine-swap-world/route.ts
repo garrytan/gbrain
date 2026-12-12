@@ -12,6 +12,7 @@ import { spawnSync } from '../../core/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../../core/config.ts';
+import type { EngineConfig } from '../../core/types.ts';
 import { resolveServeGbrainCommand } from '../../core/serve-service.ts';
 import type { ServiceDefinition } from '../../core/engine-swap/plan.ts';
 import { SWAP_RECOVERY, swapRefusal } from '../../core/engine-swap/refusals.ts';
@@ -67,8 +68,18 @@ function sourceIdentity(config: GBrainConfig): string | null {
 /** Where the approved brain lives, for the refusal text and the keys to restore: never a user name or password. */
 function approvedBrainLabel(config: GBrainConfig): { where: string; keys: string } {
   const id = brainIdentity(toEngineConfig(config));
-  if (id?.engine === 'postgres') return { where: `the Postgres database ${id.identity.replace(/^postgres:\/\/[^@/]*@/, '').replace(/^postgres:\/\//, '')}`, keys: 'database_url' };
-  return { where: id ? `the PGLite brain at ${id.identity.replace(/^pglite:/, '')}` : 'the approved brain', keys: 'engine and database_path' };
+  if (!id) return { where: 'the approved brain', keys: 'engine and database_path' };
+  const kind = id.engine as NonNullable<EngineConfig['engine']>;
+  switch (kind) {
+    case 'postgres': return { where: `the Postgres database ${id.identity.replace(/^postgres:\/\/[^@/]*@/, '').replace(/^postgres:\/\//, '')}`, keys: 'database_url' };
+    case 'pglite': return { where: `the PGLite brain at ${id.identity.replace(/^pglite:/, '')}`, keys: 'engine and database_path' };
+    // A Rust brain has no brain identity (brainIdentity), so it never reaches here; it reads as the approved brain.
+    case 'rust': return { where: 'the approved brain', keys: 'engine and database_path' };
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
 }
 
 /** `brain_in_use` when the config file no longer names the brain the run verified (an operator repointed it mid-run). */
@@ -80,7 +91,8 @@ export function configuredSourceRefusal(approved: GBrainConfig, file: GBrainConf
   return swapRefusal('brain_in_use',
     `the configured brain changed while this run verified the brain it approved (${brain.where}). Restore ${brain.keys} in the gbrain config to that brain, then run gbrain engine swap --to rust --resume.`, why,
     { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume'], consent: [], actor: 'user', requires_exclusive: false, docs: SWAP_RECOVERY.brain_in_use.anchor,
-      verify: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--status', '--json'] },
+      // engine status is read-only and names a fenced or stopped swap run (refusals.ts ENGINE_STATUS_VERIFY).
+      verify: { argv: ['gbrain', 'engine', 'status', '--json'] },
       why: 'The configured brain is not the one this run approved and verified; the approved brain stays fenced until the config names it again.' });
 }
 

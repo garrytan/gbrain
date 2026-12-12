@@ -221,9 +221,9 @@ for (const arm of arms) {
 
     const journal = { failSwitched: false };
     scenario('a journal write that fails after the route was restored resumes to succeeded', () => ({
-      fs: { ...REAL_FS, write: (fd: number, data: string | Uint8Array) => {
-        if (journal.failSwitched && String(data).includes('"state": "switched"')) throw new Error('disk full');
-        REAL_FS.write(fd, data);
+      fs: { ...REAL_FS, write: (fd: number, data: Uint8Array) => {
+        if (journal.failSwitched && Buffer.from(data).toString('utf8').includes('"state": "switched"')) throw new Error('disk full');
+        return REAL_FS.write(fd, data);
       } },
     }), async w => {
       await writeAfterSwap(w.rust);
