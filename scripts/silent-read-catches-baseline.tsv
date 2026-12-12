@@ -954,6 +954,7 @@ src/core/cycle/synthesize-completion.ts#readManagedSourceIncarnation	capability_
 src/core/cycle/synthesize-completion.ts#readManagedSourceIncarnation	catch_empty	1
 src/core/cycle/synthesize-concepts.ts#resolveAtomConceptStems	promise_catch_empty	2
 src/core/cycle/synthesize-concepts.ts#runPhaseSynthesizeConcepts	capability_refusal_swallowed	1
+src/core/cycle/synthesize-concepts.ts#runPhaseSynthesizeConcepts	catch_empty	1
 src/core/cycle/synthesize-generations.ts#retirePreviousEnabled	promise_catch_empty	1
 src/core/cycle/synthesize-postprocess-deferral.ts#readPostprocessDeferrals	catch_empty	1
 src/core/cycle/synthesize-postprocess.ts#carriedTranscript	catch_empty	1

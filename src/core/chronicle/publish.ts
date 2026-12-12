@@ -60,13 +60,6 @@ export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, eventHash
 export const CHRONICLE_EVENT_INTENT = 'managed_maintenance_chronicle_event';
 export const CHRONICLE_RETIRE_INTENT = 'managed_maintenance_chronicle_retire';
 
-/** Deterministic conversation-source speaker attribution stamped on chronicle events (#7937). */
-export interface ChronicleEventAttribution {
-  attributedTo: 'user' | 'participant' | 'conversation';
-  speaker?: string;
-  speakers?: string[];
-}
-
 export interface BuiltChronicleEvent {
   slug: string;
   title: string;
@@ -81,28 +74,17 @@ export interface BuiltChronicleEvent {
 export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
   depthSlug: string; attendees: string[]; effectiveDate: string | null; tz: string; visibility: Visibility; depthHash: string;
   isoDay: (when: string, tz: string) => string; normalizeKind: (kind: string) => string;
-  attribution?: ChronicleEventAttribution;
 }): BuiltChronicleEvent {
   const who = ev.who.length ? ev.who : ctx.attendees;
   const when = ev.when || ctx.effectiveDate || ctx.isoDay(new Date(0).toISOString(), ctx.tz);
   const day = ctx.isoDay(when, ctx.tz);
   const hash = computeContentHash(`${who.join(',')}|${ev.what}|${ctx.depthSlug}`).slice(0, 8);
-  const event = {
-    when, who, what: ev.what, where: ev.where ?? null, kind: ctx.normalizeKind(ev.kind), depth: ctx.depthSlug,
-    ...(ctx.attribution ? {
-      attributed_to: ctx.attribution.attributedTo,
-      ...(ctx.attribution.speaker ? { speaker: ctx.attribution.speaker } : {}),
-      ...(ctx.attribution.speakers ? { speakers: ctx.attribution.speakers } : {}),
-    } : {}),
-  };
+  const event = { when, who, what: ev.what, where: ev.where ?? null, kind: ctx.normalizeKind(ev.kind), depth: ctx.depthSlug };
   return {
     slug: `life/events/${day}-${hash}`,
     title: ev.what.slice(0, 120),
     compiledTruth: `${ev.what} — see [[${ctx.depthSlug}]].`,
-    frontmatter: {
-      event, event_date: when, captured_via: CHRONICLE_CAPTURED_VIA, visibility: ctx.visibility, chronicle_depth_hash: ctx.depthHash,
-      ...(ctx.attribution ? { attributed_to: ctx.attribution.attributedTo } : {}),
-    },
+    frontmatter: { event, event_date: when, captured_via: CHRONICLE_CAPTURED_VIA, visibility: ctx.visibility, chronicle_depth_hash: ctx.depthHash },
     when, day, summary: ev.what,
   };
 }
