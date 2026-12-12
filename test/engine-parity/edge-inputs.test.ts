@@ -12,6 +12,8 @@
  *  - Why existing coverage misses it: the other parity files feed plain
  *    ASCII and ordinary accented text, so a different trim or fold rule never
  *    shows.
+ *  - Known finding: a text that starts with a BOM comes back without it from PGLite and with it from Postgres and Rust;
+ *    one case pins each arm's own answer (PGLite is not changed).
  *  - Seam: none. Real engines, typed methods only.
  *  - Every odd character is built with String.fromCharCode so the source stays
  *    ASCII and no editor or tool can rewrite it.
@@ -20,7 +22,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
-import { parityArms, pick } from './harness.ts';
+import { parityArms, pick, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
@@ -133,6 +135,41 @@ describe('engine parity: edge inputs', () => {
       },
     );
   }
+
+  // Known finding, pinned per arm: a text that STARTS with U+FEFF. PGLite (the reference arm) returns it without the
+  // BOM, because its result decoder (a TextDecoder) drops a leading BOM when it reads text back; the stored bytes are
+  // intact. Postgres and Rust return it unchanged, so Rust differs from the reference here. PGLite is not changed, so
+  // the text is not compared across arms: each arm is checked against its own pinned answer, and the case fails if any
+  // arm's answer changes (including PGLite starting to keep the BOM). What every arm still agrees on (slug, content
+  // hash, a BOM inside the timeline line, the tag-add and link-add results) is compared across arms as usual.
+  const WITHOUT_BOM_UNITS = '73 74 61 72 74';
+  const LEADING_BOM_PINS: Record<ParityBackend, string> = {
+    pglite: WITHOUT_BOM_UNITS,
+    postgres: `feff ${WITHOUT_BOM_UNITS}`,
+    rust: `feff ${WITHOUT_BOM_UNITS}`,
+  };
+  parityTest(
+    'leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it)',
+    { methods: ['putPage', 'getPage', 'addTag', 'getTags', 'addLink', 'getLinks'] },
+    async (engine, backend) => {
+      const text = `${BOM}start`;
+      const written = await engine.putPage('notes/edge-leading-bom', page(text, { compiled_truth: text, timeline: `- 2026-01-01 | ${text}` }));
+      const read = await engine.getPage('notes/edge-leading-bom');
+      expect(read).not.toBeNull();
+      await engine.addTag('notes/edge-leading-bom', text);
+      await engine.putPage('notes/edge-leading-bom-to', page('To'));
+      await engine.addLink('notes/edge-leading-bom', 'notes/edge-leading-bom-to', text, 'cites', 'manual');
+      const links = await engine.getLinks('notes/edge-leading-bom');
+      expect(links).toHaveLength(1);
+      const tags = await engine.getTags('notes/edge-leading-bom');
+      expect(tags).toHaveLength(1);
+      // The stored text comes back as this arm's own pinned answer.
+      expect({ backend, title: units(read!.title), body: units(read!.compiled_truth), tag: units(tags[0]), context: units(links[0]!.context) })
+        .toEqual({ backend, title: LEADING_BOM_PINS[backend], body: LEADING_BOM_PINS[backend], tag: LEADING_BOM_PINS[backend], context: LEADING_BOM_PINS[backend] });
+      // The rest agrees on every arm.
+      return { slug: written.slug, content_hash: read!.content_hash, timeline: units(read!.timeline) };
+    },
+  );
 
   // Frontmatter keys: integer-like keys sort numerically in a JS object, odd text keys stay distinct.
   parityTest(
