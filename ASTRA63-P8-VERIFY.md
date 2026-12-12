@@ -76,3 +76,16 @@ These are master's unchanged code and are not in part 8's diff. Ember main opens
 - Code (identical on origin/master and part 8): src/core/ops/files.ts:155 (`uploadUnchangedFile` writes the new bytes straight to the live `storagePath`, src/core/storage.ts:381-383), then :170-179 (`upsertFile` row write and the failure cleanup that deletes the object at `storagePath`).
 - Failing case: replace an existing file at the same storage path and make the row write fail (for example a constraint or connection error on `upsertFile`). Expected: the previous attachment stays readable. Actual: the old bytes were overwritten at :155 and the cleanup deletes the new bytes, so the old row points at nothing.
 - Fix sketch (~15-40 lines): upload to a temporary key and move it into place after the row commits, or skip cleanup when the path was live before the call.
+
+## Rust init findings (ruling EMBER-p9-successor-2)
+
+Confirmed by the part 9 owner (48ed5a09) with red tests on vorflux/p9-init-red 1e51f6e0ba (Astra 6.3 vorflux/part9-handoff section, audited 36fedde229; src/commands/init.ts and init-rust.ts are byte-identical on part 9 and part 8 2ec10be9e7; master has no `init --rust`, so this is part 8 code). Part 8 must-fixes before READY, test-first. Fixer: fxD.
+
+| ID | Verdict | One-line reason | Evidence | Fix kind | Owner / plan | Fix SHA |
+|---|---|---|---|---|---|---|
+| INIT-ROUTING | CONFIRMED (must-fix) | The keyless notice tells a Rust user to run `init --force --pglite`, which moves config off the populated brain.rust. | init.ts:137-146, 199-216, 687-696, 755-764; test/rust-init-audit-routing.test.ts @1e51f6e0ba | src | fxD | pending |
+| INIT-OPTIONS | CONFIRMED (must-fix) | `init --rust` drops --search-mode and --surface and prints a smaller success object. | init.ts:52-54, 146; init-rust.ts:13-16, 28-42; test/rust-init-audit-options.test.ts | src | fxD | pending |
+| INIT-CONFIG | CONFIRMED (must-fix) | A forced `init --rust` replaces the config file and drops mcp.publish_skills, self_upgrade and protocol_installed_at. | init-rust.ts:28-39; config.ts saveConfig; test/rust-init-audit-config.test.ts | src | fxD | pending |
+| INIT-ERRORS | CONFIRMED (should-fix, fixing) | A preflight failure is internal_error on Rust (config_error/preflight_failed on PGLite); the unconditional disconnect can mask the outcome. | init-rust.ts:18-22, 33-42; test/rust-init-audit-errors.test.ts | src | fxD | pending |
+| EMBED-UPGRADE | CONFIRMED (must-fix, new) | No working way to enable embeddings on an existing Rust brain: doctor's `init --force --embedding-model` is a silent no-op; `init --force --rust` is internal_error. | doctor suggestion text; init.ts / init-rust.ts; red test to be written by fxD | src | fxD | pending |
+| NO-EMBED-HINT | CONFIRMED (should-fix, new, fixing) | `init --rust --no-embedding` prints no deferred-setup hint, unlike PGLite. | init-rust.ts; red test to be written by fxD | src | fxD | pending |
