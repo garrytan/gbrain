@@ -398,6 +398,19 @@ describe('check-remote-flag-reads.ts', () => {
     expect(b.out).toContain('src/core/x.ts code is classed COMMENT but reads ctx.remote in code (lines 1)');
   });
 
+  // Astra mu-137: guard-self-test.sh runs this guard on the committed fixtures; the good one must pass and each bad one must
+  // fail for its own named reason only, not for a header every fixture lacks.
+  test('the committed guard fixtures: good passes, and each bad one fails only for the reason it names', () => {
+    const fixtures = join(REPO, 'test/fixtures/guards/check-remote-flag-reads.ts');
+    const fails = (variant: string) => {
+      const r = spawnSync('bun', [GUARD], { encoding: 'utf8', env: { ...process.env, GBRAIN_GUARD_ROOT: join(fixtures, variant) } });
+      return { code: r.status, fails: `${r.stdout}\n${r.stderr}`.split('\n').filter((l) => l.startsWith('FAIL:')) };
+    };
+    expect(fails('good')).toEqual({ code: 0, fails: [] });
+    expect(fails('bad')).toEqual({ code: 1, fails: ['FAIL: src/core/ops/pages.ts:3 1 ctx.remote read(s) in op:get_page (lines 3), the allowlist allows 0'] });
+    expect(fails('bad-ceiling')).toEqual({ code: 1, fails: ['FAIL: scripts/remote-flag-reads-baseline.tsv:1 the allowlist grew: its rows sum to 1, the ceiling is 0'] });
+  });
+
   // ---- round 20: the ratchet could be bypassed through history, class swaps, scanner gaps and a forgeable marker ----
 
   const SCRIPT = 'scripts/check-remote-flag-reads.ts';
