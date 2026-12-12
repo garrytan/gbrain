@@ -28,6 +28,7 @@ import { readOnlyMirrorForgetError } from './unbound-source.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import type { WriteRequest } from './model.ts';
+import { stampReplyReads } from './page-reply-policy.ts';
 import { prepareMemoryMutation } from './memory-prepare.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
 import { appliesHiddenCitationPolicy, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
@@ -516,9 +517,10 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const binding = target?.kind === 'unbound' ? await claimWorktree(ctx.engine, sourceId, target.root, undefined, undefined, { automatic: true })
     : target?.binding ?? null;
   // GST-359 D: a member's own-page withdrawal is recorded for that page alone and queues no semantic review.
+  const intent: Record<string, unknown> = { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) };
+  await stampReplyReads(ctx, intent, authority.remote, sourceId); // a `--as` preview's file-target refusals are worded as its member's key reads them
   const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation,
-    slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
-    intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
+    slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent, intent, authority,
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);

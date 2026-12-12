@@ -130,7 +130,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const struck = new Set(plan.affected.map(page => page.slug));
   const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
     if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
-    const target = { source_id: sourceId, worktree_id: row.worktree_id, slug, operation: row.operation };
+    const target = { source_id: sourceId, worktree_id: row.worktree_id, slug, operation: row.operation, intent: row.intent };
     if (isSegmentedPage(snapshot.page)) {
       // A segmented page's file is streamed from its segments under the ledger plus this withdrawal (export's overlay),
       // never rendered as one string, so a page of any size can be struck.
