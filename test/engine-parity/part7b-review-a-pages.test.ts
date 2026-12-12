@@ -32,6 +32,61 @@ const note = (title: string) => ({ type: 'note' as const, title, compiled_truth:
 const NFC = 'people/caf\u00e9';
 const NFD = 'people/cafe\u0301';
 
+parityTest('readFenceOriginGone and readFenceHoldFiles look a page up by its exact stored slug and source, never a folded slug or a widened empty source', { methods: ['readFenceOriginGone', 'readFenceHoldFiles', 'putPage', 'softDeletePage'] }, async (e, b) => {
+  await createSource(e, b, 'other');
+  await e.putPage('people/alice', note('Alice'));
+  await e.putPage(NFC, note('Cafe'));
+  await e.putPage('people/gone', note('Gone'));
+  await e.softDeletePage('people/gone');
+  await e.putPage('people/bob', note('Bob'), { sourceId: 'other' });
+  await setPageOrigin(e, b, 'people/alice', { sourceId: 'default', sourcePath: 'people/alice.md' });
+  const gone = (sourceId: string, slug: string) => settle(b, 'readFenceOriginGone', () => e.readFenceOriginGone(sourceId, slug));
+  const files = async (sourceIds: string[], slugs: string[]) => {
+    const answer = await settle(b, 'readFenceHoldFiles', () => e.readFenceHoldFiles(sourceIds, slugs));
+    // The SQL statement has no ORDER BY, so the rows are compared as a set.
+    return 'value' in answer ? { value: answer.value.map(r => `${r.source_id}/${r.slug}:${r.database_only}`).sort() } : answer;
+  };
+  const out = {
+    originExact: await gone('default', 'people/alice'),
+    originMixedCase: await gone('default', 'People/Alice'),
+    originNfcLive: await gone('default', NFC),
+    originNfdSpelling: await gone('default', NFD),
+    originSoftDeleted: await gone('default', 'people/gone'),
+    originEmptySource: await gone('', 'people/alice'),
+    originEmptySlug: await gone('default', ''),
+    originOtherSource: await gone('other', 'people/bob'),
+    originNulSlug: await gone('default', 'people/a\u0000b'),
+    originNulSource: await gone('de\u0000fault', 'people/alice'),
+    filesExact: await files(['default'], ['people/alice']),
+    filesMixedCase: await files(['default'], ['People/Alice']),
+    filesNfdSpelling: await files(['default'], [NFD]),
+    filesNfcLive: await files(['default'], [NFC]),
+    filesEmptySource: await files([''], ['people/alice']),
+    filesEmptyAmongSources: await files(['', 'default', 'other'], ['people/alice', 'people/bob']),
+    filesSoftDeleted: await files(['default'], ['people/gone']),
+    filesNulSlug: await files(['default'], ['people/alice', 'people/a\u0000b']),
+    filesNulSource: await files(['de\u0000fault'], ['people/alice']),
+    filesNulWithNoSlugs: await files(['de\u0000fault'], []),
+    filesNulWithNoSources: await files([], ['people/a\u0000b']),
+  };
+  // Positive: the exact keys answer. Controls: a folded or recomposed slug and an empty source answer as the exact SQL match does.
+  expect(out.originExact).toEqual({ value: false });
+  expect(out.originMixedCase).toEqual({ value: true });
+  expect(out.originNfcLive).toEqual({ value: false });
+  expect(out.originNfdSpelling).toEqual({ value: true });
+  expect(out.originSoftDeleted).toEqual({ value: true });
+  expect(out.originEmptySource).toEqual({ value: true });
+  expect(out.originOtherSource).toEqual({ value: false });
+  expect(out.filesExact).toEqual({ value: ['default/people/alice:false'] });
+  expect(out.filesMixedCase).toEqual({ value: [] });
+  expect(out.filesNfdSpelling).toEqual({ value: [] });
+  expect(out.filesNfcLive).toEqual({ value: ['default/' + NFC + ':true'] });
+  expect(out.filesEmptySource).toEqual({ value: [] });
+  expect(out.filesEmptyAmongSources).toEqual({ value: ['default/people/alice:false', 'other/people/bob:true'] });
+  expect(out.filesSoftDeleted).toEqual({ value: [] });
+  return out;
+});
+
 /** `iso` plus `delta` microseconds, as an ISO text with six fraction digits. */
 function shifted(iso: string, delta: number): string {
   const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{6})Z$/.exec(iso);

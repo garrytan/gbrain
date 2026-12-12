@@ -27,8 +27,6 @@ const whole = (_member: string, _what: string, ...values: number[]): void => {
     throw Object.assign(new Error(range ? `value "${String(v)}" is out of range for type bigint` : `invalid input syntax for type bigint: "${String(v)}"`), { code: range ? '22003' : '22P02' });
   }
 };
-/** SQL `btrim(text)` with no character set strips U+0020 only; JavaScript `trim()` also strips tabs, U+00A0, U+FEFF and other whitespace. */
-const SPACES_AROUND = /^ +| +$/g;
 const tierRow = (row: { id: number; trust_tier: string | null } | null) => row && { id: Number(row.id), trust_tier: row.trust_tier };
 
 export const countRelinkCandidates: Member<'countRelinkCandidates'> = async (brain, sourceId) => Number(await call('countRelinkCandidates', () => brain.countRelinkCandidates({ sourceId })));
@@ -159,22 +157,12 @@ export const readRowTrustTier: Member<'readRowTrustTier'> = async (brain, table,
   return await call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
 };
 
-type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;
-/** Whether `slug` is deleted (or gone) in `sourceId`: the store's page snapshot with deleted pages included, as the SQL reads `pages` by exact slug. */
-export const readFenceOriginGone: Member<'readFenceOriginGone'> = async (brain, sourceId, slug) => {
-  const snapshot: StoredPage = await call('readFenceOriginGone', () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }), { sourceId, slug });
-  return snapshot === null || snapshot.page.deleted_at != null;
-};
-export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = async (brain, sourceIds, slugs) => {
-  const rows: Array<{ source_id: string; slug: string; database_only: boolean }> = [];
-  for (const sourceId of new Set(sourceIds)) {
-    for (const slug of new Set(slugs)) {
-      const snapshot: StoredPage = await call('readFenceHoldFiles', () => brain.readPageSnapshot(slug, { sourceId }), { sourceId, slug });
-      if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: (snapshot.page.source_path ?? '').replace(SPACES_AROUND, '') === '' });
-    }
-  }
-  return rows;
-};
+/** Whether `slug` is deleted (or gone) in exactly `sourceId`: one native read by exact key, as the SQL reads `pages` by `source_id = $1 AND slug = $2`. */
+export const readFenceOriginGone: Member<'readFenceOriginGone'> = (brain, sourceId, slug) =>
+  call('readFenceOriginGone', () => brain.readFenceOriginGone(sourceId, slug), { sourceId, slug });
+/** The live pages among the sources and slugs, from one native read under one snapshot (the SQL names them with `= ANY(...)`). */
+export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = (brain, sourceIds, slugs) =>
+  call('readFenceHoldFiles', () => brain.readFenceHoldFiles([...sourceIds], [...slugs]));
 
 export const listRecordedFenceItemKeys: Member<'listRecordedFenceItemKeys'> = (brain, key, itemKeys) =>
   call('listRecordedFenceItemKeys', () => brain.listRecordedFenceItemKeys(key, [...itemKeys]), { sourceId: key.sourceId });

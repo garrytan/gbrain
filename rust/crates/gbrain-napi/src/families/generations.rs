@@ -453,6 +453,29 @@ impl Brain {
         self.run(env, move |s| s.has_bodyless_page_version(&source_id, &slug))
     }
 
+    /// `readFenceOriginGone(sourceId, slug)`: resolves whether the exact page is deleted or missing.
+    #[napi]
+    pub fn read_fence_origin_gone<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slug: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_fence_origin_gone(&source_id, &slug))
+    }
+
+    /// `readFenceHoldFiles(sourceIds, slugs)`: resolves the live pages among the sources and slugs
+    /// with whether each is database-only, from one snapshot.
+    #[napi]
+    pub fn read_fence_hold_files<'env>(
+        &self,
+        env: &'env Env,
+        source_ids: Vec<String>,
+        slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_fence_hold_files(&source_ids, &slugs))
+    }
+
     /// `listFenceVersionBodies(sourceId, slug, before, limit)`: resolves one batch of the
     /// versions that carry a facts fence, newest first.
     #[napi]
