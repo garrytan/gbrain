@@ -10,7 +10,7 @@ import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, SourceMovementBinding, SourceMovementRows } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
-import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
+import type { ReceiptBudget, ReservationWindowRow } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs, HeldCoverageRow } from '../engine-sql/sync-hold-reads.ts';
@@ -84,6 +84,8 @@ export interface PersistenceMembers {
   selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;
   listHostConsumerRows(hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<ConsumerRowRead[]>;
   stampWorktreeHeartbeats(hostId: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  /** `{ id, sequence, compacted }` of up to `limit` requests after sequence `after`, in sequence order (the compacted-reservation sweep). */
+  listReservationsAfter(after: string, limit: number): Promise<ReservationWindowRow[]>;
   readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
   listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
   readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;

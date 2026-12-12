@@ -201,6 +201,18 @@ export async function completeHousekeepingTurn(exec: SqlExecutor, turn: { op: st
   await exec.executeRaw(COMPLETE_HOUSEKEEPING_TURN_SQL, [turn.op, turn.hostId], opts);
 }
 
+/** `listReservationsAfter`: $1 the sequence to read after, $2 the most rows. */
+export const RESERVATIONS_AFTER_SQL = `SELECT id,sequence::text AS sequence,compacted
+    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY sequence LIMIT $2`;
+
+/** One request of the compacted-reservation sweep window. */
+export interface ReservationWindowRow { id: string; sequence: string; compacted: boolean }
+
+/** Up to `limit` requests after sequence `after`, in sequence order. */
+export function listReservationsAfter(exec: LegacyUnscopedRead, after: string, limit: number): Promise<ReservationWindowRow[]> {
+  return exec.executeRaw<ReservationWindowRow>(RESERVATIONS_AFTER_SQL, [after, limit]);
+}
+
 export const RECEIPT_BUDGET_SQL = `SELECT (SELECT value FROM config WHERE key=$1) AS retention,(SELECT terminal_bytes::text FROM persistence_counters WHERE key='brain') AS used,
       to_char((now()-($2::double precision*interval '1 day')) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`;
 

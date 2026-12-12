@@ -2,6 +2,9 @@
  * C1 journal parity: the receipt housekeeping pass (persistence/compaction-pass.ts `housekeepReceipts`) and the reads
  * it starts with, on every arm (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
+ * The compacted-reservation sweep (persistence/receipt-true-up.ts `sweepCompactedReservations`) walks the journal in
+ * sequence order through `listReservationsAfter` and records how far it got.
+ *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the receipt target is the stored `persistence.housekeeping.receipt_target_bytes` as a whole number,
  *    the default (8 GiB) when unset, and an `invalid_params` refusal for any other text. `readStoredConfigValue` is the
@@ -18,6 +21,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { housekeepReceipts } from '../../src/core/persistence/compaction-pass.ts';
+import { COMPACTED_SWEEP_KEY, sweepCompactedReservations } from '../../src/core/persistence/receipt-true-up.ts';
 import { DEFAULT_RECEIPT_TARGET_BYTES, RECEIPT_RETENTION_KEY, RECEIPT_TARGET_KEY, readReceiptTargetBytes } from '../../src/core/persistence/limits.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
@@ -36,17 +40,17 @@ async function strictly<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** Admits one queued put_page outside a transaction, so the brain counter reserves 4096 terminal bytes. */
-async function admitOne(engine: BrainEngine): Promise<void> {
+async function admitOne(engine: BrainEngine, requestId = 'b0000000-0000-4000-8000-00000000c1a1'): Promise<string> {
   const source = await engine.readSourceMembership('default');
   const keys = ['principal:local_cli:c1hk-writer', 'brain'];
   await engine.lockPersistenceCounters(keys);
-  await engine.insertWriteRequest({
-    principalKind: 'local_cli', principalId: 'c1hk-writer', requestId: 'b0000000-0000-4000-8000-00000000c1a1', operation: 'put_page', sourceId: 'default',
+  return (await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId: 'c1hk-writer', requestId, operation: 'put_page', sourceId: 'default',
     sourceIncarnation: source!.incarnation, pageId: null, slug: 'notes/c1hk-example', worktreeId: null, topologyGeneration: null,
     digest: 'd'.repeat(64), intent: { kind: 'put_page', slug: 'notes/c1hk-example' }, authority: { scopes: ['write'] }, intentBytes: 100,
     terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'c1hk', admitterHostId: null, counterKeys: keys,
     clientRequestId: null, state: 'queued', deferredRefreshId: null,
-  });
+  })).id;
 }
 
 /** The error code a call rejects with, or 'resolved'. */
@@ -99,11 +103,53 @@ describe('engine parity: C1 journal receipt housekeeping', () => {
     expect(answers).toEqual({ budget: { retention: null, used: 4096, cutoffDays: 7 }, explicitRetention: kept, targetOff: kept, withinTarget: kept });
     return answers;
   });
+
+  // The sweep walks every request once, `scan` at a time, then records `done`; none is compacted, so it frees nothing.
+  parityTest('the compacted-reservation sweep walks the journal in sequence order and then records done', {
+    methods: ['listReservationsAfter', 'getConfig', 'setConfig', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+    timeout: 60000,
+  }, async engine => {
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push(await admitOne(engine, `b0000000-0000-4000-8000-00000000c1b${n}`));
+    const all = await strictly(() => engine.listReservationsAfter('0', 10));
+    const base = BigInt(all[0]!.sequence);
+    // Each window row as the position of its request among those admitted, its sequence past the first, and compacted.
+    const shape = (rows: typeof all) => rows.map(r => ({ request: ids.indexOf(r.id), step: Number(BigInt(r.sequence) - base), compacted: r.compacted }));
+    const windows = {
+      all: shape(all),
+      firstTwo: shape(await strictly(() => engine.listReservationsAfter('0', 2))),
+      afterFirst: shape(await strictly(() => engine.listReservationsAfter(all[0]!.sequence, 10))),
+      afterLast: shape(await strictly(() => engine.listReservationsAfter(all[2]!.sequence, 10))),
+    };
+    const cursor = async () => {
+      const value = await engine.getConfig(COMPACTED_SWEEP_KEY);
+      return value === null || value === 'done' ? value : Number(BigInt(value) - base);
+    };
+    const passes: Array<{ result: { freed_bytes: number; done: boolean }; cursor: number | string | null }> = [];
+    for (let i = 0; i < 3; i++) passes.push({ result: await strictly(() => sweepCompactedReservations(engine, 2)), cursor: await cursor() });
+    const answers = { windows, passes };
+    expect(answers.windows.all.map(r => r.request)).toEqual([0, 1, 2]);
+    expect(answers).toEqual({
+      windows: {
+        all: windows.all,
+        firstTwo: windows.all.slice(0, 2),
+        afterFirst: windows.all.slice(1),
+        afterLast: [],
+      },
+      passes: [
+        { result: { freed_bytes: 0, done: false }, cursor: windows.all[1]!.step },
+        { result: { freed_bytes: 0, done: false }, cursor: windows.all[2]!.step },
+        { result: { freed_bytes: 0, done: true }, cursor: 'done' },
+      ],
+    });
+    expect(windows.all.every(r => r.compacted === false)).toBe(true);
+    return answers;
+  });
 });
 
 // Every read must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal housekeeping case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-housekeeping.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

@@ -11,10 +11,13 @@ export const completeHousekeepingTurn: StoreMember<[turn: { op: string; hostId: 
   await storeCall({ member: 'completeHousekeepingTurn' }, () => brain.completeHousekeepingTurn(turn));
 };
 
-import type { ReceiptBudget } from '../../engine-sql/persistence-housekeeping.ts';
+import type { ReceiptBudget, ReservationWindowRow } from '../../engine-sql/persistence-housekeeping.ts';
 import { requestRow } from '../store-codec.ts';
 export const readReceiptBudget: StoreMember<[retentionKey: string, floorDays: number], ReceiptBudget> = (brain, retentionKey, floorDays) =>
   storeCall({ member: 'readReceiptBudget' }, () => brain.readReceiptBudget(retentionKey, floorDays));
+
+export const listReservationsAfter: StoreMember<[after: string, limit: number], ReservationWindowRow[]> = (brain, after, limit) =>
+  storeCall({ member: 'listReservationsAfter' }, () => brain.listReservationsAfter(after, limit));
 
 export const listCompactableReceipts: StoreMember<[retentionDays: number], Record<string, unknown>[]> = async (brain, retentionDays) => {
   const rows = await storeCall({ member: 'listCompactableReceipts' }, () => brain.listCompactableReceipts(retentionDays)) as unknown[];

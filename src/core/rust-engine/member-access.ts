@@ -361,7 +361,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasClaimableWrite', 'selectClaimableWrite',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
-  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters', 'listSourceBindingsForMovement',
+  'readReceiptBudget', 'listReservationsAfter', 'listCompactableReceipts', 'listCapacityCounters', 'listSourceBindingsForMovement',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',

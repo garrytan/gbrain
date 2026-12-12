@@ -4611,6 +4611,7 @@
         "listRequestsForSlugs": "none",
         "listRequestsHoldingStagings": "none",
         "listRequestsRecordingReasons": "none",
+        "listReservationsAfter": "none",
         "listRestatedPrivateCopies": "none",
         "listRestrictedIdentityMembers": "none",
         "listRevivalPages": "none",
