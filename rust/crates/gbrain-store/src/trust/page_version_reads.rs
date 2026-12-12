@@ -7,10 +7,10 @@
 //!
 //! Each reads records the page, version and proposal families already keep; nothing here writes.
 
+use super::TrustTier;
 use crate::env::iso;
 use crate::error::Result;
 use crate::pages::{VersionRecord, read_page_by_id};
-use super::TrustTier;
 use crate::{Store, get_json, keys};
 use serde_json::{Value, json};
 
