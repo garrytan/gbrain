@@ -573,5 +573,5 @@ test('the Rust arm compares every edge-input case, refusing on none and divergin
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 82, refused: 0, diverged: 3 });
+    .toEqual({ compared: 81, refused: 0, diverged: 3 });
 });

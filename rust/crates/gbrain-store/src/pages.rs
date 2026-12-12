@@ -1306,7 +1306,10 @@ pub(crate) fn put_page_in(
         && (prior.compiled_truth.is_null() || !blank(&prior.compiled_truth))
     {
         let size = if prior.compiled_truth.is_null() {
-            "segmented".to_string()
+            // PGLite and Postgres give the stored size in bytes; a shell no flip has published, or a NULL
+            // column, is read as 0 the way `Number(null)` is.
+            let bytes = crate::page_body::segmented_body_bytes(&*tx, prior.id)?.unwrap_or(0);
+            format!("{bytes} bytes, segmented")
         } else {
             format!("{} chars", prior.compiled_truth.encode_utf16().count())
         };
