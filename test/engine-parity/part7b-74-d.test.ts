@@ -110,6 +110,33 @@ parityTest('listRetainedVersionBodies lists a page\'s inline version bodies newe
     return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)) };
   }));
 
+/** The SQLSTATE a rejected call carries, or null when it answered; a panic-derived `internal_error` is a failure, not an answer. */
+const sqlstate = async (run: () => Promise<unknown>): Promise<string | null> => {
+  try { await run(); return null; } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    expect(code, `an error with no SQLSTATE: ${String((error as Error)?.message)}`).not.toBe('internal_error');
+    expect(typeof code).toBe('string');
+    return code as string;
+  }
+};
+
+parityTest('listRetainedVersionBodies rejects a negative limit as SQL does (2201W), whatever the page, and answers a zero limit with nothing', { methods: ['listRetainedVersionBodies', 'putPage', 'createVersion'] }, async (e, b) =>
+  strict(b, ['listRetainedVersionBodies'], async () => {
+    const first = await page(e, 'notes/d-limit', 'first body');
+    await page(e, 'notes/d-limit', 'second body');
+    await e.createVersion('notes/d-limit');
+    const out = {
+      negativeExisting: await sqlstate(() => e.listRetainedVersionBodies(Number(first.id), -1)),
+      negativeMissing: await sqlstate(() => e.listRetainedVersionBodies(999_999, -1)),
+      negativeLarge: await sqlstate(() => e.listRetainedVersionBodies(Number(first.id), -5_000)),
+      zero: await e.listRetainedVersionBodies(Number(first.id), 0),
+      zeroMissing: await e.listRetainedVersionBodies(999_999, 0),
+      one: (await e.listRetainedVersionBodies(Number(first.id), 1)).map(r => r.compiled_truth),
+    };
+    expect(out).toEqual({ negativeExisting: '2201W', negativeMissing: '2201W', negativeLarge: '2201W', zero: [], zeroMissing: [], one: ['second body'] });
+    return out;
+  }));
+
 parityTest('readPageSourcePath reads the source path of a live page, null for a page that has none and nothing for a deleted, other-source or missing page', { methods: ['readPageSourcePath', 'putPage', 'softDeletePage'] }, async (e, b) =>
   strict(b, ['readPageSourcePath'], async () => {
     await createSource(e, b, 'other-d');
@@ -217,6 +244,29 @@ parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle a
     expect(await state(kept)).toMatchObject({ row_num: 5, expired: false });
     expect(await state(five)).toMatchObject({ row_num: null, expired: true });
     return { one: await state(one), two: await state(two), three: await state(three), four: await state(four), five: await state(five) };
+  }));
+
+parityTest('restoreUnwithdrawnFact fails with the integer overflow error, and changes nothing, when the next free row number does not fit', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireFact', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const out: Record<string, unknown> = {};
+    for (const expiredMax of [false, true]) {
+      const slug = `notes/d-overflow-${expiredMax ? 'expired' : 'live'}`;
+      await page(e, slug);
+      const [retired, taker, top] = (await e.insertFacts([fact('Retired overflow', { row_num: 1, source_markdown_slug: slug }), fact('Holds the number', { row_num: 2, source_markdown_slug: slug }),
+        fact('At the integer limit', { row_num: 2_147_483_647, source_markdown_slug: slug })] as never, { source_id: 'default' })).ids.map(Number) as [number, number, number];
+      if (expiredMax) expect(await e.expireFact(top)).toBe(true);
+      await seedRetirement(e, b, slug, [{ id: retired, row_num: 2, fact: 'Retired overflow', visibility: 'world', expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' }]);
+      await e.expireAndDetachFact('default', retired);
+      const listed = (await e.listUnwithdrawnFacts(['default'], slug, 'fact_fence')).find(r => Number(r.id) === retired)!;
+      const snapshot = async () => (await e.listFactRowsByIds(['default'], [retired, taker, top])).map(r => ({ id: Number(r.id) === retired ? 'retired' : Number(r.id) === taker ? 'taker' : 'top', row_num: r.row_num, expired: r.expired_at !== null }));
+      const before = await snapshot();
+      const code = await sqlstate(() => e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug, id: retired, retiredAt: listed.expired_at, preimage: listed.preimage } as never)));
+      expect(code).toBe('22003');
+      expect(await snapshot()).toEqual(before);
+      expect(before.find(r => r.id === 'retired')).toMatchObject({ row_num: null, expired: true });
+      out[expiredMax ? 'expiredMax' : 'liveMax'] = { code, after: await snapshot() };
+    }
+    return out;
   }));
 
 const hold = (e: BrainEngine, kind: string, owner: string, holdId: string, sourceId = 'default') =>

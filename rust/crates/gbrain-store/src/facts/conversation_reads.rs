@@ -1208,10 +1208,40 @@ mod tests {
             &head("conversations/x", archive(json!({ "cron_job": "other" }))),
             &allow
         ));
-        // No cron_job: the slug label decides; a cron slug with no archive harness stays.
+        // No cron_job: the slug label decides.
         assert!(!cron_page_excluded(&head(slug, archive(json!({}))), &allow));
         assert!(cron_page_excluded(&head(slug, archive(json!({}))), &[]));
-        assert!(!cron_page_excluded(&head(slug, json!({})), &[]));
+        // A cron page with no archive harness (none at all, an archive without one, or a null one) is judged like an
+        // openclaw one: the SQL's unknown comparison drops it unless its job is allowed.
+        assert!(cron_page_excluded(&head(slug, json!({})), &[]));
+        assert!(cron_page_excluded(
+            &head(slug, json!({ "transcript_archive": {} })),
+            &[]
+        ));
+        assert!(cron_page_excluded(
+            &head(slug, json!({ "transcript_archive": { "harness": null } })),
+            &[]
+        ));
+        assert!(!cron_page_excluded(&head(slug, json!({})), &allow));
+        assert!(cron_page_excluded(
+            &head(
+                "conversations/x",
+                json!({ "transcript_archive": { "cron_job": "other" } })
+            ),
+            &allow
+        ));
+        assert!(!cron_page_excluded(
+            &head(
+                "conversations/x",
+                json!({ "transcript_archive": { "cron_job": "Nightly Sync" } })
+            ),
+            &allow
+        ));
+        // A page that is no cron page stays whatever its harness.
+        assert!(!cron_page_excluded(
+            &head("conversations/openclaw/2026-05-01/chat", json!({})),
+            &[]
+        ));
         // A cron_job whose name normalizes to nothing is not allowed by the slug label.
         assert!(cron_page_excluded(
             &head(slug, archive(json!({ "cron_job": "???" }))),

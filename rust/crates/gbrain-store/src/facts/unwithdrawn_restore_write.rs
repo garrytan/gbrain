@@ -7,7 +7,7 @@
 use super::{FactRecord, bigint, page_rows, read_fact, write_fact};
 use crate::Store;
 use crate::env::iso;
-use crate::error::{Result, StoreError};
+use crate::error::{NUMERIC_VALUE_OUT_OF_RANGE, Result, StoreError};
 use crate::links::no_nul;
 use crate::persistence::projection_queue::parse_timestamptz;
 use serde::Deserialize;
@@ -111,6 +111,8 @@ impl Store {
                 {
                     Some(n)
                 }
+                // SQL: `max(row_num) + 1` over an integer column, which raises 22003 past i32::MAX; a wrapped number
+                // or a panic would be a different answer. Nothing has been built or written yet.
                 Some(_) => Some(
                     others
                         .iter()
@@ -118,7 +120,10 @@ impl Store {
                         .filter_map(|o| o.row_num)
                         .max()
                         .unwrap_or(0)
-                        + 1,
+                        .checked_add(1)
+                        .ok_or_else(|| {
+                            StoreError::new(NUMERIC_VALUE_OUT_OF_RANGE, format!("{OP}: integer out of range"))
+                        })?,
                 ),
             };
             let mut new = old.clone();
