@@ -10,9 +10,10 @@ use crate::cli_reads::doctor_terminal::{Journal, TerminalRules};
 use crate::error::Result;
 use crate::journal::RequestRecord;
 use crate::pages::read_page;
-use crate::persistence::{all_requests, extra_bool, uuid_param};
+use crate::persistence::{all_requests, extra_bool};
 use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::repair_failed_writes::{drift_refusal, guard_refusal, text_of};
+use crate::trust::belief_lifetimes::canonical_uuid;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -251,7 +252,7 @@ impl Store {
         no_nul_pg(&texts_of(&[ids]))?;
         let ids = ids
             .iter()
-            .map(|id| uuid_param(id, "listLaterRequestCounts id"))
+            .map(|id| canonical_uuid(id))
             .collect::<Result<BTreeSet<_>>>()?;
         let read = self.read()?;
         let all = all_requests(&*read)?;
@@ -297,7 +298,7 @@ impl Store {
         no_nul_pg(&texts_of(&[ids]))?;
         let ids = ids
             .iter()
-            .map(|id| uuid_param(id, "listSupersedingRequests id"))
+            .map(|id| canonical_uuid(id))
             .collect::<Result<BTreeSet<_>>>()?;
         let read = self.read()?;
         let all = sorted(&*read)?;

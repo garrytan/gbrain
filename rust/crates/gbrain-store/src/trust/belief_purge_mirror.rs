@@ -9,7 +9,7 @@
 use super::belief_events::{CLAIMS, part_key};
 use super::belief_history::{id_range, index_entries, load_event, subject_kind_prefix};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
-use crate::env::{is_uuid, iso};
+use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::purge::outcome_marker;
 use crate::facts::source_rows;
@@ -65,17 +65,6 @@ fn ledger_names_request(read: &dyn KvRead, ledger: u8, request: &str) -> Result<
         !found && failure.is_none()
     })?;
     failure.map_or(Ok(found), Err)
-}
-
-/// `text::uuid` of a request id, lower-cased as Postgres stores it.
-fn request_uuid(op: &str, text: &str) -> Result<String> {
-    if is_uuid(text) {
-        Ok(text.to_lowercase())
-    } else {
-        Err(StoreError::invalid(format!(
-            "{op}: invalid input syntax for type uuid: \"{text}\""
-        )))
-    }
 }
 
 impl Store {
@@ -249,7 +238,7 @@ impl Store {
     /// `hasPurgeTombstoneForRequest(requestId)`: whether a fact, take or page purge tombstone carries the request.
     pub fn has_purge_tombstone_for_request(&self, request_id: &str) -> Result<bool> {
         no_nul_pg(&[request_id])?;
-        let request = request_uuid("hasPurgeTombstoneForRequest", request_id)?;
+        let request = canonical_uuid(request_id)?;
         let read = self.read()?;
         // The fact purge ledger (`F 0x0F`), the take purge ledger (`F 0x10`) and the page purge ledger (`F 0x0C`).
         for ledger in [0x0F, 0x10, 0x0C] {
