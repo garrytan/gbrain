@@ -197,8 +197,7 @@ async function mixedVersionWarnings(engine: BrainEngine): Promise<string[]> {
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, includeAmbiguous: boolean, facts: ExtractorFactCandidate[]) {
-  const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
-    'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+  const sources = await engine.listSourceIncarnations(scope.source_ids);
   return { kind: 'extractor-facts-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids, include_ambiguous: includeAmbiguous }, facts };
 }
 
@@ -212,9 +211,7 @@ async function finishedPages(engine: BrainEngine, hash: string, pages: Extractor
   if (!pages.length) return new Set();
   const committed = await engine.listCommittedRestorePages([...new Set(pages.map(p => p.source_id))], [...new Set(pages.map(p => p.slug))], hash,
     pages.map(p => p.request_id));
-  const active = await engine.executeRaw<{ id: number | string }>(
-    'SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND expired_at IS NULL AND row_num IS NOT NULL', [pages.flatMap(p => p.facts.map(f => f.id))]);
-  const restored = new Set(active.map(row => Number(row.id)));
+  const restored = new Set(await engine.listActivePositionedFactIds(pages.flatMap(p => p.facts.map(f => f.id))));
   const done = new Set(committed.map(row => `${row.source_id}\u0000${row.slug}`));
   for (const page of pages) if (page.facts.every(f => restored.has(f.id))) done.add(`${page.source_id}\u0000${page.slug}`);
   return done;
@@ -230,9 +227,8 @@ export const extractorFactsRepair: RepairHandler = {
       const managed = await managedPersistenceEnabled(engine);
       const facts = await classifyExtractorFacts(engine, scope.source_ids, { managed });
       const hash = previewHash(await hashParts(engine, scope, includeAmbiguous, facts));
-      const pageIds = new Map((await engine.executeRaw<{ id: number | string; source_id: string; slug: string }>(
-        'SELECT id, source_id, slug FROM pages WHERE source_id=ANY($1::text[]) AND slug=ANY($2::text[]) AND deleted_at IS NULL',
-        [scope.source_ids, [...new Set(facts.map(f => f.slug))]])).map(row => [`${row.source_id}\u0000${row.slug}`, Number(row.id)]));
+      const pageIds = new Map((await engine.listLivePageIdsBySlugs(scope.source_ids, [...new Set(facts.map(f => f.slug))]))
+        .map(row => [`${row.source_id}\u0000${row.slug}`, Number(row.id)]));
       const pages = new Map<string, ExtractorFactsPage>();
       for (const fact of facts) {
         if (fact.class === 'excluded' || fact.class === 'ambiguous' && !includeAmbiguous) continue;

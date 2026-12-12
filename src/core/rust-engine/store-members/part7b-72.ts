@@ -8,7 +8,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { PageKind } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
@@ -27,6 +27,8 @@ const whole = (_member: string, _what: string, ...values: number[]): void => {
     throw Object.assign(new Error(range ? `value "${String(v)}" is out of range for type bigint` : `invalid input syntax for type bigint: "${String(v)}"`), { code: range ? '22003' : '22P02' });
   }
 };
+/** SQL `btrim(text)` with no character set strips U+0020 only; JavaScript `trim()` also strips tabs, U+00A0, U+FEFF and other whitespace. */
+const SPACES_AROUND = /^ +| +$/g;
 const tierRow = (row: { id: number; trust_tier: string | null } | null) => row && { id: Number(row.id), trust_tier: row.trust_tier };
 
 export const countRelinkCandidates: Member<'countRelinkCandidates'> = async (brain, sourceId) => Number(await call('countRelinkCandidates', () => brain.countRelinkCandidates({ sourceId })));
@@ -81,9 +83,13 @@ export const countSegmentedVersionsOfPage: Member<'countSegmentedVersionsOfPage'
 export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (brain, q) => call('listFactsFromQuotedPages', () => brain.listFactsFromQuotedPages({
   ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
 
+/**
+ * `days` goes to the store as the text the SQL concatenates (`String(days)`), and the store casts it as `(days || ' days')::interval`
+ * does: the fraction as microseconds, 22007 for a spelling with an exponent, `NaN` or `Infinity`, 22015 for whole days outside `int4`,
+ * 22008 for a cutoff outside the timestamp range. As the SQL's per-row expression, the cast runs only once a held row is produced.
+ */
 export const listHeldHomeRows: Member<'listHeldHomeRows'> = async (brain, sourceId, days) => {
-  if (!Number.isSafeInteger(days)) refuseMember('listHeldHomeRows', 'a day count that is not a whole number');
-  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
+  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days: String(days) })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
 };
 /** The store answers the held fence rows whose page is gone, `id` a number and `created_at` the `timestamptz::text`, as master's statement reads them. */
 export const listOrphanedFenceHoldRows: Member<'listOrphanedFenceHoldRows'> = async (brain, sourceIds, kinds, filter = {}) => {
@@ -145,7 +151,13 @@ export const readWithdrawalAnchor: Member<'readWithdrawalAnchor'> = (brain, fact
   whole('readWithdrawalAnchor', 'a fact id', factId);
   return call('readWithdrawalAnchor', () => brain.readWithdrawalAnchor({ factId, sourceId }), { sourceId });
 };
-export const readRowTrustTier: Member<'readRowTrustTier'> = (brain, table, id) => call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
+/** A table the SQL reads is checked before the id, as the SQL checks it before it binds one; the id then fails the bigint cast as it does there (22P02, not the store's own code). */
+export const readRowTrustTier: Member<'readRowTrustTier'> = async (brain, table, id) => {
+  // The SQL helper's own refusal (engine-sql/part7b-72.ts readRowTrustTier): a plain error, before any read or id cast.
+  if (table !== 'facts' && table !== 'takes' && table !== 'pages') throw new Error(`readRowTrustTier: unknown table ${String(table)}`);
+  whole('readRowTrustTier', 'id', id);
+  return await call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
+};
 
 type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;
 /** Whether `slug` is deleted (or gone) in `sourceId`: the store's page snapshot with deleted pages included, as the SQL reads `pages` by exact slug. */
@@ -158,7 +170,7 @@ export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = async (brain, so
   for (const sourceId of new Set(sourceIds)) {
     for (const slug of new Set(slugs)) {
       const snapshot: StoredPage = await call('readFenceHoldFiles', () => brain.readPageSnapshot(slug, { sourceId }), { sourceId, slug });
-      if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: !snapshot.page.source_path?.trim() });
+      if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: (snapshot.page.source_path ?? '').replace(SPACES_AROUND, '') === '' });
     }
   }
   return rows;

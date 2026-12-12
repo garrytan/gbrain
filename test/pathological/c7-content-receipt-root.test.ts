@@ -31,7 +31,7 @@ import { runManagedSourceLifecycle } from '../../src/core/persistence/source-lif
 import { resolveRepairScope, runRepair } from '../../src/core/repair/core.ts';
 import { ownedContentFreshness } from '../../src/core/shared-skills/content-freshness.ts';
 import { contentSetupKey } from '../../src/core/shared-skills/setup.ts';
-import { failTransactionAt } from '../helpers/fail-transaction.ts';
+import { failTransactionAt, failTransactionMemberAt } from '../helpers/fail-transaction.ts';
 import { reviewedWriterIntent } from '../helpers/writer-admin-intent.ts';
 import { expectItemFailure, expectOthersUnchanged, expectUnitNotAborted, managedBrain, pathologicalArms, renderFix, runScopedErrors, snapshotItems } from './harness.ts';
 
@@ -176,9 +176,11 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       expect(await receipt(engine, 'default')).toMatchObject({ root: OLD_ROOT });
       await expect(repairKind(engine, { apply: true, expect: 'f'.repeat(64) })).rejects.toMatchObject({ code: 'preview_changed' });
       const injected = runScopedErrors()[0]!.error();
-      const restore = failTransactionAt(engine, /UPDATE config SET value/, () => injected);
+      // The receipt's own write (after the backup's) fails: the transaction rolls both back.
+      const restore = failTransactionMemberAt(engine, 'setConfig', configKey => configKey === key, () => injected);
       try { await expect(repairKind(engine, { apply: true, expect: preview.preview_hash })).rejects.toBe(injected); } finally { restore(); }
       expect(await receipt(engine, 'default')).toMatchObject({ root: OLD_ROOT });
+      expect(await engine.getConfig(`${key}.backup`)).toBeNull();
       const applied = await expectUnitNotAborted(() => repairKind(engine, { apply: true, expect: preview.preview_hash }));
       expect({ applied: applied.applied, failed: applied.failed }).toEqual({ applied: 1, failed: [] });
       expect(await receipt(engine, 'default')).toMatchObject({ root: realpathSync(root), root_identity: identityOf(root) });

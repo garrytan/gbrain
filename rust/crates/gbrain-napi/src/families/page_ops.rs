@@ -273,6 +273,23 @@ impl Brain {
         })
     }
 
+    /// `readReadableEntityPages(slugs, { sourceId?, sourceIds?, excludePrivate?, minTrust?, suppressFlagged? })`:
+    /// `[{ slug, source_id }]`, one snapshot.
+    #[napi]
+    pub fn read_readable_entity_pages<'env>(
+        &self,
+        env: &'env Env,
+        slugs: Value,
+        scope: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_readable_entity_pages(
+                &required::<Vec<String>>(slugs, "readReadableEntityPages slugs")?,
+                &required(scope, "readReadableEntityPages scope")?,
+            )
+        })
+    }
+
     /// `readAdmittedPageDateFields(refs, { sourceId?, sourceIds?, excludePrivate?, minTrust?, suppressFlagged? })`:
     /// `[{ source_id, slug, frontmatter, import_filename }]`.
     #[napi]

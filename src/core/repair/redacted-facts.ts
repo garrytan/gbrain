@@ -64,6 +64,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { INJECTION_PATTERNS, LEGACY_EVAL_SHELL, restoreNeutralized } from '../think/sanitize.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { nullUnlessCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { readBodyRange } from '../page-body/read-range.ts';
 
@@ -152,8 +153,7 @@ async function pageTexts(db: BrainEngine, sourceId: string, slug: string): Promi
     fenceBody = snapshot.page.compiled_truth ?? '';
     texts.push({ label: slug, text: [snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? ''].join('\n') });
   }
-  const versions = await db.executeRaw<{ id: number | string; compiled_truth: string }>(`SELECT id, compiled_truth FROM page_versions
-    WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT ${VERSIONS_PER_PAGE}`, [snapshot.page.id]);
+  const versions = await db.listRetainedVersionBodies(snapshot.page.id, VERSIONS_PER_PAGE);
   for (const v of versions) texts.push({ label: `${slug}@version:${v.id}`, text: v.compiled_truth });
   const activeRows = (parsed: ReturnType<typeof parseFactsFence> | null) => new Map((parsed?.facts ?? []).filter(row => row.active).map(row => [row.rowNum, row.claim.trim()]));
   const fence = fenceBody === null ? null : parseFactsFenceFor(fenceBody, { slug });
@@ -220,7 +220,7 @@ async function activeSources(engine: BrainEngine): Promise<string[]> {
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, facts: RedactedFactCandidate[]) {
-  const brainId = await engine.readPersistenceBrainId().catch(() => null);
+  const brainId = await engine.readPersistenceBrainId().catch(nullUnlessCapabilityRefusal);
   return ['redacted-facts-v1', brainId ?? 'host', scope.source_ids, facts.map(f => [f.id, f.class, f.reason, f.fact_hash, f.restored, f.route])];
 }
 

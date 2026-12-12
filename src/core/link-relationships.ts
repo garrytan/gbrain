@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from './search/private-visibility.ts';
 import {
   buildRelationshipState, relationSemantics, statusAt, stintsToMultirange, dateKey, temporalLinkTypes,
@@ -324,6 +325,8 @@ export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000)
     const changed = await maintenanceTransaction(engine, tx => refreshRelationshipsTyped(tx, keys));
     return { relationships_swept: keys.length, relationships_changed: changed };
   } catch (e) {
+    // A refused capability is not a sweep failure: report it, do not hide it in the phase details.
+    rethrowCapabilityRefusal(e);
     return { relationship_sweep_error: e instanceof Error ? e.message : String(e) };
   }
 }

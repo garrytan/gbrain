@@ -62,6 +62,7 @@ mod notifier;
 mod op_checkpoint;
 mod page_purges;
 mod part7_repair33;
+mod part7b_repair_reads;
 
 mod git_durability;
 mod git_effects;
@@ -186,6 +187,7 @@ mod raw_files;
 mod relations;
 mod remote_links;
 mod repair_applies;
+mod repair_page_reads;
 mod retention_purge;
 mod salience;
 mod schema_detect;

@@ -75,6 +75,32 @@ pub const READ_ONLY_TRANSACTION: &str = "read_only_transaction";
 /// a zone it does not know). Nothing was written; the engine refuses the call by name.
 pub const UNMODELED_INPUT: &str = "unmodeled_input";
 
+/// A number the store computes does not fit the integer column it belongs to (Postgres SQLSTATE 22003,
+/// `numeric_value_out_of_range`). Nothing was written; the engine raises the SQL error code.
+pub const NUMERIC_VALUE_OUT_OF_RANGE: &str = "numeric_value_out_of_range";
+/// A `LIMIT` below zero (Postgres SQLSTATE 2201W, `invalid_row_count_in_limit_clause`, "LIMIT must not be negative").
+/// Nothing was read; the engine raises the SQL error code. A limit of zero is a legal, empty answer.
+pub const INVALID_ROW_COUNT_IN_LIMIT_CLAUSE: &str = "invalid_row_count_in_limit_clause";
+/// A date or time the store computes is outside the range Postgres stores (SQLSTATE 22008, `datetime_field_overflow`,
+/// "timestamp out of range"). Nothing was written; the engine raises the SQL error code.
+pub const TIMESTAMP_OUT_OF_RANGE: &str = "timestamp_out_of_range";
+/// An interval the store computes is outside the range Postgres stores (SQLSTATE 22008, "interval out of range").
+/// Nothing was written; the engine raises the SQL error code.
+pub const INTERVAL_OUT_OF_RANGE: &str = "interval_out_of_range";
+/// A text an interval cast cannot read (Postgres SQLSTATE 22007, `invalid_datetime_format`). The message is the one
+/// Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INVALID_DATETIME_FORMAT: &str = "invalid_datetime_format";
+/// An interval field that does not fit its integer (Postgres SQLSTATE 22015, `interval_field_overflow`). The message is
+/// the one Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INTERVAL_FIELD_OVERFLOW: &str = "interval_field_overflow";
+/// A text an integer cast cannot read (Postgres SQLSTATE 22P02, `invalid_text_representation`). The message is the one
+/// Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INVALID_TEXT_REPRESENTATION: &str = "invalid_text_representation";
+/// A text an integer cast reads past the range of its type (Postgres SQLSTATE 22003, `numeric_value_out_of_range`,
+/// `value "<text>" is out of range for type <type>`). The message is the one Postgres gives, the text included; the
+/// engine raises the SQL error code with it.
+pub const VALUE_OUT_OF_RANGE: &str = "value_out_of_range";
+
 /// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
 /// its read before this error returned.
 pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
