@@ -8,7 +8,8 @@ import type { EngineRawRead } from './cli-reads-ops.ts';
 import * as cycle from './part7b-71b.ts';
 import * as purge from './facts-purge.ts';
 import * as trust from './facts-trust.ts';
-import type { BrainEngine, PageReadScope } from '../types.ts';
+import type { BrainEngine } from '../engine.ts';
+import type { PageReadScope } from '../types.ts';
 
 /** The engine's own `executeRaw`, which a statement under a `timeoutMs` goes through (it bounds the statement on the server). */
 export interface Part7b71bSqlMembers extends Pick<BrainEngine, 'executeRaw'> {}
