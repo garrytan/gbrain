@@ -74,7 +74,7 @@ describe('gbrain init --rust is the database-only init on the Rust engine', () =
 
   test('pglite --db-only (the reference)', () => {
     const home = homes.pglite = mkdtempSync(join(scratch, 'pglite-'));
-    const out = gbrain(home, ['init', '--pglite', '--db-only', '--json']);
+    const out = gbrain(home, ['init', '--pglite', '--db-only', '--no-embedding', '--json']);
     expect({ code: out.code, stderr: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, stderr: '' });
     receipts.pglite = normalised(out.stdout, home);
     expect(JSON.parse(out.stdout)).toMatchObject({ status: 'success', engine: 'pglite', content: { repository_kind: 'db_only', root: null } });
@@ -84,7 +84,7 @@ describe('gbrain init --rust is the database-only init on the Rust engine', () =
   test.skipIf(!DATABASE_URL)('postgres --db-only equals the reference', async () => {
     const home = homes.postgres = mkdtempSync(join(scratch, 'postgres-'));
     const url = await scratchPostgres();
-    const out = gbrain(home, ['init', '--url', url, '--db-only', '--non-interactive', '--json']);
+    const out = gbrain(home, ['init', '--url', url, '--db-only', '--no-embedding', '--non-interactive', '--json']);
     expect({ code: out.code, stderr: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, stderr: '' });
     expect(JSON.parse(out.stdout)).toMatchObject({ status: 'success', engine: 'postgres', content: { repository_kind: 'db_only', root: null } });
     const { path: _none, ...reference } = receipts.pglite as Record<string, unknown>;
@@ -93,7 +93,7 @@ describe('gbrain init --rust is the database-only init on the Rust engine', () =
 
   test.skipIf(!HAVE_ADDON)('rust: the same receipt and sources, the engine and store path aside', () => {
     const home = homes.rust = mkdtempSync(join(scratch, 'rust-'));
-    const out = gbrain(home, ['init', '--rust', '--json']);
+    const out = gbrain(home, ['init', '--rust', '--no-embedding', '--json']);
     expect({ code: out.code, stderr: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, stderr: '' });
     const raw = JSON.parse(out.stdout) as Record<string, unknown>;
     expect(raw).toMatchObject({ status: 'success', engine: 'rust', path: join(home, '.gbrain', 'brain.rust'), content: { repository_kind: 'db_only', root: null } });
@@ -102,7 +102,7 @@ describe('gbrain init --rust is the database-only init on the Rust engine', () =
     expect(list.code).toBe(0);
     expect(JSON.parse(list.stdout)).toEqual(lists.pglite);
     // The same command again keeps the brain: init reports the configured Rust brain and leaves it and its config alone.
-    const again = gbrain(home, ['init', '--rust', '--json']);
+    const again = gbrain(home, ['init', '--rust', '--no-embedding', '--json']);
     expect(again.code).toBe(0);
     expect(JSON.parse(again.stdout)).toMatchObject({ status: 'success', engine: 'rust', path: join(home, '.gbrain', 'brain.rust'), mode: 'existing', config_unchanged: true });
     const refusedAgain = gbrain(home, ['init', '--rust', '--git', '--json']);
