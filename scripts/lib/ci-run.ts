@@ -58,6 +58,8 @@ export interface RunEvidence {
   /** Jobs cancelled with their run, by a user or by fail-fast: not run, so they neither fail nor clear anything. */
   cancelled: string[];
   annotations: Record<number, Annotation[]>;
+  /** Job IDs whose check-run annotations failed to load or hit the pagination ceiling. */
+  incompleteAnnotations: number[];
   failed: FailedJob[];
   succeeded: string[];
   tests: FailedTest[];
@@ -127,6 +129,25 @@ export function reproduceCommand(file: string, postgres: boolean): string | unde
  * 50-job pages of the same attempt return in a few seconds.
  */
 export const JOBS_PER_PAGE = 50;
+export const ANNOTATIONS_PER_PAGE = 50;
+export const ANNOTATIONS_MAX_PAGES = 10;
+
+export async function pagedAnnotations(client: GitHubClient, job: JobInfo): Promise<{ annotations: Annotation[]; complete: boolean; error?: string }> {
+  const annotations: Annotation[] = [];
+  for (let page = 1; page <= ANNOTATIONS_MAX_PAGES; page++) {
+    try {
+      const batch = await client.request<Annotation[]>(
+        'GET',
+        `repos/{repo}/check-runs/${job.id}/annotations?per_page=${ANNOTATIONS_PER_PAGE}&page=${page}`,
+      );
+      annotations.push(...batch);
+      if (batch.length < ANNOTATIONS_PER_PAGE) return { annotations, complete: true };
+    } catch (e) {
+      return { annotations, complete: false, error: inert(e instanceof Error ? e.message : String(e), 120) };
+    }
+  }
+  return { annotations, complete: false, error: `exceeded ${ANNOTATIONS_MAX_PAGES} pages (${ANNOTATIONS_MAX_PAGES * ANNOTATIONS_PER_PAGE} annotations)` };
+}
 
 export async function pagedJobs(client: GitHubClient, run: RunInfo): Promise<{ jobs: JobInfo[]; complete: boolean }> {
   const jobs: JobInfo[] = [];
@@ -189,13 +210,14 @@ export async function collectEvidence(client: GitHubClient, run: RunInfo, opts: 
   const listed = await pagedJobs(client, run);
   if (!listed.complete) problems.push(`the jobs list of run ${run.id} was truncated`);
   const byJob: Record<number, Annotation[]> = {};
+  const incompleteAnnotations = new Set<number>();
   const read = async (job: JobInfo) => {
     if (byJob[job.id]) return byJob[job.id]!;
-    try {
-      byJob[job.id] = await client.request<Annotation[]>('GET', `repos/{repo}/check-runs/${job.id}/annotations?per_page=50`);
-    } catch (e) {
-      problems.push(`annotations of job '${inert(job.name)}' could not be read (${inert(e instanceof Error ? e.message : String(e), 120)})`);
-      byJob[job.id] = [];
+    const got = await pagedAnnotations(client, job);
+    byJob[job.id] = got.annotations;
+    if (!got.complete) {
+      incompleteAnnotations.add(job.id);
+      problems.push(`annotations of job '${inert(job.name)}' could not be read (${got.error ?? 'incomplete'})`);
     }
     return byJob[job.id]!;
   };
@@ -258,6 +280,7 @@ export async function collectEvidence(client: GitHubClient, run: RunInfo, opts: 
     jobs,
     cancelled,
     annotations: byJob,
+    incompleteAnnotations: [...incompleteAnnotations].sort((a, b) => a - b),
     failed,
     succeeded,
     tests,
