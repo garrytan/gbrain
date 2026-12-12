@@ -437,7 +437,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         console.log(proofSummary(testFile, tally.cases ?? []));
         assertEveryServedMethodProven(testFile, tally.cases ?? []);
       } else {
-        const skipped = skippedProofError(testFile, rustReached, registered, process.env, process.argv);
+        const skipped = skippedProofError(testFile, rustReached, registered, process.env);
         if (skipped !== null) throw new Error(skipped);
       }
     }

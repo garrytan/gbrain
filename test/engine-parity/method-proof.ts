@@ -91,11 +91,12 @@ export function assertEveryServedMethodProven(file: string, cases: readonly Case
 
 /**
  * The message for a file whose proof was skipped, or null when skipping is fine. The proof needs every registered case to
- * reach the Rust arm, so a run filtered to some cases with `-t` skips it; a run that requires the addon (the CI lane) and
- * has no such filter must not, or a file whose cases stopped short would pass unproven.
+ * reach the Rust arm, so a run filtered to some cases with `-t` skips it. A run that requires the addon (the CI lane) must
+ * not skip it, or a file whose cases stopped short would pass unproven, unless whoever filtered says so with
+ * `GBRAIN_TEST_RUST_FILTERED=1`. The command line cannot say it: Bun removes `-t` and its pattern from `process.argv`.
  */
-export function skippedProofError(file: string, reached: number, registered: number, env: Record<string, string | undefined>, argv: readonly string[]): string | null {
+export function skippedProofError(file: string, reached: number, registered: number, env: Record<string, string | undefined>): string | null {
   if (reached === registered || env.GBRAIN_TEST_RUST_ADDON_REQUIRED !== '1') return null;
-  if (argv.some((a) => a === '-t' || a === '--test-name-pattern' || a.startsWith('--test-name-pattern='))) return null;
-  return `[rust] ${file}: ${reached} of ${registered} registered cases reached the Rust arm, so the per-member proof was skipped, and this run has no -t filter to explain it`;
+  if (env.GBRAIN_TEST_RUST_FILTERED === '1') return null;
+  return `[rust] ${file}: ${reached} of ${registered} registered cases reached the Rust arm, so the per-member proof was skipped; if you filtered the run on purpose (-t), set GBRAIN_TEST_RUST_FILTERED=1`;
 }
