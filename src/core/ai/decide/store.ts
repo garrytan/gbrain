@@ -149,18 +149,17 @@ export function trackReceiptBuild(build: Promise<void>): Promise<void> {
   return build;
 }
 
-/** Flush both buffers now (CLI commands that read what they just wrote, tests). */
+/** Flush both buffers now (CLI commands that read what they just wrote, tests). Spend never waits for a receipt build. */
 export async function flushDecideWrites(): Promise<void> {
-  await Promise.all([...building]);
-  await Promise.all([receipts.flush(), spend.flush(), receipts.pending(), spend.pending()]);
+  await Promise.all([spend.flush(), spend.pending(), Promise.all([...building]).then(() => Promise.all([receipts.flush(), receipts.pending()]))]);
 }
 
 export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkDrainMode): Promise<{ unfinished: number }> {
   const bound = Math.min(timeoutMs, EXIT_FLUSH_BOUND_MS);
   const work = (async () => {
-    await Promise.all([...building]);
     await Promise.all([receipts.pending(), spend.pending()].map((p) => p?.catch(() => {})));
     if (mode === 'exit') await flushDecideWrites();
+    else await Promise.all([...building]);
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), bound); timer.unref?.(); });

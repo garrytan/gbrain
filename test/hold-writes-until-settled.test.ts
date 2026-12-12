@@ -4,14 +4,17 @@
  * answers, a write of a call that threw starts (a late fire-and-forget tail included), an answered call's write never
  * starts or skips the enclosing response scope, a hold-only write waits outside a held call, the Rust op's page
  * policy flag leaks outside the op, a held call that answers after its caller timed out starts its writes, a receipt
- * a held call released is still being built when the drain reports done, or a paid decide call's spend row is lost
- * when the call then refuses.
+ * a held call released is still being built when the drain reports done, a paid decide call's spend row is lost
+ * when the call then refuses, a slow receipt build keeps a spend row from the exit flush, or a held call's writes
+ * start before the request around it (an MCP tool call, a timed CLI read) has a result that is not an error, or
+ * start when that request then fails, a request scope holds a write no held call made, or a dropped receipt's
+ * promise never settles.
  */
 import { describe, expect, test } from 'bun:test';
-import { deferUntilResponse, holdUntilSettled, holdWritesUntilSettled, withResponseDeferral } from '../src/core/background-work.ts';
+import { deferUntilResponse, holdUntilSettled, holdWritesUntilSettled, runAbandonable, startsWritesOnSuccess, withResponseDeferral } from '../src/core/background-work.ts';
 import { inRustSearchOp, runSearchOp, withRustSearchOp } from '../src/core/search/rust-search-op.ts';
 import { writeReceipts } from '../src/core/ai/decide/receipts.ts';
-import { __resetDecideStoreForTests, drainDecideWrites, recordSpend } from '../src/core/ai/decide/store.ts';
+import { __resetDecideStoreForTests, drainDecideWrites, flushDecideWrites, recordSpend, trackReceiptBuild } from '../src/core/ai/decide/store.ts';
 import { OperationTimeoutError, withHeldTimeout } from '../src/core/timeout.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -122,6 +125,71 @@ describe('a caller that stops waiting', () => {
   });
 });
 
+describe('a request that may still fail after its held call answered', () => {
+  const heldAnswer = (started: string[], label: string) => holdWritesUntilSettled(async () => {
+    deferUntilResponse(() => started.push(label));
+    holdUntilSettled(() => started.push(`${label} hold-only`));
+    return label;
+  });
+
+  test('an MCP result that is an error starts none of them; one that is not starts them only as it returns', async () => {
+    const started: string[] = [];
+    const refused = await startsWritesOnSuccess(async () => { await heldAnswer(started, 'over cap'); expect(started).toEqual([]); return { isError: true }; });
+    expect(refused).toEqual({ isError: true });
+    const answered = await startsWritesOnSuccess(async () => { await heldAnswer(started, 'answer'); expect(started).toEqual([]); return { isError: false }; });
+    expect(answered).toEqual({ isError: false });
+    expect(started).toEqual(['answer', 'answer hold-only']);
+    await expect(startsWritesOnSuccess(async () => { await heldAnswer(started, 'threw'); throw new Error('boom'); })).rejects.toThrow('boom');
+    await tick();
+    expect(started).toEqual(['answer', 'answer hold-only']);
+  });
+
+  test('a timed read whose held call answered in time but whose read then timed out starts none of them', async () => {
+    const started: string[] = [];
+    await expect(withHeldTimeout(async () => { await heldAnswer(started, 'released'); await new Promise(resolve => setTimeout(resolve, 40)); return 'late'; }, 5, 'gbrain search'))
+      .rejects.toBeInstanceOf(OperationTimeoutError);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(started).toEqual([]);
+  });
+
+  test('a late tail of an answered held call waits for the request, and starts at once after it accepted', async () => {
+    const started: string[] = [];
+    const later = (ms: number, label: string) => { void new Promise(resolve => setTimeout(resolve, ms)).then(() => deferUntilResponse(() => started.push(label))); };
+    const request = runAbandonable(() => holdWritesUntilSettled(async () => { later(10, 'tail'); later(60, 'after accept'); return 'answer'; }));
+    await request.promise;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(started).toEqual([]);
+    request.accept();
+    expect(started).toEqual(['tail']);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(started).toEqual(['tail', 'after accept']);
+  });
+
+  test('writes no held call made pass through a request as before, inside a response scope too', async () => {
+    const started: string[] = [];
+    const { release } = await withResponseDeferral(async () => {
+      await startsWritesOnSuccess(async () => {
+        deferUntilResponse(() => started.push('deferred'));
+        holdUntilSettled(() => started.push('hold-only'));
+        return { isError: true };
+      });
+      expect(started).toEqual(['hold-only']);
+    });
+    expect(release()).toBe(1);
+    expect(started).toEqual(['hold-only', 'deferred']);
+  });
+
+  test('an accepted inner request hands its writes to an outer one, which drops them when it fails', async () => {
+    const started: string[] = [];
+    const outer = runAbandonable(async () => { await startsWritesOnSuccess(async () => { await heldAnswer(started, 'inner'); return { isError: false }; }); });
+    await outer.promise;
+    expect(started).toEqual([]);
+    outer.abandon();
+    outer.accept();
+    expect(started).toEqual([]);
+  });
+});
+
 describe('runSearchOp', () => {
   const sqlEngine = { capabilities: { has: () => true } };
   const rustEngine = { capabilities: { has: (c: string) => c !== 'raw_sql' } };
@@ -148,11 +216,13 @@ describe('runSearchOp', () => {
     expect(seen).toEqual([['deferred', false]]);
   });
 
-  test('decide receipts touch the engine only once the held call answers', async () => {
+  test('decide receipts touch the engine only once the held call answers, and a dropped one still settles', async () => {
     const touched: string[] = [];
     const engine = new Proxy({}, { get: (_t, prop) => { touched.push(String(prop)); return async () => null; } }) as unknown as BrainEngine;
     const input = { slot: 'retrieval', mode: 'shadow', callSite: 'test', lane: 'fast', provider: 'none', questions: [], state: {} } as never;
-    await expect(runSearchOp(rustEngine, async () => { void writeReceipts(engine, input); throw refused(); })).rejects.toThrow('refused');
+    let receipt: Promise<void> | undefined;
+    await expect(runSearchOp(rustEngine, async () => { receipt = writeReceipts(engine, input); throw refused(); })).rejects.toThrow('refused');
+    expect(await Promise.race([receipt!.then(() => 'settled'), new Promise(resolve => setTimeout(() => resolve('pending'), 50))])).toBe('settled');
     await tick();
     expect(touched).toEqual([]);
     await runSearchOp(rustEngine, async () => { void writeReceipts(engine, input); expect(touched).toEqual([]); });
@@ -190,6 +260,23 @@ describe('runSearchOp', () => {
     expect(await drainDecideWrites(2_000, 'exit')).toEqual({ unfinished: 0 });
     expect(spent).toHaveLength(1);
     __resetDecideStoreForTests();
+  });
+
+  test('a receipt build that never finishes in time does not keep a paid call\'s spend row from the exit flush', async () => {
+    __resetDecideStoreForTests();
+    let finish!: () => void;
+    const spent: unknown[] = [];
+    const engine = { insertDecideSpend: async (rows: unknown[]) => { spent.push(...rows); } } as unknown as BrainEngine;
+    trackReceiptBuild(new Promise<void>(resolve => { finish = resolve; }));
+    recordSpend(engine, { request_id: 'paid', slot: 'retrieval', provider: 'p', lane: 'fast', remote: false, input_tokens: 1, cost_usd: 0.01, outcome: 'ok' } as never);
+    try {
+      expect(await drainDecideWrites(20, 'exit')).toEqual({ unfinished: 1 });
+      expect(spent).toHaveLength(1);
+    } finally {
+      finish();
+      await flushDecideWrites();
+      __resetDecideStoreForTests();
+    }
   });
 
   test('withRustSearchOp sets the op\'s page policy only when asked, and holds nothing', () => {

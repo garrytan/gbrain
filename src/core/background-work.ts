@@ -63,7 +63,7 @@ export type BackgroundWorkDrainMode = 'exit' | 'disconnect';
  * Outside a scope (a cold CLI, which drains them before exit), they start at
  * once, as before. node:async_hooks is a builtin, so this module stays a leaf.
  */
-interface Deferral { released: boolean; queue: Array<() => void>; hold?: { parent: Deferral | null; failed: boolean } }
+interface Deferral { released: boolean; queue: Array<() => void>; hold?: { parent: Deferral | null; failed: boolean }; request?: true }
 const responseDeferral = new AsyncLocalStorage<Deferral | null>();
 
 /** Start `start` after the enclosing request's response, or now when no request defers (or its response already went). */
@@ -77,64 +77,88 @@ export function deferUntilResponse(start: () => void): void {
  */
 function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean): void {
   for (let s = scope; s; s = s.hold?.parent ?? null) {
-    if (s.hold?.failed) return;
+    if (s.hold?.failed) { dropped([start]); return; }
+    if (s.request && s === scope) continue; // a request scope keeps only the writes its held calls let go
     if (!s.released && (s.hold || !holdOnly)) { s.queue.push(start); return; }
   }
   start();
 }
 
 const HOLD_ONLY = new WeakSet<() => void>();
+const ON_DROP = new WeakMap<() => void, () => void>();
+
+/** Tells each dropped hold-only write's owner (holdUntilSettled `onDrop`) that it will never start. */
+function dropped(entries: Array<() => void>): void {
+  for (const entry of entries) { try { ON_DROP.get(entry)?.(); } catch { /* a drop notice never throws into the caller */ } }
+}
 
 /**
  * A write that only a held call (holdWritesUntilSettled) keeps back; everywhere else it starts now, as before. For
  * the writes the warm CLI socket does not defer past its response (decide receipts). Each registration is marked on
  * its own entry, so the same callback also registered with deferUntilResponse keeps that mode.
  */
-export function holdUntilSettled(start: () => void): void {
+export function holdUntilSettled(start: () => void, onDrop?: () => void): void {
   const entry = () => start();
   HOLD_ONLY.add(entry);
+  if (onDrop) ON_DROP.set(entry, onDrop);
   deferInto(responseDeferral.getStore() ?? null, entry, true);
 }
 
-/** A caller that may stop waiting (a timeout), and the held calls it started then drop their writes. */
-const abandonable = new AsyncLocalStorage<{ abandoned: boolean }>();
-
 /**
- * Runs `fn` so that, after `abandon()`, every held call inside it that has not answered yet starts none of its writes
- * when it does answer: the caller already reported a failure (timeout.ts withHeldTimeout).
+ * Runs `fn` as one request whose result its caller may still refuse (a timeout, an error response, a frame over the
+ * cap): the writes its held calls let go wait here, and start on `accept()` (into the enclosing scope); after
+ * `abandon()` none ever starts, those of a held call that answers later included. Every other write passes through
+ * as before, so an engine that holds nothing (PGLite, Postgres) runs exactly as it did.
  */
-export function runAbandonable<T>(fn: () => Promise<T>): { promise: Promise<T>; abandon: () => void } {
-  const token = { abandoned: false };
-  return { promise: abandonable.run(token, fn), abandon: () => { token.abandoned = true; } };
+export function runAbandonable<T>(fn: () => Promise<T>): { promise: Promise<T>; abandon: () => void; accept: () => void } {
+  const scope: Deferral = { released: false, queue: [], hold: { parent: responseDeferral.getStore() ?? null, failed: false }, request: true };
+  return {
+    promise: responseDeferral.run(scope, fn),
+    abandon: () => { scope.hold!.failed = true; dropped(scope.queue.splice(0)); },
+    accept: () => {
+      if (scope.hold!.failed || scope.released) return;
+      scope.released = true;
+      for (const start of scope.queue.splice(0)) {
+        try { deferInto(scope, start, HOLD_ONLY.has(start)); } catch { /* a deferred sink never throws into the caller */ }
+      }
+    },
+  };
+}
+
+/** Runs one MCP tool call as a request (runAbandonable) that its held calls' writes leave only when it is not an error. */
+export async function startsWritesOnSuccess<T extends { isError?: boolean }>(fn: () => Promise<T>): Promise<T> {
+  const request = runAbandonable(fn);
+  try {
+    const result = await request.promise;
+    if (result.isError) request.abandon(); else request.accept();
+    return result;
+  } catch (error) {
+    request.abandon();
+    throw error;
+  }
 }
 
 /**
  * Runs `fn` holding back every write it defers (deferUntilResponse, holdUntilSettled), its fire-and-forget tails
- * included: when `fn` returns they go on to the enclosing scope (or start), and when it throws, or returns after its
- * caller stopped waiting (runAbandonable), none ever starts. The Rust engine's `search` and `query` run under it
- * (search/rust-search-op.ts), so a call that refuses writes nothing it deferred; a write that starts at once (decide
- * spend rows) is not held.
+ * included: when `fn` returns they go on to the enclosing scope (or start), and when it throws none ever starts. The
+ * Rust engine's `search` and `query` run under it (search/rust-search-op.ts), so a call that refuses writes nothing it
+ * deferred; inside a request (runAbandonable) they wait for its result too. A write that starts at once (decide spend
+ * rows) is not held.
  */
 export async function holdWritesUntilSettled<T>(fn: () => Promise<T>): Promise<T> {
   const parent = responseDeferral.getStore() ?? null;
-  const caller = abandonable.getStore();
   const scope: Deferral = { released: false, queue: [], hold: { parent, failed: false } };
   let value: T;
   try {
     value = await responseDeferral.run(scope, fn);
   } catch (error) {
     scope.hold!.failed = true;
-    scope.queue.length = 0;
+    dropped(scope.queue.splice(0));
     throw error;
-  }
-  if (caller?.abandoned) {
-    scope.hold!.failed = true;
-    scope.queue.length = 0;
-    return value;
   }
   scope.released = true;
   for (const start of scope.queue.splice(0)) {
-    try { deferInto(parent, start, HOLD_ONLY.has(start)); } catch { /* a deferred sink never throws into the caller */ }
+    try { deferInto(scope, start, HOLD_ONLY.has(start)); } catch { /* a deferred sink never throws into the caller */ }
   }
   return value;
 }

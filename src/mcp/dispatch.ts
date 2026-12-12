@@ -73,6 +73,7 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
+import { startsWritesOnSuccess } from '../core/background-work.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -1007,12 +1008,10 @@ const WORLD_ONLY_PACK_OPS = new Set(['context_pack', 'delta']);
  * Returns a `ToolResult` with the same shape both MCP transports need:
  * `{ content: [{ type: 'text', text }], isError?: boolean }`.
  */
-export async function dispatchToolCall(
-  engine: BrainEngine,
-  name: string,
-  params: Record<string, unknown> | undefined,
-  opts: DispatchOpts = {},
-): Promise<ToolResult> {
+export function dispatchToolCall(engine: BrainEngine, name: string, params: Record<string, unknown> | undefined, opts: DispatchOpts = {}): Promise<ToolResult> {
+  return startsWritesOnSuccess(() => dispatchToolCallNow(engine, name, params, opts)); // a Rust search's held writes wait for a non-error result
+}
+async function dispatchToolCallNow(engine: BrainEngine, name: string, params: Record<string, unknown> | undefined, opts: DispatchOpts): Promise<ToolResult> {
   // #6721: a read op answers every config read from one snapshot of the table
   // (config-snapshot.ts); a write reads config live, so it sees its own writes.
   // GBRA-156: and reads the brain identity and each local writer's credential once for its pre-submission checks.

@@ -20,12 +20,15 @@
  *    stays unchanged, so this file pins the exact caught set instead: a new or a missing refusal fails here.
  *  - Owner client: when another process owns the brain, the members run in the owner (owner-ipc), so the op's page
  *    policy crosses the socket; the trusted local caller's cells also run through a second engine that is a client of
- *    the owner, with the same answers, refusals and writes. The no-grant stdio caller is left out there: a client
- *    refuses a remote caller's writes on master too, so its answered cells would differ by that write.
+ *    the owner, with the same answers, refusals and writes. The no-grant stdio caller's cells run there too, with
+ *    master's answers and errors; a client refuses a remote caller's writes on master too, so its answered cells are
+ *    not held to master's writes, and its refusing cells write nothing.
+ *  - Response refused after the answer: a search that answered but whose MCP response is refused (a frame over the
+ *    connection's cap) writes nothing either.
  *  - Seam: real Rust engine and MCP dispatcher with the stdio server's options; pages seeded with putPage and
  *    sealChunks (the import command stops on replaceDerivedAliases on Rust, so the case-sensitive alias cannot be held).
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +43,7 @@ import { openRustEngine } from '../src/core/rust-engine.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { __resetBehaviorNoticeForTests } from '../src/core/behavior-change-notice.ts';
+import * as egress from '../src/core/egress-budget.ts';
 
 const ADDON_REQUIRED = process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1';
 const RUN_RUST = rustArmRequested() || ADDON_REQUIRED;
@@ -255,15 +259,36 @@ const CLIENT_ONLY_REFUSALS = new Set([
 
 describe.skipIf(!RUN_RUST || !!RECORD)('MCP query and search on a client of the Rust brain\'s owner keep master\'s answers and errors', () => {
   const master = RECORD ? {} : JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, Observed>;
-  for (const cell of CELLS.filter(c => c.caller === 'local')) {
+  for (const cell of CELLS) {
     test(`${key(cell)} through an owner client gives master's result`, async () => {
       const was = master[key(cell)]!;
       const now = await run(cell, true);
+      expect({ isError: now.isError, out: now.out }).toEqual({ isError: was.isError, out: was.out });
+      if (cell.caller === 'stdio' && !was.isError) return; // the client refuses a remote caller's writes, as on master
       // Master's caught refusals, each one, plus at most the two the client refuses before sending.
       const refusals = [...new Set([...was.refusals, ...now.refusals.filter(r => CLIENT_ONLY_REFUSALS.has(r))])].sort();
-      expect({ isError: now.isError, out: now.out, refusals: now.refusals }).toEqual({ isError: was.isError, out: was.out, refusals });
+      expect(now.refusals).toEqual(refusals);
       const writes = was.isError ? { bumps: [], evalWrites: [], writes: [], moved: false } : { bumps: was.bumps, evalWrites: was.evalWrites, writes: was.writes, moved: was.moved };
       expect({ bumps: now.bumps, evalWrites: now.evalWrites, writes: now.writes, moved: now.moved }).toEqual(writes);
     }, 60_000);
   }
+});
+
+describe.skipIf(!RUN_RUST || !!RECORD)('a Rust search whose MCP response is refused after it answered writes nothing', () => {
+  const cell = CELLS.find(c => key(c) === 'embeddings off: stdio search {"query":"zzyzxqat","match":"keyword"}')!;
+  test('a frame over the cap: master answered and logged an eval candidate; refused here, nothing is logged', async () => {
+    const master = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, Observed>;
+    expect(master[key(cell)]!.evalWrites).toEqual(['logEvalCandidate']);
+    let measured = 0;
+    const cap = spyOn(egress, 'frameOverCap').mockImplementation(async () => { measured++; return { bytes: 300_000, cap: 262_144, transport: 'stdio' as const }; });
+    try {
+      const now = await run(cell);
+      expect(measured).toBeGreaterThan(0);
+      expect(now.isError).toBe(true);
+      expect(JSON.stringify(now.out)).toContain('result_too_large');
+      expect({ bumps: now.bumps, evalWrites: now.evalWrites, writes: now.writes, moved: now.moved }).toEqual({ bumps: [], evalWrites: [], writes: [], moved: false });
+    } finally {
+      cap.mockRestore();
+    }
+  }, 60_000);
 });

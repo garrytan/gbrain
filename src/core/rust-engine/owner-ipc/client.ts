@@ -317,6 +317,8 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
     });
 
     const request = (kind: 'call' | 'fn', member: string, args: unknown[]): Promise<unknown> => {
+      // Inside a Rust search or query this member refuses as before the store served it (search/rust-search-op.ts).
+      if (kind === 'call' && member === 'readPageTrustRows' && inRustSearchOp()) return Promise.reject(capabilityMissing('pages', member));
       // A remote caller's write would run on the owner with the owner's authority; refuse it before anything is sent.
       if (kind === 'call' && !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote()) {
         return Promise.reject(ownerIpcRefusal(member, 'a remote caller\'s write is not sent to the brain owner'));

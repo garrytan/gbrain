@@ -80,13 +80,18 @@ export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promis
 }
 
 /**
- * withTimeout for a call that may hold its writes until it answers (background-work.ts holdWritesUntilSettled): once
- * the timeout fires, a held call that answers later starts none of them, since the caller already reported a timeout.
+ * withTimeout for a call that may hold its writes until it answers (background-work.ts holdWritesUntilSettled): they
+ * start only once this returns its value; after a timeout or an error none starts, those of a call that answers later
+ * included, since the caller already reported a failure.
  */
-export function withHeldTimeout<T>(fn: () => Promise<T>, ms: number, label: string): Promise<T> {
-  const run = runAbandonable(fn);
-  return withTimeout(run.promise, ms, label).catch((error: unknown) => {
-    if (error instanceof OperationTimeoutError) run.abandon();
+export async function withHeldTimeout<T>(fn: () => Promise<T>, ms: number, label: string): Promise<T> {
+  const request = runAbandonable(fn);
+  try {
+    const value = await withTimeout(request.promise, ms, label);
+    request.accept();
+    return value;
+  } catch (error) {
+    request.abandon();
     throw error;
-  });
+  }
 }

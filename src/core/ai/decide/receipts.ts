@@ -79,7 +79,7 @@ export async function buildReceiptRows(engine: BrainEngine, input: ReceiptInput)
   });
 }
 
-/** Fire-and-forget receipt write; never throws into the caller. A held call that refuses drops it, and then the promise never settles. */
+/** Fire-and-forget receipt write; never throws into the caller. A held call that refuses drops it, and the promise settles then too. */
 export function writeReceipts(engine: BrainEngine | null | undefined, input: ReceiptInput): Promise<void> {
   if (!engine) return Promise.resolve();
   // A held call (a Rust search or query, background-work.ts holdWritesUntilSettled) writes them only once it answers.
@@ -87,5 +87,5 @@ export function writeReceipts(engine: BrainEngine | null | undefined, input: Rec
     trackReceiptBuild(buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
       // Receipts never break the caller (a vocabulary violation is pinned by unit tests on recordReceipts).
     })).then(resolve);
-  }));
+  }, resolve));
 }
