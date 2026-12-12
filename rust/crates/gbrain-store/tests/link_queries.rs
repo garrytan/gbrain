@@ -713,6 +713,49 @@ fn relational_fanout_refuses_a_seed_whose_id_key_is_missing() {
         .relational_fanout(&["seed".into()], &options)
         .expect_err("a seed page with no id key is refused");
     assert_eq!(error.code, STORE_CORRUPT);
+    assert!(
+        error.message.contains(&format!("id {seed}")),
+        "the message names the seed id {seed}: {}",
+        error.message
+    );
+}
+
+/// An id key that points at a record key nothing holds is also a corrupt store, but the id key is
+/// there: the refusal must not say it is missing.
+#[test]
+fn relational_fanout_refuses_a_seed_whose_id_key_points_at_no_record() {
+    let b = Brain::new("lq-fanout-unresolved");
+    let (seed, _) = b.page("seed", "default", "note");
+    b.page("inv-a", "default", "note");
+    b.link("seed", "inv-a", "invested_in", "markdown");
+
+    let mut tx = b.kv.begin_write().unwrap();
+    tx.put(&keys::page_id(seed), b"no-such-page-record-key")
+        .unwrap();
+    tx.commit().unwrap();
+
+    let options = FanoutOptions {
+        link_types: Some(vec!["invested_in".into()]),
+        direction: Some("out".into()),
+        depth: 1,
+        limit: 50,
+        ..FanoutOptions::default()
+    };
+    let error = b
+        .store
+        .relational_fanout(&["seed".into()], &options)
+        .expect_err("a seed page whose id key points at no record is refused");
+    assert_eq!(error.code, STORE_CORRUPT);
+    assert!(
+        error.message.contains(&format!("id {seed}")),
+        "the message names the seed id {seed}: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("missing its id key"),
+        "the id key exists, so the message must not say it is missing: {}",
+        error.message
+    );
 }
 
 #[test]
