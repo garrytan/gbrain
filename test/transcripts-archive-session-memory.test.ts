@@ -3,7 +3,8 @@
  * deterministic zero-LLM per-day Session Takeaway headers (archive facts OFF).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -19,7 +20,8 @@ import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { codexAdapter } from '../src/core/transcripts/codex.ts';
 import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
-import { redactSession } from '../src/core/transcripts/render.ts';
+import { fileReader } from '../src/core/transcripts/archive-readers.ts';
+import { addScanOnlyTurn, redactSession, setScanOnlyTurns, type ScanOnlyTurns } from '../src/core/transcripts/render.ts';
 import { extractToolCallSignals, formatSessionTakeaway, filterSignalsForDay } from '../src/core/transcripts/session-takeaway.ts';
 import { renderArchiveDay, sliceSessionByDay } from '../src/core/transcripts/archive-day.ts';
 import { createPatternDetector, parseConversation, pickHeadPattern } from '../src/core/conversation-parser/parse.ts';
@@ -1002,6 +1004,196 @@ for (const backend of testBackends()) {
       });
       const tkAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-16/'))!;
       expect(tkAfter.body).not.toContain(TK_SECRET);
+    }, 60_000);
+
+    test('Hermes #11518 filtered notices & scan-only redaction integrate with scrubber, redacted all-noise rewrite, takeaways, and lost-history guard', async () => {
+      // A. Pre-fix Hermes day (proc_99 notice + boilerplate echoing SECRET) gets rewritten via
+      //    maybeRewriteRedactedAllNoiseDay when real Hermes state.db filters proc_99 AND Day 2's
+      //    filtered notice carries API_KEY=<SECRET> via scanOnlyTurns.
+      const ECHO_SECRET = ['Hn9Qp3', 'hermes', '7721'].join('-');
+      const d1Sec = Math.floor(Date.parse('2026-12-09T10:00:00.000Z') / 1000);
+      const d2Sec = Math.floor(Date.parse('2026-12-10T10:00:00.000Z') / 1000);
+      const d1Notice = '[IMPORTANT: Background process proc_99 exited (exit code 0)]\nCompleted.';
+      const d1NoiseEcho = '[tool: Bash ' + ECHO_SECRET + ']';
+      const d2SecretNotice = '[IMPORTANT: Background process proc_100 exited (exit code 0)]\nAPI_KEY=' + ECHO_SECRET;
+      const d2RealUser = 'Check acme-example status after deploy.';
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const seedAllNoise = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('hermes', [conversation('hermes', 's-hermes-allnoise', [
+          ['user', new Date(d1Sec * 1000).toISOString(), d1Notice],
+          ['assistant', new Date((d1Sec + 10) * 1000).toISOString(), d1NoiseEcho],
+        ])])],
+        now: new Date('2026-12-09T15:00:00.000Z'),
+      });
+      expect(seedAllNoise.written).toBe(1);
+      const d1Before = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/hermes/2026-12-09/'))!;
+      expect(d1Before.body).toContain(ECHO_SECRET);
+      expect(d1Before.body).toContain('proc_99');
+
+      const hermesRootA = join(makeTmp('gb-hermes-comb-a-'), 'hermes');
+      mkdirSync(hermesRootA, { recursive: true });
+      const dbA = new Database(join(hermesRootA, 'state.db'));
+      dbA.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+          started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+        );
+        CREATE TABLE messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+          role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL,
+          tool_call_id TEXT, tool_name TEXT, display_kind TEXT
+        );
+      `);
+      dbA.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-hermes-allnoise', 'cli', d1Sec);
+      const insA = dbA.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+      insA.run('s-hermes-allnoise', 'user', d1Notice, d1Sec, 'process_complete');
+      insA.run('s-hermes-allnoise', 'assistant', d1NoiseEcho, d1Sec + 10, null);
+      insA.run('s-hermes-allnoise', 'user', d2SecretNotice, d2Sec, 'process_complete');
+      insA.run('s-hermes-allnoise', 'user', d2RealUser, d2Sec + 10, 'user');
+      dbA.close();
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const bfA = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-12-09',
+        to: '2026-12-10',
+        readers: [fileReader({ format: 'hermes', root: hermesRootA, extension: '.db' })],
+        now: new Date('2026-12-11T12:00:00.000Z'),
+      });
+      expect(bfA.errors).toEqual([]);
+      expect(bfA.written).toBe(2);
+      const allPagesA = await archivedPages(engine);
+      const d1After = allPagesA.find((p) => p.slug.startsWith('conversations/hermes/2026-12-09/'))!;
+      const d2After = allPagesA.find((p) => p.slug.startsWith('conversations/hermes/2026-12-10/'))!;
+      expect(d1After.body).not.toContain(ECHO_SECRET);
+      expect(d1After.body).not.toContain('proc_99');
+      expect(d1After.body).toContain('<REDACTED:high_entropy_assignment>');
+      expect(d2After.body).toContain(d2RealUser);
+      expect(d2After.body).not.toContain('proc_100');
+      expect(d2After.body).not.toContain(ECHO_SECRET);
+      const ledgerA = await readArchiveLedger(engine, 'conversations');
+      expect(JSON.stringify(ledgerA)).not.toContain(ECHO_SECRET);
+
+      // B. Mixed Hermes real turns + filtered notice + boilerplate scrubbing + lost-history guard
+      const mSec = Math.floor(Date.parse('2026-12-11T09:00:00.000Z') / 1000);
+      const u1 = 'Audit widget-co retry queue.';
+      const synth = '[IMPORTANT: Background process proc_201 exited (exit code 0)]\nDone.';
+      const a1 = 'Audited retry queue and verified backoff.';
+      const u2 = 'Ship the retry patch.';
+      const u3 = 'Confirm retry patch metrics.';
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const seedB = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('hermes', [conversation('hermes', 's-hermes-mix', [
+          ['user', new Date(mSec * 1000).toISOString(), u1],
+          ['user', new Date((mSec + 10) * 1000).toISOString(), synth],
+          ['assistant', new Date((mSec + 20) * 1000).toISOString(), '[tool: Bash]'],
+          ['assistant', new Date((mSec + 30) * 1000).toISOString(), a1],
+        ])])],
+        now: new Date('2026-12-11T10:00:00.000Z'),
+      });
+      expect(seedB.written).toBe(1);
+
+      const hermesRootB = join(makeTmp('gb-hermes-comb-b-'), 'hermes');
+      mkdirSync(hermesRootB, { recursive: true });
+      const dbPathB = join(hermesRootB, 'state.db');
+      const dbB = new Database(dbPathB);
+      dbB.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+          started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+        );
+        CREATE TABLE messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+          role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL,
+          tool_call_id TEXT, tool_name TEXT, display_kind TEXT
+        );
+      `);
+      dbB.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-hermes-mix', 'cli', mSec);
+      const insB = dbB.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+      insB.run('s-hermes-mix', 'user', u1, mSec, 'user');
+      insB.run('s-hermes-mix', 'user', synth, mSec + 10, 'process_complete');
+      insB.run('s-hermes-mix', 'assistant', '[tool: Bash]', mSec + 20, null);
+      insB.run('s-hermes-mix', 'assistant', a1, mSec + 30, null);
+      insB.run('s-hermes-mix', 'user', u2, mSec + 40, 'user');
+      dbB.close();
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const readerB = fileReader({ format: 'hermes', root: hermesRootB, extension: '.db' });
+      const updateB = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [readerB],
+        now: new Date('2026-12-11T11:00:00.000Z'),
+      });
+      expect(updateB.written).toBe(1);
+      const pageB = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/hermes/2026-12-11/'))!;
+      expect(pageB.body).toContain(u1);
+      expect(pageB.body).toContain(a1);
+      expect(pageB.body).toContain(u2);
+      expect(pageB.body).not.toContain('proc_201');
+      expect(pageB.body).not.toContain('[tool: Bash]');
+
+      // Deleting a real human turn must still trigger the lost-history guard
+      const dbBLoss = new Database(dbPathB);
+      dbBLoss.prepare('DELETE FROM messages WHERE content = ?').run(u1);
+      dbBLoss.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)').run('s-hermes-mix', 'user', u3, mSec + 50, 'user');
+      dbBLoss.close();
+      const afterLossB = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [readerB],
+        now: new Date('2026-12-11T12:00:00.000Z'),
+      });
+      expect(afterLossB.written).toBe(0);
+      expect(afterLossB.days.find((d) => d.day === '2026-12-11')?.status).toBe('kept');
+      const keptPageB = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/hermes/2026-12-11/'))!;
+      expect(keptPageB.body).toContain(u1);
+      expect(keptPageB.body).not.toContain(u3);
+
+      // C. Scan-only notice secret echo redacts codingSignals, cwd, and ## Session Takeaway across DB & MCP get_page
+      const TK_SCAN_SECRET = ['Qr8Lm2', 'scanonly', '9915'].join('-');
+      const convC = conversation('claude-code', 'scan-only-takeaway', [
+        ['user', '2026-12-11T14:00:00Z', 'Fix handler echoing ' + TK_SCAN_SECRET + ' in logs.'],
+        ['assistant', '2026-12-11T14:01:00Z', 'Patched handler and ran unit tests.'],
+      ]);
+      convC.session.meta.cwd = '/work/acme-' + TK_SCAN_SECRET;
+      convC.session.codingSignals = [
+        { kind: 'file_edit', timestamp: '2026-12-11T14:00:30Z', value: 'src/' + TK_SCAN_SECRET + '/worker.ts' },
+        { kind: 'test_cmd', timestamp: '2026-12-11T14:00:45Z', value: 'bun test', outcome: 'passed' },
+      ];
+      const turnsC: ScanOnlyTurns = new Map();
+      addScanOnlyTurn(turnsC, convC.session.messages[0], '[IMPORTANT: Background process proc_301 exited]\nAPI_KEY=' + TK_SCAN_SECRET);
+      setScanOnlyTurns(convC.session, turnsC);
+
+      const directRedactedC = redactSession(convC.session, { patterns: [] });
+      expect(directRedactedC.echoValues?.has(TK_SCAN_SECRET)).toBe(true);
+      expect(directRedactedC.session.meta.cwd).not.toContain(TK_SCAN_SECRET);
+      expect(directRedactedC.session.codingSignals?.[0]?.value).not.toContain(TK_SCAN_SECRET);
+      expect(directRedactedC.session.messages[0]?.text).not.toContain(TK_SCAN_SECRET);
+      expect(directRedactedC.redactionCount).toBe(3);
+
+      const resC = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [convC])],
+        now: new Date('2026-12-11T15:00:00Z'),
+      });
+      expect(resC.written).toBe(1);
+      const pageC = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/2026-12-11/'))!;
+      const takeawayHeadC = pageC.body.split('\n\n**')[0]!;
+      expect(takeawayHeadC).toContain('## Session Takeaway');
+      expect(takeawayHeadC).toContain('<REDACTED:high_entropy_assignment>');
+      expect(takeawayHeadC).not.toContain(TK_SCAN_SECRET);
+      expect(pageC.body).not.toContain(TK_SCAN_SECRET);
+      expect(pageC.body).not.toContain('proc_301');
+      const mcpC = await dispatchToolCall(engine, 'get_page', { slug: pageC.slug }, { remote: false, sourceId: 'conversations' });
+      expect(mcpC.isError).not.toBe(true);
+      expect(mcpC.content[0]!.text).not.toContain(TK_SCAN_SECRET);
+      expect(mcpC.content[0]!.text).not.toContain('proc_301');
+
+      const [{ n: factsAfterAll }] = await engine.executeRaw<{ n: string | number }>('SELECT COUNT(*) AS n FROM facts');
+      expect(Number(factsAfterAll)).toBe(0);
     }, 60_000);
   });
 }
