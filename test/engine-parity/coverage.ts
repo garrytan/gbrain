@@ -433,7 +433,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates', 'findAnomalies'],
   sync_routing_reads_direct: ['listQuarantinedSlugs','readSourceLocalPath','readReasonPurgeTombstones','isSourceClaimed','readSyncDispatchRow'],
   sync_routing_file_claims_direct: ['readSourceMaxPageId','listFileClaimCandidates','listMentionSourceIds','readPageStampTimes','readPageFileOrigin','readStoredPageHead','readPageDatabaseOnlyReason'],
-  sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers','claimNotifierLease'],
+  sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers','claimNotifierLease','listNotifierHostSourceRows'],
   sync_routing_job_admission_direct: ['admitJob'],
   part7_facts_exact21: ['clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
     'expireFactsByIds', 'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',

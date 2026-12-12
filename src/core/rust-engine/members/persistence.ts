@@ -6,6 +6,7 @@ export const PERSISTENCE_MEMBERS = {
   readSharedSkillCatalogIdentity: 'persistence_journal',
   recordNotifierSyncerHost: 'persistence_journal',
   claimNotifierLease: 'persistence_journal',
+  listNotifierHostSourceRows: 'persistence_journal',
   pruneSatisfiedWantedMarkers: 'persistence_journal',
   readSharedSkillServingEpoch: 'persistence_journal',
   readAccessTokenMemberGrant: 'persistence_journal',

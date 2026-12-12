@@ -2,7 +2,7 @@
  * The two notifier writes a sync makes where it advances a source's last_commit (BrainEngine recordNotifierSyncerHost and
  * pruneSatisfiedWantedMarkers; SQL in engine-sql/notifier.ts), served by gbrain-store `notifier`.
  */
-import type { NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder } from '../../engine-sql/notifier.ts';
+import type { NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder } from '../../engine-sql/notifier.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 export const recordNotifierSyncerHost: StoreMember<[sourceId: string, hostId: string], void> = async (brain, sourceId, hostId) => {
@@ -23,3 +23,10 @@ export const claimNotifierLease: StoreMember<[l: NotifierLeaseClaimInput], Notif
   if (claim.owner || claim.holder === null) return claim;
   return { owner: false, holder: msHolder(claim.holder) };
 };
+
+/**
+ * Every source that is not archived, in id order. Named limit: the store keeps no managed worktree bindings, so every row
+ * reads `bound` false and `owner` and `root` null (rust/docs/store/persistence.md, "Commit notifier").
+ */
+export const listNotifierHostSourceRows: StoreMember<[], NotifierHostSourceRow[]> = (brain) =>
+  storeCall({ member: 'listNotifierHostSourceRows' }, () => brain.listNotifierHostSourceRows()) as Promise<NotifierHostSourceRow[]>;

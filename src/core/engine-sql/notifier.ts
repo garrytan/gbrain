@@ -117,6 +117,23 @@ export async function claimNotifierLease(exec: RawExec, l: NotifierLeaseClaimInp
   return { owner: false, holder: await readNotifierLease(exec, l.hostId) };
 }
 
+/** One source as the resident's host source list reads it: its checkout, managed binding and recorded syncer host. */
+export interface NotifierHostSourceRow { id: string; local_path: string | null; last_commit: string | null; bound: boolean; owner: string | null; root: string | null; syncer: string | null; config: unknown }
+
+/** Every source that is not archived, with its managed binding (owner host and root) and recorded syncer host, in id order. */
+export async function listNotifierHostSourceRows(exec: LegacyUnscopedRead): Promise<NotifierHostSourceRow[]> {
+  const rows = await exec.executeRaw<Record<string, unknown>>(
+    `SELECT s.id, s.local_path, s.last_commit, (b.source_id IS NOT NULL) AS bound, w.owner_host_id::text AS owner, h.local_path AS root, n.syncer_host_id AS syncer, s.config
+       FROM sources s
+       LEFT JOIN persistence_source_bindings b ON b.source_id = s.id AND b.source_incarnation = s.incarnation
+       LEFT JOIN persistence_worktrees w ON w.id = b.worktree_id
+       LEFT JOIN persistence_host_bindings h ON h.worktree_id = w.id AND h.host_id = w.owner_host_id
+       LEFT JOIN sync_notifier_sources n ON n.source_id = s.id
+      WHERE NOT s.archived ORDER BY s.id`);
+  return rows.map(r => ({ id: String(r.id), local_path: optStr(r.local_path), last_commit: optStr(r.last_commit), bound: r.bound === true || r.bound === 't',
+    owner: optStr(r.owner), root: optStr(r.root), syncer: optStr(r.syncer), config: r.config }));
+}
+
 /** The host's lease row, or null when it has none. */
 export async function readNotifierLease(exec: RawExec, hostId: string): Promise<NotifierLeaseHolder | null> {
   const [row] = await exec.executeRaw<Record<string, unknown>>(

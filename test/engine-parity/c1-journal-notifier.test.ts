@@ -1,24 +1,32 @@
 /**
- * C1 journal parity: the commit notifier's host lease claim (notifier/store.ts `claimLease`), which the resident that
- * settles a `remember` or `put_pages` write takes before it syncs, on every arm (PGLite always; Postgres with
+ * C1 journal parity: the commit notifier's host lease claim (notifier/store.ts `claimLease`) and host source list
+ * (notifier/resident.ts `listHostSources`), which the resident that settles a `remember` or `put_pages` write runs
+ * before it syncs, on every arm (PGLite always; Postgres with
  * DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a claim wins a host with no lease (fence 1), renews the caller's own lease (fence kept), loses to another
  *    owner's live lease and reads that holder (owner, fence, kind, pid, live, expiry as a millisecond ISO string), and
- *    takes over an expired lease (fence + 1). Hosts are independent.
- *  - Regression: on a Rust brain the claim sent raw SQL through `executeRaw`, which the Rust engine never serves, so the
+ *    takes over an expired lease (fence + 1). Hosts are independent. The host source list keeps the classic sources
+ *    this host recorded as their syncer or binds by name (sync-disabled ones marked), and skips a source another host
+ *    syncs, one with no path, one with no git checkout and one with no recorded syncer, each with its reason.
+ *  - Regression: on a Rust brain the claim and the list sent raw SQL through `executeRaw`, which the Rust engine never serves, so the
  *    resident refused before it synced and a write stayed pending.
- *  - Why existing coverage misses it: test/commit-notifier*.test.ts drive the lease on PGLite and Postgres only, and no
- *    parity file calls it.
- *  - Seam: none. Real engines; expiry times are compared by shape only.
+ *  - Why existing coverage misses it: test/commit-notifier*.test.ts drive the lease and the list on PGLite and Postgres
+ *    only, and no parity file calls them.
+ *  - Seam: none. Real engines and a real git checkout; expiry times are compared by shape only.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
  * Rust arm stops comparing a case.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listHostSources } from '../../src/core/notifier/resident.ts';
 import { claimLease } from '../../src/core/notifier/store.ts';
-import { parityArms, rustArmTally } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -27,6 +35,15 @@ const { parityTest } = parityArms(testBackends());
 const HOST_A = 'c1000000-0000-4000-8000-00000000a001';
 const HOST_B = 'c1000000-0000-4000-8000-00000000a002';
 const ISO_MS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+/** One fixture tree for every arm, so the checkout paths a case returns are the same on each engine. */
+const FIXTURE = mkdtempSync(join(tmpdir(), 'c1-journal-notifier-'));
+const CHECKOUT = join(FIXTURE, 'checkout');
+const PLAIN_DIR = join(FIXTURE, 'not-a-checkout');
+mkdirSync(CHECKOUT);
+mkdirSync(PLAIN_DIR);
+execFileSync('git', ['init', '-q', CHECKOUT]);
+afterAll(() => rmSync(FIXTURE, { recursive: true, force: true }));
 
 /** The typed refusal as a failure, not an expected stop. */
 async function strictly<T>(run: () => Promise<T>): Promise<T> {
@@ -70,11 +87,44 @@ describe('engine parity: C1 journal notifier lease', () => {
     });
     return answers;
   });
+
+  parityTest('listHostSources lists the classic sources this host syncs and says why it skips the others', {
+    methods: ['listNotifierHostSourceRows'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'c1-mine', {}, CHECKOUT);
+    await createSource(engine, backend, 'c1-paused', { syncEnabled: false }, CHECKOUT);
+    await createSource(engine, backend, 'c1-elsewhere', {}, CHECKOUT);
+    await createSource(engine, backend, 'c1-bound-here', {}, CHECKOUT);
+    await createSource(engine, backend, 'c1-no-path', {});
+    await createSource(engine, backend, 'c1-plain-dir', {}, PLAIN_DIR);
+    await createSource(engine, backend, 'c1-unrecorded', {}, CHECKOUT);
+    for (const id of ['c1-mine', 'c1-paused', 'c1-plain-dir']) await engine.recordNotifierSyncerHost(id, HOST_A);
+    await engine.recordNotifierSyncerHost('c1-elsewhere', HOST_B);
+    const listed = await strictly(() => listHostSources(engine, HOST_A, { GBRAIN_NOTIFIER_CLASSIC_SOURCES: 'c1-bound-here' }));
+    const ours = (id: string) => id.startsWith('c1-');
+    const answers = {
+      sources: listed.sources.filter(s => ours(s.sourceId)).map(s => ({ ...s, gitDir: (s.gitDir ?? '').startsWith(CHECKOUT), commonDir: (s.commonDir ?? '').startsWith(CHECKOUT) })),
+      skipped: listed.skipped.filter(s => ours(s.sourceId)),
+    };
+    const classic = (sourceId: string, extra: { syncDisabled?: true } = {}) =>
+      ({ sourceId, root: CHECKOUT, gitDir: true, commonDir: true, lastCommit: null as string | null, kind: 'classic' as const, ...extra });
+    expect(answers).toEqual({
+      sources: [classic('c1-bound-here'), classic('c1-mine'), classic('c1-paused', { syncDisabled: true })],
+      skipped: [
+        { sourceId: 'c1-elsewhere', reason: `classic source last synced on host ${HOST_B.slice(0, 8)}; its resident there watches it (or bind it here with GBRAIN_NOTIFIER_CLASSIC_SOURCES=c1-elsewhere)` },
+        { sourceId: 'c1-no-path', reason: 'no local checkout path' },
+        { sourceId: 'c1-plain-dir', reason: `${PLAIN_DIR} is not a git checkout on this host` },
+        { sourceId: 'c1-unrecorded', reason: 'classic source with no recorded syncer host; run gbrain sync --source c1-unrecorded once on the host that syncs it, or set GBRAIN_NOTIFIER_CLASSIC_SOURCES=c1-unrecorded' },
+      ],
+    });
+    return answers;
+  });
 });
 
 // Every claim must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal notifier case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-notifier.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
