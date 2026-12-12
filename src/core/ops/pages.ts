@@ -190,15 +190,7 @@ const get_page: Operation = {
       }
       const softDeletedSource = !includeDeleted && elsewhereSource === undefined
         ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : null;
-      throw pageNotFoundError(ctx, slug, {
-        includeDeleted,
-        sourceIdParam,
-        elsewhereSource,
-        softDeletedExists: softDeletedSource !== null,
-        softDeletedSource: softDeletedSource ?? undefined,
-        minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined,
-        body: typeof p.body === 'string' ? p.body : undefined,
-      });
+      throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource, softDeletedExists: softDeletedSource !== null, softDeletedSource: softDeletedSource ?? undefined, minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined, body: typeof p.body === 'string' ? p.body : undefined });
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
