@@ -128,6 +128,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'pruneInlineVersionsById',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
   'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
+  // bootstrap verify's probe-fact cleanup: every fact row on the probe pages in one source, the rows master's raw delete removed (engine-sql/facts-purge.ts; test/engine-parity/probe-page-facts-direct.test.ts).
+  'deleteProbePageFacts',
   // Cycle-lock leases
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale',
   // Alias fan-out reads (engine-sql/alias-fanout-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)

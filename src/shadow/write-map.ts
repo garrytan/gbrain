@@ -180,6 +180,7 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
     plan: (a, r) => (a[2]?.deleteForPageFirst || !Array.isArray(r?.ids) ? null : r.ids.map((fid: unknown) => ({ relation: 'facts', sel: { id: id(fid) } }))),
   },
   deleteFactsForPage: { tables: ['facts', 'owner_only_marks'], plan: (a) => [{ relation: 'facts', sel: { source_id: a[1], source_markdown_slug: a[0] }, del: true }, ...OWNER_MARKS] },
+  deleteProbePageFacts: { tables: ['facts', 'owner_only_marks'], plan: (a) => [...each(a[1] as readonly string[] | undefined, (slug) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: slug }, del: true }]), ...OWNER_MARKS] },
   expireFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
   consolidateFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },

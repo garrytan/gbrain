@@ -159,6 +159,8 @@ export interface FactsStatementMembers {
   blankPurgeCoreEditNotices(sourceId: string, loweredFact: string): Promise<number>;
   deletePurgedFacts(factIds: number[], sourceId: string): Promise<number>;
   deletePurgedChunks(pageIds: number[]): Promise<number>;
+  /** Deletes every fact row on these probe pages of the source (bootstrap verify's cleanup). */
+  deleteProbePageFacts(sourceId: string, slugs: readonly string[]): Promise<void>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
 

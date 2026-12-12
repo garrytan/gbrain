@@ -4220,6 +4220,7 @@
         "deletePageStagings": "none",
         "deletePageViewDigests": "none",
         "deletePages": "none",
+        "deleteProbePageFacts": "none",
         "deleteProjectionJob": "none",
         "deletePurgeDecideProposals": "none",
         "deletePurgeOpenLoops": "none",

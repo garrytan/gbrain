@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { readExtractionLagCounts, type ExtractionLagQuery, type TimedRawRead } from '../src/core/engine-sql/entity-reads.ts';
 import { heldExtractionReport, readExtractionLag } from '../src/core/extraction-lag.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
@@ -33,6 +34,8 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
         if (/persistence_brain/.test(sql)) return [{ enabled: false }];
         return [];
       },
+      // The census runs through the readExtractionLagCounts member now; as on Postgres, it sends its statement through this engine's executeRaw.
+      readExtractionLagCounts(this: TimedRawRead, q: ExtractionLagQuery) { return readExtractionLagCounts(this, q); },
     } as unknown as BrainEngine;
 
     const lag = await readExtractionLag(engine);
@@ -67,6 +70,8 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
         if (/persistence_brain/.test(sql)) return [{ enabled: false }];
         return [];
       },
+      // The census runs through the readExtractionLagCounts member now; as on Postgres, it sends its statement through this engine's executeRaw.
+      readExtractionLagCounts(this: TimedRawRead, q: ExtractionLagQuery) { return readExtractionLagCounts(this, q); },
     } as unknown as BrainEngine;
 
     const bound = deadlineBoundEngine(raw);

@@ -638,6 +638,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'deletePurgeWriteGateReceipts': OOS.part5_facts_purge,
   'deletePurgedChunks': OOS.part5_facts_purge,
   'deletePurgedFacts': OOS.part5_facts_purge,
+  'deleteProbePageFacts': OOS.part5_facts_purge,
   'deletePurgedFeedbackRows': OOS.part5_purge_stores,
   'deletePurgedNameStoreRows': OOS.part5_purge_stores,
   'deletePurgedPageFacts': OOS.part5_page_purge,

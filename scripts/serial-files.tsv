@@ -512,3 +512,5 @@ test/engine-swap-kill.serial.test.ts	global-state	global-state: kills real child
 test/engine-swap-run-postgres.serial.test.ts	global-state	global-state: creates isolated PostgreSQL primaries and real Rust shadow stores while setting process-wide swap route and follow-rig state
 test/engine-swap-run.serial.test.ts	global-state	global-state: selects a test part and runs real PGLite primary/Rust shadow swaps that hold process-wide route and fence state
 test/rust-raw-read-refusal.serial.test.ts	global-state	global-state: runs real CLI children against one freshly initialized Rust brain and asserts the refusing command leaves that store unchanged
+test/rust-init-db-only.serial.test.ts	global-state	global-state: runs real init CLI children across PGLite, Postgres and Rust homes
+test/rust-init-embedding-width.serial.test.ts	global-state	global-state: starts a local embedding server and real CLI children across all engine homes

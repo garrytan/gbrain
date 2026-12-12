@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkSyncFreshness } from '../src/commands/doctor.ts';
 import { chunkerStamp } from '../src/core/chunkers/code.ts';
+import { listOwnedContentRows, readDoctorSources } from '../src/core/engine-sql/doctor-sources.ts';
 
 const repos: string[] = [];
 
@@ -33,8 +34,15 @@ function stubEngine(dir: string, head: string, config: Record<string, string> = 
     chunker_version: chunkerStamp(),
     newest_content_at: null,
   };
+  const executeRaw = async (sql: string) => (sql.includes('shared_skill_packs') ? [] : [row]);
+  // The sources roster and the owned-content read are engine members now; each runs its engine-sql statement over this
+  // executeRaw, as master's inline SQL did. The newest sync job is a member too: master read the catch-all's row, which
+  // has no job_id, as no job.
   return {
-    executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : [row]),
+    executeRaw,
+    readDoctorSources: (variant: never, scope?: never) => readDoctorSources(executeRaw as never, variant, scope),
+    listOwnedContentRows: (sourceIds: readonly string[] | null, inherits: boolean) => listOwnedContentRows(executeRaw as never, sourceIds, inherits),
+    readLastSyncJob: async () => null,
     getConfig: async (key: string) => config[key] ?? null,
   } as never;
 }

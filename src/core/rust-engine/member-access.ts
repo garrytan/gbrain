@@ -656,6 +656,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'persistenceUpkeepStore',
   'redactPurgedBeliefKeys', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash',
   'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedFacts', 'deletePurgedChunks', 'updatePageBodyForPurge',
+  'deleteProbePageFacts',
   'revokeLocalWriterRow',
   'lockGitHoldSummary', 'adjustGitHoldSummary', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'writeSyncPassRow', 'recordSyncConversion',
   'runSyncStatement',
