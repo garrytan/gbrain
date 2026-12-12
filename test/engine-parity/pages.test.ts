@@ -435,6 +435,48 @@ describe('engine parity: pages', () => {
     };
   });
 
+  // Astra mu-119: the empty-overwrite guard reads a body as blank by JavaScript's trim (utils.ts isBlankBody), which strips
+  // a BOM (U+FEFF) and a no-break space (U+00A0) but keeps U+0085. A body of only those must not replace a page with
+  // content, a body of U+0085 alone is content, and a stored body blank by that trim is no content to protect.
+  parityTest(
+    'putPage reads a body as blank by JavaScript trim: a BOM or no-break space body cannot replace content, and U+0085 alone is content',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      const put = async (slug: string, text: string, opts?: { allowEmptyOverwrite?: boolean }) => {
+        try {
+          await engine.putPage(slug, { ...NOTE, compiled_truth: text }, opts);
+          return 'written';
+        } catch (e) {
+          if (/refusing to overwrite non-empty page/.test((e as Error).message)) return 'refused';
+          throw e;
+        }
+      };
+      const body = async (slug: string) => (await engine.getPage(slug))?.compiled_truth ?? null;
+      await seed(engine, [['notes/keep', { ...NOTE, compiled_truth: 'keep' }], ['notes/blank-bom', { ...NOTE, compiled_truth: 'x' }]]);
+      const overKeep: Record<string, string> = {};
+      for (const [name, text] of [['bom', ' \uFEFF '], ['bom-only', '\uFEFF'], ['nbsp', ' \u00A0 '], ['mixed', '\t\uFEFF\u00A0\u3000\n']] as const) {
+        overKeep[name] = await put('notes/keep', text);
+      }
+      const kept = await body('notes/keep');
+      const nel = await put('notes/keep', '\u0085');
+      const afterNel = await body('notes/keep');
+      // A stored body that is blank by JavaScript trim holds nothing to protect: an empty write over it goes through.
+      const storedBlank = await put('notes/blank-bom', ' \uFEFF ', { allowEmptyOverwrite: true });
+      const overBlank = await put('notes/blank-bom', '');
+      const result = { overKeep, kept, nel, afterNel, storedBlank, overBlank, last: await body('notes/blank-bom') };
+      expect(result).toEqual({
+        overKeep: { bom: 'refused', 'bom-only': 'refused', nbsp: 'refused', mixed: 'refused' },
+        kept: 'keep',
+        nel: 'written',
+        afterNel: '\u0085',
+        storedBlank: 'written',
+        overBlank: 'written',
+        last: '',
+      });
+      return result;
+    },
+  );
+
   parityTest('resolveSlugsByPaths maps stored source paths to slugs', { methods: ['resolveSlugsByPaths'] }, async (engine) => {
     await seed(engine, [['notes/a', { ...NOTE, source_path: 'Notes/A File.md' }], ['notes/b', NOTE]]);
     const empty = await engine.resolveSlugsByPaths([], { sourceId: 'default' });
