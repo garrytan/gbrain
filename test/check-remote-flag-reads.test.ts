@@ -580,6 +580,35 @@ describe('check-remote-flag-reads.ts', () => {
     expect(o.out).toContain(`the ceiling-ops rose from 3 to 4 in commit ${opsCommit}`);
   });
 
+  // Astra mu-106 / mu-136: a squash of the whole branch onto the trunk it forked from is one first-parent step from a
+  // tree with neither the scanner nor the allowlist to the branch's final files (old-form file, the one-time widening to
+  // ceiling-ops and a marker all folded in). The step creates the files, so it passes; the bypass tests stay red.
+  test('a squash onto a trunk that has neither the scanner nor the allowlist passes: the step creates them with their markers', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS });
+    git(root, 'checkout', '-q', '-b', 'feature');
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, SCRIPT), scannerStub(1));
+    writeFileSync(join(root, BASELINE), `# old-form baseline: one ceiling, over the ops and verbs rows only\n# ceiling: 3\n${CLEAN_ROWS}`);
+    commitAll(root, 'the old-form allowlist');
+    writeFileSync(join(root, BASELINE), baseline(3, CLEAN_ROWS));
+    commitAll(root, 'the one-time widening to ceiling-ops');
+    writeFileSync(join(root, SCRIPT), scannerStub(2));
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), MARKER));
+    commitAll(root, 'widen the scanner and raise the ceiling');
+    const branch = run(root);
+    expect(branch.out).toContain('check-remote-flag-reads: ok');
+    expect(branch.code).toBe(0);
+    git(root, 'checkout', '-q', 'main');
+    git(root, 'merge', '-q', '--squash', 'feature');
+    const squash = commitAll(root, 'squash merge');
+    expect(git(root, 'rev-list', '--count', 'HEAD')).toBe('2');
+    expect(git(root, 'show', '--name-only', '--format=', squash).split('\n').sort()).toEqual([BASELINE, SCRIPT, 'src/core/persistence-w.ts'].sort());
+    const s = run(root);
+    expect(s.out).toContain('check-remote-flag-reads: ok');
+    expect(s.code).toBe(0);
+  });
+
   test('a scope-change marker cannot be forged: without a scanner bump, with other numbers, as a second marker, as a pinned-sha line, or edited or removed later', () => {
     const files = { 'scripts/check-remote-flag-reads.ts': scannerStub(1), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) };
     const raise = (root: string, markers: string[], ceiling = 4): void => {
