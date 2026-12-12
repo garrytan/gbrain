@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
-  ["store-codec.ts", "ae77053d991baef0410ec2782b2180997b95cba6b015174c2190ca82a4fab58b"],
+  ["store-codec.ts", "947fc3103fa3cfbf45f19bbc48907900d968646219950bc61065fabeab8d5674"],
 
   ["store-errors.ts", "daf7dc0716d7828c8f8e1ad3e44de1cad10297264cfcfa5c3941946e634b388d"],
 
@@ -51,7 +51,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-fanout-reads.ts", "859c8b2368f0d108022b311d13db6d981cbf828161ad42d96694192f2e7261f4"],
 
-  ["store-members/aliases.ts", "289e8a12c7849cb5ee29ad2d93201d3bb8cbfd5ffb3c828dae5b621bd66ae77e"],
+  ["store-members/aliases.ts", "99699c7559fc076cc365c6127b4302ceafc3398a8cfb3ad39f21a75906a412f1"],
 
   ["store-members/belief-ledger.ts", "0c03a0b848f6d1a6258f7f42e36b7c744b18aa233121e30c313f80691abd73d2"],
 
@@ -389,7 +389,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "f764b8eb9e8cff5847b185b993333be696ccfbab81e50092ce9da1c93e78b960"],
 
-  ["store-members/versions.ts", "b3a49af4858408fd0bba9ee545e8af390975e525b181ff922fcffce857544c32"],
+  ["store-members/versions.ts", "d82caa8b72d175a155aecdec3553246d0b77ce9ef96c1440cd19b8bbece81eeb"],
 
   ["store-members/volunteer-events.ts", "47ce488f5233299f9e237d53462bb4ed245c9eaf19e18b68df2eabdfbde9d7ec"],
 
