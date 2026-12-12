@@ -1,58 +1,49 @@
 log	pass	fail	first_failing_case
 C1-export-bytes-cli-pin-green.log	2	0	
-C1-export-bytes-revert-red-exit2.log	1	1	engine parity: the export tree > export writes the same files with the same bytes [1287.20ms]
-C1-export-bytes-revert-red-message.log	1	1	engine parity: the export tree > export writes the same files with the same bytes [1328.49ms]
-C2-advice-after.tsv			
-C2-advice-before.tsv			
-C2-notes-readers-grep.txt			
-CONFLICTS-merge1-05a6724a52.tsv			
-CONFLICTS-merge2-c8947fcf81.tsv			
-CONFLICTS-merge3-67528366ef.tsv			
+C1-export-bytes-revert-red-exit2.log	1	1	engine parity: the export tree > export writes the same files with the same bytes
+C1-export-bytes-revert-red-message.log	1	1	engine parity: the export tree > export writes the same files with the same bytes
 MERGE-caller-typed-reads-green.log	8	0	
-MERGE-caller-typed-reads-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
-MERGE-caller-typed-reads-revert-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
+MERGE-caller-typed-reads-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message
+MERGE-caller-typed-reads-revert-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message
 MERGE-export-bytes-green.log	2	0	
 MERGE-export-bytes-red.log			
 MERGE-owner-ipc-orphans-green.log	21	0	
-MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2) > the classing and its note are pinned [0.30ms]
-MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [0.27ms]
+MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2) > the classing and its note are pinned
+MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned
 MERGE1-05a6724a52-merge.log			
 MERGE2-c8947fcf81-merge.log			
 MERGE3-67528366ef-merge.log			
 MF-admin-clients-order-green.log	7	0	
-MF-admin-clients-order-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.46ms]
-MF-admin-clients-order-revert-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.44ms]
+MF-admin-clients-order-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm)
+MF-admin-clients-order-revert-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm)
 MF-collation-site-green.log	9	0	
-MF-collation-site-red.log	8	1	the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.15ms]
-MF-collation-site-revert-red-collate-c.log	8	1	the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.34ms]
+MF-collation-site-red.log	8	1	the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id
+MF-collation-site-revert-red-collate-c.log	8	1	the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list
 RLS-inventory-green-part8-e046d2830d.log	1	0	
 RLS-inventory-green.log	1	0	
-RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [370.05ms]
-RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [322.38ms]
-WAITS-p9-3.md			
-attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11829.05ms]
+RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
+RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
+attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/1cbb948a85-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11799.60ms]
+attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/1cbb948a85-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
-attribution/76ff565473-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10976.20ms]
+attribution/76ff565473-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/76ff565473-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/76ff565473-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10976.51ms]
-attribution/76ff565473-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [8159.68ms]
-attribution/9f7deeca95-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14672.11ms]
+attribution/76ff565473-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+attribution/76ff565473-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
+attribution/9f7deeca95-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/9f7deeca95-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/9f7deeca95-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10919.73ms]
+attribution/9f7deeca95-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/9f7deeca95-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
-attribution/b25f028624-pglite-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11097.45ms]
+attribution/b25f028624-pglite-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/b25f028624-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/b25f028624-postgres-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11086.63ms]
-attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [8064.64ms]
-attribution/summary.tsv			
+attribution/b25f028624-postgres-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
 cargo-clippy-merge2.log			
 cargo-test-merge2.log			
 cargo-test-merge3.log			
 engine-swap-kill-no-DATABASE_URL.log	10	0	
 gates-05a6724a52/function-size.log			
-gates-05a6724a52/gates.tsv			
 gates-05a6724a52/master-preserved.log			
 gates-05a6724a52/module-size.log			
 gates-05a6724a52/postgres-lanes.log			
@@ -64,7 +55,6 @@ gates-05a6724a52/store-boundary.log
 gates-05a6724a52/typecheck.log			
 gates-05a6724a52/verify.log			
 gates-1788c4fdfd/function-size.log			
-gates-1788c4fdfd/gates.tsv			
 gates-1788c4fdfd/master-preserved.log			
 gates-1788c4fdfd/module-size.log			
 gates-1788c4fdfd/postgres-lanes.log			
@@ -76,7 +66,6 @@ gates-1788c4fdfd/store-boundary.log
 gates-1788c4fdfd/typecheck.log			
 gates-1788c4fdfd/verify.log			
 gates-3ea98c82d3/function-size.log			
-gates-3ea98c82d3/gates.tsv			
 gates-3ea98c82d3/master-preserved.log			
 gates-3ea98c82d3/module-size.log			
 gates-3ea98c82d3/postgres-lanes.log			
@@ -88,7 +77,6 @@ gates-3ea98c82d3/store-boundary.log
 gates-3ea98c82d3/typecheck.log			
 gates-3ea98c82d3/verify.log			
 gates-67528366ef/function-size.log			
-gates-67528366ef/gates.tsv			
 gates-67528366ef/master-preserved.log			
 gates-67528366ef/module-size.log			
 gates-67528366ef/postgres-lanes.log			
@@ -100,7 +88,6 @@ gates-67528366ef/store-boundary.log
 gates-67528366ef/typecheck.log			
 gates-67528366ef/verify.log			
 gates-7ae07b6f2c/function-size.log			
-gates-7ae07b6f2c/gates.tsv			
 gates-7ae07b6f2c/master-preserved.log			
 gates-7ae07b6f2c/module-size.log			
 gates-7ae07b6f2c/postgres-lanes.log			
@@ -112,7 +99,6 @@ gates-7ae07b6f2c/store-boundary.log
 gates-7ae07b6f2c/typecheck.log			
 gates-7ae07b6f2c/verify.log			
 gates-a0184dcbd9/function-size.log			
-gates-a0184dcbd9/gates.tsv			
 gates-a0184dcbd9/master-preserved.log			
 gates-a0184dcbd9/module-size.log			
 gates-a0184dcbd9/postgres-lanes.log			
@@ -123,14 +109,47 @@ gates-a0184dcbd9/store-boundary-tests.log	281	0
 gates-a0184dcbd9/store-boundary.log			
 gates-a0184dcbd9/typecheck.log			
 gates-a0184dcbd9/verify.log			
-lineage-floating-pg16/summary.tsv			
-lineage-floating-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	17	1	Part 5 global lineage closure [postgres] > (unnamed) [5217.10ms]
-sweep-merge1/sw1-summary.tsv			
-sweep-merge1/sw2-rerun-summary.tsv			
-sweep-merge2/summary.tsv			
+lineage-floating-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	17	1	Part 5 global lineage closure [postgres] > (unnamed)
+merge4-c98482db0c/clippy-at-610b3f0543.log			
+merge4-c98482db0c/clippy-at-merge-c98482db0c.log			
+merge4-c98482db0c/gates/verify.log			
+merge4-c98482db0c/sweep/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+merge4-c98482db0c/sweep/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
+merge4-c98482db0c/sweep/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
+merge4-c98482db0c/sweep/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
+merge4-c98482db0c/sweep/test_engine-parity_derived-link-options.test.ts.log	11	0	
+merge4-c98482db0c/sweep/test_engine-parity_export-bytes.test.ts.log	2	0	
+merge4-c98482db0c/sweep/test_engine-parity_import-command.test.ts.log	9	0	
+merge4-c98482db0c/sweep/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33.test.ts.log	12	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
+merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
+merge4-c98482db0c/sweep/test_engine-parity_part8-83-served.test.ts.log	8	0	
+merge4-c98482db0c/sweep/test_engine-parity_part8-84-served.test.ts.log	5	0	
+merge4-c98482db0c/sweep/test_engine-parity_rank-identity-members.test.ts.log	13	0	
+merge4-c98482db0c/sweep/test_engine-parity_take-trust-reads.test.ts.log	3	0	
+merge4-c98482db0c/sweep/test_engine-surface-coverage.test.ts.log	22	0	
+merge4-c98482db0c/sweep/test_engine-swap-cli.test.ts.log	63	0	
+merge4-c98482db0c/sweep/test_engine-swap-collation-report.test.ts.log	9	0	
+merge4-c98482db0c/sweep/test_fix-wave-5-integration.test.ts.log	8	0	
+merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.PRODUCT-ENV.log	2	0	
+merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.log	0	1	
+merge4-c98482db0c/sweep/test_part5-rule409-surface-absence.test.ts.log	2	0	
+merge4-c98482db0c/sweep/test_part7-repair33-caller-bytes.test.ts.log	13	0	
+merge4-c98482db0c/sweep/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+merge4-c98482db0c/sweep/test_repair-explicit-only.test.ts.log	10	0	
+merge4-c98482db0c/sweep/test_repair-lost-fence-rows.test.ts.log	48	0	
+merge4-c98482db0c/sweep/test_rust-engine-store-boundaries.test.ts.log	281	0	
+merge4-c98482db0c/sweep/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
+merge4-c98482db0c/sweep/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+merge4-c98482db0c/sweep/test_same-statements-helper.test.ts.log	4	0	
+merge4-c98482db0c/sweep/test_takes-reservation-callers.test.ts.log	1	0	
 sweep-merge2/test_attendance-retrieval.test.ts.log	389	0	
-sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14950.45ms]
-sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [11236.18ms]
+sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
 sweep-merge2/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
 sweep-merge2/test_engine-parity_chunk-safe-fence.test.ts.log	5	0	
 sweep-merge2/test_engine-parity_derived-link-options.test.ts.log	11	0	
@@ -142,20 +161,19 @@ sweep-merge2/test_engine-parity_link-refresh.test.ts.log	12	0
 sweep-merge2/test_engine-parity_links.test.ts.log	26	0	
 sweep-merge2/test_engine-parity_part7-repair33.test.ts.log	12	0	
 sweep-merge2/test_engine-parity_wanted-links.test.ts.log	5	0	
-sweep-merge2/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.5
+sweep-merge2/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other
 sweep-merge2/test_extract-endpoint-revision.serial.test.ts.log	27	0	
 sweep-merge2/test_link-cross-source.test.ts.log	28	0	
 sweep-merge2/test_mcp-backup-nag.serial.test.ts.log	14	0	
 sweep-merge2/test_migrate-engine-uppercase-slug-11326.test.ts.log	5	0	
-sweep-merge2/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move [3.86ms]
+sweep-merge2/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move
 sweep-merge2/test_persistence-sync-company.serial.test.ts.log	11	0	
-sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [332.45ms]
+sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
 sweep-merge2/test_pregate-allowlist-cache-keys.test.ts.log	55	0	
 sweep-merge2/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
 sweep-merge2/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-sweep-merge3-pinned-pg16/summary.tsv			
-sweep-merge3-pinned-pg16/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14257.86ms]
-sweep-merge3-pinned-pg16/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [11361.11ms]
+sweep-merge3-pinned-pg16/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+sweep-merge3-pinned-pg16/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
 sweep-merge3-pinned-pg16/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
 sweep-merge3-pinned-pg16/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
 sweep-merge3-pinned-pg16/test_engine-parity_derived-link-options.test.ts.log	11	0	
@@ -164,9 +182,9 @@ sweep-merge3-pinned-pg16/test_engine-parity_import-command.test.ts.log	9	0
 sweep-merge3-pinned-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
 sweep-merge3-pinned-pg16/test_engine-parity_rank-identity-members.test.ts.log	13	0	
 sweep-merge3-pinned-pg16/test_engine-surface-coverage.test.ts.log	22	0	
-sweep-merge3-pinned-pg16/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.8
+sweep-merge3-pinned-pg16/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other
 sweep-merge3-pinned-pg16/test_engine-swap-collation-report.test.ts.log	9	0	
 sweep-merge3-pinned-pg16/test_part5-rule409-surface-absence.test.ts.log	2	0	
-sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move [1.79ms]
+sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move
 sweep-merge3-pinned-pg16/test_postgres-rls-scope-inventory.test.ts.log	1	0	
 sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	21	0	

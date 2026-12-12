@@ -1,0 +1,4 @@
+build=0
+fmt=0
+clippy at c98482db0c=101 (12 undocumented_unsafe_blocks in own_json.rs, master #11490 lints); fixed in 610b3f0543; clippy=0
+napi lib 36/0

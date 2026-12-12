@@ -1,0 +1,7 @@
+file	resolution	how
+docs/designs/RUST_STORE_CRATE_BOUNDARIES.md	regenerated	10 hunks: start from part 9 side, then part 7b's own docrows procedure (e617216c01/cb7f780e47) against `node rust/scripts/check-store-boundaries.mjs --edges` on the merged tree: 4 Appendix A rows re-counted (generations->links 72, link_queries->pages 134, takes->pages 63, facts->links 414), total 683 pairs / 8,900 sites, kind table recomputed; check exits 0. Script /var/tmp/p9/docrows.py
+internal/docs/designs/rust-engine/status.md	regenerated	theirs, then bun run regen:all --goldens
+src/shadow/adapter-digests.generated.ts	regenerated	theirs, then bun run regen:all --goldens
+test/engine-parity/coverage.tsv	regenerated	theirs, then bun test/engine-parity/coverage.ts --write (1461/1653)
+test/engine-swap-cli.test.ts	union	part 9 `other` Set kept (chronicle_page_state, guest_sources, guest_marks, trust_allow_rules, guest_promotions, persistence_worktrees, link_relationships) plus 7b's 'take_horizons' and its comment
+test/postgres-unit-arms.txt	union	both sides: part8-83-served, part8-84-served, part7b-integer-binds, part7b-review-a-pages, part7b-review-a-reads
