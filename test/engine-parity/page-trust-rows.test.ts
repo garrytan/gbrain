@@ -5,7 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: readPageTrustRows returns the same rows on every arm: pages by id (a soft-deleted one too) and by
  *    (source, slug) (a soft-deleted one only with includeDeleted), a page in a guest source marked guest, an unknown
- *    id or key returning nothing, and an empty lookup returning [].
+ *    id (a negative one too, in a batch with valid ids) or key returning nothing, and an empty lookup returning [].
  *  - Regression: on a Rust brain readPageTrustRows stopped with a typed `engine_capability_missing` (pages), so every
  *    caller that stamps trust on result rows (search and query output, get, import) stopped on it, although the native
  *    store and its N-API member already served it.
@@ -62,7 +62,7 @@ parityTest('readPageTrustRows reads pages by id (deleted ones too) and by key (a
     sorted(rows.map(r => ({ ...r, id: label[String(r.id)] ?? `unlabelled:${r.id}` })), r => `${r.byId}|${r.source_id}|${r.slug}`);
   const keys = [{ source_id: 'default', slug: 'notes/a' }, { source_id: 'default', slug: 'notes/b' }, { source_id: 'guest-a', slug: 'notes/g' },
     { source_id: 'default', slug: 'notes/missing' }];
-  const live = view(await e.readPageTrustRows({ ids: [Number(a.id), Number(b.id), 999999], keys }));
+  const live = view(await e.readPageTrustRows({ ids: [Number(a.id), Number(b.id), 999999, -1], keys }));
   const withDeleted = view(await e.readPageTrustRows({ ids: [Number(b.id)], keys: [{ source_id: 'default', slug: 'notes/b' }], includeDeleted: true }));
   const none = await e.readPageTrustRows({});
   expect(live.map(r => `${r.id}:${r.byId}:${r.guest}`)).toEqual(['a:false:false', 'g:false:true', 'a:true:false', 'b:true:false']);

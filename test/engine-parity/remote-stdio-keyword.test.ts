@@ -207,9 +207,14 @@ for (const [tool, args] of MCP_READS) {
       if (backend === 'rust') {
         // The Rust engine has no raw SQL, which the answer's coverage reads need: the call refuses before any read or
         // write, so no page's last_retrieved_at moves.
-        expect(text).toContain(`does not support ${tool} yet (it needs the raw_sql capability), so nothing ran.`);
+        const { isError, content } = result as { isError?: boolean; content: Array<{ text: string }> };
+        expect(isError).toBe(true);
+        const envelope = JSON.parse(content[0]!.text) as { code?: string; reason?: string; message?: string };
+        expect({ code: envelope.code, reason: envelope.reason }).toEqual({ code: 'engine_capability_missing', reason: 'raw_sql' });
+        expect(envelope.message).toBe(capabilityMissing('raw_sql', tool).message);
         expect(bumps).toEqual([]);
         expect(after).toEqual(before);
+        // The harness counts a typed refusal by its error; the envelope above is the one dispatch returned.
         throw capabilityMissing('raw_sql', tool);
       }
       expect(text).not.toContain('engine_capability_missing');
