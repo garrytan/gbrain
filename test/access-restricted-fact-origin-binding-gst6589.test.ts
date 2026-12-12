@@ -42,6 +42,7 @@ import { applyApproved, getRevision, previewApply, proposeRevision } from '../sr
 import { POLICY_FILE, syncGitPolicy, writeApprovedFile } from '../src/core/access/policy-git.ts';
 import { serializePolicyYaml, type FolderRule } from '../src/core/access/folder-rules.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { runMirrorMode } from '../src/commands/sources-mirror.ts';
 import { runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
@@ -565,6 +566,72 @@ for (const kind of testBackends()) {
           }
         });
       } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test('segmented page: runSegmentedPipeline binds restricted cross-entity and unattributed facts to the restricted origin', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-gst6589-segmented-'));
+      const sourceId = `seg-${kind}`;
+      const segSlug = 'notes/segmented-alice';
+      const segCross = 'canary6589segcross';
+      const segUnattr = 'canary6589segunattr';
+      try {
+        await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
+          await engine.setConfig('pages.segmented_storage', 'on');
+          await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
+          await engine.putPage(TARGET, { type: 'person', title: 'Target Example', compiled_truth: 'Target profile.', timeline: '', frontmatter: {} }, { sourceId });
+          const filler = 'Harbor segmented synthetic note line discussing target-example milestones.\n'.repeat(16_000);
+          const md = `---\ntype: note\ntitle: Segmented Alice Note\ndate: 2026-05-01\nreadable_by: [member:${ALICE}]\n---\n\n# Segmented Alice Note\n\n${filler}`;
+          await importFromContent(engine, segSlug, md, { sourceId, noEmbed: true });
+          const [segRow] = await engine.executeRaw<{ id: number; body_storage: string }>(
+            'SELECT id, body_storage FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, segSlug]);
+          expect(segRow?.body_storage).toBe('segmented');
+
+          const tokens = await seedMembersAndTokens(engine, sourceId);
+          let emitted = false;
+          __setChatTransportForTests(async (): Promise<ChatResult> => {
+            const facts: StubFact[] = emitted ? [] : [
+              { fact: `Target Example segmented restricted cross fact ${segCross}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' },
+              { fact: `Segmented restricted unattributed fact ${segUnattr}.`, kind: 'fact', entity: null, confidence: 1, notability: 'high', valid_from: '2026-05-01' },
+            ];
+            emitted = true;
+            return {
+              text: JSON.stringify({ facts }),
+              blocks: [],
+              stopReason: 'end',
+              usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+              model: 'test:stub',
+              providerId: 'test',
+            };
+          });
+
+          const r = await runFactsBackstop(
+            { slug: segSlug, type: 'note', compiled_truth: filler.slice(0, 4096), frontmatter: { date: '2026-05-01', readable_by: [`member:${ALICE}`] }, segmentedPageId: Number(segRow!.id) },
+            { engine, sourceId, sessionId: `sync:${segSlug}`, source: 'sync:import', mode: 'inline' },
+          );
+          expect(r.mode === 'inline' && r.inserted).toBe(2);
+
+          const rows = await engine.executeRaw<{ entity_slug: string | null; visibility: string; fact: string }>(
+            'SELECT entity_slug, visibility, fact FROM facts WHERE source_id = $1 AND expired_at IS NULL', [sourceId]);
+          expect(rows.find(row => row.fact.includes(segCross))).toMatchObject({ entity_slug: segSlug, visibility: 'private' });
+          expect(rows.find(row => row.fact.includes(segUnattr))).toMatchObject({ entity_slug: segSlug, visibility: 'private' });
+
+          const ownerDenied = await remoteRead(engine, sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 });
+          expect(ownerDenied).not.toContain(segCross);
+          expect(ownerDenied).not.toContain(segUnattr);
+
+          await setOwnerReadsRestricted(engine, true, { remote: false });
+          try {
+            const ownerAllowed = await remoteRead(engine, sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 });
+            expect(ownerAllowed).toContain(segCross);
+            expect(ownerAllowed).toContain(segUnattr);
+          } finally {
+            await setOwnerReadsRestricted(engine, false, { remote: false });
+          }
+        });
+      } finally {
+        await engine.setConfig('pages.segmented_storage', 'off');
         rmSync(dir, { recursive: true, force: true });
       }
     }, 120_000);
