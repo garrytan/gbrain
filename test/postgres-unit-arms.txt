@@ -62,6 +62,7 @@ test/as-preview-delta-namespace.test.ts
 test/as-preview-doctor-chat-chain.test.ts
 test/as-preview-doctor-collectors.test.ts
 test/as-preview-doctor-tier.test.ts
+test/as-preview-edit-held-rows.test.ts
 test/as-preview-enrichment.test.ts
 test/as-preview-extract-facts-origin.test.ts
 test/as-preview-fetch-source-scope.test.ts
@@ -80,6 +81,7 @@ test/as-preview-memory-mutation-replies.test.ts
 test/as-preview-memory-settings.test.ts
 test/as-preview-memory-strict-home.test.ts
 test/as-preview-operator-diagnostics.test.ts
+test/as-preview-owner-all-sources.test.ts
 test/as-preview-pack-core-sources.test.ts
 test/as-preview-page-edit-diff.test.ts
 test/as-preview-page-edit-replies.test.ts
@@ -94,7 +96,9 @@ test/as-preview-private-gate.test.ts
 test/as-preview-rank-duplicates.test.ts
 test/as-preview-read-scope-floor.test.ts
 test/as-preview-relaxed-privacy-reads.test.ts
+test/as-preview-relaxed-private-find.test.ts
 test/as-preview-remote-mark-reads.test.ts
+test/as-preview-revision-source-hint.test.ts
 test/as-preview-search-read-helpers.test.ts
 test/as-preview-secret-learned-review.test.ts
 test/as-preview-shared-skills.test.ts
@@ -249,6 +253,7 @@ test/engine-parity/as-preview-takes-holders-questions.test.ts
 test/engine-parity/attendance-pages.test.ts
 test/engine-parity/attest-rights.test.ts
 test/engine-parity/attested-actor-link.test.ts
+test/engine-parity/backfill-order.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/backup-readiness-callers.test.ts
 test/engine-parity/belief-history-remote-foreign-subjects.test.ts
@@ -282,6 +287,7 @@ test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
 test/engine-parity/cli-capabilities.test.ts
+test/engine-parity/cli-reads-exact-rank.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/cli-reads-import.test.ts
 test/engine-parity/cli-reads-ops.test.ts
@@ -506,6 +512,7 @@ test/engine-parity/import-folder-stamp.test.ts
 test/engine-parity/import-members.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
+test/engine-parity/integer-range-refusals.test.ts
 test/engine-parity/jobs-checks.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/jobs-insight.test.ts
@@ -573,6 +580,7 @@ test/engine-parity/mirror-read-only-flag.test.ts
 test/engine-parity/mixed-set-forwarding.test.ts
 test/engine-parity/multi-writer-conformance.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
+test/engine-parity/nested-transaction-handles.test.ts
 test/engine-parity/nonowner-remote-writes.test.ts
 test/engine-parity/notifier-freshness.test.ts
 test/engine-parity/notifier-resident.test.ts
@@ -582,11 +590,14 @@ test/engine-parity/oauth-dcr.test.ts
 test/engine-parity/oauth-http.test.ts
 test/engine-parity/oauth-lifecycle.test.ts
 test/engine-parity/oauth-revocation.test.ts
+test/engine-parity/ontology-merge-ms.test.ts
 test/engine-parity/ontology-propose.test.ts
 test/engine-parity/ontology-repair-sites.test.ts
 test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
+test/engine-parity/ops-r23-reads.test.ts
+test/engine-parity/ops-r23-remote.test.ts
 test/engine-parity/orphan-lifetimes.test.ts
 test/engine-parity/owner-captured-record.test.ts
 test/engine-parity/owner-fact-reads.test.ts
@@ -743,6 +754,7 @@ test/engine-parity/served-arg-reads-entity.test.ts
 test/engine-parity/served-arg-reads-facts.test.ts
 test/engine-parity/served-arg-reads-relaxed.test.ts
 test/engine-parity/served-arg-reads-search.test.ts
+test/engine-parity/served-as-preview-deleted-guest-marks.test.ts
 test/engine-parity/served-as-preview-page-id-guards.test.ts
 test/engine-parity/served-g5-member-reads.test.ts
 test/engine-parity/served-remote-access-control.test.ts
@@ -750,6 +762,7 @@ test/engine-parity/served-remote-chunks.test.ts
 test/engine-parity/served-remote-code-edges.test.ts
 test/engine-parity/served-remote-context-reads.test.ts
 test/engine-parity/served-remote-contradictions.test.ts
+test/engine-parity/served-remote-delta-session.test.ts
 test/engine-parity/served-remote-doctor.test.ts
 test/engine-parity/served-remote-embeddings.test.ts
 test/engine-parity/served-remote-entity-context.test.ts
@@ -824,6 +837,7 @@ test/engine-parity/stale-credential-binding.test.ts
 test/engine-parity/stats-pages-by-type-ties.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
+test/engine-parity/store-returning-order.test.ts
 test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/surfaced-reads.test.ts
 test/engine-parity/sweep-reads.test.ts
@@ -864,6 +878,8 @@ test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts
 test/engine-parity/timeline-add.test.ts
+test/engine-parity/timeline-date-aborts-transaction.test.ts
+test/engine-parity/timeline-extreme-values.test.ts
 test/engine-parity/timeline-held-rows.test.ts
 test/engine-parity/timeline-reads.test.ts
 test/engine-parity/timeline.test.ts
@@ -1676,6 +1692,7 @@ test/sweep-segmented-entity-9279.test.ts
 test/sync-absent-from-worktree-s27.test.ts
 test/sync-admission-6712.test.ts
 test/sync-apply-held-deletions-gbra133.test.ts
+test/sync-brain-stdio-admin.test.ts
 test/sync-capacity-preflight.test.ts
 test/sync-checkpoint-moved-6834.test.ts
 test/sync-classic-drift-7199.test.ts
