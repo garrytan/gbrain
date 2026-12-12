@@ -15,6 +15,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { checkTypeProliferation } from '../src/core/onboard/checks.ts';
+import { listPageTypePairs } from '../src/core/engine-sql/doctor-search.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -40,9 +41,15 @@ test('the check reads pages once, through index probes only, and gets every live
   const statements: string[] = [];
   const raw = engine.executeRaw.bind(engine);
   engine.executeRaw = ((sql: string, params?: unknown[]) => { statements.push(sql); return raw(sql, params); }) as typeof engine.executeRaw;
+  // The check reads the pairs through the listPageTypePairs member now; serve it through the recorded executeRaw, as the old SQL ran there.
+  const ownPairs = Object.hasOwn(engine, 'listPageTypePairs');
+  engine.listPageTypePairs = () => listPageTypePairs(<R,>(sql: string, params?: unknown[]) => engine.executeRaw<R>(sql, params));
   try {
     await withEnv({ GBRAIN_HOME: emptyHome(), GBRAIN_SCHEMA_PACK: undefined }, () => checkTypeProliferation(engine));
-  } finally { engine.executeRaw = raw; }
+  } finally {
+    engine.executeRaw = raw;
+    if (!ownPairs) delete (engine as { listPageTypePairs?: unknown }).listPageTypePairs;
+  }
 
   const pageReads = statements.filter(sql => /\bpages\b/i.test(sql) && /^\s*(WITH|SELECT)/i.test(sql));
   expect(pageReads.length).toBe(1);
