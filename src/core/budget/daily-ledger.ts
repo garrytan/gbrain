@@ -21,6 +21,7 @@
  * (doctor --remediate) keeps metering the gateway call it wraps.
  */
 import { randomUUID } from 'node:crypto';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { CANONICAL_PRICING, type ModelPricing } from '../model-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -210,7 +211,7 @@ export async function meteredCall<T>(ledger: DailyLedger, budget: { estimateUsd:
   }
   let outcome: { value: T; actualUsd: number };
   try { outcome = await call(reservation); } catch (error) {
-    await ledger.settle(reservation.id, reservation.estimateUsd);
+    await ledger.settle(reservation.id, isAIInvocationPolicyError(error) ? 0 : reservation.estimateUsd);
     throw error;
   }
   return { ok: true, value: outcome.value, reservation, settle: await ledger.settle(reservation.id, outcome.actualUsd) };

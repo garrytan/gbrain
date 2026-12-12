@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getGuardStore, isRefusedError, markAIInvocationRefused, runAIInvocationPreflight, runWithGuardStore } from './invocation-guard-scope.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -37,20 +38,18 @@ function settleOrDefer(permit: AIInvocationPermit, usage: AIInvocationUsage | nu
   return permit.defer ? permit.defer(usage) : permit.settle(usage);
 }
 export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPermit>;
-const guards = new AsyncLocalStorage<AIInvocationGuard>();
-const refused = new WeakSet<object>();
 
 /** Preserve admission refusals through provider fallback/error normalization. */
 export function isAIInvocationPolicyError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && refused.has(error);
+  return isRefusedError(error);
 }
 
 /** Isolated to this async job; concurrent local work never inherits its owner. */
 export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Promise<T>, opts: { inherit?: boolean } = {}): Promise<T> {
-  const parent = opts.inherit ? guards.getStore() : undefined;
-  if (!parent) return guards.run(guard, run);
-  return guards.run(async call => {
-    const outer = await parent(call);
+  const parent = opts.inherit ? getGuardStore() : undefined;
+  if (!parent) return runWithGuardStore({ guard, metered: true }, run);
+  const composed: AIInvocationGuard = async call => {
+    const outer = await parent.guard(call);
     let inner: AIInvocationPermit;
     try { inner = await guard(call); }
     // #9086: nothing was dispatched, so release the outer hold at zero usage instead of keeping it as unknown.
@@ -58,16 +57,18 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
     return { settle: async usage => { await outer.settle(usage); await inner.settle(usage); },
       reservationIds: [...outer.reservationIds ?? [], ...inner.reservationIds ?? []],
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
-  }, run);
+  };
+  return runWithGuardStore({ guard: composed, metered: true }, run);
 }
 export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
-  const parent = guards.getStore();
-  return guards.run(async call => {
+  const parent = getGuardStore();
+  const guard: AIInvocationGuard = async call => {
     await preflight(call);
-    return parent ? parent(call) : { settle: async () => {} };
-  }, run);
+    return parent ? parent.guard(call) : { settle: async () => {} };
+  };
+  return runWithGuardStore({ guard, metered: parent?.metered ?? false }, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
+export function hasAIInvocationGuard(): boolean { return getGuardStore() !== undefined; }
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that
@@ -158,18 +159,22 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
 
 async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
   rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore();
-  if (!guard) return run();
+  await runAIInvocationPreflight(call);
+  const entry = getGuardStore();
+  if (!entry) return run();
   let permit: AIInvocationPermit;
-  try { permit = await guard(call); }
+  try { permit = await entry.guard(call); }
   catch (error) {
-    if (typeof error === 'object' && error !== null) refused.add(error);
+    markAIInvocationRefused(error);
     throw error;
   }
   call.onAdmitted?.(permit.reservationIds ?? []);
   let result: T;
   try { result = await run(); }
-  catch (error) { await permit.settle(rejected?.(error) ?? null); throw error; }
+  catch (error) {
+    await permit.settle(isAIInvocationPolicyError(error) ? { inputTokens: 0, outputTokens: 0 } : rejected?.(error) ?? null);
+    throw error;
+  }
   let measured: AIInvocationUsage | null;
   try { measured = await usage(result); }
   catch (error) { await permit.settle(null); throw error; }

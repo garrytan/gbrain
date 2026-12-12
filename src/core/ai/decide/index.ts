@@ -109,7 +109,8 @@ export async function runDecide(req: DecideRequest, ctx: DecideContext): Promise
     const refusedQuestions = req.questions.filter((q) => refusedIds.has(q.id));
     try {
       result.fallback = await runDecide({ ...req, questions: refusedQuestions, provider: cfg.egressFallback }, { ...ctx, config: cfg });
-    } catch {
+    } catch (err) {
+      if (isAIInvocationPolicyError(err)) throw err;
       // Fallback failure: refused items keep the slot's fail direction.
     }
     return result;
@@ -200,6 +201,8 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
   const answers: Record<string, DecideAnswer> = {};
   let inputTokens = 0;
   let outputTokens = 0;
+  let batchesExecuted = 0;
+  let policyError: unknown;
   const spendRow = (tokens: number, outcome: 'ok' | 'failed' | 'timeout' | 'malformed', model?: string) => {
     if (!ctx.engine) return;
     recordSpend(ctx.engine, {
@@ -216,7 +219,10 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
       try {
         const response = await invokeAI(
           { operation: 'gateway.decide', kind: 'decide', model: a.provider, maxInputTokens: batch.estimatedInputTokens },
-          () => transport(url, { method: 'POST', headers, body: bodies[i]!, signal }),
+          () => {
+            batchesExecuted++;
+            return transport(url, { method: 'POST', headers, body: bodies[i]!, signal });
+          },
           responseInvocationUsage,
         );
         if (response.status === 429) {
@@ -236,6 +242,10 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
         charged = true;
         Object.assign(answers, parsed.answers);
       } catch (err) {
+        if (isAIInvocationPolicyError(err)) {
+          policyError ??= err;
+          throw err;
+        }
         if (!charged) {
           // #7272: a 4xx refusal (402 billing, 401/403 auth, 400/404 model) never ran, so it costs
           // nothing; 408 and 429 are not refusals of the request itself and 429 is charged above.
@@ -250,10 +260,12 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
       }
     }, { concurrency: a.lane === 'hot' ? cfg.maxConcurrency : cfg.backgroundConcurrency, deadlineAt: a.deadlineAt, signal, lane: a.lane, now: a.now });
   } catch (err) {
+    if (policyError) throw policyError;
     throw withPartial(asDecideError(err, signal, req.signal), answers, models);
   } finally {
     done();
-    recordOnTracker(tracker, { modelId: a.provider, reservation, inputTokens, outputTokens: 0, kind: budgetKind, label: 'gateway.decide' });
+    if (policyError && batchesExecuted === 0) tracker?.release(reservation);
+    else recordOnTracker(tracker, { modelId: a.provider, reservation, inputTokens, outputTokens: 0, kind: budgetKind, label: 'gateway.decide' });
   }
   if (models.size > 1) throw withPartial(new DecideError('mixed_model', `decide: batches answered by ${models.size} different models`), answers, models);
   const modelResolved = [...models][0] ?? modelId;

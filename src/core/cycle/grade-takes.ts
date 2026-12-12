@@ -43,6 +43,12 @@ import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import {
+  checkBackgroundChatSource, checkBackgroundChatSources, intersectBackgroundChatScope,
+  listPermittedBackgroundChatSources, resolvePageSourceRefs, withBackgroundChatPreflight,
+  type BackgroundChatSourceRef,
+} from '../background-chat-policy.ts';
 import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -534,29 +540,43 @@ export async function defaultEvidenceRetriever(
   take: Take,
   scope: ScopedReadOpts,
 ): Promise<string> {
+  if (Array.isArray(scope.sourceIds) && !scope.sourceIds.length) return formatEvidenceBlock(take, []);
+  const permitted = await listPermittedBackgroundChatSources(engine);
+  if (!permitted.ok) return evidenceUnavailable(take);
+  const effective = intersectBackgroundChatScope(scope, permitted.sourceIds);
+  if (effective.empty) return formatEvidenceBlock(take, []);
+  return (await retrieveGradeEvidence(engine, take, effective.sourceIds)).text;
+}
+
+function evidenceUnavailable(take: Take): string {
+  return `[evidence retrieval failed]\nClaim: ${take.claim}\nMade on: ${take.since_date ?? 'unknown'}\n` +
+    `With no retrievable evidence, grade 'unresolvable' — do not fabricate an outcome.`;
+}
+
+type GradeEvidence = { text: string; evidenceSourceRefs: BackgroundChatSourceRef[] };
+
+async function retrieveGradeEvidence(engine: BrainEngine, take: Take, sourceIds: string[]): Promise<GradeEvidence> {
+  if (!sourceIds.length) return { text: formatEvidenceBlock(take, []), evidenceSourceRefs: [] };
   try {
     const hits = await hybridSearch(engine, take.claim, withLiteralQueryOperators({
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       limit: EVIDENCE_SEARCH_LIMIT,
       expansion: false,
-      ...(scope.sourceIds && scope.sourceIds.length > 0
-        ? { sourceIds: scope.sourceIds }
-        : scope.sourceId
-          ? { sourceId: scope.sourceId }
-          : {}),
+      decide: { off: true },
+      crossModal: 'text' as const,
+      sourceIds,
       ...(take.page_slug ? { exclude_slugs: [take.page_slug] } : {}),
     }));
-    // Belt-and-suspenders on top of exclude_slugs.
-    const filtered = hits.filter((h) => h.slug !== take.page_slug);
-    return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));
+    const allowed = new Set(sourceIds);
+    const filtered = hits.filter(h => h.slug !== take.page_slug && h.source_id && allowed.has(h.source_id));
+    const refs = await resolvePageSourceRefs(engine, filtered.map(h => h.page_id));
+    const live = await servableEvidenceHits(engine, filtered.filter(h => refs.get(h.page_id)?.sourceId === h.source_id));
+    const evidenceSourceRefs = [...new Set(live.map(h => refs.get(h.page_id)!))];
+    return { text: formatEvidenceBlock(take, live), evidenceSourceRefs };
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return (
-      `[evidence retrieval failed: ${(err as Error).message}]\n` +
-      `Claim: ${take.claim}\n` +
-      `Made on: ${take.since_date ?? 'unknown'}\n` +
-      `With no retrievable evidence, grade 'unresolvable' — do not fabricate an outcome.`
-    );
+    if (isAIInvocationPolicyError(err)) throw err;
+    return { text: evidenceUnavailable(take), evidenceSourceRefs: [] };
   }
 }
 
@@ -608,10 +628,12 @@ export async function defaultJudge(input: {
  * oldest-first. Ungraded takes come before cached ones so graded takes leave
  * room for the ones behind them.
  */
-function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; offset?: number; now: Date }): Promise<Take[]> {
+async function listGradeWindow(engine: BrainEngine, scope: ScopedReadOpts, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; offset?: number; now: Date }): Promise<Take[]> {
+  if (Array.isArray(scope.sourceIds) && !scope.sourceIds.length) return [];
   const cutoff = new Date(opts.now);
   cutoff.setMonth(cutoff.getMonth() - opts.minAgeMonths);
   return engine.listTakes({
+    ...scope,
     resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
     ...(opts.offset ? { offset: opts.offset } : {}),
@@ -624,11 +646,11 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
  * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
  * pages through all of them, so a take is found however many newer takes share its page.
  */
-async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boolean> {
+async function takeStillEligible(engine: BrainEngine, take: Take, sourceId: string): Promise<boolean> {
   const seen = new Set<number>();
   for (let offset = 0; ; offset += TAKE_RECHECK_PAGE) {
     const live = await engine.listTakes({
-      page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
+      page_id: take.page_id, sourceId, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
       limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
     });
     if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
@@ -703,6 +725,36 @@ function verdictToResolution(verdict: JudgeVerdict, resolvedByLabel: string): Ta
  */
 const GRADE_TAKES_PHASE_DEADLINE_MS = 30 * 60 * 1000;
 
+function initialGradeResult(): GradeTakesResult {
+  return {
+    takes_scanned: 0,
+    cache_hits: 0,
+    backoff_skipped: 0,
+    verdicts_written: 0,
+    auto_applied: 0,
+    too_recent: 0,
+    budget_exhausted: false,
+    judge_calls_succeeded: 0,
+    judge_calls_failed: 0,
+    warnings: [],
+    ensemble_invoked: 0,
+    ensemble_unanimous: 0,
+    deadline_hit: false,
+  };
+}
+
+async function evidenceForTake(engine: BrainEngine, take: Take, ref: BackgroundChatSourceRef, sourceIds: string[],
+  retriever?: EvidenceRetrieverFn): Promise<GradeEvidence | null> {
+  try {
+    return await withBackgroundChatPreflight(engine, [ref], async () => retriever
+      ? { text: await retriever(take, { sourceIds }), evidenceSourceRefs: [] }
+      : retrieveGradeEvidence(engine, take, sourceIds));
+  } catch (err) {
+    if (isAIInvocationPolicyError(err)) return null;
+    throw err;
+  }
+}
+
 class GradeTakesPhase extends BaseCyclePhase {
   readonly name = 'grade_takes' as CyclePhase;
   protected readonly budgetUsdKey = 'cycle.grade_takes.budget_usd';
@@ -723,12 +775,19 @@ class GradeTakesPhase extends BaseCyclePhase {
     _ctx: OperationContext,
     opts: GradeTakesOpts,
   ): Promise<{ summary: string; details: Record<string, unknown>; status?: PhaseStatus }> {
+    const result = initialGradeResult();
+    const permitted = await listPermittedBackgroundChatSources(engine);
+    if (!permitted.ok) return {
+      status: 'warn', summary: 'grade_takes: source policy unavailable',
+      details: { ...result, reason: 'source_policy_lookup_failed', error: permitted.error },
+    };
+    const effective = intersectBackgroundChatScope(scope, permitted.sourceIds);
+    if (effective.empty) return {
+      status: 'skipped', summary: 'grade_takes: no permitted sources',
+      details: { ...result, reason: 'source_background_chat_off', withheldIds: effective.withheldIds },
+    };
+    const gradeScope = { sourceIds: effective.sourceIds };
     const judge = opts.judge ?? defaultJudge;
-    // #2811: bind the engine here so the injected-seam type stays
-    // (take, scope) => Promise<string>.
-    const evidenceRetriever: EvidenceRetrieverFn =
-      opts.evidenceRetriever ??
-      ((take: Take, takeScope: ScopedReadOpts) => defaultEvidenceRetriever(engine, take, takeScope));
     const promptVersion = opts.promptVersion ?? GRADE_TAKES_PROMPT_VERSION;
     const minAgeMonths = opts.minAgeMonths ?? 6;
     const takeLimit = opts.takeLimit ?? 50;
@@ -736,41 +795,12 @@ class GradeTakesPhase extends BaseCyclePhase {
       ?? isConfigTruthy(await Promise.resolve(engine.getConfig?.('cycle.grade_takes.auto_resolve.enabled')).catch(() => null));
     const autoResolveThreshold = opts.autoResolveThreshold ?? GRADE_TAKES_AUTO_RESOLVE_THRESHOLD;
     const resolvedByLabel = opts.resolvedByLabel ?? 'gbrain:grade_takes';
-    // One resolved string drives the judge call, the verdict-cache key, and
-    // the stored judge_model_id — the convention propose_takes adopted in
-    // v0.42.62. Previously the default judge call passed NO model hint (it
-    // rode the gateway's chat_model) while 'claude-sonnet-4-6' was hardcoded
-    // into judge_model_id, the evidence signature, and budget metering — on
-    // brains with a different chat_model, telemetry priced and recorded a
-    // model that never ran.
     const judgeModelFull = opts.model ?? getChatModel();
-    // Bare tail for the stored judge_model_id + evidence signature
-    // (historical convention). Stock installs are unchanged: getChatModel()
-    // defaults to 'anthropic:claude-sonnet-4-6', whose tail equals the old
-    // hardcoded value — zero verdict-cache invalidation. A genuinely
-    // different chat_model invalidates, which is correct: the judge really
-    // changed.
     const judgeModelId = splitProviderModelId(judgeModelFull).model || judgeModelFull;
 
     const useEnsemble = opts.useEnsemble ?? false;
     const ensembleThreshold = opts.ensembleThreshold ?? 0.85;
     const ensembleTriggerBand = opts.ensembleTriggerBand ?? [0.6, 0.95];
-
-    const result: GradeTakesResult = {
-      takes_scanned: 0,
-      cache_hits: 0,
-      backoff_skipped: 0,
-      verdicts_written: 0,
-      auto_applied: 0,
-      too_recent: 0,
-      budget_exhausted: false,
-      judge_calls_succeeded: 0,
-      judge_calls_failed: 0,
-      warnings: [],
-      ensemble_invoked: 0,
-      ensemble_unanimous: 0,
-      deadline_hit: false,
-    };
 
     // gbrain#4168: relative phase deadline clamped to the job's absolute
     // deadline minus the reserve — same clean partial-exit contract as
@@ -828,8 +858,9 @@ class GradeTakesPhase extends BaseCyclePhase {
         result.deadline_hit = true;
         break;
       }
-      const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
+      const takes = await listGradeWindow(engine, gradeScope, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
       if (takes.length === 0) break;
+      const pageRefs = await resolvePageSourceRefs(engine, takes.map(t => t.page_id));
       const pageKey = takes.map((t) => t.id).join(',');
       if (seenIds.size === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
       let leftWindowPlace = 0;
@@ -847,6 +878,8 @@ class GradeTakesPhase extends BaseCyclePhase {
           break;
         }
 
+        const ref = pageRefs.get(take.page_id);
+        if (!ref || !gradeScope.sourceIds.includes(ref.sourceId)) continue;
         const backoffSkip = backoff.skipReason(take, judgeModelId, promptVersion, nowMs, callOptsSig);
         if (backoffSkip) {
           result.takes_scanned += 1;
@@ -854,7 +887,7 @@ class GradeTakesPhase extends BaseCyclePhase {
           if (backoffSkip === 'parked') parkedSkipped += 1;
           continue;
         }
-        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
+        if (!(await takeStillEligible(engine, take, ref.sourceId))) { leftWindowPlace += 1; continue; }
 
         result.takes_scanned += 1;
         this.tick(opts);
@@ -865,6 +898,7 @@ class GradeTakesPhase extends BaseCyclePhase {
           continue;
         }
 
+        if (!(await checkBackgroundChatSource(engine, ref)).permitted) continue;
         const minInputTokens = Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length) / 4);
         if (!this.canAffordBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens })) {
           const denied = this.checkBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens });
@@ -874,7 +908,10 @@ class GradeTakesPhase extends BaseCyclePhase {
           break;
         }
 
-        const evidence = await evidenceRetriever(take, scope);
+        const retrieved = await evidenceForTake(engine, take, ref, gradeScope.sourceIds, opts.evidenceRetriever);
+        if (!retrieved) continue;
+        const { text: evidence, evidenceSourceRefs } = retrieved;
+        const sources = [ref, ...evidenceSourceRefs];
         const sig = evidenceSignature(evidence, judgeModelId);
         const backoffKey = { takeId: take.id, evidenceSig: sig, judgeModelId, promptVersion, claimSig: takeClaimSig(take), callOptsSig };
 
@@ -891,7 +928,8 @@ class GradeTakesPhase extends BaseCyclePhase {
         }
         nonBackedOff += 1;
         // The page can be deleted, quarantined or marked needs_rederive while evidence was retrieved (#10923).
-        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
+        if (!(await takeStillEligible(engine, take, ref.sourceId))) { leftWindowPlace += 1; continue; }
+        if ((await checkBackgroundChatSources(engine, sources)).withheld.length) continue;
 
         const budget = this.checkBudget({
           modelId: judgeModelFull,
@@ -908,8 +946,12 @@ class GradeTakesPhase extends BaseCyclePhase {
         let rateLimitedThisTake = false;
         let verdict: JudgeVerdict;
         try {
-          verdict = await judge({ take, evidence, modelHint: judgeModelFull });
+          verdict = await withBackgroundChatPreflight(engine, sources, () => judge({ take, evidence, modelHint: judgeModelFull }));
         } catch (err) {
+          if (isAIInvocationPolicyError(err)) {
+            this.meter?.refundCall(budget.estimatedCostUsd, 'grade_takes', 'invocation_refused');
+            continue;
+          }
           result.judge_calls_failed += 1;
           const msg = err instanceof Error ? err.message : String(err);
           const detail = `judge failed on take ${take.id}: ${msg}`;
@@ -941,11 +983,14 @@ class GradeTakesPhase extends BaseCyclePhase {
         verdict.verdict !== 'unresolvable';
 
       if (useEnsemble && inBorderlineBand && opts.ensembleJudges && opts.ensembleJudges.length > 0) {
-        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
+        if (!(await takeStillEligible(engine, take, ref.sourceId))) { leftWindowPlace += 1; continue; }
+        if ((await checkBackgroundChatSources(engine, sources)).withheld.length) continue;
         result.ensemble_invoked += 1;
         const ensembleResults = await Promise.allSettled(
-          opts.ensembleJudges.map(j => j.fn({ take, evidence, modelHint: j.modelId })),
+          opts.ensembleJudges.map(j => withBackgroundChatPreflight(engine, sources,
+            async () => j.fn({ take, evidence, modelHint: j.modelId }))),
         );
+        if (ensembleResults.some(r => r.status === 'rejected' && isAIInvocationPolicyError(r.reason))) continue;
 
         // #3044: Promise.allSettled flattens judge rejections into null
         // verdicts below, so a whole-run condition (revoked key, exhausted
