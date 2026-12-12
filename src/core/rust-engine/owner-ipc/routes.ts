@@ -48,12 +48,19 @@ export const OWNER_IPC_ROUTES: Readonly<Record<RustEngineMember, OwnerIpcRoute>>
 
 /**
  * Option keys whose function value is a void notification a client may receive back from the owner: the search
- * metadata hooks (SearchOpts, and `cjkKeyword.onMeta` / `onStatementBudget` of engine-sql/cjk-search.ts). The owner
- * sends each notification before the call's result, so the caller sees it before its promise settles.
+ * metadata hooks (SearchOpts, and `cjkKeyword.onMeta` / `onStatementBudget` of engine-sql/cjk-search.ts) and the
+ * backfill progress `tick` of backfillSearchVectors (reindex-search-vector). The owner sends each notification before
+ * the call's result, so the caller sees it before its promise settles.
  */
 export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
-  'onVectorPoolMeta', 'onKeywordIncomplete', 'onMeta', 'onStatementBudget',
+  'onVectorPoolMeta', 'onKeywordIncomplete', 'onMeta', 'onStatementBudget', 'tick',
 ]);
+
+/**
+ * Positional arguments that are void notifications, by member: the argument index of each. ensureFactsKeywordIndex's
+ * `notice` line hook (reindex-search-vector prints it) is the only one.
+ */
+export const OWNER_IPC_CALLBACK_ARGS: Readonly<Partial<Record<string, number>>> = { ensureFactsKeywordIndex: 1 };
 
 /**
  * Forwarded members a remote caller (an agent-facing MCP request, a non-application submission authority, a remote

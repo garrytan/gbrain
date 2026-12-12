@@ -52,7 +52,7 @@ import {
   OWNER_IPC_MAX_FRAME_BYTES, OWNER_IPC_VERSION, frameLine, ownerSocketPath, readFrames, type OwnerHello,
 } from './protocol.ts';
 import {
-  OWNER_IPC_CALLBACK_KEYS, OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol, ownerIpcRefusal,
+  OWNER_IPC_CALLBACK_ARGS, OWNER_IPC_CALLBACK_KEYS, OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol, ownerIpcRefusal,
   ownerPeerRefused, isOwnerHandoff, ownerHandoff, ownerMemberOnlyReads,
 } from './routes.ts';
 import { rustMultiuserOfOwner } from '../multiuser-switch.ts';
@@ -377,7 +377,7 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
             if (table) return { $t: 'fn', grouper: table };
             if (fn === HELD_ROW_HOOK) return HELD_ROW_TAG;
             const key = lastKey(path);
-            if (!OWNER_IPC_CALLBACK_KEYS.has(key)) throw ownerIpcRefusal(member, `its argument ${path.replace(/^value/, 'args')} is a function, and functions do not cross the owner socket`);
+            if (!OWNER_IPC_CALLBACK_KEYS.has(key) && path !== `value[${OWNER_IPC_CALLBACK_ARGS[member] ?? -1}]`) throw ownerIpcRefusal(member, `its argument ${path.replace(/^value/, 'args')} is a function, and functions do not cross the owner socket`);
             const k = String(callbacks.size);
             callbacks.set(k, fn as (...a: unknown[]) => void);
             return { $t: 'fn', k };
