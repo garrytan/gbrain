@@ -631,11 +631,12 @@ impl Store {
                     .iter()
                     .filter_map(|r| r.entity_slug.as_deref())
                     .collect();
-                // `count(*) >= t.n * $2::float8`: both counts widen to float8 and the product raises on an overflow.
-                if n < min_facts
-                    || !float8_ge(n as f64, float8_mul(total as f64, q.rule.min_share)?)
-                    || (entities.len() as i64) < min_entities
-                {
+                // The share term is last: `count(*) >= t.n * $2::float8` widens both counts to float8, and its product raises on
+                // an overflow, which Postgres does only for a day that clears the other two thresholds.
+                if n < min_facts || (entities.len() as i64) < min_entities {
+                    continue;
+                }
+                if !float8_ge(n as f64, float8_mul(total as f64, q.rule.min_share)?) {
                     continue;
                 }
                 let mut tags: BTreeMap<&str, i64> = BTreeMap::new();

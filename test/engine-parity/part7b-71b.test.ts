@@ -233,6 +233,31 @@ parityTest('findBulkFactDays reads a share threshold of NaN, Infinity or -Infini
   return got;
 }));
 
+/**
+ * The overflow of a share too large to multiply is raised only if the statement evaluates that term: Postgres may order the terms of the
+ * HAVING clause by cost, so a day that fails the count or entity threshold may or may not reach it. Whatever the SQL engines answer, the
+ * Rust arm must answer the same days, or the same `{code,message}`.
+ */
+parityTest('findBulkFactDays answers a share too large to multiply as the SQL engines do when another threshold already fails every day', { methods: ['findBulkFactDays'] }, tracked(async (e, _b) => {
+  const day = new Date('2026-03-10T09:00:00Z');
+  const next = new Date('2026-03-11T09:00:00Z');
+  for (const [i, valid_from] of [day, day, day, day, next].entries()) await fact(e, `row ${i}`, { entity_slug: `e/${i}`, source: 's1', valid_from });
+  const run = async (rule: { min_facts: number; min_share: number; min_entities: number }): Promise<unknown> => {
+    const out = await settleRejectionExact(() => e.findBulkFactDays(undefined, rule));
+    return 'value' in out ? out.value.map(r => `${r.day}:${Number(r.facts)}/${Number(r.source_facts)}`) : { code: out.code as string, message: out.message };
+  };
+  const big = Number.MAX_VALUE;
+  const got = {
+    'a count no day meets': await run({ min_facts: 100, min_share: big, min_entities: 1 }),
+    'entities no day has': await run({ min_facts: 1, min_share: big, min_entities: 100 }),
+    'both fail': await run({ min_facts: 100, min_share: big, min_entities: 100 }),
+    'nothing else fails': await run({ min_facts: 1, min_share: big, min_entities: 1 }),
+    'a count only the small day misses': await run({ min_facts: 2, min_share: big, min_entities: 1 }),
+    'an infinite share and a count no day meets': await run({ min_facts: 100, min_share: Number.POSITIVE_INFINITY, min_entities: 1 }),
+  };
+  return got;
+}));
+
 parityTest('the fence row reads name the occupant of a row number, the largest row number of a page and each numbered row\'s expiry and successor', { methods: ['readFenceRowOccupant', 'readFenceRowNumHint', 'listFenceRowSupersession', 'linkSupersededFact', 'expireFact'] }, tracked(async (e, b) => {
   await createSource(e, b, 'other');
   const [first, second, seeded, kept] = await fenced(e, [

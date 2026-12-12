@@ -516,6 +516,16 @@ fn a_bulk_day_share_threshold_is_ordered_as_a_postgres_float8() {
     let err = days(json!(f64::MAX)).unwrap_err();
     assert_eq!(err.message, "value out of range: overflow");
     assert_eq!(days(json!(5e-324)).unwrap(), both);
+    // The overflow is raised only for a day that clears the count and entity thresholds.
+    let with = |facts: f64, share: f64, entities: f64| {
+        b.find_bulk_fact_days(&args(
+            json!({ "sourceIds": null, "rule": { "minFacts": facts, "minShare": share, "minEntities": entities } }),
+        ))
+    };
+    assert!(with(100.0, f64::MAX, 1.0).unwrap().is_empty());
+    assert!(with(1.0, f64::MAX, 100.0).unwrap().is_empty());
+    assert!(with(100.0, f64::MAX, 100.0).unwrap().is_empty());
+    assert!(with(2.0, f64::MAX, 1.0).is_err());
 }
 
 #[test]
