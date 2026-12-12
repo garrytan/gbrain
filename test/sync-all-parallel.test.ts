@@ -151,6 +151,10 @@ describe('buildSyncStatusReport', () => {
         }
         return [];
       },
+      // The source-row read is the listSourceRecords member now (the caller keeps the ids it asked for).
+      listSourceRecords: async () => scripts.sourceRows ?? [],
+      // The embed-backfill read is a member now; its old SQL matched neither script above, so it read no rows.
+      readEmbedBackfillBySource: async () => [],
     } as unknown as BrainEngine;
   }
 
@@ -331,6 +335,7 @@ describe('buildSyncStatusReport', () => {
         }
         throw new Error('canceling statement due to statement timeout');
       },
+      listSourceRecords: async () => [{ id: 'a', last_commit: null, last_sync_at: null }],
     } as unknown as BrainEngine;
 
     // The function MUST throw, not swallow.
