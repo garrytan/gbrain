@@ -20,6 +20,7 @@ const { parityTest } = parityArms(testBackends());
 
 const FULLWIDTH_A = String.fromCharCode(0xff21);
 const GRINNING_FACE = String.fromCodePoint(0x1f600);
+const INSERTED = [GRINNING_FACE, 'plain', FULLWIDTH_A, 'Zed', 'zed'];
 const byUtf8 = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 describe('engine parity: tag order', () => {
@@ -28,11 +29,11 @@ describe('engine parity: tag order', () => {
     { methods: ['putPage', 'addTag', 'getTags'] },
     async (engine, backend) => {
       await engine.putPage('notes/tag-order', { type: 'note', title: 'Tag order', compiled_truth: 'body', timeline: '' });
-      for (const tag of [GRINNING_FACE, 'plain', FULLWIDTH_A, 'Zed', 'zed']) await engine.addTag('notes/tag-order', tag);
+      for (const tag of INSERTED) await engine.addTag('notes/tag-order', tag);
       const tags = await engine.getTags('notes/tag-order');
-      const bytes = [...tags].sort(byUtf8);
+      const bytes = [...INSERTED].sort(byUtf8);
       // Postgres lists by the database collation, so only its set is pinned; PGLite and Rust list in byte order.
-      if (backend === 'postgres') expect([...tags].sort()).toEqual([...bytes].sort());
+      if (backend === 'postgres') expect([...tags].sort(byUtf8)).toEqual(bytes);
       else expect(tags).toEqual(bytes);
       return bytes;
     },

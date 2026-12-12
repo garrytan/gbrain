@@ -66,6 +66,30 @@ describe('check-rust-js-trim-ratchet.ts: what counts', () => {
     expect(c).toEqual({ trim: 2, whitespace: 0 });
   });
 
+  test('function-path references count: map(str::trim) and split_inclusive(char::is_whitespace)', () => {
+    const c = countFile('fn f(t: &str) { t.split(\'x\').map(str::trim).count(); t.split_inclusive(char::is_whitespace).count(); }');
+    expect(c).toEqual({ trim: 1, whitespace: 1 });
+  });
+
+  test('a raw byte string with an embedded quote does not swallow the code after it', () => {
+    const c = countFile(['fn f(s: &str) -> &str {', '    let _b = br#"say "hi" s.trim()"#;', '    s.trim()', '}'].join('\n'));
+    expect(c).toEqual({ trim: 1, whitespace: 0 });
+  });
+
+  test('a cfg(test) struct field, argument or variant ends at its comma, not at the next brace', () => {
+    const c = countFile([
+      'struct S {',
+      '    #[cfg(test)]',
+      '    probe: Vec<(u8, u8)>,',
+      '    kept: u8,',
+      '}',
+      'fn f(s: &str) -> &str { s.trim() }',
+      '#[cfg(test)]',
+      'fn t<A, B>(a: A, b: B) { "x".trim(); }',
+    ].join('\n'));
+    expect(c).toEqual({ trim: 1, whitespace: 0 });
+  });
+
   test('js_trim and trim_matches are not raw trims', () => {
     expect(countFile('fn f(s: &str) { js_trim(s); s.trim_matches(is_js_whitespace); s.trim_start_matches(\'x\'); }'))
       .toEqual({ trim: 0, whitespace: 0 });

@@ -86,15 +86,15 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,776 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
+**8,771 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
 | From \ to | pages | access | links | search | facts | sync | ops |
 |---|---|---|---|---|---|---|---|
 | core | **21** | **9** | **2** | **10** | **1** | **2** | **5** |
-| pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
+| pages | · | **33** | **21** | **20** | **29** | **2** | **20** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **16** |
 | links | 27 | 1 | · | **5** | **13** | **1** | **6** |
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
@@ -104,9 +104,9 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,352 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,348 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
-| Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
+| Against the order, only types or constants imported | 17 | 102 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
 | Against the order, other functions imported | 189 | 1,827 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
@@ -466,7 +466,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `sources` | `chunks` | 2 | `chunks::read_chunks` | facade (call moves up) |
 | `sources` | `retrieval_feedback` | 2 | `retrieval_feedback::remove_source_rows` | facade (call moves up) |
 
-### pages → facts (30 module pairs, against the target order)
+### pages → facts (29 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -498,7 +498,6 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `schema_detect` | `facts` | 1 | `facts::like` | core (helper moves down) |
 | `sources` | `facts` | 1 | `facts::source_rows` | facade (call moves up) |
 | `sources` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `write_guards` | `facts` | 1 | `facts::privacy::EDGE_SPACE` | core (type moves down) |
 | `write_misc` | `facts` | 2 | `facts::privacy::access_readers` | facade (call moves up) |
 
 ### pages → sync (2 module pairs, against the target order)
@@ -1181,7 +1180,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `facts` | 126 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +16 | dep ops → facts |
+| `cli_reads` | `facts` | 124 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +16 | dep ops → facts |
 | `cli_reads` | `takes` | 4 | `takes::all_takes`, `takes::read_take` | dep ops → facts |
 | `cli_reads` | `timeline` | 17 | `timeline::TimelineRecord`, `timeline::eligible_page`, `timeline::event_visible` | dep ops → facts |
 | `eval_capture` | `facts` | 37 | `facts::FactRecord`, `facts::fact_exists`, `facts::fact_key`, `facts::like`, +4 | dep ops → facts |

@@ -177,7 +177,6 @@ salience	takes
 schema_detect	facts
 sources	facts
 sources	timeline_queries
-write_guards	facts
 write_misc	facts
 
 # pages -> sync

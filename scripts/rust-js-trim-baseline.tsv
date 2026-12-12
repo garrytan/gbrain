@@ -6,7 +6,8 @@
 # Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#rust-whitespace-ratchet
 rust/crates/gbrain-store/src/access_members.rs	trim	1
 rust/crates/gbrain-store/src/budget_ledger.rs	trim	1
-rust/crates/gbrain-store/src/chunks.rs	trim	4
+rust/crates/gbrain-store/src/chunks.rs	trim	5	chunk_text is documented as simpler than the TypeScript chunker (str::trim function reference)
+rust/crates/gbrain-store/src/chunks.rs	whitespace	1	chunk_text split_inclusive(char::is_whitespace), same reason
 rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs	trim	1
 rust/crates/gbrain-store/src/cli_reads/doctor_search.rs	trim	1
 rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	trim	1
@@ -66,3 +67,4 @@ rust/crates/gbrain-store/src/takes/prepare.rs	trim	1
 rust/crates/gbrain-store/src/takes/resolved_at.rs	trim	1
 rust/crates/gbrain-store/src/takes/resolved_at.rs	whitespace	1
 rust/crates/gbrain-store/src/timeline.rs	trim	1
+rust/crates/gbrain-store/src/version_prune.rs	trim	1

@@ -29,8 +29,8 @@ const SRC = 'rust/crates/gbrain-store/src';
 export const METRICS = ['trim', 'whitespace'] as const;
 export type Metric = (typeof METRICS)[number];
 
-const TRIM = /\.trim(?:_start|_end|_left|_right)?\(\s*\)/g;
-const WHITESPACE = /\.(?:is_whitespace|is_ascii_whitespace|split_whitespace|split_ascii_whitespace)\b/g;
+const TRIM = /\.trim(?:_start|_end|_left|_right)?\(\s*\)|\bstr::trim(?:_start|_end|_left|_right)?\b/g;
+const WHITESPACE = /\.(?:is_whitespace|is_ascii_whitespace|split_whitespace|split_ascii_whitespace)\b|\bchar::(?:is_whitespace|is_ascii_whitespace)\b/g;
 
 /** Source text with comments, string literals and char literals blanked to spaces (newlines kept). */
 export function blankLiterals(src: string): string {
@@ -54,7 +54,7 @@ export function blankLiterals(src: string): string {
       }
       blank(i, j);
       i = j;
-    } else if (src[i] === 'r' && /^r#*"/.test(src.slice(i, i + 40)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? ' ')) {
+    } else if (src[i] === 'r' && /^r#*"/.test(src.slice(i, i + 40)) && !/[A-Za-z0-9_]/.test(/[bc]/.test(src[i - 1] ?? ' ') ? (src[i - 2] ?? ' ') : (src[i - 1] ?? ' '))) {
       const hashes = /^r(#*)"/.exec(src.slice(i, i + 40))![1]!.length;
       const close = '"' + '#'.repeat(hashes);
       let j = src.indexOf(close, i + 2 + hashes);
@@ -80,8 +80,20 @@ export function withoutTestItems(text: string): string {
   const attr = /#\[cfg\(test\)\]/g;
   for (let m = attr.exec(text); m; m = attr.exec(text)) {
     let j = m.index + m[0].length;
-    while (j < text.length && text[j] !== '{' && text[j] !== ';') j++;
-    if (text[j] === '{') {
+    // An item ends at its `{` or `;`. A struct field, enum variant, argument or expression ends at its `,`
+    // (or at the enclosing `}` when it is the last one, which stays).
+    const head = text.slice(j, j + 200).replace(/^(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\s*\([^)]*\))?\s+)?/, '');
+    const isItem = /^(?:(?:async|unsafe|const|default)\s+)*(?:extern\s+)?(?:fn|mod|impl|struct|enum|union|trait|use|static|type|const|macro_rules!|extern)\b/.test(head);
+    let nest = 0;
+    while (j < text.length) {
+      const ch = text[j]!;
+      if (ch === '(' || ch === '[') nest++;
+      else if (ch === ')' || ch === ']') nest--;
+      else if (isItem ? ch === '{' || ch === ';' : nest <= 0 && (ch === '{' || ch === ';' || ch === ',' || ch === '}')) break;
+      j++;
+    }
+    if (text[j] === '}') j--;
+    else if (text[j] === '{') {
       let depth = 0;
       for (; j < text.length; j++) {
         if (text[j] === '{') depth++;
