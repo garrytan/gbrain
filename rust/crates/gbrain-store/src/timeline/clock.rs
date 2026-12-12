@@ -10,7 +10,8 @@ pub(super) enum Clock {
     Time,
     /// Not a time: the text is not a date.
     Syntax,
-    /// Shaped like a time but not a time of day (`25:00`, `12:61`, `24:00:01`, a zone past 15:59).
+    /// Shaped like a time but not a time of day (`25:00`, `12:61`, `24:00:01`, `23:59:60.5`, a zone
+    /// past 15:59).
     Range,
 }
 
@@ -52,43 +53,62 @@ fn number(text: &[u8]) -> Option<(u32, &[u8])> {
     })
 }
 
+/// A day's microseconds: the time of day may not pass 24:00:00 exactly.
+const DAY_MICROS: u64 = 86_400_000_000;
+
+/// The fraction digits after the `.` of a time, in microseconds as the cast reads them: `strtod` of
+/// the text as a double, times a million, rounded to the even integer on a tie (`rint`). So
+/// `.0000005` is zero microseconds and `.0000015` is two, and `.9999996` is a whole second.
+fn micros(digits: &[u8]) -> u64 {
+    let Ok(digits) = std::str::from_utf8(digits) else {
+        return 0;
+    };
+    let fraction: f64 = format!("0.{digits}").parse().unwrap_or(0.0);
+    (fraction * 1_000_000.0).round_ties_even() as u64
+}
+
 /// Reads `rest`, the text after the separator that follows the day: `HH:MM[:SS[.fraction]]`, then
 /// an optional zone after any run of the cast's whitespace (`Z`, `+H`, `+HH`, `+HHMM`, `+H:MM`,
-/// `+HH:MM:SS`, with `-` too). Hours run 0-24 (24 only as `24:00:00`), minutes 0-59, seconds
-/// 0-60, as Postgres reads them. Zone shapes Postgres also reads and this engine refuses
-/// (stricter, never another day): a one-digit zone minute or second (`+5:3`, `+05:30:5`), a
-/// trailing colon (`+05:30:`), a three-digit offset (`+123`), a space after the sign, and a named
-/// zone (`UTC`, `EST`, `America/New_York`).
-pub(super) fn read(rest: &[u8]) -> Clock {
+/// `+HH:MM:SS`, with `-` too). Hours run 0-24, minutes 0-59, seconds 0-60, and the time of day,
+/// with its fraction rounded to microseconds first, may not pass 24:00:00 (so `24:00:00.0000004`
+/// and `23:59:60` read, `23:59:60.5` and `24:00:01` do not, and `12:00:60.5` does), as Postgres
+/// reads them. Also the number of fields the cast's text buffer holds for it (the time, then the
+/// zone when there is one), which counts against the buffer length. Zone shapes Postgres also
+/// reads and this engine refuses (stricter, never another day): a one-digit zone minute or second
+/// (`+5:3`, `+05:30:5`), a trailing colon (`+05:30:`), a three-digit offset (`+123`), a space after
+/// the sign, and a named zone (`UTC`, `EST`, `America/New_York`).
+pub(super) fn read(rest: &[u8]) -> (Clock, usize) {
     let Some((hour, rest)) = number(rest) else {
-        return Clock::Syntax;
+        return (Clock::Syntax, 0);
     };
     let Some((minute, mut rest)) = rest.strip_prefix(b":").and_then(number) else {
-        return Clock::Syntax;
+        return (Clock::Syntax, 0);
     };
-    let (mut second, mut fraction) = (0, false);
+    let (mut second, mut fraction) = (0, 0);
     if let Some(after) = rest.strip_prefix(b":") {
         let Some((value, after)) = number(after) else {
-            return Clock::Syntax;
+            return (Clock::Syntax, 0);
         };
         second = value;
         rest = after;
         if let Some(after) = rest.strip_prefix(b".") {
             let len = after.iter().take_while(|d| d.is_ascii_digit()).count();
-            fraction = after[..len].iter().any(|d| *d != b'0');
+            fraction = micros(&after[..len]);
             rest = &after[len..];
         }
     }
     let zone = trim_start(rest);
     let zone_in_range = match zone_in_range(zone) {
         Some(in_range) => in_range,
-        None => return Clock::Syntax,
+        None => return (Clock::Syntax, 0),
     };
-    let past_day = hour == 24 && (minute, second, fraction) != (0, 0, false);
-    if !zone_in_range || hour > 24 || minute > 59 || second > 60 || past_day {
-        return Clock::Range;
-    }
-    Clock::Time
+    let fields = 1 + usize::from(!zone.is_empty());
+    let time_of_day = ((u64::from(hour) * 60 + u64::from(minute)) * 60 + u64::from(second))
+        * 1_000_000
+        + fraction;
+    let in_range =
+        zone_in_range && hour <= 24 && minute <= 59 && second <= 60 && time_of_day <= DAY_MICROS;
+    (if in_range { Clock::Time } else { Clock::Range }, fields)
 }
 
 /// Whether `zone` is none or a zone within +-15:59:59 (`Some`), or is not a zone (`None`). A zone

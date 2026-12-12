@@ -162,7 +162,30 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-/// The `::date` cast this engine supports: `YYYY-MM-DD` out, `invalid_argument` otherwise.
+/// Bytes the cast's field buffer holds for a date text: `MAXDATELEN`. Postgres writes each field of
+/// the text without its whitespace into it, and one separator after each field but the last.
+const MAX_DATE_BUFFER: usize = 128;
+
+/// One or two ASCII digits at the front of `text`: their value and the text after them.
+fn day_part(text: &[u8]) -> Option<(u32, &[u8])> {
+    let len = text
+        .iter()
+        .take(2)
+        .take_while(|d| d.is_ascii_digit())
+        .count();
+    let (digits, rest) = text.split_at(len);
+    (len > 0).then(|| {
+        (
+            digits.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')),
+            rest,
+        )
+    })
+}
+
+/// The `::date` cast this engine supports: `YYYY-MM-DD` out, `invalid_argument` otherwise. The
+/// month and the day may be one digit (`2026-7-1`), as in the cast. Not read yet, so refused
+/// (stricter, never another day): a day of three digits (`2026-07-001`) and a year of other than
+/// four digits (`999-7-1`, `12026-7-1`), with the zone shapes `clock::read` names.
 pub(crate) fn parse_date(text: &str) -> Result<String> {
     let syntax = || {
         StoreError::new(
@@ -173,31 +196,40 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     // The cast trims ASCII whitespace only, and any of it may stand between the day and the time.
     let b = clock::trim(text.as_bytes());
     let time_mark = |m: u8| matches!(m, b'T' | b't') || clock::cast_space(m);
-    if b.len() < 10 || (b.len() > 10 && !time_mark(b[10])) {
+    if b.len() < 8 || !b[..4].iter().all(u8::is_ascii_digit) {
         return Err(syntax());
     }
+    let year = b[..4]
+        .iter()
+        .fold(0u32, |n, d| n * 10 + u32::from(d - b'0'));
     let sep = b[4];
-    if (sep != b'-' && sep != b'/') || b[7] != sep {
+    let (month, rest) = match (sep, day_part(&b[5..])) {
+        (b'-' | b'/', Some((month, rest))) if rest.first() == Some(&sep) => (month, &rest[1..]),
+        _ => return Err(syntax()),
+    };
+    let Some((day, rest)) = day_part(rest) else {
+        return Err(syntax());
+    };
+    if rest.first().is_some_and(|m| !time_mark(*m)) {
         return Err(syntax());
     }
     // What follows the day is read whole, as the cast reads it: a time, then an optional zone.
-    let clock = if b.len() > 10 {
-        clock::read(clock::trim_start(&b[11..]))
-    } else {
-        clock::Clock::Time
+    let (clock, time_fields) = match rest.split_first() {
+        Some((_, time)) => clock::read(clock::trim_start(time)),
+        None => (clock::Clock::Time, 0),
     };
     if clock == clock::Clock::Syntax {
         return Err(syntax());
     }
-    let digits = |r: std::ops::Range<usize>| -> Option<u32> {
-        let part = &b[r];
-        part.iter()
-            .all(u8::is_ascii_digit)
-            .then(|| part.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
-    };
-    let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10)) else {
+    // The cast reads a text into a buffer of 128 bytes: its fields without whitespace, and a
+    // separator after each but the last (the date, a `T`, the time, the zone). A longer text is not
+    // a date, ahead of any range it fails.
+    let marker = usize::from(rest.first().is_some_and(|m| matches!(m, b'T' | b't')));
+    let fields = 1 + marker + time_fields;
+    let held = b.iter().filter(|c| !clock::cast_space(**c)).count() + fields - 1;
+    if held > MAX_DATE_BUFFER {
         return Err(syntax());
-    };
+    }
     if clock == clock::Clock::Range
         || year == 0
         || !(1..=12).contains(&month)
@@ -515,7 +547,11 @@ impl Store {
         let source_id = options.source_id.as_deref().unwrap_or(DEFAULT_SOURCE);
         no_nul(
             "addTimelineEntry",
-            &[("slug", slug), ("sourceId", source_id)],
+            &[
+                ("slug", slug),
+                ("sourceId", source_id),
+                ("date", entry.date.as_deref().unwrap_or("")),
+            ],
         )?;
         // Postgres folds the constant cast first, so a bad date fails even for a missing page.
         let date = entry.date.as_deref().map(parse_date).transpose()?;
@@ -565,6 +601,7 @@ impl Store {
             &[
                 ("sourceId", source_id),
                 ("slug", slug),
+                ("date", date),
                 ("summary", summary),
             ],
         )?;
@@ -983,7 +1020,12 @@ mod tests {
             format!("2026/07/01 12:00:00.{}", zeros(108)),
             format!("2026-7-1 12:00:00.{}", zeros(110)),
         ] {
-            assert_eq!(parse_date(&text).unwrap(), "2026-07-01", "{} bytes", text.len());
+            assert_eq!(
+                parse_date(&text).unwrap(),
+                "2026-07-01",
+                "{} bytes",
+                text.len()
+            );
         }
         for text in [
             format!("2026-07-01 12:00:00.{}", zeros(109)),
@@ -1069,7 +1111,7 @@ mod tests {
         for date in [
             "2026-07-01\0",
             "2026-07-01 12:00\0",
-            "\02026-07-01",
+            "\x002026-07-01",
             "not a date\0",
             "2026-02-30\0",
         ] {
