@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { hostOnlyError, readFix } from '../ops/op-fix.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { previewReadsSkills } from './read-policy.ts';
 import { skillHeadFix } from './fixes.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
@@ -121,7 +122,7 @@ export function assertSharedSkillRetentionCapacity(status: SkillRetentionCapacit
 
 /** `readOnly`: the status read, which a --as preview of a member refuses as the member's key is (the counts span the whole brain). */
 async function operatorSource(ctx: OperationContext, sourceId: string, readOnly = false): Promise<string> {
-  if (ctx.remote !== false || readOnly && appliesHiddenCitationPolicy(ctx)) {
+  if (appliesHiddenCitationPolicy(ctx) && (readOnly || !previewReadsSkills(ctx))) {
     throw hostOnlyError(ctx, 'permission_denied', 'Revision retention is controlled by the trusted local brain operator.',
       ['gbrain', 'skill-retention', '--source-id', sourceId], `Shows source ${sourceId}'s retained skill revisions, pins and storage capacity on the brain host.`);
   }

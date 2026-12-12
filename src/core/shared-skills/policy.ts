@@ -92,7 +92,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     const ids = (await filterOwnerOnlySkillSources(ctx, readerSourceIds(ctx) ?? [], null, false)) ?? [];
     return { ...ctx, sourceId: ids[0] ?? '__denied__', ...(ids.length > 1 ? { localFederatedSourceIds: ids } : {}) };
   }
-  if (ctx.remote === false) return ctx;
+  if (!appliesHiddenCitationPolicy(ctx)) return ctx;
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
   if (!auth?.principal && verified) {
@@ -305,7 +305,7 @@ export async function getSharedSkillPolicy(ctx: OperationContext, sourceId: stri
   if (scope.sourceIds ? !scope.sourceIds.includes(sourceId) : scope.sourceId && scope.sourceId !== sourceId) {
     throw opError('permission_denied', 'The publication policy source is outside this grant.',
       `This connection's grant does not cover source ${sourceId}. Read the policy of a granted source, or ask the brain host's operator to extend the grant.`,
-      { fix: grantFix(ctx.auth?.principal?.kind ?? (ctx.remote === false ? 'local_cli' : undefined), `Shows this connection's granted sources; ${sourceId} must be among them.`) });
+      { fix: grantFix(ctx.auth?.principal?.kind ?? (appliesHiddenCitationPolicy(ctx) ? undefined : 'local_cli'), `Shows this connection's granted sources; ${sourceId} must be among them.`) });
   }
   const membership = await ctx.engine.readSourceMembership(sourceId);
   const source = membership && !membership.archived ? membership : null;
@@ -313,7 +313,7 @@ export async function getSharedSkillPolicy(ctx: OperationContext, sourceId: stri
     throw opError('source_changed', 'The publication policy source is not active.',
       `Source ${sourceId} is archived or not registered.`, { fix: SOURCES_FIX });
   }
-  if (ctx.remote !== false) {
+  if (appliesHiddenCitationPolicy(ctx)) {
     const { submissionAuthority } = await import('../persistence/authority.ts');
     const authority = await submissionAuthority(ctx, 'get_skill_policy', sourceId, source.incarnation, 'skills');
     await assertStoredSkillCapability(ctx.engine, authority, 'skill_publisher');

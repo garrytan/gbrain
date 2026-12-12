@@ -191,7 +191,7 @@ export async function readMcpSkillsDir(ctx: OperationContext): Promise<string | 
  * (resolved from either config plane by the caller) wins; otherwise autodetect.
  * REMOTE callers use `autoDetectSkillsDir` (no install_path tier — a hosted
  * gbrain must never serve its own bundled dev skills); LOCAL callers
- * (`ctx.remote === false`) use the read-only variant with the install_path
+ * (the trusted local CLI) use the read-only variant with the install_path
  * fallback. Throws `storage_error` (with the search-path hint) when nothing
  * resolves. Pure modulo filesystem state — `skillsDirOverride` keeps it testable
  * without an engine.
@@ -607,7 +607,7 @@ export function getSkillDetail(
 // ---------------------------------------------------------------------------
 
 /**
- * Enforce the publish gate. Local callers (`ctx.remote === false`) always pass —
+ * Enforce the publish gate. The trusted local CLI always passes —
  * the owner running the CLI owns the machine. Remote callers require
  * `publishSkills === true` (resolved from either config plane by the caller;
  * absent → false → OFF, fail-safe: no silent capability grant to existing tokens
