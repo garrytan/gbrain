@@ -19,6 +19,33 @@ import type { OperationMeta } from './ops/contract.ts';
 export const isBooleanLiteral = (tok: string | undefined): boolean =>
   tok === 'true' || tok === 'false';
 
+export type JsonStringArrayParse =
+  | { kind: 'array'; items: string[] }
+  | { kind: 'malformed' }
+  | { kind: 'not_json_array' };
+
+/**
+ * Shared parser for parameters accepting `anyOf: [string[], string]` (CLI
+ * `opStructuredValue` and MCP `parseEntityList`). Distinguishes valid JSON
+ * string arrays (`'["a","b"]'`, `'[]'`), malformed or non-string JSON arrays
+ * (`'["a"'`, `'[123]'`, `"['a']"`, `'['`, `'[{"slug":"a"'`), and literal
+ * bracket-prefixed CSV strings (`'[Draft] Q1, Acme'`, `'[[Wiki]]'`).
+ */
+export function parseJsonStringArray(text: string): JsonStringArrayParse {
+  if (!text.trimStart().startsWith('[')) return { kind: 'not_json_array' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    if (/^\s*\[\s*["'{]/.test(text) || text.trim() === '[') return { kind: 'malformed' };
+    return { kind: 'not_json_array' };
+  }
+  if (!Array.isArray(parsed) || !parsed.every((v): v is string => typeof v === 'string')) {
+    return { kind: 'malformed' };
+  }
+  return { kind: 'array', items: parsed };
+}
+
 /**
  * #5700: the ONE definition of "a flag this command knows" — an op-contract
  * param, one of the CLI-locals parseOpArgs/findUnknownOpFlag handle by name
