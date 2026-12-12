@@ -547,6 +547,7 @@ delivered text and each result gains `delivered` (lean remote MCP keeps citation
 | drop `budget_note` | Explicit `auto` budget: a non-conversation chunk after rank one did not fit, or came after one that did not. | Result removed. |
 | drop `breadth_cap` | `breadth_capped`: the conversation is past the prefix whose target windows fit. | Result removed. |
 | drop `budget_recount` | Explicit `auto` budget: the final recount (after redaction and snippet markers) left no room for the row's title and a body. | Result removed. |
+| drop `weak_keyword_tail` | Keyword-only search page 1: low-score (`< 0.15`) OR-relaxed `weak_keyword` rows past the 5-row cap (skipped on explicit `match: "keyword"`). | Tail noise rows removed and delivery counters reconciled; remaining low-score OR-relaxed `weak_keyword` blocks cap at 300 characters unless `snippet_chars`, `return_unit`, or `match: "keyword"` is passed (`long_page` rows exempt). |
 
 ## Errors
 

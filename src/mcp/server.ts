@@ -7,7 +7,7 @@ import { transientDatabaseFailure } from '../core/persistence/transient-retry.ts
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { VERSION } from '../version.ts';
-import { buildToolDefs } from './tool-defs.ts';
+import { buildVisibleToolDefs } from './tool-defs.ts';
 import type { ToolResult } from './dispatch.ts';
 import { findInvalidParam, normalizeOptionalParams, schemaInvalidParams, parseStrictParamsMode } from './validate-params.ts';
 import { clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioToolListing, sessionWidenAllowed, surfaceEnvInvalidNotice, type McpAccess, type McpSurface, type SurfaceSource } from './surface.ts';
@@ -513,7 +513,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // tools/list without a serve restart (matches the HTTP transports).
   server.setRequestHandler(ListToolsRequestSchema, async () => trackStdioRpc(() => gate.list(async () => {
     if (statusMode && isEngineDegraded(engine)) return { tools: [STATUS_TOOL_DEF] };
-    const tools = buildToolDefs(await listing.listed(await stdioVisibleTools(engine, session.surfacedOps)), { strictParams });
+    const tools = await stdioVisibleTools(engine, session.surfacedOps).then(async v => buildVisibleToolDefs(v, await listing.listed(v), { strictParams }));
     listing.noteServed(tools.map(t => t.name));
     return { tools };
   })));

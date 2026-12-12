@@ -33,7 +33,7 @@ import { publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
-import { buildToolDefs } from '../mcp/tool-defs.ts';
+import { buildVisibleToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import {
   filterOpsForSurface,
@@ -340,7 +340,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   const strictParams = strictParamsMode === 'reject';
   // mcp.advertised_surface narrows the list only; dispatch below keeps the callable set (request_tools reaches the rest).
   // A client that chose its own surface (request_tools {surface}, an operator rescope) gets that surface listed in full.
-  const tools = buildToolDefs(advertisedOps(visibleOps, surface, advertised), { strictParams });
+  const tools = buildVisibleToolDefs(visibleOps, advertisedOps(visibleOps, surface, advertised), { strictParams });
   // v0.28.10: log every JSON-RPC method, not just successful tools/call.
   // Pre-fix, /admin/api/requests showed nothing for clients that only
   // ever called tools/list, and the v0.26.3 persistence regression test

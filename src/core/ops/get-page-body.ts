@@ -941,3 +941,46 @@ export async function fetchWindowResult(ctx: OperationContext, input: PartialRea
     },
   };
 }
+
+/**
+ * GST-6435 (GBEV-267): verify whether a caller-visible soft-deleted row
+ * (`deleted_at IS NOT NULL`) actually exists for `slug` before emitting a
+ * `fix.next: "run"` retry with `include_deleted: true`. Enforces every read
+ * gate (member exclusion, surface param callability, source scope, private
+ * visibility, trust floor via pageTrustForRead, and rederive hiding) and fails
+ * closed so hidden/private tombstones never leak to unauthorized callers.
+ */
+export async function hasVisibleSoftDeletedPage(
+  ctx: OperationContext,
+  slug: string,
+  opts: { sourceIdParam?: string; sourceOpts: { sourceId?: string; sourceIds?: string[] }; excludePrivate: boolean; minTrust: unknown },
+): Promise<string | null> {
+  if (ctx.remote !== false && ctx.auth?.member) return null;
+  if (ctx.remote !== false && ctx.isCallable && !ctx.isCallable('get_page', { slug, include_deleted: true })) return null;
+  try {
+    const raw = await ctx.engine.readPageSnapshot(slug, {
+      includeDeleted: true,
+      excludePrivate: opts.excludePrivate,
+      ...opts.sourceOpts,
+      resolveAlias: true,
+    });
+    const snap = await (await import('./get-page-twin.ts')).resolvePreferredPageSnapshot(ctx, slug, {
+      snapshot: raw,
+      sourceIdParam: opts.sourceIdParam,
+      sourceOpts: opts.sourceOpts,
+      includeDeleted: true,
+      excludePrivate: opts.excludePrivate,
+      minTrust: opts.minTrust,
+    });
+    const deletedPage = snap?.page ?? null;
+    if (!deletedPage || deletedPage.deleted_at == null) return null;
+    if (opts.excludePrivate && isPrivatePageForCaller(deletedPage)) return null;
+    const readable = await pageTrustForRead(ctx, deletedPage, opts.minTrust);
+    if (!readable) return null;
+    if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return null;
+    return deletedPage.source_id;
+  // silent-read-ok: optional tombstone hint probe must fail closed on any error (including Rust capability refusals) so it never leaks below-trust tombstones or masks page_not_found
+  } catch {
+    return null;
+  }
+}

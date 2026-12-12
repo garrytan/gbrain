@@ -126,7 +126,7 @@ describe('alias fan-out', () => {
     expect(aliasOnly.some(r => r.page > 0)).toBe(true);
     for (const r of aliasOnly) {
       expect(r.matched_alias).toBeDefined();
-      expect(r.evidence).toBe('weak_semantic');
+      expect(r.evidence).toBe('weak_keyword');
     }
   });
 

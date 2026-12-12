@@ -278,10 +278,12 @@ async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'co
   const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
   const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
   const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
-  const visible = (await visibleOpsForCaller(ctx, target)).filter(op => added.has(op.name));
+  const allVisible = await visibleOpsForCaller(ctx, target);
+  const callableNames = new Set(allVisible.map(op => op.name));
+  const visible = allVisible.filter(op => added.has(op.name));
   return {
     persisted: false, scope: 'session', surface: target, previous: change.from,
-    tools: buildToolDefs(visible, { strictParams }),
+    tools: buildToolDefs(visible, { strictParams, isCallable: n => callableNames.has(n) }),
     note: `This session now serves '${target}' (tools/list_changed was sent). ${midTurnReloadNote(ctx) ?? 'Call the new tools by name now; their schemas are above.'} A new session starts at the registered surface again. ${STATELESS_CLIENT_NOTE(requested)} ${persistent}`,
   };
 }
@@ -302,10 +304,11 @@ async function enableStdioPack(ctx: OperationContext, pack: import('../../mcp/pa
     const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
     const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
     if (visiblePackOps.length > 0) ctx.revealTools?.(visiblePackOps.map(op => op.name));
+    const fullVisibleNames = new Set((await visibleOpsForCaller(ctx, 'full')).filter(op => !session.readOnly || isReadOnlyOperation(op)).map(op => op.name));
     return {
       persisted: false, scope: 'session', pack, enabled: visiblePackOps.length > 0, already_available: true,
       surface: session.surface, enabled_packs: [...session.enabledPacks],
-      tools: buildToolDefs(visiblePackOps, { strictParams }),
+      tools: buildToolDefs(visiblePackOps, { strictParams, isCallable: n => fullVisibleNames.has(n) }),
       note: visiblePackOps.length > 0
         ? `This session already serves 'full', which includes every callable tool in the '${pack}' pack.`
         : `No tools from the '${pack}' pack are callable on this connection right now (check publish gates, read-only access, or granted scopes).`,
@@ -343,10 +346,14 @@ async function enableStdioPack(ctx: OperationContext, pack: import('../../mcp/pa
   const grantedNames = visiblePackOps.map(op => op.name);
   session.enablePack(pack, grantedNames);
   ctx.revealTools?.(grantedNames);
+  const currentCallable = new Set([
+    ...(await visibleOpsForCaller(ctx, session.surface)).filter(op => !session.readOnly || isReadOnlyOperation(op)).map(op => op.name),
+    ...grantedNames,
+  ]);
   return {
     persisted: false, scope: 'session', pack, enabled: true, surface: session.surface,
     enabled_packs: [...session.enabledPacks],
-    tools: buildToolDefs(visiblePackOps, { strictParams }),
+    tools: buildToolDefs(visiblePackOps, { strictParams, isCallable: n => currentCallable.has(n) }),
     note: `Opt-in pack '${pack}' is now enabled for this session (tools/list_changed was sent). ${midTurnReloadNote(ctx) ?? 'Call its tools by name now; their schemas are above.'} A new session starts at the registered surface again. ${persistent}`,
   };
 }
@@ -434,7 +441,8 @@ const request_tools: Operation = {
       const clientId = ctx.auth?.clientId;
       if (!clientId && ctx.transport === 'stdio' && ctx.stdioSurface) return enableStdioPack(ctx, pack);
       const packSet = packOps(pack);
-      const visiblePackOps = (await visibleOpsForCaller(ctx, ceiling)).filter(op => packSet.has(op.name));
+      const visibleAtCeiling = await visibleOpsForCaller(ctx, ceiling);
+      const visiblePackOps = visibleAtCeiling.filter(op => packSet.has(op.name));
       const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
@@ -452,11 +460,15 @@ const request_tools: Operation = {
       const partialPrefix = compatNames.length > 0
         ? `Granted starter-compatible tools from '${pack}' (${compatNames.join(', ')}) are already callable on this connection. `
         : '';
+      const effectiveCallable = new Set([
+        ...(effectiveSurface === ceiling ? visibleAtCeiling : await visibleOpsForCaller(ctx, effectiveSurface)).map(op => op.name),
+        ...compatNames,
+      ]);
       return {
         persisted: false, pack, enabled: alreadyAvailable,
         ...(alreadyAvailable ? { already_available: true } : {}),
         surface: effectiveSurface,
-        tools: buildToolDefs(visiblePackOps, { strictParams }),
+        tools: buildToolDefs(visiblePackOps, { strictParams, isCallable: n => effectiveCallable.has(n) }),
         note: alreadyAvailable
           ? `This connection already serves '${effectiveSurface}', which includes every callable tool in the '${pack}' pack.`
           : `${partialPrefix}The rest of opt-in pack '${pack}' is outside this connection's '${effectiveSurface}' surface; call request_tools {"surface":"full"} to persist the full surface for this client (within the server ceiling), then re-issue tools/list.`,
@@ -619,12 +631,16 @@ const request_tools: Operation = {
       const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
+      // A widenable session's catalog reaches past what it serves; filter cross-references against the caller's effective callable set in every branch.
+      const effectiveSurface = ctx.surface ?? (ctx.remote === false ? 'full' : ceiling);
+      const baseCallable = catalogCeiling === effectiveSurface ? visibleSet : new Set((await visibleOpsForCaller(ctx, effectiveSurface)).map(o => o.name));
+      const compat = grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ceiling);
+      const callable = new Set([
+        ...baseCallable,
+        ...[...compat].filter(n => visibleSet.has(n)),
+        ...(session?.allowedOps ? [...session.allowedOps].filter(n => visibleSet.has(n)) : []),
+      ]);
       if (ctx.revealTools && !ctx.dryRun) {
-        // A widenable session's catalog reaches past what it serves; only tools it can call now are listed.
-        const baseCallable = catalogCeiling === ceiling ? visibleSet : new Set((await visibleOpsForCaller(ctx, ceiling)).map(o => o.name));
-        const callable = session?.allowedOps
-          ? new Set([...baseCallable, ...[...session.allowedOps].filter(n => visibleSet.has(n))])
-          : baseCallable;
         const reachableOps = picked.filter(o => callable.has(o.name));
         const reachable = reachableOps.map(o => o.name);
         const outsideOps = picked.filter(o => !callable.has(o.name));
@@ -647,16 +663,16 @@ const request_tools: Operation = {
             outside.length ? `${outside.join(', ')} ${outside.length === 1 ? 'is' : 'are'} outside this session's '${ceiling}' surface, so ${outside.length === 1 ? 'it is' : 'they are'} not listed; ${packHint} to this session.` : '',
             fresh.length || outside.length ? reload : '',
           ];
-          return { tools: buildToolDefs(picked, { strictParams }), listed: !outside.length, note: parts.filter(Boolean).join(' ') };
+          return { tools: buildToolDefs(picked, { strictParams, isCallable: n => callable.has(n) }), listed: !outside.length, note: parts.filter(Boolean).join(' ') };
         }
         if (reachable.length) ctx.revealTools(reachable);
-        if (!outside.length) return { tools: buildToolDefs(picked, { strictParams }), listed: true, note: 'These tools are now in your tool list (tools/list_changed was sent); call them directly.' };
+        if (!outside.length) return { tools: buildToolDefs(picked, { strictParams, isCallable: n => callable.has(n) }), listed: true, note: 'These tools are now in your tool list (tools/list_changed was sent); call them directly.' };
         return {
-          tools: buildToolDefs(picked, { strictParams }), listed: false,
+          tools: buildToolDefs(picked, { strictParams, isCallable: n => callable.has(n) }), listed: false,
           note: `${reachable.length ? `${reachable.map(n => `\`${n}\``).join(', ')} are now in your tool list (tools/list_changed was sent). ` : ''}${outside.join(', ')} are outside this session's '${ceiling}' surface, so they are not listed and cannot be called yet: call ${packHint} to this session, then call them by name.`,
         };
       }
-      return { tools: buildToolDefs(picked, { strictParams }) };
+      return { tools: buildToolDefs(picked, { strictParams, isCallable: n => callable.has(n) }) };
     }
 
     // ── single-area drill-down ({area}) ─────────────────────────────────
