@@ -1051,8 +1051,7 @@ async function fenceDraining(engine: BrainEngine, sourceId: string, plan: Plan, 
     [plan.binding.worktree_id, plan.members, principal, String(current.owner_epoch), String(current.topology_generation),
       plan.oldHead, plan.targetHead, plan.upstreamRef, plan.preserved, JSON.stringify({ holder: refreshHolder(engine) })]);
     return row;
-  // capability-refusal-ok: two named conflicts become refusals and every other error, a typed refusal included, is thrown
-  })).catch(async error => {
+  })).catch(async error => { // capability-refusal-ok: two named conflicts become refusals and every other error, a typed refusal included, is thrown
     if ((error as { code?: string }).code === '23505' && !classifyOriginUniqueViolation(error)) throw inProgress('Another refresh of this worktree started first.', sourceId);
     if ((error as { code?: string }).code === LOCK_NOT_AVAILABLE) throw await lockTimeoutRefusal(engine, sourceId);
     throw error;
