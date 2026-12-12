@@ -188,6 +188,21 @@ for (const kind of testBackends()) {
       expect(seen.local).toEqual({ code: null, message: null });
     }, 120_000);
 
+    test('remember --replaces of a private fact the member cannot read, with no visibility given: not found for --as as for the member\'s key, never saved as a private replacement', async () => {
+      await seed('people/zqdefvis-example', 'Zqdefvis Example', trio('defvis', 'private'));
+      const seen: Record<string, ReturnType<typeof errorOf>> = {};
+      for (const who of WHO) {
+        const out = await call(who, 'remember', { request_id: randomUUID(), fact: `Zqdefvis ${who} newer claim`, provenance: 'chat', entity: 'people/zqdefvis-example', replaces: String(await factId(claimOf('defvis', who))) });
+        seen[who] = errorOf(out);
+        if (who === 'local') expect(out).toContain('superseded');
+      }
+      expect({ remote: seen.remote!.code, as: seen.as!.code }).toEqual({ remote: 'not_found', as: 'not_found' });
+      expect(seen.as!.message?.replace(/\d+/g, 'N')).toBe(seen.remote!.message?.replace(/\d+/g, 'N'));
+      expect(seen.local).toEqual({ code: null, message: null });
+      const saved = await engine.executeRaw<{ fact: string }>(`SELECT fact FROM facts WHERE fact LIKE 'Zqdefvis % newer claim' ORDER BY fact`);
+      expect(saved.map(r => r.fact)).toEqual(['Zqdefvis local newer claim']);
+    }, 120_000);
+
     test('remember --replaces of a fact on another member\'s page: not found for --as as for the member\'s key, and nothing is saved on that page', async () => {
       await seed(OWNER_PAGE, 'Owner member page', trio('otherpage', 'private'), `readable_by: [member:${OWNER}]\n`);
       const before = Number((await engine.executeRaw<{ n: number | string }>(`SELECT count(*) AS n FROM facts WHERE source_markdown_slug = $1`, [OWNER_PAGE]))[0]!.n);
