@@ -1,9 +1,10 @@
 //! What the attribution fill reads: one batch of version targets reads each version record once, not the whole
-//! version history once per target while the write transaction is held.
+//! version history once per target while the write transaction is held. And what it writes: a row that already holds
+//! part of an attribution keeps it.
 
 use crate::Store;
 use crate::keys;
-use crate::pages::{PageInput, PutPageOptions, ReadScope};
+use crate::pages::{PageInput, PutPageOptions, ReadScope, read_page_by_id};
 use crate::persistence::{ClaimStamp, WriteCompletion, WriteRequestInsert};
 use crate::test_support::counting_store;
 use serde_json::{Value, json};
@@ -120,5 +121,52 @@ fn a_version_fill_batch_reads_the_version_history_once() {
             .count_unfilled_attribution("page_versions", &all)
             .unwrap(),
         json!(0)
+    );
+}
+
+/// A page whose revision attribution holds only a principal id (a database import can leave one) is proven and
+/// returned as filled, as the statement returns it, but keeps what it held: the stamp trigger keeps the whole old
+/// triple while any field of it is set. It stays unfilled, so the next batch lists it again.
+#[test]
+fn a_page_holding_only_a_principal_id_keeps_it_when_filled() {
+    let (store, _kv) = counting_store(&[keys::VERSION]);
+    put(&store, "notes/partial");
+    put(&store, "notes/bare");
+    let id = store
+        .read_page_snapshot("notes/partial", &scope())
+        .unwrap()
+        .unwrap()["page"]["id"]
+        .as_u64()
+        .unwrap();
+    store
+        .write(|tx| {
+            let mut page = read_page_by_id(&*tx, id)?.unwrap();
+            page.revision_receipt.principal_id = Some("importer".into());
+            crate::put_json(tx, &keys::page(&page.source_id, &page.slug), &page)
+        })
+        .unwrap();
+    prove(&store, 1, "notes/partial");
+    prove(&store, 2, "notes/bare");
+    let all = vec!["default".to_string()];
+    let count = || store.count_unfilled_attribution("pages", &all).unwrap();
+    assert_eq!(count(), json!(2));
+    let filled = store
+        .fill_proven_attribution("pages", &all, 1, 1_000_000)
+        .unwrap();
+    assert_eq!(
+        filled.as_array().unwrap().len(),
+        2,
+        "both rows are returned as filled"
+    );
+    assert_eq!(count(), json!(1), "only the bare page is filled");
+    let kept = store
+        .write(|tx| read_page_by_id(&*tx, id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.revision_receipt.request_id, None);
+    assert_eq!(kept.revision_receipt.principal_kind, None);
+    assert_eq!(
+        kept.revision_receipt.principal_id.as_deref(),
+        Some("importer")
     );
 }

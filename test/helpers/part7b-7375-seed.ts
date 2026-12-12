@@ -66,3 +66,41 @@ export async function seedPageLifetime(e: BrainEngine, b: ParityBackend, sourceI
 
 /** Collapses a tombstone's `purged_at::text` to its shape: the instant itself differs on every engine and every run. */
 export const stampShape = (at: string): string => (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?\+00$/.test(at) ? 'timestamp' : `unexpected:${at}`);
+
+const SEED_ID = 'part7b-7375-r partial attribution';
+const PARTIAL_PRINCIPAL = 'part7b-r-importer';
+
+/** The Rust arm's database import (its one door for a row a writer would not produce), with the fingerprint context a facts import needs. */
+async function importRow(e: BrainEngine, relation: 'facts' | 'pages', row: Record<string, string>): Promise<void> {
+  const store = brainOf(e);
+  await store.configureSeedFingerprintContext(SEED_ID, 'en-us-v1');
+  await store.importRelation(SEED_ID, relation, [row]);
+}
+
+/**
+ * A fact no request has stamped, as the text of its id. `id` moves it to a chosen id (an id past 2^53 cannot come from a sequence);
+ * `partial` gives it only a write principal id, with no request id and no principal kind, as a database import leaves one. A writer
+ * cannot produce either, so the SQL arms update the row and the Rust arm imports it.
+ */
+export async function seedFact(e: BrainEngine, b: ParityBackend, spec: { sourceId: string; text: string; id?: string; partial?: boolean }): Promise<string> {
+  if (b === 'rust') {
+    const id = spec.id ?? '900000001';
+    await importRow(e, 'facts', { id, source_id: spec.sourceId, fact: spec.text, source: 'fixture', visibility: 'world', entity_slug: 'people/x', created_at: '2026-01-01 00:00:00+00', ...(spec.partial ? { write_principal_id: PARTIAL_PRINCIPAL } : {}) });
+    return id;
+  }
+  const made = (await e.insertFact({ fact: spec.text, source: 'fixture', visibility: 'world', entity_slug: 'people/x' }, { source_id: spec.sourceId })).id;
+  if (spec.id !== undefined) await e.executeRaw('UPDATE facts SET id = $2::bigint WHERE id = $1', [made, spec.id]);
+  if (spec.partial) await e.executeRaw('UPDATE facts SET write_principal_id = $2 WHERE id = $1::bigint', [spec.id ?? made, PARTIAL_PRINCIPAL]);
+  return spec.id ?? String(made);
+}
+
+/** A page whose revision attribution holds only a principal id, as a database import leaves one: updated on the SQL arms, imported on the Rust arm. */
+export async function seedPartialPage(e: BrainEngine, b: ParityBackend, spec: { sourceId: string; slug: string; title: string }): Promise<void> {
+  if (b === 'rust') {
+    await importRow(e, 'pages', { id: '900000002', source_id: spec.sourceId, slug: spec.slug, type: 'note', title: spec.title, knowledge_revision: randomUUID(),
+      created_at: '2026-01-01 00:00:00+00', updated_at: '2026-01-01 00:00:00+00', revision_principal_id: PARTIAL_PRINCIPAL });
+    return;
+  }
+  await e.putPage(spec.slug, { type: 'note', title: spec.title, compiled_truth: 'body', timeline: '' }, { sourceId: spec.sourceId });
+  await e.executeRaw('UPDATE pages SET revision_principal_id = $3 WHERE source_id = $1 AND slug = $2', [spec.sourceId, spec.slug, PARTIAL_PRINCIPAL]);
+}

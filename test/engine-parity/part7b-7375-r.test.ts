@@ -14,7 +14,7 @@ import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
 import { AUDIT_ROW_SOURCES } from '../../src/core/facts/audit-sources.ts';
-import { compactRequest, coverageRestored, seedBeliefEvent, seedFactPurge, seedPageLifetime, seedPagePurge, seedTakePurge, stampShape } from '../helpers/part7b-7375-seed.ts';
+import { compactRequest, coverageRestored, seedBeliefEvent, seedFact, seedFactPurge, seedPartialPage, seedPageLifetime, seedPagePurge, seedTakePurge, stampShape } from '../helpers/part7b-7375-seed.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
@@ -530,4 +530,54 @@ parityTest('the purge replay reads find the page, facts, takes and pages an inte
   expect(listed.otherSource).toEqual([]);
   expect(JSON.parse(settings.within ?? 'null')).toEqual(['work', 'second']);
   return { pages, facts, takesOut, listed, settings: { before: settings.before, within: JSON.parse(settings.within ?? 'null'), after } };
+});
+
+parityTest('fillProvenAttribution reports a row that holds only a principal id as filled and leaves its attribution as it was', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const labels = new Labels();
+  // The Rust arm imports its fixtures, which a store takes only before its first other write.
+  await seedPartialPage(e, b, { sourceId: 'default', slug: 'notes/partial-page', title: 'partial page' });
+  const partialFact = await seedFact(e, b, { sourceId: 'default', text: 'partial fact', partial: true });
+  const bareFact = await seedFact(e, b, { sourceId: 'default', text: 'bare fact', id: '900000003' });
+  await e.putPage('notes/bare-page', note('bare'), { sourceId: 'default' });
+  const revision = async (slug: string) => (await e.readLivePageRevisionText('default', slug))!;
+  await seed(e, b, labels, 'page-partial', 1, { operation: 'put_page', sourceId: 'default', slug: 'notes/partial-page', done: committedPut(await revision('notes/partial-page')) });
+  await seed(e, b, labels, 'page-bare', 2, { operation: 'put_page', sourceId: 'default', slug: 'notes/bare-page', done: committedPut(await revision('notes/bare-page')) });
+  const pageNames = new Map<number, string>();
+  for (const slug of ['notes/partial-page', 'notes/bare-page']) pageNames.set(Number((await e.readLivePageIdText('default', slug))!), slug);
+  await seed(e, b, labels, 'fact-partial', 3, { operation: 'remember', sourceId: 'default', slug: 'facts/partial', done: { state: 'committed', outcome: { status: 'inserted', id: partialFact } } });
+  await seed(e, b, labels, 'fact-bare', 4, { operation: 'remember', sourceId: 'default', slug: 'facts/bare', done: { state: 'committed', outcome: { status: 'inserted', id: bareFact } } });
+  const factNames = new Map<number, string>([[Number(partialFact), 'partial'], [Number(bareFact), 'bare']]);
+  const unfilled = (table: 'pages' | 'facts') => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution(table, ['default']));
+  const listed = async (table: 'pages' | 'facts') => (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch(table, ['default'], 1, 1_000_000_000))).map(r => r.slug).sort();
+  const fill = async (table: 'pages' | 'facts', names: Map<number, string>) =>
+    (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution(table, ['default'], 1, 1_000_000_000))).map(id => names.get(Number(id)) ?? `unknown-id:${id}`).sort();
+  const out = {
+    pages: { unfilled: await unfilled('pages'), listed: await listed('pages'), filled: await fill('pages', pageNames), after: await unfilled('pages'), listedAfter: await listed('pages'), again: await fill('pages', pageNames) },
+    facts: { unfilled: await unfilled('facts'), listed: await listed('facts'), filled: await fill('facts', factNames), after: await unfilled('facts'), listedAfter: await listed('facts'), again: await fill('facts', factNames) },
+  };
+  // The statement's trigger keeps a row's whole old triple while any field of it is set: both rows come back as filled, only the bare one is.
+  expect(out).toMatchObject({ pages: { unfilled: 2, filled: ['notes/bare-page', 'notes/partial-page'], after: 1 }, facts: { unfilled: 2, filled: ['bare', 'partial'], after: 1 } });
+  return out;
+});
+
+parityTest('listProvenAttributionBatch and fillProvenAttribution read an id bound past 2^53 as the digits JavaScript prints for it', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const labels = new Labels();
+  const id = await seedFact(e, b, { sourceId: 'default', text: 'a fact far up the id range', id: '288230376151711742' });
+  await seed(e, b, labels, 'remember', 1, { operation: 'remember', sourceId: 'default', slug: 'facts/far', done: { state: 'committed', outcome: { status: 'inserted', id } } });
+  // 2**58 prints as 288230376151711740, two below the fact, though the double holds ...744.
+  const [first, last] = [2 ** 58, 2 ** 59];
+  const unfilled = () => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('facts', ['default']));
+  const out = {
+    unfilled: await unfilled(),
+    listed: (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('facts', ['default'], first, last))).map(r => r.slug),
+    below: (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('facts', ['default'], 2 ** 55, 2 ** 56))).map(r => r.slug),
+    filled: (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('facts', ['default'], first, last))).length,
+    after: await unfilled(),
+  };
+  expect(out).toEqual({ unfilled: 1, listed: ['facts/far'], below: [], filled: 1, after: 0 });
+  return out;
 });
