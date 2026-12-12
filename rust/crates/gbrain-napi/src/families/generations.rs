@@ -77,6 +77,22 @@ impl Brain {
         })
     }
 
+    /// `listOrphanedFenceHoldRows(sourceIds, kinds, filter)`: resolves the held fence rows whose
+    /// page is gone, oldest first.
+    #[napi]
+    pub fn list_orphaned_fence_hold_rows<'env>(
+        &self,
+        env: &'env Env,
+        source_ids: Vec<String>,
+        kinds: Vec<String>,
+        filter: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let filter: RepairFilter = required(filter, "listOrphanedFenceHoldRows filter")?;
+            s.list_orphaned_fence_hold_rows(&source_ids, &kinds, &filter)
+        })
+    }
+
     /// `clearFenceHoldRows(key)`: resolves null.
     #[napi]
     pub fn clear_fence_hold_rows<'env>(
