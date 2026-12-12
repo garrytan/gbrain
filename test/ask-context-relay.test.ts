@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 import {
   ASK_CONTEXT_PROTOCOL,
@@ -38,6 +38,114 @@ import type {
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const PKG_DIR = join(REPO_ROOT, 'packages', 'ask-context-relay');
+
+function parseSemverParts(v: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareNode24Preferred(a: string, b: string): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa && !pb) return b.localeCompare(a);
+  if (!pa) return 1;
+  if (!pb) return -1;
+  const a24 = pa[0] === 24 ? 1 : 0;
+  const b24 = pb[0] === 24 ? 1 : 0;
+  if (a24 !== b24) return b24 - a24;
+  if (pa[0] !== pb[0]) return pb[0] - pa[0];
+  if (pa[1] !== pb[1]) return pb[1] - pa[1];
+  return pb[2] - pa[2];
+}
+
+function resolveVerifiedNode24(): string {
+  const isWin = process.platform === 'win32';
+  const exe = isWin ? 'node.exe' : 'node';
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (p: string) => {
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    candidates.push(p);
+  };
+
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (dir) addCandidate(join(dir, exe));
+  }
+
+  const toolCacheRoots = [
+    process.env.RUNNER_TOOL_CACHE,
+    process.env.AGENT_TOOLSDIRECTORY,
+    '/opt/hostedtoolcache',
+    '/Users/runner/hostedtoolcache',
+  ].filter((d): d is string => Boolean(d));
+  const archCandidates = [...new Set([process.arch, 'x64', 'arm64'])];
+  for (const root of toolCacheRoots) {
+    const nodeRoot = join(root, 'node');
+    if (!existsSync(nodeRoot)) continue;
+    let versions: string[];
+    try {
+      versions = readdirSync(nodeRoot).sort(compareNode24Preferred);
+    } catch {
+      continue;
+    }
+    for (const ver of versions) {
+      const parsed = parseSemverParts(ver);
+      if (!parsed || parsed[0] < 24) continue;
+      for (const arch of archCandidates) {
+        addCandidate(isWin ? join(nodeRoot, ver, arch, exe) : join(nodeRoot, ver, arch, 'bin', exe));
+      }
+    }
+  }
+
+  const home = process.env.HOME ?? '';
+  const nvmRoots = [process.env.NVM_DIR, '/usr/local/share/nvm', home ? join(home, '.nvm') : ''].filter(
+    (d): d is string => Boolean(d),
+  );
+  for (const nvmDir of nvmRoots) {
+    const versionsDir = join(nvmDir, 'versions', 'node');
+    if (!existsSync(versionsDir)) continue;
+    try {
+      for (const ver of readdirSync(versionsDir).sort(compareNode24Preferred)) {
+        const parsed = parseSemverParts(ver);
+        if (parsed && parsed[0] >= 24) addCandidate(join(versionsDir, ver, 'bin', exe));
+      }
+    } catch {
+      // unreadable dir
+    }
+  }
+  if (home) {
+    const miseDir = join(home, '.local', 'share', 'mise', 'installs', 'node');
+    if (existsSync(miseDir)) {
+      try {
+        for (const ver of readdirSync(miseDir).sort(compareNode24Preferred)) {
+          const parsed = parseSemverParts(ver);
+          if (parsed && parsed[0] >= 24) addCandidate(join(miseDir, ver, 'bin', exe));
+        }
+      } catch {
+        // unreadable dir
+      }
+    }
+  }
+
+  const checked: string[] = [];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    checked.push(candidate);
+    const probe = spawnSync(candidate, ['-p', 'process.versions.node'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    if (probe.status !== 0) continue;
+    const major = Number(probe.stdout.trim().split('.')[0]);
+    if (Number.isInteger(major) && major >= 24) return candidate;
+  }
+
+  throw new Error(
+    `No verified Node >=24 binary found on PATH or pre-installed toolcache/nvm roots (probed ${checked.length} candidate(s): ${checked.join(', ') || 'none'})`,
+  );
+}
 const CONTRACT_FIXTURE_PATH = join(REPO_ROOT, 'test', 'fixtures', 'ask-context-relay-contract.json');
 const CONTRACT_FIXTURE = JSON.parse(readFileSync(CONTRACT_FIXTURE_PATH, 'utf8'));
 
@@ -318,8 +426,9 @@ describe('ask-context-relay offline verification suite', () => {
           "console.log(JSON.stringify({ ok: true, node: process.version, exportsCount: runtimeKeys.length, mjsFiles }));",
         ].join('\n');
 
+        const node24Bin = resolveVerifiedNode24();
         writeFileSync(join(isoDir, 'probe.mjs'), probeScript, 'utf8');
-        const nodeRun = spawnSync('node', ['probe.mjs'], {
+        const nodeRun = spawnSync(node24Bin, ['probe.mjs'], {
           cwd: isoDir,
           encoding: 'utf8',
           timeout: 20_000,
@@ -335,7 +444,7 @@ describe('ask-context-relay offline verification suite', () => {
         // 4. Strict JS/JSDoc typecheck over packages/ask-context-relay/*.mjs + index.d.mts
         const tscBin = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
         const checkJs = spawnSync(
-          'node',
+          node24Bin,
           [
             tscBin,
             '--allowJs',
