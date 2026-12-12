@@ -31,6 +31,7 @@
  *       NO_ENTITY hint documents preserving omitted date, typed fields, and expiry.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -608,17 +609,21 @@ for (const kind of testBackends()) {
       test('duplicate repair keeps a fenced copy edited to February immediately before the revision snapshot', async () => {
         await writeTable('2026-01-14');
         const item = await repairItem();
+        const repairScope = new AsyncLocalStorage<symbol>();
+        const token = Symbol('fenced-repair');
         const read = engine.readPageSnapshot;
-        let edited = false;
+        const callRead = read.bind(engine);
+        let injected = 0;
         engine.readPageSnapshot = async (...args) => {
+          if (repairScope.getStore() !== token) return callRead(...args);
           engine.readPageSnapshot = read;
+          injected++;
           await writeTable('2026-02-14');
-          edited = true;
-          return engine.readPageSnapshot(...args);
+          return callRead(...args);
         };
         try {
-          const outcome = await duplicateFactsRepair.apply(ctx(), item);
-          expect(edited).toBe(true);
+          const outcome = await repairScope.run(token, () => duplicateFactsRepair.apply(ctx(), item));
+          expect(injected).toBe(1);
           expect((await fenceRows(ACME)).map(f => [f.validFrom, f.active])).toEqual([['2026-01-13', true], ['2026-02-14', true]]);
           expect(outcome).toMatchObject({ applied: false, outcome: 'changed_since_preview' });
         } finally { engine.readPageSnapshot = read; }
@@ -630,17 +635,21 @@ for (const kind of testBackends()) {
           SELECT $1, $2, $3, 'fact', 'world', 'ledger', '2026-01-13', 'mrr', 40000, 'USD', 'monthly'
           FROM generate_series(1,2) RETURNING id`, [src, ACME, monthly.fact]);
         const item = await repairItem();
+        const repairScope = new AsyncLocalStorage<symbol>();
+        const token = Symbol('db-only-repair');
         const transaction = engine.transaction;
-        let edited = false;
+        const callTransaction = transaction.bind(engine);
+        let injected = 0;
         engine.transaction = async (fn, opts) => {
+          if (repairScope.getStore() !== token) return callTransaction(fn, opts);
           engine.transaction = transaction;
+          injected++;
           await engine.executeRaw(`UPDATE facts SET valid_from='2026-02-14' WHERE id=$1`, [rows[1]!.id]);
-          edited = true;
-          return engine.transaction(fn, opts);
+          return callTransaction(fn, opts);
         };
         try {
-          const outcome = await duplicateFactsRepair.apply(ctx(), item);
-          expect(edited).toBe(true);
+          const outcome = await repairScope.run(token, () => duplicateFactsRepair.apply(ctx(), item));
+          expect(injected).toBe(1);
           expect(await factRow(rows[1]!.id)).toMatchObject({ expired: false, superseded_by: null });
           expect(outcome).toMatchObject({ applied: false, outcome: 'changed_since_preview' });
         } finally { engine.transaction = transaction; }
