@@ -625,20 +625,50 @@ function scoreFromLines(
   return scoreValue(score, entry);
 }
 
+const TAKEAWAY_PREAMBLE_HEADING = '## Session Takeaway';
+const TAKEAWAY_PREAMBLE_MAX_LINES = 6;
+
 /** scoreFromLines' counters over the lines scored so far, so a body can be scored one line at a time. */
-interface LineScore { lines: number; anchored: number; candidates: number; firstLineAnchored: boolean; firstAnchorIndex: number; speakers: Set<string> | undefined }
+interface LineScore {
+  lines: number;
+  anchored: number;
+  candidates: number;
+  firstLineAnchored: boolean;
+  firstAnchorIndex: number;
+  takeawayPreambleValid: boolean;
+  takeawayPreambleAnchored: boolean;
+  speakers: Set<string> | undefined;
+}
 
 function lineScore(entry: PatternEntry): LineScore {
   // Only populated when score_continuations_min_distinct_speakers is set
   // (avoids a Set + exec() per line for every other pattern, which only
   // needs the boolean match `test()` already gave before this change).
-  return { lines: 0, anchored: 0, candidates: 0, firstLineAnchored: false, firstAnchorIndex: -1,
-    speakers: entry.score_continuations_min_distinct_speakers !== undefined ? new Set() : undefined };
+  return {
+    lines: 0,
+    anchored: 0,
+    candidates: 0,
+    firstLineAnchored: false,
+    firstAnchorIndex: -1,
+    takeawayPreambleValid: false,
+    takeawayPreambleAnchored: false,
+    speakers: entry.score_continuations_min_distinct_speakers !== undefined ? new Set() : undefined,
+  };
 }
 
 function scoreLine(score: LineScore, entry: PatternEntry, line: string): void {
   const index = score.lines++;
-  if (entry.quick_reject && !entry.quick_reject.test(line)) return;
+  if (index === 0 && line === TAKEAWAY_PREAMBLE_HEADING) {
+    score.takeawayPreambleValid = true;
+  }
+  if (entry.quick_reject && !entry.quick_reject.test(line)) {
+    if (score.firstAnchorIndex === -1 && index > 0 && score.takeawayPreambleValid) {
+      if (index > TAKEAWAY_PREAMBLE_MAX_LINES || !line.startsWith('- ')) {
+        score.takeawayPreambleValid = false;
+      }
+    }
+    return;
+  }
   score.candidates++;
   let isMatch: boolean;
   if (score.speakers) {
@@ -654,7 +684,16 @@ function scoreLine(score: LineScore, entry: PatternEntry, line: string): void {
   if (isMatch) {
     score.anchored++;
     if (index === 0) score.firstLineAnchored = true;
-    if (score.firstAnchorIndex === -1) score.firstAnchorIndex = index;
+    if (score.firstAnchorIndex === -1) {
+      score.firstAnchorIndex = index;
+      if (score.takeawayPreambleValid && index > 0 && index <= TAKEAWAY_PREAMBLE_MAX_LINES) {
+        score.takeawayPreambleAnchored = true;
+      }
+    }
+  } else if (score.firstAnchorIndex === -1 && index > 0 && score.takeawayPreambleValid) {
+    if (index > TAKEAWAY_PREAMBLE_MAX_LINES || !line.startsWith('- ')) {
+      score.takeawayPreambleValid = false;
+    }
   }
 }
 
@@ -680,7 +719,7 @@ function scoreValue(score: LineScore, entry: PatternEntry): number {
     entry.multi_line &&
     entry.quick_reject &&
     score.candidates > 0 &&
-    (score.anchored >= 2 || score.firstLineAnchored) &&
+    (score.anchored >= 2 || score.firstLineAnchored || score.takeawayPreambleAnchored) &&
     distinctSpeakersOk &&
     preambleOk
   ) {

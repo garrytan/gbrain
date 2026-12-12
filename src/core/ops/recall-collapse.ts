@@ -13,9 +13,12 @@ import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
+import { applyTopBucketDiversity } from '../search/rank-priors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
+
+const KEYLESS_RECALL_DIVERSITY_PREFIX = 25;
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
   const seen = new Map<string, string>();
@@ -39,7 +42,8 @@ export async function recallKeylessKeywordRows(
 ): Promise<SearchResult[]> {
   // GST-5929: when invoked from natural-language `question` (no parsed query operators), compile literal lexical input consistently with hybrid LITERAL_QUERY_OPERATORS.
   const lexicalQuery = operators ? operators.compiledWebsearchQuery : sanitizeLiteralWebsearchQuery(queryText);
-  const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
+  const diversityPrefix = Math.min(Math.max(limit, KEYLESS_RECALL_DIVERSITY_PREFIX), searchLimitCap());
+  const fetchLimit = operators?.hasExclusions ? Math.min(diversityPrefix * 2, searchLimitCap()) : diversityPrefix;
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
@@ -78,24 +82,34 @@ export async function recallKeylessKeywordRows(
       operators,
     ).map(r => ({ ...r, keyword_relaxed: true as const }));
   }
-  if (rows.length > limit) rows = rows.slice(0, limit);
-  if (rows.length > 1 && hasCrossSourceDuplicateSlug(rows)) {
+  if (rows.length > 1) {
     let collapseEnabled = true;
+    let rankPriorsEnabled = true;
     try {
       const modeInput = await loadSearchModeConfig(ctx.engine);
-      collapseEnabled = resolveSearchMode({ mode: modeInput.mode, overrides: modeInput.overrides }).collapse;
-    } catch (err) { // silent-read-ok: missing search-mode config defaults to collapse=true
+      const resolved = resolveSearchMode({ mode: modeInput.mode, overrides: modeInput.overrides });
+      collapseEnabled = resolved.collapse;
+      rankPriorsEnabled = resolved.rank_priors;
+    } catch (err) { // silent-read-ok: missing search-mode config defaults to collapse=true, rank_priors=true
       rethrowCapabilityRefusal(err);
     }
-    if (collapseEnabled) {
+    if (collapseEnabled && hasCrossSourceDuplicateSlug(rows)) {
       rows = await collapseResults(ctx.engine, rows, {
         ...searchScope,
         excludePrivate,
         skipRedirectReads: true,
       });
     }
+    markKeywordHits(rows);
+    if (rankPriorsEnabled) {
+      const prefix = rows.slice(0, diversityPrefix);
+      const diversified = applyTopBucketDiversity(prefix);
+      rows = diversified === prefix ? rows : [...diversified, ...rows.slice(diversityPrefix)];
+    }
+  } else {
+    markKeywordHits(rows);
   }
-  markKeywordHits(rows);
+  if (rows.length > limit) rows = rows.slice(0, limit);
   stampEvidenceSafe(rows);
   await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
   return rows;

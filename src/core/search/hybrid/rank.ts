@@ -22,7 +22,7 @@ import { capPerSession } from '../diverse-pool.ts';
 import { sessionPrefix } from '../graph-signals.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
-import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
+import { applyPostCollapseStubPriors, applyRankPriors, applyTopBucketDiversity, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
 import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
 import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
@@ -1050,6 +1050,9 @@ export async function sizeReturnPool(
     }, resolvedMode.relational_chain_slots);
     returnPool = r.pool;
     relationalSlotDecision = r.decision;
+  }
+  if (resolvedMode.rank_priors) {
+    returnPool = applyTopBucketDiversity(returnPool);
   }
   return { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision };
 }

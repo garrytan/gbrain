@@ -23,6 +23,8 @@ import { renderPartContent, renderSessionParts, type ImportRedactionPattern, typ
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
+import { scrubArchiveTurn, type AgentNoiseScrubberMode } from './agent-noise-scrubber.ts';
+import { filterSignalsForDay, formatSessionTakeaway } from './session-takeaway.ts';
 
 export type ArchiveChatType = 'direct' | 'group' | 'room';
 
@@ -154,26 +156,72 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
+  /** Hash-stability flag: omit ## Session Takeaway when checking pre-PR-1 closed-day ledger hashes. */
+  omitTakeaway?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
+  /** Archive-lane boilerplate scrubber mode (GST-6366, A1): scrubs only when === 'on'. */
+  scrubberMode?: AgentNoiseScrubberMode;
 }
 
-export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
+export interface ArchiveDayRender {
+  baseSlug: string;
+  parts: RenderedPart[];
+  messages: number;
+  /** True when every message on this day scrubbed to pure harness boilerplate (zero surviving turns). */
+  allNoise?: boolean;
+  /** Pre-scrub per-rule redaction counts (including signal/cwd redactions for this day). */
+  redactions?: Record<string, number>;
+}
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
-  const flags = redacted.imperativeFlags;
-  const sub: RedactedSession = {
-    session: { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
-    redactionCount: 0,
-    imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
-    ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
-  };
-  const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
+  const scrubberMode: AgentNoiseScrubberMode = input.scrubberMode ?? 'on';
   const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
   const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
   const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
-  const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
+
+  // Filter already-redacted coding signals strictly to this local day, and fold signal/cwd redactions into redactionCounts
+  // BEFORE scrubbing/truncation so the day's redaction receipt stays complete.
+  const daySignals = input.omitTakeaway ? [] : filterSignalsForDay(redacted.session.codingSignals, day, input.timezone);
+  const extraRedactionParts: string[] = [];
+  if (!input.omitCronJobStamp && safeCronJob) extraRedactionParts.push(safeCronJob);
+  if (daySignals.length > 0) {
+    if (redacted.session.meta.cwd) extraRedactionParts.push(redacted.session.meta.cwd);
+    for (const sig of daySignals) extraRedactionParts.push(sig.value);
+  }
+  const dayRedactions = redactionCounts(slice.messages, extraRedactionParts.length ? extraRedactionParts.join('\n') : undefined);
+
+  const preserveGroupSender = input.channel?.verified === true && (input.channel.chatType === 'group' || input.channel.chatType === 'room');
+  const keptMessages: TranscriptMessage[] = [];
+  const keptIndexes: number[] = [];
+  if (scrubberMode === 'on') {
+    for (let i = 0; i < slice.messages.length; i++) {
+      const m = slice.messages[i]!;
+      const res = scrubArchiveTurn(m.text, { harness, preserveGroupSender });
+      if (!res.hasSurvivingText) continue;
+      keptMessages.push(res.stripped ? { ...m, text: res.text } : m);
+      keptIndexes.push(slice.indexes[i]!);
+    }
+  } else {
+    keptMessages.push(...slice.messages);
+    keptIndexes.push(...slice.indexes);
+  }
+
+  if (keptMessages.length === 0) {
+    return { baseSlug, parts: [], messages: 0, allNoise: true, redactions: dayRedactions };
+  }
+
+  const flags = redacted.imperativeFlags;
+  const sub: RedactedSession = {
+    session: { meta: { ...redacted.session.meta, startedAt: keptMessages.find(m => m.timestamp)?.timestamp }, messages: keptMessages },
+    redactionCount: 0,
+    imperativesFlagged: flags ? keptIndexes.filter(i => flags[i]).length : 0,
+    ...(flags ? { imperativeFlags: keptIndexes.map(i => flags[i] === true) } : {}),
+  };
+  const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
+  const takeaway = formatSessionTakeaway({ signals: daySignals, cwd: redacted.session.meta.cwd });
+  const timestamps = keptMessages.map(m => m.timestamp).filter(Boolean);
   const single = rendered.parts.length === 1;
   const archive = {
     layout: 'day',
@@ -185,8 +233,8 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(safeCronJob && !input.omitCronJobStamp ? { cron_job: safeCronJob } : {}),
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
-    messages: slice.messages.length,
-    redactions: redactionCounts(slice.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
+    messages: keptMessages.length,
+    redactions: dayRedactions,
     complete: input.complete,
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };
@@ -194,6 +242,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     const slug = part.part === 1 ? baseSlug : baseSlug + '-p' + part.part;
     const frontmatterId = archiveDayId(harness, conversationKey, day, part.part);
     const imported = part.frontmatter.transcript_import as Record<string, unknown>;
+    const body = part.part === 1 && takeaway ? takeaway + '\n\n' + part.body : part.body;
     const frontmatter: Record<string, unknown> = {
       type: 'conversation',
       title: harness + ' ' + label + ' ' + day + (single ? '' : ' (part ' + part.part + ')'),
@@ -204,12 +253,132 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
       transcript_archive: archive,
       ...(part.frontmatter[SPEAKER_OWNER_KEY] ? { [SPEAKER_OWNER_KEY]: part.frontmatter[SPEAKER_OWNER_KEY] } : {}),
     };
-    return { ...part, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
+    return { ...part, slug, frontmatterId, frontmatter, body, content: renderPartContent(frontmatter, body) };
   });
-  return { baseSlug, parts, messages: slice.messages.length };
+  return { baseSlug, parts, messages: keptMessages.length, redactions: dayRedactions };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
+
+/** Current archive projection format (v2 = GST-6366 boilerplate scrubbing + Session Takeaway). */
+export const ARCHIVE_PROJECTION_VERSION = 2;
+
+export function archiveProjectionKey(scrubberMode: AgentNoiseScrubberMode): string {
+  return 'v' + ARCHIVE_PROJECTION_VERSION + ':' + scrubberMode;
+}
+
+export function closedSessionSignature(
+  days: readonly string[],
+  dayIds: Record<string, string[]> | undefined,
+  _today: string,
+  daySigFn: (ids: string[]) => string,
+): string | undefined {
+  if (!dayIds || days.length === 0) return undefined;
+  const sorted = [...days].sort();
+  const parts: string[] = [];
+  for (const d of sorted) {
+    const ids = dayIds[d];
+    if (!ids) return undefined;
+    parts.push(d + ':' + daySigFn(ids));
+  }
+  return createHash('sha256').update(parts.join('|')).digest('hex');
+}
+
+export function canPrefilterBackfillDay(opts: {
+  reproject?: boolean;
+  projectionKey: string;
+  done: { hash?: string; noise?: true; held?: unknown; complete?: boolean; source?: string; redaction?: string; session_source?: string; projection_key?: string } | undefined;
+  day: string;
+  today: string;
+  sig: string | undefined;
+  sessionSig: string | undefined;
+  hasChangedClosedDay: boolean;
+  redactionVersion: string;
+}): boolean {
+  const { reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, redactionVersion } = opts;
+  if (!done || (!done.hash && !done.noise) || done.held || !done.complete || day >= today || !sig) return false;
+  if (done.source !== sig || done.redaction !== redactionVersion) return false;
+  if (done.session_source !== undefined && sessionSig && done.session_source !== sessionSig) return false;
+  if (done.session_source === undefined && hasChangedClosedDay) return false;
+  if (reproject && done.projection_key !== projectionKey) return false;
+  return true;
+}
+
+/**
+ * Keep pre-upgrade archive hash when only speaker_owner, cron_job, or PR-1 projection
+ * (scrub + Session Takeaway on an already-closed day without --reproject) changed.
+ * Always evaluates against the FRESH redacted session and FRESH readable_by so new
+ * cross-day secret echo redactions or ACL changes still trigger a rewrite immediately.
+ */
+function parseProjectionScrubberMode(projectionKey: string | undefined): AgentNoiseScrubberMode | null {
+  if (!projectionKey) return null;
+  const m = /^v\d+:(on|off|shadow)$/.exec(projectionKey);
+  return m ? (m[1] as AgentNoiseScrubberMode) : null;
+}
+
+/**
+ * R12: when an existing archived page scrubs to all-noise, never retain stale unredacted bytes
+ * if redaction rules changed or current redaction (including cross-day echoes) alters the day.
+ */
+export function maybeRewriteRedactedAllNoiseDay(
+  before: { hash?: string; redaction?: string; projection_key?: string } | undefined,
+  dayInput: ArchiveDayInput,
+  redactionVersion: string,
+): { rendered: ArchiveDayRender; contentHash: string; omitTakeaway: boolean } | null {
+  if (!before?.hash) return null;
+  const omitTakeaway = parseProjectionScrubberMode(before.projection_key) === null;
+  const plain = renderArchiveDay({ ...dayInput, scrubberMode: 'off', omitTakeaway });
+  if (plain.allNoise || plain.parts.length === 0) return null;
+  const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
+  const plainHasRedactions =
+    Object.values(plain.redactions ?? {}).some(n => n > 0) ||
+    plain.parts.some(p => p.body.includes('<REDACTED:'));
+  if (plainHash !== before.hash && (before.redaction !== redactionVersion || plainHasRedactions)) {
+    return { rendered: plain, contentHash: plainHash, omitTakeaway };
+  }
+  return null;
+}
+
+export function maybeKeepPlainArchiveDay(
+  beforeHash: string | undefined,
+  dayInput: ArchiveDayInput,
+  rendered: ArchiveDayRender,
+  contentHash: string,
+  preserveClosedPreProjection = false,
+  priorProjectionKey?: string,
+): { rendered: ArchiveDayRender; contentHash: string; matchedPriorProjection?: boolean } {
+  const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]) || Boolean(dayInput.owner?.member);
+  const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
+  if (!beforeHash || (beforeHash === contentHash && !rendered.allNoise) || (!hasOwner && !hasCron && !preserveClosedPreProjection)) {
+    return { rendered, contentHash };
+  }
+  const baseVariants: Array<Partial<ArchiveDayInput>> = [
+    {},
+    ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
+    ...(hasOwner ? [{ owner: undefined }] : []),
+    ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
+  ];
+  const priorMode = parseProjectionScrubberMode(priorProjectionKey);
+  const priorProjectionVariants: Array<Partial<ArchiveDayInput>> = preserveClosedPreProjection
+    ? priorMode
+      ? baseVariants.map(v => ({ ...v, scrubberMode: priorMode }))
+      : baseVariants.map(v => ({ ...v, scrubberMode: 'off' as const, omitTakeaway: true as const }))
+    : [];
+  const variants: Array<Partial<ArchiveDayInput>> = [
+    ...baseVariants.slice(1),
+    ...priorProjectionVariants,
+  ];
+  for (const v of variants) {
+    const plain = renderArchiveDay({ ...dayInput, ...v });
+    if (plain.allNoise || plain.parts.length === 0) continue;
+    const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
+    if (plainHash === beforeHash) {
+      const matchedPriorProjection = v.scrubberMode !== undefined || v.omitTakeaway === true;
+      return { rendered: plain, contentHash: plainHash, matchedPriorProjection };
+    }
+  }
+  return { rendered, contentHash };
+}
 
 /** conversations/days/<day>: the day's conversation pages with message counts, so a dated question has one place to land. */
 export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[]): RenderedPart {

@@ -617,3 +617,274 @@ export function classifyNoiseTurn(
   }
   return { noise: false, reason: null, spans: pre.spans, scrubbed: pre.text, hasSurvivingText };
 }
+
+export interface ArchiveTurnScrubOpts {
+  harness?: string;
+  preserveGroupSender?: boolean;
+}
+
+export interface ArchiveTurnScrubResult {
+  /** Scrubbed text (byte-identical original when nothing matched). */
+  text: string;
+  stripped: boolean;
+  hasSurvivingText: boolean;
+}
+
+const ARCHIVE_XML_WRAPPER_TAGS: readonly string[] = [
+  'custom_user_instructions',
+  'system-reminder',
+  'environment_details',
+  'user_instructions',
+  'available_skills',
+  'local-command-stdout',
+  'local-command-stderr',
+  'command-name',
+  'command-message',
+  'command-args',
+];
+
+const MAX_ARCHIVE_XML_WRAPPER_CHARS = 256 * 1024;
+const CLAUDE_PLACEHOLDER_LINE_RE = /^\[(?:tool:\s*[^\r\n\]]+|tool result|thinking|image)\]$/;
+const GEMINI_OAUTH_BANNER_LINE_RE = /^(?:Loaded cached credentials\.?|Cached credentials are loaded\.?|Logged in (?:with|as) Google\b[^\n]*|Authenticated (?:with|via) (?:Google|OAuth|Gemini API|Vertex AI)\b[^\n]*|Opening authentication page in your browser\b[^\n]*|Waiting for authentication\.{0,3}|Authentication (?:complete|succeeded|successful)\.?|YOLO mode is enabled\b[^\n]*|Data collection is disabled\.?|Using Gemini Code Assist\b[^\n]*|MCP STDERR \([^)]+\):[^\n]*|\[MCP\s+(?:STDERR|INFO|WARN)\b[^\]]*\][^\n]*)$/i;
+const GEMINI_OAUTH_PROMPT_RE = /^Please visit the following URL to authorize\b[^\n]*$/i;
+const GEMINI_OAUTH_URL_RE = /^https:\/\/accounts\.google\.com\/o\/oauth2\/\S+$/i;
+const GEMINI_OAUTH_CODE_PROMPT_RE = /^Enter the authorization code:?\s*$/i;
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * Find `closeTag` finishing a line outside Markdown fenced code blocks within `[start, cap)`.
+ * Returns `{ closeAt, closeLineEnd }`, or `{ closeAt: -1, exhausted }` where `exhausted` means
+ * no matching close exists anywhere to the end of `text` (safe to cache for O(N) scanning).
+ */
+function findCloseTagOutsideFences(
+  text: string,
+  start: number,
+  cap: number,
+  closeTag: string,
+): { closeAt: number; closeLineEnd: number; exhausted: boolean } {
+  let cursor = start;
+  let innerFenceChar = '';
+  let innerFenceLen = 0;
+  // Check remainder of the opening line first (single-line <tag>...</tag>).
+  const firstLineEnd = lineEndAt(text, start);
+  const firstHit = text.indexOf(closeTag, start);
+  if (firstHit < 0) return { closeAt: -1, closeLineEnd: -1, exhausted: true };
+  if (firstHit >= start && firstHit + closeTag.length <= Math.min(cap, firstLineEnd)) {
+    const trailing = stripCr(text.slice(firstHit + closeTag.length, firstLineEnd)).trim();
+    if (trailing.length === 0) return { closeAt: firstHit, closeLineEnd: firstLineEnd, exhausted: false };
+  }
+  cursor = firstLineEnd < text.length ? firstLineEnd + 1 : text.length;
+  while (cursor < cap) {
+    const le = lineEndAt(text, cursor);
+    const rawLine = stripCr(text.slice(cursor, le));
+    const fm = FENCE_OPEN_RE.exec(rawLine);
+    if (fm) {
+      const marker = fm[1]!;
+      if (innerFenceLen === 0) {
+        innerFenceChar = marker[0]!;
+        innerFenceLen = marker.length;
+      } else if (marker[0] === innerFenceChar && marker.length >= innerFenceLen && rawLine.trim().length === marker.length) {
+        innerFenceChar = '';
+        innerFenceLen = 0;
+      }
+    } else if (innerFenceLen === 0) {
+      const idx = rawLine.indexOf(closeTag);
+      if (idx >= 0) {
+        const abs = cursor + idx;
+        if (abs + closeTag.length <= cap && rawLine.slice(idx + closeTag.length).trim().length === 0) {
+          return { closeAt: abs, closeLineEnd: le, exhausted: false };
+        }
+      }
+    }
+    cursor = le < text.length ? le + 1 : text.length;
+  }
+  return { closeAt: -1, closeLineEnd: -1, exhausted: false };
+}
+
+function stripArchiveXmlWrappers(text: string): { text: string; stripped: boolean } {
+  if (!text.includes('<')) return { text, stripped: false };
+  let out = '';
+  let pos = 0;
+  let stripped = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  // Cache tags known to have no closing tag anywhere remaining in text (keeps scan O(N) on hostile input).
+  const missingCloseFrom = new Map<string, number>();
+
+  while (pos < text.length) {
+    const lineEnd = lineEndAt(text, pos);
+    const nextLine = lineEnd < text.length ? lineEnd + 1 : lineEnd;
+    const rawLine = stripCr(text.slice(pos, lineEnd));
+    const fm = FENCE_OPEN_RE.exec(rawLine);
+    if (fm) {
+      const marker = fm[1]!;
+      if (fenceLen === 0) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && rawLine.trim().length === marker.length) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      out += text.slice(pos, nextLine);
+      pos = nextLine;
+      continue;
+    }
+    if (fenceLen > 0) {
+      out += text.slice(pos, nextLine);
+      pos = nextLine;
+      continue;
+    }
+
+    // Match harness XML wrappers ONLY when anchored as whole blocks at line start (never mid-sentence prose).
+    let ws = pos;
+    while (ws < lineEnd && (text[ws] === ' ' || text[ws] === '\t')) ws++;
+    if (ws < lineEnd && text[ws] === '<') {
+      let matchedEnd = -1;
+      for (const tag of ARCHIVE_XML_WRAPPER_TAGS) {
+        const prefix = '<' + tag;
+        if (!text.startsWith(prefix, ws)) continue;
+        const afterName = ws + prefix.length;
+        const nextCh = text[afterName];
+        if (nextCh !== '>' && nextCh !== ' ' && nextCh !== '\t' && nextCh !== '\n') continue;
+        const openLimit = Math.min(text.length, afterName + 257);
+        const relOpen = text.slice(afterName, openLimit).indexOf('>');
+        if (relOpen < 0) continue;
+        const openEnd = afterName + relOpen;
+        const missFrom = missingCloseFrom.get(tag);
+        if (missFrom !== undefined && openEnd + 1 >= missFrom) continue;
+        const closeTag = '</' + tag + '>';
+        const cap = Math.min(text.length, openEnd + 1 + MAX_ARCHIVE_XML_WRAPPER_CHARS);
+        const found = findCloseTagOutsideFences(text, openEnd + 1, cap, closeTag);
+        if (found.closeAt < 0) {
+          if (found.exhausted) missingCloseFrom.set(tag, openEnd + 1);
+          continue;
+        }
+        matchedEnd = found.closeLineEnd < text.length ? found.closeLineEnd + 1 : found.closeLineEnd;
+        break;
+      }
+      if (matchedEnd > pos) {
+        stripped = true;
+        pos = matchedEnd;
+        continue;
+      }
+    }
+
+    out += text.slice(pos, nextLine);
+    pos = nextLine;
+  }
+
+  return stripped ? { text: out, stripped: true } : { text, stripped: false };
+}
+
+function stripArchiveScaffoldingLines(
+  text: string,
+  opts?: { stripClaudePlaceholders: boolean; stripGeminiBanners: boolean },
+): { text: string; stripped: boolean } {
+  if (!opts?.stripClaudePlaceholders && !opts?.stripGeminiBanners) return { text, stripped: false };
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let stripped = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let expectingOauthUrl = false;
+  let expectingOauthCode = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const clean = stripCr(raw);
+    const trimmed = clean.trim();
+    const fm = FENCE_OPEN_RE.exec(clean);
+    if (fm) {
+      const marker = fm[1]!;
+      if (fenceLen === 0) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && trimmed.length === marker.length) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      expectingOauthUrl = false;
+      expectingOauthCode = false;
+      kept.push(raw);
+      continue;
+    }
+    if (fenceLen > 0) {
+      kept.push(raw);
+      continue;
+    }
+
+    if (opts.stripClaudePlaceholders && CLAUDE_PLACEHOLDER_LINE_RE.test(trimmed)) {
+      stripped = true;
+      continue;
+    }
+
+    if (opts.stripGeminiBanners) {
+      if (expectingOauthUrl && GEMINI_OAUTH_URL_RE.test(trimmed)) {
+        stripped = true;
+        expectingOauthUrl = false;
+        expectingOauthCode = true;
+        continue;
+      }
+      if (expectingOauthCode && GEMINI_OAUTH_CODE_PROMPT_RE.test(trimmed)) {
+        stripped = true;
+        expectingOauthCode = false;
+        continue;
+      }
+      if (GEMINI_OAUTH_PROMPT_RE.test(trimmed)) {
+        stripped = true;
+        expectingOauthUrl = true;
+        expectingOauthCode = false;
+        continue;
+      }
+      if (GEMINI_OAUTH_BANNER_LINE_RE.test(trimmed)) {
+        stripped = true;
+        expectingOauthUrl = false;
+        expectingOauthCode = false;
+        continue;
+      }
+      if (trimmed.length > 0) {
+        expectingOauthUrl = false;
+        expectingOauthCode = false;
+      }
+    }
+
+    kept.push(raw);
+  }
+
+  return stripped ? { text: kept.join('\n'), stripped: true } : { text, stripped: false };
+}
+
+/**
+ * Single archive-lane turn scrubber (GST-6366, A1): strips Layer-2 preambles,
+ * exact XML harness wrappers, Claude standalone tool/thinking/image placeholders,
+ * and Gemini CLI OAuth/startup banners. Runs post-ids / post-redactSession in
+ * archive-day.ts only when facts.agent_noise_scrubber === 'on'. Never bumps
+ * AGENT_NOISE_SCRUBBER_RULES_VERSION and leaves clean text byte-identical.
+ */
+export function scrubArchiveTurn(text: string, opts?: ArchiveTurnScrubOpts): ArchiveTurnScrubResult {
+  if (!text) return { text, stripped: false, hasSurvivingText: false };
+  const pre = stripAgentPreamble(text, opts?.preserveGroupSender ? { preserveGroupSender: true } : undefined);
+  let cur = pre.text;
+  let stripped = pre.spans.length > 0;
+
+  const xml = stripArchiveXmlWrappers(cur);
+  if (xml.stripped) {
+    cur = xml.text;
+    stripped = true;
+  }
+
+  const stripGeminiBanners = !opts?.harness || opts.harness === 'gemini-cli';
+  const lineRes = stripArchiveScaffoldingLines(cur, { stripClaudePlaceholders: true, stripGeminiBanners });
+  if (lineRes.stripped) {
+    cur = lineRes.text;
+    stripped = true;
+  }
+
+  if (!stripped) {
+    return { text, stripped: false, hasSurvivingText: text.trim().length > 0 };
+  }
+
+  const cleaned = cur.replace(/\n{3,}/g, '\n\n').trim();
+  return { text: cleaned, stripped: true, hasSurvivingText: cleaned.length > 0 };
+}
+
