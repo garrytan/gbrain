@@ -30,6 +30,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
+import { withAIInvocationMeter } from '../ai/invocation-guard.ts';
 import {
   BackgroundChatRefusedError,
   checkBackgroundChatSource,
@@ -507,9 +508,15 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       };
     }
 
+    let dispatchedCalls = 0;
+    const trackedGenerate: typeof generate = async (...args) => {
+      const out = await generate(...args);
+      dispatchedCalls += 1;
+      return out;
+    };
     const gateInput: Parameters<typeof gateVoice<PatternStatementSlots>>[0] = {
       mode: 'pattern_statement',
-      generate,
+      generate: trackedGenerate,
       templateFallback: {
         fn: patternStatementTemplate,
         slots: pickFallbackSlots(scorecard),
@@ -518,10 +525,15 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     if (opts.voiceGateJudge) gateInput.judge = opts.voiceGateJudge;
     let gated: Awaited<ReturnType<typeof gateVoice<PatternStatementSlots>>>;
     try {
-      gated = await withBackgroundChatPreflight(engine, provenanceRefs, () => gateVoice<PatternStatementSlots>(gateInput));
+      gated = await withAIInvocationMeter(
+        (ev) => { if (ev.outcome !== 'refused') dispatchedCalls += 1; },
+        () => withBackgroundChatPreflight(engine, provenanceRefs, () => gateVoice<PatternStatementSlots>(gateInput)),
+      );
     } catch (err) {
       if (err instanceof BackgroundChatRefusedError) {
-        this.refundBudget(budget.estimatedCostUsd, `calibration_profile:${holder}`, 'source_background_chat_off');
+        if (dispatchedCalls === 0) {
+          this.refundBudget(budget.estimatedCostUsd, `calibration_profile:${holder}`, 'source_background_chat_off');
+        }
         return {
           summary: `calibration_profile: skipped — background_chat withheld mid-flight`,
           details: { ...result, reason: 'source_background_chat_off' },

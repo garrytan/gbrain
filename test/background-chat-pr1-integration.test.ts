@@ -44,6 +44,10 @@ import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
 import { recordChronicleDecision } from '../src/core/chronicle/ledger.ts';
 import { executeChronicleRow, claimChronicleRow } from '../src/core/chronicle/execute.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import { defaultJudge } from '../src/core/chronicle/extract-events.ts';
+import { runPhaseDrift } from '../src/core/cycle/drift.ts';
+import { classifyAbortError } from '../src/core/skillopt/orchestrator.ts';
+import { isBackgroundChatSkippedSubagentResult } from '../src/core/minions/handlers/subagent-background-chat.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import type { MinionJobContext, ToolDef } from '../src/core/minions/types.ts';
@@ -756,6 +760,123 @@ for (const backend of testBackends() as TestBackend[]) {
       } as unknown as BrainEngine;
       await runImportGuardrails(spyEngine, 'source-a', { hook: 'file_storage.markdown', content: 'hello', metadata: {} });
       expect(dbCalls).toBe(0);
+    });
+
+    test('Step 11 regressions: Chronicle deterministic retirement, failed-row revival, defaultJudge rethrow, drift skipped, SkillOpt abort accounting, and non-consuming subagent skip', async () => {
+      // 1. Chronicle defaultJudge rethrows BackgroundChatRefusedError instead of converting to chat_error.
+      configureGateway({ env: { OPENAI_API_KEY: 'sk-synthetic-test-only' }, chat_model: 'anthropic:claude-sonnet-4-6' });
+      __setChatTransportForTests(async () => { throw new Error('transport must not fire'); });
+      const judge = defaultJudge(engine);
+      await expect(
+        withBackgroundChatPreflight(engine, ['source-b'], () =>
+          judge({ slug: 'meetings/x', type: 'meeting', title: 'X', body: 'Hello world', effectiveDate: '2026-06-01', attendees: [] }),
+        ),
+      ).rejects.toBeInstanceOf(BackgroundChatRefusedError);
+      __setChatTransportForTests(null);
+      resetGateway();
+
+      // 2. Chronicle ledger still records deterministic too_short skip when background_chat is off (so stale events retire).
+      await engine.setConfig('auto_chronicle', 'on');
+      const shortPage = await engine.putPage(
+        'meetings/short-retire',
+        { type: 'meeting', title: 'Short', compiled_truth: 'tiny' },
+        { sourceId: 'source-b' },
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET effective_date = $2, effective_date_source = 'frontmatter',
+          content_hash = 'hash-short-1', body_bytes = length(compiled_truth)
+         WHERE id = $1`,
+        [shortPage.id, new Date().toISOString().slice(0, 10)],
+      );
+      const shortSnap = await engine.readPageSnapshot('meetings/short-retire', { sourceId: 'source-b' });
+      const shortOutcome: Record<string, unknown> = {};
+      await recordChronicleDecision(
+        engine,
+        { id: '00000000-0000-0000-0000-000000000001', source_id: 'source-b', slug: 'meetings/short-retire', operation: 'put_page', intent: {} },
+        shortSnap!,
+        shortOutcome,
+      );
+      expect((shortOutcome.chronicle_backstop as { skipped?: string })?.skipped).toBe('too_short');
+      const [shortLedger] = await engine.executeRaw<{ state: string; reason: string }>(
+        `SELECT state, reason FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [shortPage.id],
+      );
+      expect(shortLedger).toEqual({ state: 'skipped', reason: 'too_short' });
+
+      // 3. Chronicle execute restores a non-null next_attempt_at for a failed row so re-enabling background_chat revives it.
+      const failPage = await engine.putPage(
+        'meetings/failed-revive',
+        { type: 'meeting', title: 'Failed Revive', compiled_truth: '# Meeting\n\nDiscussed roadmap milestones with alice-example.\n'.repeat(6) },
+        { sourceId: 'source-b' },
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET effective_date = $2, effective_date_source = 'frontmatter',
+          content_hash = 'hash-fail-1', body_bytes = length(compiled_truth)
+         WHERE id = $1`,
+        [failPage.id, new Date().toISOString().slice(0, 10)],
+      );
+      await engine.executeRaw(
+        `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, trigger, state, reason, attempts, next_attempt_at)
+         VALUES ('source-b', $1, 'hash-fail-1', $2, 'meetings/failed-revive', 'auto', 'failed', 'judge_chat_error', 1, now() - interval '1 minute')`,
+        [failPage.id, CHRONICLE_EXTRACTOR_VERSION],
+      );
+      const [failRow] = await engine.executeRaw<Record<string, unknown>>(
+        `SELECT * FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [failPage.id],
+      );
+      const claimedFail = await claimChronicleRow(engine, failRow as never);
+      expect(claimedFail).not.toBeNull();
+      const settings = await chronicleSettings(engine);
+      const execFail = await executeChronicleRow({
+        engine,
+        settings,
+        gate: { enforceCap: false },
+        tz: 'UTC',
+        maintenance: null,
+        now: () => new Date(Date.now() + 10 * 60_000),
+        judge: async () => ({ events: [] }),
+      }, claimedFail!);
+      expect(execFail).toEqual({ kind: 'waiting', reason: 'source_background_chat_off' });
+      const [afterFail] = await engine.executeRaw<{ state: string; next_attempt_at: string | null }>(
+        `SELECT state, next_attempt_at FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [failPage.id],
+      );
+      expect(afterFail?.state).toBe('failed');
+      expect(afterFail?.next_attempt_at).not.toBeNull();
+
+      // 4. drift returns 'skipped' (not 'failed') when every candidate is withheld by background_chat: false.
+      const takePage = await engine.putPage(
+        'notes/drift-withheld',
+        { type: 'note', title: 'Drift Withheld', compiled_truth: 'Notes about alice-example.' },
+        { sourceId: 'source-a' },
+      );
+      await engine.addTakesBatch([
+        { page_id: takePage.id, row_num: 1, kind: 'bet', holder: 'world', claim: 'Drift withheld claim', weight: 0.7, since_date: '2019-01-01' },
+      ]);
+      await engine.executeRaw(
+        `INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+         VALUES ($1, $2, 'source-a', 'Recent evidence update', 'Drift test evidence')`,
+        [takePage.id, new Date().toISOString().slice(0, 10)],
+      );
+      configureGateway({ env: { OPENAI_API_KEY: 'sk-synthetic-test-only' }, chat_model: 'anthropic:claude-sonnet-4-6' });
+      const driftRes = await runPhaseDrift(engine, {
+        dryRun: false,
+        forceEnabled: true,
+        judge: async () => { throw new BackgroundChatRefusedError('background_chat_off', ['source-a']); },
+      });
+      resetGateway();
+      expect(driftRes.totals?.candidates).toBe(1);
+      expect(driftRes.status).toBe('skipped');
+
+      // 5. SkillOpt classifyAbortError converts post-spend BackgroundChatRefusedError into an abort (never silently $0).
+      const classified = classifyAbortError(new BackgroundChatRefusedError('background_chat_off', ['source-b']), { maxRuntimeMin: 5 });
+      expect(classified.outcome).toBe('aborted');
+      expect(classified.abortDetail).toContain('source_background_chat_off');
+
+      // 6. isBackgroundChatSkippedSubagentResult identifies zero-write policy-skipped subagent outcomes cleanly.
+      expect(isBackgroundChatSkippedSubagentResult({ stop_reason: 'source_background_chat_off', pages_written: 0 })).toBe(true);
+      expect(isBackgroundChatSkippedSubagentResult({ stop_reason: 'source_background_chat_off', pages_written: 1 })).toBe(false);
+      expect(isBackgroundChatSkippedSubagentResult({ stop_reason: 'end_turn', pages_written: 0 })).toBe(false);
     });
   });
 }

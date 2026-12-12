@@ -10,6 +10,7 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
+import { BackgroundChatRefusedError } from '../background-chat-policy.ts';
 import { matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
@@ -392,6 +393,7 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
       text = res.text;
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') throw err;
+      if (err instanceof BackgroundChatRefusedError) throw err;
       // A budget refusal is the caller's to classify (no_pricing / cap), not a provider failure.
       if ((err as { tag?: string })?.tag === 'BUDGET_EXHAUSTED') throw err;
       return { events: [], failure: 'chat_error' };

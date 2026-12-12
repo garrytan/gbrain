@@ -195,12 +195,13 @@ async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]
 }
 
 /** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them. */
-export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promise<EvidenceItem[]> {
+export async function retrieveEvidence(engine: BrainEngine, pin: PinRow, opts?: { background?: boolean }): Promise<EvidenceItem[]> {
   const slugs = new Set<string>(await anchoredSlugs(engine, pin));
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
-    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], expansion: false, decide: { off: true }, crossModal: 'text' as const }))) slugs.add(r.slug);
+    const bgSearchOpts = opts?.background ? { expansion: false, decide: { off: true }, crossModal: 'text' as const } : {};
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], ...bgSearchOpts }))) slugs.add(r.slug);
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
   }
@@ -437,7 +438,7 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
     const items = await (cycleSourceRef
-      ? withBackgroundChatPreflight(engine, [cycleSourceRef], () => retrieveEvidence(engine, leased))
+      ? withBackgroundChatPreflight(engine, [cycleSourceRef], () => retrieveEvidence(engine, leased, { background: true }))
       : retrieveEvidence(engine, leased));
     await opts.hooks?.afterRetrieve?.();
     const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });

@@ -1,4 +1,5 @@
 import { assertNoUnreviewedJobs, authorizeJobExecution, withSubmissionAuthority } from './submission-authority.ts';
+import { isBackgroundChatSkippedSubagentResult } from './handlers/subagent-background-chat.ts';
 /**
  * MinionWorker — Concurrent in-process job worker with BullMQ-inspired patterns.
  *
@@ -1563,6 +1564,13 @@ export class MinionWorker extends EventEmitter {
       clearInterval(lockTimer);
 
       const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
+      if (isBackgroundChatSkippedSubagentResult(stored)) {
+        const cancelled = await this.queue.cancelJobs([job.id], { reason: 'source_background_chat_off', rootStatuses: ['active'] });
+        const execution = this.executions.get(lockToken);
+        if (execution) execution.stopped = true;
+        if (cancelled.length === 0) console.warn(`Job ${job.id} policy-skip cancel dropped (job already terminalized)`);
+        return;
+      }
       const verdict = jobResultOutcome(stored);
       const completed = verdict.outcome === 'failed'
         ? await this.queue.failJob(job.id, lockToken, verdict.reason!, 'failed', 0, jobOutcomeResult(stored, verdict))

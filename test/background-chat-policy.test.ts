@@ -269,14 +269,33 @@ test('scoped retries stop at two, check policy per attempt and disable hidden SD
   expect(attempts).toEqual([0, 0, 0]);
 });
 
-test('a revocation in backoff prevents the next provider attempt', async () => {
+test('a revocation in backoff prevents the next provider attempt and preserves the earlier provider error', async () => {
   let calls = 0;
   await expect(withBackgroundChatPreflight(engine, () => [calls ? 'source-b' : 'source-a'], () =>
     generate('test', async () => {
       calls++;
-      throw Object.assign(new Error('temporary'), { status: 503 });
-    }, {}))).rejects.toMatchObject({ code: 'source_background_chat_off' });
+      throw Object.assign(new Error('temporary-503'), { status: 503 });
+    }, {}))).rejects.toThrow('temporary-503');
   expect(calls).toBe(1);
+});
+
+test('guardedGeneration disables retries when BudgetTracker is active and never retries a billed error with usage', async () => {
+  const genWithTracker = createGuardedGeneration(() => 100, 'gateway.generate', () => true);
+  let trackerCalls = 0;
+  await expect(withBackgroundChatPreflight(engine, ['source-a'], () =>
+    genWithTracker('test', async () => {
+      trackerCalls++;
+      throw Object.assign(new Error('rate-limited'), { status: 429 });
+    }, {}))).rejects.toThrow('rate-limited');
+  expect(trackerCalls).toBe(1);
+
+  let billedCalls = 0;
+  await expect(withBackgroundChatPreflight(engine, ['source-a'], () =>
+    generate('test', async () => {
+      billedCalls++;
+      throw Object.assign(new Error('billed-503'), { status: 503, usage: { inputTokens: 120, outputTokens: 10 } });
+    }, {}))).rejects.toThrow('billed-503');
+  expect(billedCalls).toBe(1);
 });
 
 test('legacy-only and metered guards never enable outer retries', async () => {

@@ -11,7 +11,11 @@ export function chatInvocation(operation: string, model: string, maxOutputTokens
 }
 
 /** Each SDK attempt has its own durable hold; local calls keep SDK retries. */
-export function createGuardedGeneration(defaultMaxOutputTokens: () => number, operation = 'gateway.generate') {
+export function createGuardedGeneration(
+  defaultMaxOutputTokens: () => number,
+  operation = 'gateway.generate',
+  hasBudgetTracker: () => boolean = () => false,
+) {
   return async function guardedGeneration<T>(model: string, transport: (opts: any) => Promise<T>, opts: any, ttl?: AIInvocation['cacheWriteTtl']): Promise<T> {
     if (!hasAIInvocationGuardForKind('chat')) {
       if (!hasAIInvocationObservers()) return transport(opts);
@@ -20,17 +24,24 @@ export function createGuardedGeneration(defaultMaxOutputTokens: () => number, op
         () => transport(opts), sdkInvocationUsage);
     }
     const maxOutputTokens = opts.maxOutputTokens ?? defaultMaxOutputTokens();
-    const retries = !hasMeteredAIInvocationGuard() && hasScopedPreflightForKind('chat')
+    const retries = !hasMeteredAIInvocationGuard() && !hasBudgetTracker() && hasScopedPreflightForKind('chat')
       ? Math.min(Number.isInteger(opts.maxRetries) ? opts.maxRetries : 2, 2) : 0;
+    let dispatchedAttempts = 0;
+    let lastProviderError: unknown = null;
     for (let attempt = 0; ; attempt++) {
       try {
         return await invokeAI({ ...chatInvocation(operation, model, maxOutputTokens),
           cacheWriteTtl: ttl ?? opts.providerOptions?.anthropic?.cacheControl?.ttl ?? '5m' },
-          () => transport({ ...opts, maxOutputTokens, maxRetries: 0 }), sdkInvocationUsage);
+          () => { dispatchedAttempts += 1; return transport({ ...opts, maxOutputTokens, maxRetries: 0 }); }, sdkInvocationUsage);
       } catch (error) {
-        if (attempt >= retries || isAIInvocationPolicyError(error)) throw error;
+        if (isAIInvocationPolicyError(error)) {
+          if (dispatchedAttempts > 0 && lastProviderError != null) throw lastProviderError;
+          throw error;
+        }
+        if (attempt >= retries || sdkInvocationUsage(error) !== null) throw error;
         const status = numericStatusOf(error);
         if (status === undefined || (status !== 429 && (status < 500 || status >= 600))) throw error;
+        lastProviderError = error;
         await abortableSleep(250 * 2 ** attempt, opts.abortSignal);
       }
     }

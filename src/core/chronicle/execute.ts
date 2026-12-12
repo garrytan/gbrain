@@ -320,7 +320,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     if (!bgVerdict.permitted) {
       const restoredAttempts = campaignAttempt(row) ? await undoAttempt() : row.attempts;
       if (isExplicitBackgroundChatOptOut(bgVerdict.reason)) {
-        await setNextAttempt(engine, row, null);
+        await setNextAttempt(engine, row, row.state === 'failed' ? now : null);
         return { kind: 'waiting', reason: 'source_background_chat_off' };
       }
       await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, rowMaxAttempts(row) + 1));
@@ -364,7 +364,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     if (reservationId !== null) await releaseChronicleSlot(engine, reservationId);
     const restoredAttempts = await undoAttempt();
     if (isExplicitBackgroundChatOptOut(thrown.reason)) {
-      await setNextAttempt(engine, row, null);
+      await setNextAttempt(engine, row, row.state === 'failed' ? now : null);
       return { kind: 'waiting', reason: 'source_background_chat_off' };
     }
     await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, maxAttempts + 1));

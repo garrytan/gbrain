@@ -457,6 +457,9 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // subagent-capable worker slot free for the whole wait window) and zero
     // pattern pages were written — a silent no-op for days.
     if (outcome !== 'completed') {
+      if (outcome === 'cancelled' && errorText === 'source_background_chat_off' && finalized.length === 0 && appends.length === 0 && appendedUnverified === 0) {
+        return skipped('source_background_chat_off', `subagent job ${job.id} withheld: source background_chat is off`);
+      }
       if (finalized.length === 0 && appends.length === 0 && appendedUnverified === 0) {
         return {
           phase: 'patterns',

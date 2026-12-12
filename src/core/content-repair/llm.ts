@@ -215,11 +215,13 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
   try {
     answer = opts.unattended ? await withBackgroundChatPreflight(engine, [opts.sourceId], runJudge) : await runJudge();
   } catch (error) {
-    if (error instanceof BackgroundChatRefusedError) {
+    if (isAIInvocationPolicyError(error)) {
       await ledger.settle(reserved.reservation.id, 0);
       await store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
-      await store.transient(claim, 'source_background_chat_off');
-      return { ok: false, reason: 'source_background_chat_off', spentUsd: 0, message: error instanceof Error ? error.message : 'Background chat is disabled for this source.' };
+      await store.transient(claim, error instanceof BackgroundChatRefusedError ? 'source_background_chat_off' : 'invocation_refused');
+      if (error instanceof BackgroundChatRefusedError) {
+        return { ok: false, reason: 'source_background_chat_off', spentUsd: 0, message: error.message };
+      }
     }
     throw error;
   }

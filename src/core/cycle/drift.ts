@@ -348,10 +348,11 @@ export async function runPhaseDrift(
   const judged: JudgedCandidate[] = [];
   let budgetExhausted = false;
   let failed = 0;
+  let withheld = 0;
   for (const candidate of candidates.slice(0, config.maxPerCycle)) {
     const candidateSourceId = candidate.sourceId ?? 'default';
     const bgVerdict = await checkBackgroundChatSource(engine, candidateSourceId);
-    if (!bgVerdict.permitted) continue;
+    if (!bgVerdict.permitted) { withheld += 1; continue; }
     const sourceRef = { sourceId: candidateSourceId, expectedIncarnation: bgVerdict.incarnation };
     const { text: evidence, ids: evidenceIds } = await loadEvidence(engine, candidate.pageId, cutoffIso);
     const label = `drift:${candidate.pageSlug}#${candidate.rowNum}`;
@@ -372,6 +373,7 @@ export async function runPhaseDrift(
     } catch (e) {
       if (e instanceof BackgroundChatRefusedError) {
         meter.refundCall(check.estimatedCostUsd, label, 'source_background_chat_off');
+        withheld += 1;
         continue;
       }
       failed += 1;
@@ -425,9 +427,8 @@ export async function runPhaseDrift(
     name: 'drift',
     status: judged.length > 0
       ? (budgetExhausted || failed > 0 || reportHold !== null ? 'partial' : 'complete')
-      // Zero judged: budget capped before any judge ran → partial (capped,
-      // not broken); otherwise every judge call failed → failed.
-      : (budgetExhausted ? 'partial' : 'failed'),
+      // Zero judged: budget capped → partial; all candidates withheld by background_chat → skipped; otherwise failed.
+      : (budgetExhausted ? 'partial' : (failed === 0 && withheld > 0 ? 'skipped' : 'failed')),
     detail,
     totals: {
       candidates: candidates.length,

@@ -17,6 +17,7 @@
  * numbers only.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import { BackgroundChatRefusedError, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { chatCallUsd, estimateChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
@@ -264,11 +265,13 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
       try {
         answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runTail) : await runTail();
       } catch (error) {
-        if (error instanceof BackgroundChatRefusedError) {
+        if (isAIInvocationPolicyError(error)) {
           await deps.ledger.settle(reserved.reservation.id, 0);
           await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
-          await deps.store.transient(claim, 'source_background_chat_off');
-          return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error instanceof Error ? error.message : 'Background chat is disabled for this source.' };
+          await deps.store.transient(claim, error instanceof BackgroundChatRefusedError ? 'source_background_chat_off' : 'invocation_refused');
+          if (error instanceof BackgroundChatRefusedError) {
+            return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error.message };
+          }
         }
         throw error;
       }
@@ -332,11 +335,13 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
       try {
         answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runCall) : await runCall();
       } catch (error) {
-        if (error instanceof BackgroundChatRefusedError) {
+        if (isAIInvocationPolicyError(error)) {
           await deps.ledger.settle(reserved.reservation.id, 0);
           await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
-          await deps.store.transient(claim, 'source_background_chat_off');
-          return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error instanceof Error ? error.message : 'Background chat is disabled for this source.' };
+          await deps.store.transient(claim, error instanceof BackgroundChatRefusedError ? 'source_background_chat_off' : 'invocation_refused');
+          if (error instanceof BackgroundChatRefusedError) {
+            return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error.message };
+          }
         }
         throw error;
       }

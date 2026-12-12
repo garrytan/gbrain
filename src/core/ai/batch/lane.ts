@@ -328,7 +328,7 @@ export class BatchLane {
       const reason = isBgRefusal
         ? (err as Error).message
         : isAIInvocationPolicyError(err) ? `refused by the spend policy: ${(err as Error).message}` : (err as Error).message;
-      await releaseToQueue(this.engine, { id, spend_reservations: null }, reason, 0, ['unknown_submission'], { undoAttempt: isAIInvocationPolicyError(err) });
+      await releaseToQueue(this.engine, { id, spend_reservations: null }, reason, 0, ['unknown_submission'], { undoAttempt: isBgRefusal });
       this.submitDisabled = reason;
       return { id, state: 'failed', submitted: 0, refused: reason };
     }

@@ -28,6 +28,8 @@ import { driftReason } from '../ai/decide/policy.ts';
 import { writeReceipts } from '../ai/decide/receipts.ts';
 import { sampled } from '../ai/decide/runtime.ts';
 import { runDecideUnpacked, EMPTY_STATE, type UnpackedResult } from '../ai/decide/unpacked.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError } from '../background-chat-policy.ts';
 import type { DecideQuestion } from '../ai/decide/types.ts';
 import { normForGrounding, quarantineUnits, type GroundedSource, type GroundingPass, type VerifiedDreamPage } from './synthesize-verify.ts';
 import { resolveCycleDecideSlot, type CycleDecideSlot } from './decide-slot.ts';
@@ -220,14 +222,20 @@ export function groundingDecideFor(slot: CycleDecideSlot, opts: { pageMs?: numbe
       let reason: string | undefined;
       if (deadlineAt - now() < 100) reason = 'late';
       else {
-        result = await runDecideUnpacked(
-          { slot: 'grounding', callSite: policy.callSite, state: EMPTY_STATE, questions, provider: policy.provider, lane: 'background' },
-          { engine, config: cfg, now },
-          { deadlineAt, concurrency: cfg.backgroundConcurrency },
-        );
-        stats.input_tokens += result.usage.input_tokens;
-        stats.cost_usd += result.cost_usd;
-        reason = result.model_resolved ? driftReason(policy, result.model_resolved) : undefined;
+        try {
+          result = await runDecideUnpacked(
+            { slot: 'grounding', callSite: policy.callSite, state: EMPTY_STATE, questions, provider: policy.provider, lane: 'background' },
+            { engine, config: cfg, now },
+            { deadlineAt, concurrency: cfg.backgroundConcurrency },
+          );
+          stats.input_tokens += result.usage.input_tokens;
+          stats.cost_usd += result.cost_usd;
+          reason = result.model_resolved ? driftReason(policy, result.model_resolved) : undefined;
+        } catch (err) {
+          if (err instanceof BackgroundChatRefusedError) throw err;
+          if (!isAIInvocationPolicyError(err)) throw err;
+          reason = 'provider_error';
+        }
       }
       const outcomes: Record<string, string> = {};
       const reasons: Record<string, string> = {};

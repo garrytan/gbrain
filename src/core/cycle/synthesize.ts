@@ -1087,7 +1087,7 @@ async function runPhaseSynthesizeInner(
 
     // Wait for every child to reach a terminal state. Tick yieldDuringPhase
     // every 5 min so the cycle lock TTL refreshes.
-    const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
+    const childOutcomes: Array<{ jobId: number; status: string; errorText?: string | null; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
     const prunedReattachedPaths = new Set<string>();
     for (const { id: jobId, origin } of children) {
       try {
@@ -1114,6 +1114,7 @@ async function runPhaseSynthesizeInner(
         const turns = jr?.turns_count;
         childOutcomes.push({
           jobId, status: job.status,
+          ...(job.error_text ? { errorText: job.error_text } : {}),
           ...(typeof turns === 'number' && Number.isFinite(turns) ? { turns } : {}),
           ...(typeof jr?.synth_mode_used === 'string' ? { synth_mode_used: jr.synth_mode_used } : {}),
           ...(typeof jr?.fallback_reason === 'string' ? { fallback_reason: jr.fallback_reason } : {}),
@@ -1309,8 +1310,24 @@ async function runPhaseSynthesizeInner(
     // cooldown stamp is SKIPPED: dead jobs release their idempotency keys
     // (queue.ts), so the next nightly run retries exactly the failed
     // transcripts instead of being suppressed for cooldown_hours.
-    const deadChildren = childOutcomes.filter(o => o.status === 'dead' || o.status === 'cancelled');
+    const policySkippedChildren = childOutcomes.filter(o => o.status === 'cancelled' && o.errorText === 'source_background_chat_off');
+    const deadChildren = childOutcomes.filter(o => o.status === 'dead' || (o.status === 'cancelled' && o.errorText !== 'source_background_chat_off'));
     const failedChildren = childOutcomes.filter(o => o.status !== 'completed');
+    if (childOutcomes.length > 0 && policySkippedChildren.length === childOutcomes.length) {
+      return {
+        phase: 'synthesize',
+        status: 'skipped',
+        duration_ms: Date.now() - start,
+        summary: `synthesize: skipped — ${policySkippedChildren.length} child job(s) withheld because source background_chat is off`,
+        details: {
+          reason: 'source_background_chat_off',
+          transcripts_discovered: transcripts.length,
+          children_submitted: childIds.length,
+          child_outcomes: childOutcomes,
+          spend: spendBlock,
+        },
+      };
+    }
     if (childOutcomes.length > 0 && deadChildren.length === childOutcomes.length) {
       return failed(makeError('InternalError', 'SYNTH_ALL_CHILDREN_DEAD',
         `all ${childOutcomes.length} synthesis child job(s) ended '${deadChildren[0].status}' ` +

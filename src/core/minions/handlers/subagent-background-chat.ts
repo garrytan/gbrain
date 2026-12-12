@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { BrainEngine } from '../../engine.ts';
+import { abortableSleep } from '../../retry.ts';
 import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef } from '../types.ts';
 import { JobDeferredError } from '../errors.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
@@ -102,6 +103,13 @@ function rollupPriorTokens(priorMessages: readonly PersistedMessage[]): Subagent
   return tokens;
 }
 
+/** True when a subagent ended solely via background_chat opt-out without writing any pages. */
+export function isBackgroundChatSkippedSubagentResult(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const r = result as { stop_reason?: unknown; pages_written?: unknown };
+  return r.stop_reason === 'source_background_chat_off' && Number(r.pages_written ?? 0) === 0;
+}
+
 function makeSkippedResult(
   reason: string,
   priorMessages: readonly PersistedMessage[],
@@ -158,12 +166,7 @@ export async function invokeSubagentLegacyTurn(
       if (attempt >= outerRetries || signal.aborted || !isRetryableTransientSdkError(err)) throw err;
       attempt += 1;
       const delayMs = 250 * (2 ** (attempt - 1));
-      await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(resolve, delayMs);
-        const onAbort = () => { clearTimeout(t); reject(signal.reason ?? new Error('aborted')); };
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      });
+      await abortableSleep(delayMs, signal);
     }
   }
 }

@@ -393,8 +393,10 @@ export function classifyAbortError(
   /** A no_pricing abort's lookup-and-register guidance. */
   pricing?: NoPricingGuidance;
 } {
-  if (err instanceof BackgroundChatRefusedError) throw err;
   const msg = err instanceof Error ? err.message : String(err);
+  if (err instanceof BackgroundChatRefusedError) {
+    return { outcome: 'aborted', abortReason: 'error', abortDetail: `source_background_chat_off: ${msg}` };
+  }
   if (err instanceof BudgetExhausted) {
     return {
       outcome: 'aborted',
@@ -929,6 +931,7 @@ async function runOptimizationLoop(
       }
     });
   } catch (err) {
+    if (err instanceof BackgroundChatRefusedError && tracker.totalSpent === 0) throw err;
     caught = classifyAbortError(err, opts);
     if (err instanceof BudgetExhausted && err.reason === 'cost') caught.abortDetail += BUDGET_ADMISSION_HINT;
     logEvent({
