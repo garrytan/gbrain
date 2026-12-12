@@ -313,12 +313,13 @@ export async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePol
 }
 
 /**
- * Whether an existing page is hidden from the current remote caller (never for a trusted local caller). GBRA-431: the
+ * Whether an existing page is hidden from the current remote caller or a local --as preview (whose caller access applies
+ * the remote read policy; never for a trusted local caller). GBRA-431: the
  * full read policy, so a `visibility: private` page answers like a missing one as well as a page whose readers omit
  * the caller; `memberAccessOnly` keeps the member-access part alone for a caller that refuses privacy itself.
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
-  if (remote === false) return false;
+  if (remote === false && !currentCallerAccess().applyRemoteReadPolicy) return false; // a --as preview reads as its member
   const policy = memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine);
   return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
 }
@@ -345,7 +346,7 @@ export function remoteSourceHidesAnyOnce(key: object, engine: BrainEngine, sourc
  * holds it (never written, soft-deleted or purged). False for a local caller.
  */
 export async function remoteTargetUnreadable(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string): Promise<boolean> {
-  if (remote === false) return false;
+  if (remote === false && !currentCallerAccess().applyRemoteReadPolicy) return false;
   return await remoteTargetHidden(engine, remote, sourceId, slug) || !await engine.readPageSnapshot(slug, { sourceId });
 }
 
