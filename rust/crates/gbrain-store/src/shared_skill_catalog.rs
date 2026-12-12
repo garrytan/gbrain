@@ -21,8 +21,9 @@
 //! The head list orders by byte order of its key; Postgres orders text by the database collation,
 //! which agrees for the lowercase ids skill packs use.
 
+use crate::cli_reads::pg_text::jsonb_text;
 use crate::env::iso;
-use crate::error::Result;
+use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::shared_skill_members::{now, refused, uuid};
 use crate::{Store, get_json, keys, put_json};
@@ -183,6 +184,39 @@ pub(crate) fn scan_json<T: DeserializeOwned>(read: &dyn KvRead, prefix: &[u8]) -
     match bad {
         Some(e) => Err(e.into()),
         None => Ok(out),
+    }
+}
+
+/// `(metadata->>'private')::boolean` coalesced to false: the text of the `private` member as `->>`
+/// gives it (a string is itself, a number or bool its jsonb text, an object or array its jsonb text,
+/// null or a missing member is NULL), read as Postgres `boolin` reads it.
+fn private_flag(metadata: &Value) -> Result<bool> {
+    let text = match metadata.get("private") {
+        None | Some(Value::Null) => return Ok(false),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => jsonb_text(other),
+    };
+    pg_boolean(&text).ok_or_else(|| {
+        StoreError::invalid(format!("invalid input syntax for type boolean: \"{text}\""))
+    })
+}
+
+/// Postgres `boolin`: surrounding whitespace is ignored and the word is case-insensitive; any prefix
+/// of true, false, yes or no is accepted, `on`, `of` and `off` need two letters, and `1` and `0`
+/// stand for themselves. Anything else is `None`.
+fn pg_boolean(text: &str) -> Option<bool> {
+    let word = text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
+    let lower = word.to_ascii_lowercase();
+    if lower.is_empty() || !word.is_ascii() {
+        return None;
+    }
+    let prefix_of = |full: &str, min: usize| lower.len() >= min && full.starts_with(lower.as_str());
+    if prefix_of("true", 1) || prefix_of("yes", 1) || prefix_of("on", 2) || lower == "1" {
+        Some(true)
+    } else if prefix_of("false", 1) || prefix_of("no", 1) || prefix_of("off", 2) || lower == "0" {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -388,7 +422,8 @@ impl Store {
         self.write(|tx| write_revision_in(tx, now(self), w))
     }
 
-    /// `readSharedSkillRevision(key)`: the stored revision that is not deleted, or null.
+    /// `readSharedSkillRevision(key)`: the stored revision that is not deleted, as the whole row
+    /// the SQL selects (twelve columns), or null.
     pub fn read_shared_skill_revision(&self, k: &SharedSkillRevisionKey) -> Result<Value> {
         let rkey = key(
             REVISION,
@@ -402,19 +437,7 @@ impl Store {
         );
         Ok(get_json::<RevisionRecord>(&*self.read()?, &rkey)?
             .filter(|r| !r.deleted)
-            .map(|r| {
-                json!({
-                    "source_id": r.source_id,
-                    "source_incarnation": r.source_incarnation,
-                    "pack_id": r.pack_id,
-                    "name": r.name,
-                    "revision": r.revision,
-                    "metadata": r.metadata,
-                    "files": r.files,
-                    "deleted": r.deleted,
-                    "policy_epoch": r.policy_epoch,
-                })
-            })
+            .map(|r| crate::shared_skill_publication::revision_row(&r))
             .unwrap_or(Value::Null))
     }
 
@@ -431,10 +454,6 @@ impl Store {
         let limit = usize::try_from(q.limit.max(0)).unwrap_or(usize::MAX);
         let mut rows = Vec::new();
         for h in scan_json::<HeadRecord>(&*read, &[keys::ACCESS_MEMBERS, HEAD])? {
-            if rows.len() >= limit {
-                break;
-            }
-            let private = h.metadata.get("private").and_then(Value::as_bool) == Some(true);
             if h.deleted
                 || live.get(&h.source_id) != Some(&h.source_incarnation)
                 || q.source_ids
@@ -446,8 +465,15 @@ impl Store {
                     .is_some_and(|s| s != &h.source_incarnation)
                 || q.pack_id.as_ref().is_some_and(|s| s != &h.pack_id)
                 || q.name.as_ref().is_some_and(|s| s != &h.name)
-                || q.hide_private && private
             {
+                continue;
+            }
+            // `COALESCE((metadata->>'private')::boolean, false)`: the cast runs for every head that
+            // passes the other filters, past the limit, and an invalid text refuses the read.
+            if q.hide_private && private_flag(&h.metadata)? {
+                continue;
+            }
+            if rows.len() >= limit {
                 continue;
             }
             let policy = get_json::<PolicyRecord>(

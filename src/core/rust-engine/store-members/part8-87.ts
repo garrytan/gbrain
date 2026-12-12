@@ -44,6 +44,8 @@ export const enrollSharedSkillMember: Member<'enrollSharedSkillMember'> = async 
 };
 
 export const rebindSharedSkillMember: Member<'rebindSharedSkillMember'> = async (brain, installationId, followPolicy, epoch) => {
+  // The addon takes the epoch as a number that saturates at the int8 bounds; the column refuses a value beyond them.
+  if (Math.abs(epoch) >= 2 ** 63) throw Object.assign(new Error(`value "${epoch}" is out of range for type bigint`), { code: '22003' });
   await call('rebindSharedSkillMember', () => brain.rebindSharedSkillMember(installationId, followPolicy ?? null, epoch));
 };
 
