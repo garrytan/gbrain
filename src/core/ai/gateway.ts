@@ -71,7 +71,7 @@ import { engineScopeMissing, freshGatewayState, refuseUnscoped, releasedKeyEnv, 
 import { AIConfigError, AITransientError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
 import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-not-found-hint.ts';
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
-import { getProviderCapabilities } from './capabilities.ts';
+import { getProviderCapabilities, setThinkingOverrides } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -476,6 +476,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
+  setThinkingOverrides(config.provider_thinking);
   processState.modelCache.clear();
   clearQueryEmbedCache();
   processState.shrink.clear();
@@ -510,6 +511,7 @@ function gatewayConfigOf(config: AIGatewayConfig): AIGatewayConfig {
     reranker_model: config.reranker_model,
     base_urls: config.base_urls,
     provider_chat_options: config.provider_chat_options,
+    provider_thinking: config.provider_thinking,
     env: config.env,
   };
 }

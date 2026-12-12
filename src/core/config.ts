@@ -173,6 +173,8 @@ export interface GBrainConfig {
   provider_base_urls?: Record<string, string>;
   /** Optional chat request providerOptions overrides keyed by recipe id or "recipe:modelId". */
   provider_chat_options?: Record<string, Record<string, unknown>>;
+  /** Optional thinking-by-default overrides keyed by recipe id or "recipe:modelId"; `true` marks a model that reasons without being asked so it gets the thinking output cap. Overrides the recipe. */
+  provider_thinking?: Record<string, boolean>;
   /**
    * MEMORY_VERBS v1 (Cathedral 1): default MCP tool surface for `gbrain serve`.
    * 'verbs' = exactly the 7 protocol verbs (the quickstart surface);
@@ -1297,6 +1299,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: setup's per-harness default (file plane)
   'protocol_installed_at',
   'provider_chat_options',
+  'provider_thinking',
   'storage',
   'schema_pack',
   'eval',
@@ -1882,6 +1885,7 @@ export const KNOWN_CONFIG_KEY_PREFIXES: readonly string[] = [
   'embedding_columns.', // per-column overrides
   'provider_base_urls.', // per-provider base URL overrides
   'provider_chat_options.', // per-provider / per-model chat providerOptions
+  'provider_thinking.',  // per-provider / per-model thinking-by-default overrides
   'content_sanity.',    // v0.41 content-sanity tunables; enumerated like search.
   'mcp.',               // mcp.publish_skills, mcp.skills_dir (PR1 skill catalog)
   'autopilot.',         // autopilot.nightly_quality_probe.*, autopilot.auto_drain.* (#1685)
