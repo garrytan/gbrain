@@ -89,7 +89,11 @@ function isEmptyPlainObject(raw: unknown): boolean {
 
 function carriedParamValue(key: CarriedParam, raw: unknown): unknown {
   if (raw === undefined || raw === null) return undefined;
-  if ((key === 'types' || key === 'source_ids') && isBlankEmpty(raw)) return undefined;
+  if (key === 'types' && isBlankEmpty(raw)) return undefined;
+  if (key === 'source_ids') {
+    const ids = canonicalSourceIds(raw);
+    return ids !== null && ids !== INVALID_FILTER ? ids : undefined;
+  }
   if (key === 'where' && isEmptyPlainObject(raw)) return undefined;
   if (key === 'min_trust' && raw === '') return undefined;
   return raw;
@@ -267,15 +271,23 @@ function buildRestartSearchFix(ctx: OperationContext, p: Record<string, unknown>
     const cliTypes = rawTypes.some(t => t.includes(',') || t.trimStart().startsWith('[')) ? JSON.stringify(rawTypes) : rawTypes.join(',');
     argv.push('--types', cliTypes);
   }
+  const localFederated = ctx.remote === false && canon.sourceId === null && canon.sourceIds === null
+    ? canonicalSourceIds(ctx.localFederatedSourceIds)
+    : null;
+  const localFederatedIds = localFederated !== null && localFederated !== INVALID_FILTER && localFederated.length > 1
+    ? localFederated
+    : null;
   if (canon.sourceId !== null) {
     mcpArgs.source_id = canon.sourceId;
     argv.push('--source-id', canon.sourceId);
-  } else if (canon.sourceIds !== null || ctx.remote !== false) {
+  } else if (canon.sourceIds !== null || localFederatedIds !== null || ctx.remote !== false) {
     argv.push('--source-id', ALL_SOURCES);
   }
   if (canon.sourceIds !== null) {
-    mcpArgs.source_ids = p.source_ids;
-    argv.push('--source-ids', (p.source_ids as string[]).map(s => s.trim()).join(','));
+    mcpArgs.source_ids = canon.sourceIds;
+    argv.push('--source-ids', canon.sourceIds.join(','));
+  } else if (localFederatedIds !== null) {
+    argv.push('--source-ids', localFederatedIds.join(','));
   }
   if (canon.where !== null) {
     mcpArgs.where = p.where;

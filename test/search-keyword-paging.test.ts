@@ -27,7 +27,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
-import { pinRouting } from '../src/core/fix-routing.ts';
+import { __resetCliRoutingForTests, installCliRouting, pinRouting } from '../src/core/fix-routing.ts';
 import { parseOpArgs } from '../src/cli/main.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import type { McpSurface } from '../src/mcp/surface.ts';
@@ -754,5 +754,119 @@ describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)
     const allowedSlugs = new Set(FILTERED_SEEDS.filter(s => s.trustTier === 'user_confirmed' || s.trustTier === 'operator_curated').map(s => s.slug));
     expect(page2PlusRows.length).toBeGreaterThan(0);
     expect(page2PlusRows.every(r => allowedSlugs.has(r.slug))).toBe(true);
+  });
+
+  test('local federated CLI restart with routing installed preserves exact federated source set, excludes unrelated third source, keeps single-source controls, and normalizes next.source_ids', async () => {
+    const searchHandler = searchOp.handler;
+    const runLocalSearch = async (params: Record<string, unknown>, ctxExtra: { sourceId?: string; localFederatedSourceIds?: string[] }) => {
+      let retrieval: Record<string, unknown> = {};
+      const rows = await searchHandler({
+        engine,
+        remote: false,
+        sourceId: ctxExtra.sourceId ?? 'default',
+        ...(ctxExtra.localFederatedSourceIds ? { localFederatedSourceIds: ctxExtra.localFederatedSourceIds } : {}),
+        emitMeta: (k: string, v: unknown) => { if (k === 'retrieval' && v && typeof v === 'object') retrieval = v as Record<string, unknown>; },
+      } as never, params) as Array<{ slug: string; source_id?: string }>;
+      return { rows, retrieval };
+    };
+    const replayCliArgv = (argv: string[], defaultCtx: { sourceId: string; localFederatedSourceIds?: string[] }) => {
+      const parsed = parseOpArgs(searchOp as never, argv.slice(2));
+      const explicitFlagSource = typeof parsed.source === 'string' && parsed.source !== '' ? parsed.source : undefined;
+      delete parsed.source;
+      // Mirrors src/cli/main.ts + source-resolver.ts: explicit --source disables local federation.
+      const ctxExtra = explicitFlagSource
+        ? { sourceId: explicitFlagSource }
+        : defaultCtx;
+      return runLocalSearch(parsed, ctxExtra);
+    };
+
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('third', 'Third', '{"federated": false}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+    await seedPage(engine, 'notes/parsec-third', `The ${FILTER_TERM} milestone review for acme-example.`, {
+      type: 'note', sourceId: 'third', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024, flag: true },
+    });
+    installCliRouting(() => ({ source: 'default' }));
+    try {
+      const staleV1 = encodeRawCursor({ v: 1, s: 0.5, p: 1, n: 1, f: legacyFingerprint(FILTER_TERM) });
+
+      // 1. Unqualified local federated search (default + other federated; third excluded).
+      const fedCtx = { sourceId: 'default', localFederatedSourceIds: ['default', 'other'] };
+      const origFed = await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } }, fedCtx);
+      const origFedKeys = origFed.rows.map(r => `${r.source_id ?? 'default'}:${r.slug}`);
+      expect(new Set(origFed.rows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+      expect(origFed.rows.some(r => r.source_id === 'third')).toBe(false);
+
+      let fedErr: unknown;
+      try {
+        await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleV1 }, fedCtx);
+      } catch (e) {
+        fedErr = e;
+      }
+      const fedCli = JSON.parse(renderCliError(fedErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+      expect(fedCli.fix?.argv).toBeDefined();
+      expect(fedCli.fix!.argv).not.toContain('--source');
+      expect(fedCli.fix!.argv).toContain('--source-id');
+      expect(fedCli.fix!.argv).toContain('--source-ids');
+      const retryFed = await replayCliArgv(fedCli.fix!.argv!, fedCtx);
+      expect(retryFed.rows.map(r => `${r.source_id ?? 'default'}:${r.slug}`)).toEqual(origFedKeys);
+      expect(new Set(retryFed.rows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+      expect(retryFed.rows.some(r => r.source_id === 'third')).toBe(false);
+
+      // 2. Explicit single-source control on the same federated context stays scoped to default only.
+      const origSingle = await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, source_id: 'default', where: { status: 'active' } }, fedCtx);
+      let singleErr: unknown;
+      try {
+        await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, source_id: 'default', where: { status: 'active' }, cursor: staleV1 }, fedCtx);
+      } catch (e) {
+        singleErr = e;
+      }
+      const singleCli = JSON.parse(renderCliError(singleErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+      expect(singleCli.fix?.argv).toBeDefined();
+      expect(singleCli.fix!.argv).not.toContain('__all__');
+      const retrySingle = await replayCliArgv(singleCli.fix!.argv!, fedCtx);
+      expect(retrySingle.rows.map(r => `${r.source_id ?? 'default'}:${r.slug}`)).toEqual(origSingle.rows.map(r => `${r.source_id ?? 'default'}:${r.slug}`));
+      expect(new Set(retrySingle.rows.map(r => r.source_id))).toEqual(new Set(['default']));
+
+      // 3. Unqualified non-federated local control stays scoped to default only (never pulls in other or third).
+      const nonFedCtx = { sourceId: 'default' };
+      let nonFedErr: unknown;
+      try {
+        await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleV1 }, nonFedCtx);
+      } catch (e) {
+        nonFedErr = e;
+      }
+      const nonFedCli = JSON.parse(renderCliError(nonFedErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+      expect(nonFedCli.fix?.argv).toBeDefined();
+      expect(nonFedCli.fix!.argv).not.toContain('__all__');
+      const retryNonFed = await replayCliArgv(nonFedCli.fix!.argv!, nonFedCtx);
+      expect(new Set(retryNonFed.rows.map(r => r.source_id))).toEqual(new Set(['default']));
+
+      // 4. Remote multi-source HTTP grant still preserves [default, other] and excludes ungranted third.
+      const httpOpts = federatedMcpOpts({ surface: 'full', transport: 'http', allowedSources: ['default', 'other'] });
+      const httpErrRes = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleV1 }, httpOpts);
+      expect(httpErrRes.isError).toBe(true);
+      const httpBody = JSON.parse(httpErrRes.content[0]!.text) as { fix?: { argv?: string[] } };
+      const parsedRemote = parseOpArgs(searchOp as never, httpBody.fix!.argv!.slice(2));
+      const rerunRemote = await mcpWith(parsedRemote, httpOpts);
+      expect(rerunRemote.isError).toBeUndefined();
+      const remoteRows = JSON.parse(rerunRemote.content[0]!.text) as Array<{ source_id?: string }>;
+      expect(new Set(remoteRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+      expect(remoteRows.some(r => r.source_id === 'third')).toBe(false);
+
+      // 5. Normalized source_ids carry in next prevents duplicate-entry overflow past the retrieval redaction string cap.
+      const dupes = Array.from({ length: 8200 }, () => ' other ');
+      const dupeP1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, source_ids: dupes }, httpOpts);
+      expect(dupeP1.isError).toBeUndefined();
+      const dupeNext = visibleNextFromMcp(dupeP1)!;
+      expect(dupeNext).toBeDefined();
+      expect(dupeNext.source_ids).toEqual(['other']);
+      expect(String(dupeNext.cursor)).not.toContain('REDACTED');
+      const dupeP2 = await mcpWith(dupeNext, httpOpts);
+      expect(dupeP2.isError).toBeUndefined();
+      expect(JSON.parse(dupeP2.content[0]!.text)).toHaveLength(1);
+    } finally {
+      __resetCliRoutingForTests();
+      await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'third'`);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'third'`);
+    }
   });
 });
