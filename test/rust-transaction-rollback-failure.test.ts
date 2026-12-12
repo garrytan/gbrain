@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { openRustEngine, type RustEngine, type RustTransactionScope } from '../src/core/rust-engine.ts';
-import { runOptimisticTransaction } from '../src/core/rust-engine/optimistic-transaction.ts';
+import { endOptimisticTransactions, runOptimisticTransaction } from '../src/core/rust-engine/optimistic-transaction.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { loadRustArmAddon, removeBrainDir, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
@@ -76,6 +76,91 @@ describe('optimistic transactions: a failed rollback', () => {
     expect((error as Error).name).toBe('AbortError');
     expect(((error as Error).cause as { code?: string } | undefined)?.code).toBe('rust_store_unreadable');
   });
+});
+
+// M13: the rollback after a refused commit and the rollback a forced disconnect sends dropped their failure too.
+describe('optimistic transactions: a failed rollback after a refused commit or a forced disconnect', () => {
+  /** `commits`: what each commit throws, in order (undefined commits). `rollbackFails`: how many rollbacks fail first. */
+  type Plan = { commits: unknown[]; rollbackFails: number };
+  function stubEngine(calls: string[], plan: Plan): RustEngine {
+    class Pool { async shutdown() {} }
+    class Brain {
+      closed = false;
+      async clearWriteTrust() {}
+      async close() { this.closed = true; }
+      async beginTransaction() { calls.push('begin'); }
+      async transactionAge() { return 1; }
+      async commitTransaction() {
+        calls.push('commit');
+        const refused = plan.commits.shift();
+        if (refused !== undefined) throw refused;
+        return { sequence: 1, index: 0 };
+      }
+      async transactionConflicted() { return false; }
+      async rollbackTransaction() {
+        calls.push('rollback');
+        if (this.closed) throw Object.assign(new Error('the store is closed'), { code: 'store_closed' });
+        if (plan.rollbackFails > 0) { plan.rollbackFails--; throw rollbackFailure(); }
+      }
+    }
+    return { storeFor: async () => ({ brain: {} }), addon: { Pool, Brain } } as unknown as RustEngine;
+  }
+  const lost = () => Object.assign(new Error('write conflict on key 6d2a'), { code: 'write_conflict' });
+
+  test('a commit the store refused whose rollback failed ends the call with the rollback failure, the commit error as cause', async () => {
+    const calls: string[] = [];
+    const refused = Object.assign(new Error('the commit was refused'), { code: 'invalid_argument' });
+    const engine = stubEngine(calls, { commits: [refused], rollbackFails: 1 });
+    const { error } = await failure(() => runOptimisticTransaction(engine, { open: new Map() }, new AsyncLocalStorage<RustTransactionScope[]>(), undefined, async () => 'value'));
+    expect(calls).toEqual(['begin', 'commit', 'rollback']);
+    expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+    expect((error as Error).cause).toBe(refused);
+  });
+
+  test('a lost commit whose rollback failed ends the call with the rollback failure, not a run again', async () => {
+    const calls: string[] = [];
+    const conflict = lost();
+    const engine = stubEngine(calls, { commits: [conflict, lost()], rollbackFails: 1 });
+    let runs = 0;
+    const { error } = await failure(() => runOptimisticTransaction(engine, { open: new Map() }, new AsyncLocalStorage<RustTransactionScope[]>(), undefined, async () => ++runs));
+    expect(runs).toBe(1);
+    expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+    expect((error as Error).cause).toBe(conflict);
+  });
+
+  test('a lost commit whose rollback succeeded still runs the callback again', async () => {
+    const calls: string[] = [];
+    const engine = stubEngine(calls, { commits: [lost()], rollbackFails: 0 });
+    let runs = 0;
+    const value = await runOptimisticTransaction(engine, { open: new Map() }, new AsyncLocalStorage<RustTransactionScope[]>(), undefined, async () => ++runs);
+    expect({ runs, value, begins: calls.filter((call) => call === 'begin').length }).toEqual({ runs: 2, value: 2, begins: 2 });
+  });
+
+  for (const late of ['resolves', 'rejects'] as const) {
+    test(`a forced disconnect whose rollback failed ends the call with that failure when the callback ${late} later`, async () => {
+      const calls: string[] = [];
+      const engine = stubEngine(calls, { commits: [], rollbackFails: 1 });
+      const state = { open: new Map() };
+      let started = false;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const lateError = new Error('the callback failed after the disconnect');
+      const call = runOptimisticTransaction(engine, state, new AsyncLocalStorage<RustTransactionScope[]>(), undefined, async () => {
+        started = true;
+        await gate;
+        if (late === 'rejects') throw lateError;
+        return 'late';
+      });
+      while (!started) await new Promise((resolve) => setTimeout(resolve, 1));
+      await endOptimisticTransactions(state, 10);
+      release();
+      const { error } = await failure(() => call);
+      expect(calls).not.toContain('commit');
+      expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+      if (late === 'rejects') expect((error as Error).cause).toBe(lateError);
+      else expect(((error as Error).cause as { code?: string } | undefined)?.code).toBe('engine_closed');
+    });
+  }
 });
 
 describe('the single-writer transaction: a failed rollback', () => {
