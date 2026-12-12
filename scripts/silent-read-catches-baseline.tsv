@@ -1391,7 +1391,6 @@ src/core/persistence/memory-proposals.ts#readProposalLimits<anon@1>	promise_catc
 src/core/persistence/memory-proposals.ts#runMemoryProposalUpkeep	capability_refusal_swallowed	1
 src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty	1
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
-src/core/persistence/page-mutations.ts#preparePageAdmission<anon@5>	capability_refusal_swallowed	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareSegmentedTagMutation	promise_catch_empty	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	capability_refusal_swallowed	1

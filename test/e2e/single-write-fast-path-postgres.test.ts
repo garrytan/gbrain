@@ -41,6 +41,15 @@ function countStatements(engine: BrainEngine, fragment: string): { count: () => 
   };
   return { count: () => n, restore: () => { proto.executeRaw = original; } };
 }
+/** Counts the admission source reads, whether sent as SQL text or through the typed `readAdmissionSource`. */
+function countSourceReads(engine: BrainEngine): { count: () => number; restore: () => void } {
+  const statements = countStatements(engine, SOURCE_READ);
+  const proto = Object.getPrototypeOf(engine) as Pick<BrainEngine, 'readAdmissionSource'>;
+  const { readAdmissionSource } = proto;
+  let n = 0;
+  proto.readAdmissionSource = function (this: BrainEngine, id: string) { n++; return readAdmissionSource.call(this, id); };
+  return { count: () => n + statements.count(), restore: () => { proto.readAdmissionSource = readAdmissionSource; statements.restore(); } };
+}
 /**
  * Counts the brain-identity and unlocked writer-row reads, whether sent as SQL
  * text or through the typed `readPersistenceBrainId` / `readLocalWriterRow`.
@@ -94,7 +103,7 @@ d('single page writes on Postgres (Phase 4.1-4.4)', () => {
 
   test('the pre-admission cache answers repeated source reads; GBRAIN_PREADMIT_CACHE=0 and persistence.preadmit_cache=false read every time', async () => {
     await managedBrain(async ({ engine, ctx }) => {
-      const reads = countStatements(engine, SOURCE_READ);
+      const reads = countSourceReads(engine);
       try {
         await put(ctx, 'notes/c-1', 'First.');
         const afterFirst = reads.count();

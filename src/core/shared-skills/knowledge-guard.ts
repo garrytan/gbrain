@@ -6,6 +6,8 @@ import { isRelativeFileUri, resolveSourceLocalFilePath, sourceGitScope } from '.
 import { screeningPath } from '../persistence/screening-paths.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import type { SqlEngine, WriteRequest } from '../persistence/model.ts';
+import type { BrainEngine } from '../engine.ts';
+import type { SharedSkillPackRoot } from '../engine-sql/write-misc.ts';
 import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 
 export type KnowledgePublicationTarget = Pick<WriteRequest, 'source_id' | 'source_incarnation' | 'slug' | 'target_kind'> & Partial<Pick<WriteRequest, 'intent' | 'operation'>>;
@@ -14,13 +16,9 @@ export interface KnowledgePublicationFile { path: string; root: string; expected
 /** The maintenance intent that soft-deletes an approved ghost page (`gbrain repair ghost-pages`, `file-drift --prefer file`). */
 export const GHOST_RETIREMENT_INTENT = 'managed_maintenance_retire_ghost_page';
 
-interface PackRoot {
-  source_id: string;
-  source_incarnation: string;
-  source_root: string | null;
-  worktree_root: string | null;
-  relative_path: string | null;
-}
+type PackRoot = SharedSkillPackRoot;
+/** The guard's engine: the reads below plus the typed shared skillpack reads (engine-sql/write-misc.ts). */
+type GuardEngine = SqlEngine & Pick<BrainEngine, 'sharedSkillPackTablePresent' | 'listSharedSkillPackRoots' | 'readSourceWriteRow' | 'readPageFileOrigin'>;
 
 function reserved(path: string): boolean {
   const normalized = path.split(sep).join('/').toLowerCase();
@@ -80,19 +78,14 @@ function connectionOwner(engine: object): object {
   return owner;
 }
 /** The shared skillpack roots; #5984: read once per transaction engine. */
-function sharedPacks(engine: SqlEngine): Promise<PackRoot[]> {
+function sharedPacks(engine: GuardEngine): Promise<PackRoot[]> {
   const read = async () => {
     const owner = connectionOwner(engine);
     if (!packTablePresent.has(owner)) {
-      const [schema] = await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('shared_skill_packs') IS NOT NULL AS present");
-      if (!schema?.present) return [];
+      if (!await engine.sharedSkillPackTablePresent()) return [];
       packTablePresent.add(owner);
     }
-    return engine.executeRaw<PackRoot>(`SELECT p.source_id,p.source_incarnation,s.local_path AS source_root,
-      h.local_path AS worktree_root,b.relative_path FROM shared_skill_packs p
-      JOIN sources s ON s.id=p.source_id AND s.incarnation=p.source_incarnation
-      LEFT JOIN persistence_source_bindings b ON b.source_id=p.source_id AND b.source_incarnation=p.source_incarnation
-      LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid`, [hostIdFor(engine)]);
+    return engine.listSharedSkillPackRoots(hostIdFor(engine));
   };
   if ((engine as { _pageTransaction?: boolean })._pageTransaction !== true) return read();
   let cached = packsInTransaction.get(engine);
@@ -104,7 +97,7 @@ function sharedPacks(engine: SqlEngine): Promise<PackRoot[]> {
 export function forgetSharedPacks(engine: SqlEngine): void { packsInTransaction.delete(engine); }
 
 export async function assertKnowledgePublicationAllowed(
-  engine: SqlEngine,
+  engine: GuardEngine,
   row: KnowledgePublicationTarget,
   preparedFile?: KnowledgePublicationFile,
 ): Promise<void> {
@@ -119,12 +112,15 @@ export async function assertKnowledgePublicationAllowed(
     ...(pack.worktree_root !== null && pack.relative_path !== null ? [resolve(pack.worktree_root, pack.relative_path)] : []),
   ]))].map(root => screeningPath(`pack-root\0${root}`, () => canonicalFilesystemPath(root)));
   const paths = preparedFile ? [preparedFile.path] : [];
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1 AND incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
-  const sourceRoots = [...new Set([...(source?.local_path ? [source.local_path] : []), ...(preparedFile ? [preparedFile.root] : []),
+  // The source's checkout counts only while the row is the write's incarnation.
+  const source = await engine.readSourceWriteRow(row.source_id);
+  const sourcePath = source?.incarnation === row.source_incarnation ? source.local_path : null;
+  const sourceRoots = [...new Set([...(sourcePath ? [sourcePath] : []), ...(preparedFile ? [preparedFile.root] : []),
     ...(ownPack?.worktree_root !== null && ownPack?.worktree_root !== undefined && ownPack.relative_path !== null
       ? [resolve(ownPack.worktree_root, ownPack.relative_path)] : [])])];
-  const aliases = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
-    'SELECT source_path,source_uri FROM pages WHERE source_id=$1 AND slug=$2', [row.source_id, row.slug]);
+  // (source_id, slug) is unique, so the page's recorded file origin, live or tombstoned, is every alias it has.
+  const origin = await engine.readPageFileOrigin(row.source_id, row.slug, { includeDeleted: true });
+  const aliases = origin ? [origin] : [];
   for (const root of sourceRoots) {
     paths.push(resolve(root, `${row.slug}.md`));
     for (const alias of aliases) {

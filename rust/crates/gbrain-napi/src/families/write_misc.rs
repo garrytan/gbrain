@@ -22,6 +22,17 @@ impl Brain {
         self.run(env, move |s| s.read_source_state(&source_id))
     }
 
+    /// `readAdmissionSource(sourceId)`: `{ incarnation, archived, local_path, kind, role,
+    /// guest_writers, guest_trust_ceiling, guest_sources_hidden }` or `null`.
+    #[napi]
+    pub fn read_admission_source<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_admission_source(&source_id))
+    }
+
     /// `attachSourcePath(sourceId, localPath, name, federated)`: whether the source exists. A null
     /// `name` or `federated` keeps the stored value.
     #[napi]

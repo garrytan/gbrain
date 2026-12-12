@@ -126,8 +126,7 @@ function markerOf(row: WriteRequest): BatchMarker | null {
 async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
   const principal = await requestPrincipalForContext(ctx);
   const ids = pageBatchChildRequestIds(batchId, PAGE_BATCH_MAX_PAGES);
-  const rows = await ctx.engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
-    WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])`, [principal.kind, principal.id, ids]);
+  const rows = await ctx.engine.readWriteRequestsByRequestIds(principal.kind, principal.id, ids);
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
 }
 

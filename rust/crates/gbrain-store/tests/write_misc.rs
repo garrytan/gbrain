@@ -46,6 +46,77 @@ fn source_state_reads_incarnation_archived_path_and_config() {
 }
 
 #[test]
+fn admission_source_reads_the_source_row_its_config_texts_and_its_guest_row() {
+    let dir = TempDir::new("write-misc-admission-source");
+    let store = open(&dir);
+    source(
+        &store,
+        "pathed",
+        json!({ "kind": "repo", "role": "writer" }),
+    );
+    source(&store, "scalars", json!({ "kind": 3, "role": true }));
+    for (id, config) in [
+        ("guest-config", json!({ "guest": true })),
+        ("guest-row", json!({})),
+    ] {
+        store
+            .upsert_source(&SourceInput {
+                id: id.into(),
+                name: Some(id.into()),
+                config: config.as_object().cloned(),
+                ..SourceInput::default()
+            })
+            .unwrap();
+    }
+    store
+        .upsert_guest_source(
+            "guest-row",
+            &["writer-a".into(), "writer-z".into()],
+            "external_untrusted",
+        )
+        .unwrap();
+    store.set_source_archived("scalars", true).unwrap();
+    let row = |id: &str| {
+        store
+            .read_admission_source(id)
+            .unwrap()
+            .map(|r| serde_json::to_value(r).unwrap())
+    };
+    let pathed = row("pathed").unwrap();
+    assert_eq!(pathed["incarnation"].as_str().unwrap().len(), 36);
+    assert_eq!(pathed["archived"], json!(false));
+    assert_eq!(pathed["local_path"], json!("/brains/pathed"));
+    assert_eq!(
+        (&pathed["kind"], &pathed["role"]),
+        (&json!("repo"), &json!("writer"))
+    );
+    assert_eq!(
+        (&pathed["guest_writers"], &pathed["guest_trust_ceiling"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(pathed["guest_sources_hidden"], json!(false));
+    let scalars = row("scalars").unwrap();
+    assert_eq!(
+        (&scalars["kind"], &scalars["role"], &scalars["archived"]),
+        (&json!("3"), &json!("true"), &json!(true))
+    );
+    let config_only = row("guest-config").unwrap();
+    assert_eq!(
+        (&config_only["guest_writers"], &config_only["local_path"]),
+        (&Value::Null, &Value::Null)
+    );
+    let guest = row("guest-row").unwrap();
+    assert_eq!(guest["guest_writers"], json!(["writer-a", "writer-z"]));
+    assert_eq!(guest["guest_trust_ceiling"], json!("external_untrusted"));
+    let default = row("default").unwrap();
+    assert_eq!(
+        (&default["kind"], &default["role"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert!(row("nope").is_none());
+}
+
+#[test]
 fn attach_source_path_sets_the_path_and_only_the_passed_fields() {
     let dir = TempDir::new("write-misc-attach-path");
     let store = open(&dir);

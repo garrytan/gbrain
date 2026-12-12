@@ -94,12 +94,13 @@ a matching name does not by itself serve a BrainEngine call:
 
 | Members | Rust engine boundary |
 | --- | --- |
-| `listWriteRequestsByRequestIds`, `readWriteRequestProgress`, `countOutstandingBySource`, `insertWriteRequestGroup` | Served by `store-members/persistence.ts`. Group insertion calls `brain.insertWriteRequestGroup` once, in item order; it is not the refused replay member `readWriteRequestsByRequestIds` |
+| `listWriteRequestsByRequestIds`, `readWriteRequestProgress`, `countOutstandingBySource`, `insertWriteRequestGroup` | Served by `store-members/persistence.ts`. Group insertion calls `brain.insertWriteRequestGroup` once, in item order; it is not the principal-scoped replay member `readWriteRequestsByRequestIds` |
 | `readWorktreeAdmission`, `completeSyncedRefresh`, `hasDeferralRoom`, `readRefreshTiming`, `countHeldBehindImport` | Served by `store-members/persistence-admission.ts`; these individual adapters do not make the complete `managed_persistence` capability available |
 | `expireStaleWriteClaims`, `hasClaimableWrite`, `selectClaimableWrite` | Served by `store-members/persistence.ts` |
 | `readLedgerSource` | Served by `store-members/transactions.ts`, including the source/mode/settings batch probe; this does not certify enclosing import success |
 | `readWriteRequest`, `insertWriteRequest`, `readSourceMembership` | Served by `store-members/persistence.ts`; no code in `src/` calls `insertWriteRequest` yet. `readSourceMembership` ignores `opts.lock`: FOR SHARE changes nothing in one store write |
-| `readWriteRequestById`, `readWriteRequestsByRequestIds`, `readCounterRows`, `readAdmissionRate`, `lockPersistenceCounters`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
+| `readCounterRows`, `readWriteRequestsByRequestIds` | Served by `store-members/c1-journal.ts`. `readWriteRequestsByRequestIds` reads one request key per id for the principal, so it scans no other request |
+| `readWriteRequestById`, `readAdmissionRate`, `lockPersistenceCounters`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
 | `renewWriteClaim`, `releaseUnpublishedClaim`, `findTopologyChanges` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
 
 Serving `transaction` does not bypass these member refusals. `listHostConsumerRows` explicitly refuses rather than

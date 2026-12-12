@@ -1,6 +1,6 @@
 /**
- * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request: the
- * journal's limit config rows and its counter rows. Each native store member is in gbrain-store; these adapters
+ * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request (the
+ * journal's limit config rows and its counter rows) and a `put_pages` batch reads (its child requests). Each native store member is in gbrain-store; these adapters
  * expose them.
  *
  * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
@@ -8,6 +8,8 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { CounterRow } from '../../engine-sql/persistence-journal.ts';
+import type { WriteRequest } from '../../persistence/model.ts';
+import { requestRow } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -24,3 +26,10 @@ export const readJournalLimitRows: Member<'readJournalLimitRows'> = async (brain
 /** The existing counter rows of `keys` in key byte order (`COLLATE "C"`), unlocked; a missing key has no row. */
 export const readCounterRows: Member<'readCounterRows'> = async (brain, keys) =>
   await storeCall({ member: 'readCounterRows' }, () => brain.readCounterRows([...keys])) as CounterRow[];
+
+/** The principal's requests admitted under any of `requestIds` (uuids), in no order; a non-uuid id refuses. */
+export const readWriteRequestsByRequestIds: Member<'readWriteRequestsByRequestIds'> = async (brain, principalKind, principalId, requestIds) => {
+  const rows = await storeCall({ member: 'readWriteRequestsByRequestIds' },
+    () => brain.readWriteRequestsByRequestIds({ kind: principalKind, id: principalId }, [...requestIds])) as unknown[];
+  return rows.map(row => requestRow<WriteRequest>(row)!);
+};

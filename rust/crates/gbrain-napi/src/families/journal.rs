@@ -207,6 +207,23 @@ impl Brain {
         })
     }
 
+    /// `readWriteRequestsByRequestIds(principal, requestIds)`: the principal's `persistence_requests`
+    /// rows under any of `requestIds`.
+    #[napi]
+    pub fn read_write_requests_by_request_ids<'env>(
+        &self,
+        env: &'env Env,
+        principal: Value,
+        request_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_write_requests_by_request_ids(
+                &required(principal, "readWriteRequestsByRequestIds principal")?,
+                &request_ids,
+            )
+        })
+    }
+
     /// `readWriteRequestsByRequestId(requestId)`: at most two `persistence_requests` rows with this
     /// request id, from any principal.
     #[napi]

@@ -2011,6 +2011,58 @@ fn requests_by_request_id_span_principals_and_stop_at_two() {
     );
 }
 
+/// `readWriteRequestsByRequestIds`: only the principal's rows under the ids, each once, in first-mention order; an
+/// id that is not a UUID refuses, as `::uuid[]` does.
+#[test]
+fn requests_by_request_ids_are_the_principals_rows_under_any_id() {
+    let dir = TempDir::new("persist-by-request-ids");
+    let store = open(&dir);
+    let writer = Principal {
+        kind: "local_cli".into(),
+        id: "parity-writer".into(),
+    };
+    let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    assert!(
+        store
+            .read_write_requests_by_request_ids(&writer, &ids(&[REQ_1, REQ_2]))
+            .unwrap()
+            .is_empty()
+    );
+    let first = store
+        .insert_write_request(&insert_input(&store, REQ_1, "notes/a", json!({})))
+        .unwrap();
+    let second = store
+        .insert_write_request(&insert_input(&store, REQ_2, "notes/b", json!({})))
+        .unwrap();
+    let mut theirs = insert_input(&store, REQ_1, "notes/c", json!({}));
+    theirs.principal_id = "other-writer".into();
+    store.insert_write_request(&theirs).unwrap();
+    let upper = REQ_1.to_uppercase();
+    assert_eq!(
+        store
+            .read_write_requests_by_request_ids(&writer, &ids(&[REQ_2, &upper, REQ_1]))
+            .unwrap(),
+        vec![second, first]
+    );
+    let other = Principal {
+        kind: "oauth_client".into(),
+        id: "parity-writer".into(),
+    };
+    assert!(
+        store
+            .read_write_requests_by_request_ids(&other, &ids(&[REQ_1, REQ_2]))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .read_write_requests_by_request_ids(&writer, &ids(&[REQ_1, "nope"]))
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+}
+
 #[test]
 fn pending_write_health_counts_in_flight_writes_and_the_named_pending_writes_that_later_failed() {
     use gbrain_store::telemetry::McpRequestLogInput;

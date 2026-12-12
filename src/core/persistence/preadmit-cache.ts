@@ -17,8 +17,9 @@
  * the whole pre-admission again uncached, once, so the write refuses (or
  * routes) exactly as without the cache.
  *
- * The brain identity and the writer registration are also read through typed
- * engine methods (`readPersistenceBrainId`, an unlocked `readLocalWriterRow`);
+ * The brain identity, the source row and the writer registration are also read
+ * through typed engine methods (`readPersistenceBrainId`, `readAdmissionSource`,
+ * an unlocked `readLocalWriterRow`);
  * the cache answers those the same way as their SQL text. A locked read always
  * goes to the database. A replay of a committed request_id never reaches the
  * locked recheck, so submitPageMutation prepares it once more without the cache
@@ -26,6 +27,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LocalWriterRow } from '../engine-sql/persistence-state.ts';
+import type { AdmissionSourceRow } from '../engine-sql/write-misc.ts';
 import { OperationError } from '../ops/contract.ts';
 import { registerEngineView, writeSwitchOn } from './switches.ts';
 import { GUEST_SOURCES_HIDDEN_SQL } from '../guests/note.ts';
@@ -109,6 +111,16 @@ export async function preadmitReads(engine: BrainEngine, now: () => number = Dat
     else held.reads.delete(key);
     return row;
   };
+  const admissionRead = async (id: string): Promise<AdmissionSourceRow | null> => {
+    if (caches.get(engine) !== held) return engine.readAdmissionSource(id);
+    const key = JSON.stringify([held.brainId?.id ?? null, ADMISSION_SOURCE_SQL, [id]]);
+    const hit = held.reads.get(key);
+    if (hit && now() - hit.at < PREADMIT_TTL_MS) return { ...(hit.rows[0] as AdmissionSourceRow) };
+    const row = await engine.readAdmissionSource(id);
+    if (held.brainId && row && present(ADMISSION_SOURCE_SQL, [row as unknown as Record<string, unknown>]) && caches.get(engine) === held) held.reads.set(key, { at: now(), rows: [{ ...row }] });
+    else held.reads.delete(key);
+    return row;
+  };
   // Every cached read is filed under the brain it was taken for, which admission checks.
   if (!held.brainId || now() - held.brainId.at >= PREADMIT_TTL_MS) await read(BRAIN_SQL, undefined, undefined);
   return registerEngineView(new Proxy(engine, { get(target, key) {
@@ -117,6 +129,7 @@ export async function preadmitReads(engine: BrainEngine, now: () => number = Dat
       return text === BRAIN_SQL || text === ADMISSION_SOURCE_SQL || text === BINDING_SQL || WRITER_SQL.has(text) ? read(text, params, opts) : target.executeRaw(sql, params, opts);
     };
     if (key === 'readPersistenceBrainId') return brainRead;
+    if (key === 'readAdmissionSource') return admissionRead;
     if (key === 'readLocalWriterRow') return (id: string, opts?: { lock?: boolean }) => opts?.lock ? target.readLocalWriterRow(id, opts) : writerRead(id);
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;

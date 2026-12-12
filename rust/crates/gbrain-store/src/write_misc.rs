@@ -10,8 +10,10 @@
 //!
 //! Keys: none of its own. It reads the source and page records, and the path attach rewrites one.
 
+use crate::cli_reads::pg_text::fm_text;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::privacy::access_readers;
+use crate::links::no_nul;
 use crate::pages::all_pages;
 use crate::sources::{all_sources, read_source, source_key};
 use crate::{Store, put_json};
@@ -25,6 +27,21 @@ pub struct SourceStateRow {
     pub archived: bool,
     pub local_path: Option<String>,
     pub config: Map<String, Value>,
+}
+
+/// Page admission's source row and its guest row (`AdmissionSourceRow` of
+/// `src/core/engine-sql/write-misc.ts`): `kind` and `role` are `config->>'kind'` and
+/// `config->>'role'`. The store has no row-level security, so `guest_sources_hidden` is false.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AdmissionSourceRow {
+    pub incarnation: String,
+    pub archived: bool,
+    pub local_path: Option<String>,
+    pub kind: Option<String>,
+    pub role: Option<String>,
+    pub guest_writers: Option<Vec<String>>,
+    pub guest_trust_ceiling: Option<String>,
+    pub guest_sources_hidden: bool,
 }
 
 /// A page by slug and source (`PageNamingReaderRow` of `src/core/engine-sql/access-control.ts`).
@@ -95,6 +112,28 @@ impl Store {
             archived: r.archived,
             local_path: r.local_path,
             config: r.config.into_inner(),
+        }))
+    }
+
+    /// Page admission's source read (`readAdmissionSource`): the source row with, from the same
+    /// snapshot, its guest row's writers and trust ceiling (null without a guest row, as the SQL's
+    /// LEFT JOIN answers for a config-only guest). `None` for an unknown id.
+    pub fn read_admission_source(&self, source_id: &str) -> Result<Option<AdmissionSourceRow>> {
+        no_nul("readAdmissionSource", &[("sourceId", source_id)])?;
+        let read = self.read()?;
+        let Some(source) = read_source(&*read, source_id)? else {
+            return Ok(None);
+        };
+        let guest = crate::guest_sources::read_guest_row(&*read, source_id)?;
+        Ok(Some(AdmissionSourceRow {
+            kind: fm_text(&source.config, "kind"),
+            role: fm_text(&source.config, "role"),
+            incarnation: source.incarnation,
+            archived: source.archived,
+            local_path: source.local_path,
+            guest_trust_ceiling: guest.as_ref().map(|g| g.trust_ceiling.clone()),
+            guest_writers: guest.map(|g| g.writers),
+            guest_sources_hidden: false,
         }))
     }
 

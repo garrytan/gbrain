@@ -1,4 +1,4 @@
-import type { SourceStateOptions, SourceStateRow } from '../../engine-sql/write-misc.ts';
+import type { AdmissionSourceRow, SourceStateOptions, SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { packOf } from './c1-carry-common.ts';
 
@@ -9,6 +9,17 @@ import { packOf } from './c1-carry-common.ts';
  */
 export const readSourceState: StoreMember<[sourceId: string, opts?: SourceStateOptions], SourceStateRow | null> = (brain, sourceId) =>
   storeCall({ member: 'readSourceState', sourceId }, () => brain.readSourceState(sourceId));
+
+/**
+ * Page admission's source row and its guest row, or null (gbrain-store `write_misc`): `kind` and `role` as the text of
+ * `config.kind` and `config.role`, the guest writers and trust ceiling null without a guest row. The store has no
+ * row-level security, so guest_sources_hidden is false.
+ */
+export const readAdmissionSource: StoreMember<[sourceId: string], AdmissionSourceRow | null> = (brain, sourceId) =>
+  storeCall({ member: 'readAdmissionSource', sourceId }, () => brain.readAdmissionSource(sourceId));
+
+/** The store always keeps shared skillpack records (there is no older schema without them), so the table is present. */
+export const sharedSkillPackTablePresent: StoreMember<[], boolean> = async () => true;
 
 export const hasSharedSkillPack: StoreMember<[sourceId: string, incarnation: string], boolean> = async (brain, sourceId, incarnation) =>
   (await packOf(brain, 'hasSharedSkillPack', sourceId, incarnation)) !== null;
