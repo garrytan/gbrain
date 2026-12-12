@@ -499,7 +499,7 @@ deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	5	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	4	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
-readLinkRelationshipEvidence	link_evidence_direct	yes	3	no	yes	yes	serves
+readLinkRelationshipEvidence	link_evidence_direct	yes	4	no	yes	yes	serves
 readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
@@ -1085,7 +1085,7 @@ countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	41	yes	yes	yes	serves
-addLinksBatch	links	yes	3	yes	yes	yes	serves
+addLinksBatch	links	yes	4	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	7	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
@@ -1107,14 +1107,14 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
-writeLinkRelationshipState	links	yes	1	no	yes	yes	serves
+writeLinkRelationshipState	links	yes	2	no	yes	yes	serves
 writeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 moveTwinRelationships	links	yes	2	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
 readLongPageSizes	links	yes	2	no	yes	yes	serves
 listAttendedOriginSlugs	links	yes	1	no	yes	yes	serves
 linkRelationshipKeysForPages	links	yes	3	no	yes	yes	serves
-staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
+staleLinkRelationshipKeys	links	yes	2	no	yes	yes	serves
 removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 edgeValidityCounts	links	yes	1	no	yes	yes	serves
 listPageStatusByRef	links	yes	3	no	yes	yes	serves
