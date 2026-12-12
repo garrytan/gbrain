@@ -137,6 +137,15 @@ const FACT_FORMS = [
 const PAGE_BASELINES = [privatePagesFilterForCaller, privatePagesFilterFragment] as const;
 
 /**
+ * Whether the current caller's page filter renders one of the callerless page forms: the only callers the store's
+ * keyword, title and alias reads served before those reads took the caller's tiers (rust-empty-read.ts).
+ */
+export function callerlessPagePolicy(): boolean {
+  const text = normalizeConceptInputs(privatePagesFilterForCaller('p'));
+  return PAGE_BASELINES.some(form => text === normalizeConceptInputs(withoutCallerAccess(() => form('p'))));
+}
+
+/**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
  * the fragment PGLite would add in the current context: privateProvenanceFilterUnderPolicy('facts'), or
  * privateFactFilterForReader('facts'), which is privateFactFilterForCaller('facts') for a caller that is not the owner.

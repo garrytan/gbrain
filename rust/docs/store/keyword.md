@@ -63,7 +63,10 @@ the fallback arms), so a hidden page never takes a result slot and a limit count
   `searchKeywordPages`, which return page rows (the `pageRows` opt-in, as `getPage` and `listPages` take it), also
   refuse a caller with a private-readable grant (`private_grant`). Under the lineage form all four refuse
   while a global owner-only mark stands (`owner_only_closed`), and any caller policy the store does not render (lineage,
-  an owner read) still refuses. `searchKeywordChunks` refuses a truthy `excludePrivate` outright.
+  an owner read) still refuses, with one exception: a blank query. `countKeywordPages` answers it `0` and
+  `searchKeywordPages` answers it `[]` on a native store, as SQL does, even under a closed owner-only mark, because the
+  lineage refusals run only for a real query; a seeded copy still refuses it by name (`refuseSeededCopyRead`).
+  `searchKeywordChunks` refuses a truthy `excludePrivate` outright.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??
   excludePrivate`, `requiresSafeChunks`): the page filter drops a page whose `chunker_version` is short of
   `SAFE_FENCE_CHUNKER_VERSION` or not recorded (`safeChunksFilter('p')`).
