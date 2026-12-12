@@ -53,8 +53,6 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
-/// The widest `vector` column pgvector builds an HNSW index on (`hnswMaxDimsForType('vector')`).
-const HNSW_MAX_VECTOR_DIMS: usize = 2000;
 /// `limit` default of `searchVector` (`clampSearchLimit(opts.limit, 20, cap)`).
 const DEFAULT_VECTOR_LIMIT: u64 = 20;
 /// `limit` default of `searchTakesVector` (`clampSearchLimit(opts.limit, 30, 100)`).
@@ -468,11 +466,11 @@ fn dims_mismatch(query: usize, stored: usize) -> StoreError {
 /// The statement forms of `buildVectorSearchStatement` that differ in what they refuse.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OffsetForm {
-    /// The index walk, for a search with no type or date filter on an HNSW-indexed column (a scoped one included): it first sets
+    /// The index walk, for a search with no type or date filter (a scoped one included): it first sets
     /// `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4, then binds the window as `::int` (and doubles it
     /// in int4) and the offset as bigint.
     Walk,
-    /// The joined statement (a type or date filter, the legacy guard, a column with no HNSW index): the
+    /// The joined statement (a type or date filter, a `where`, the legacy guard): the
     /// window and the offset both bind as bigint.
     Joined,
 }
@@ -482,15 +480,16 @@ enum OffsetForm {
 /// is large or tiny against a big table, a state this store does not weigh. The walk's refusal is the one every
 /// scope shares at the least overfetch; the TypeScript adapter refuses a scoped search whose offset plus candidate
 /// window passes 2^31 / 50, up to which no scope's statement refuses (`SCOPED_WINDOW_LIMIT` in store-members/vectors.ts).
-fn offset_form(options: &VectorSearchOptions, query_len: usize) -> OffsetForm {
+fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
     let narrowed = options.page_type.as_deref().is_some_and(|t| !t.is_empty())
         || options.types.as_ref().is_some_and(|t| !t.is_empty())
         || options.where_given
         || !options.where_fields.is_empty()
         || options.after_date.is_some()
         || options.before_date.is_some();
-    // pgvector builds an HNSW index on a `vector` column of at most 2000 dimensions.
-    if options.vector_legacy_guard || narrowed || query_len > HNSW_MAX_VECTOR_DIMS {
+    // The statement follows the column descriptor (`hnswIndexExpected`), which for the one `embedding` column this store
+    // reads is the default `vector(1536)`, never the length of the query vector.
+    if options.vector_legacy_guard || narrowed {
         OffsetForm::Joined
     } else {
         OffsetForm::Walk
@@ -518,7 +517,7 @@ fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
 /// The offset as a row count, after the checks the SQL statement makes, in the order it makes them. The statement is
 /// `LIMIT offset + max(limit * 5, 100) OFFSET offset`; both numbers are computed here as doubles, as JavaScript does,
 /// and refused with the text JavaScript prints for the value Postgres is sent.
-fn resolve_offset(options: &VectorSearchOptions, limit: u64, query_len: usize) -> Result<usize> {
+fn resolve_offset(options: &VectorSearchOptions, limit: u64) -> Result<usize> {
     let offset = match &options.offset {
         None | Some(Value::Null) => 0.0,
         Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
@@ -531,7 +530,7 @@ fn resolve_offset(options: &VectorSearchOptions, limit: u64, query_len: usize) -
         }
     };
     let inner = offset + (limit as f64 * 5.0).max(100.0);
-    let walk = offset_form(options, query_len) == OffsetForm::Walk;
+    let walk = offset_form(options) == OffsetForm::Walk;
     let (kind, min, max) = match walk {
         true => {
             // `SET hnsw.max_scan_tuples = max(2000, inner * 2)`: the GUC is an int4 and reads its text as a double.
@@ -1445,7 +1444,7 @@ fn search_chunks_by(
 ) -> Result<Vec<Value>> {
     let query = check_query(query)?;
     let limit = options.limit.unwrap_or(DEFAULT_VECTOR_LIMIT);
-    let offset = resolve_offset(options, limit, query.len())?;
+    let offset = resolve_offset(options, limit)?;
     let limit = limit as usize;
     let query_norm_sq = dot(&query, &query);
     let mut scan = ChunkScan {

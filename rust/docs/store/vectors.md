@@ -114,9 +114,9 @@ the shape `searchTakes` returns, with the cosine as `score`.
   saturated into an empty page. A search with no type or date filter takes the index-walk statement, which sets
   `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4: past 1073741723 it refuses with
   `invalid value for parameter "hnsw.max_scan_tuples": "<number>"`. A type or date filter, any `where` (an empty one
-  too), `vectorLegacyGuard` or a query wider than 2000 dimensions takes the bigint statement: it refuses text such as `1e+21`, a fraction and a value
-  past int8 (`invalid input syntax for type bigint`, `value "<number>" is out of range for type bigint`), and holds
-  anything else.
+  too) or `vectorLegacyGuard` takes the bigint statement: it refuses text such as `1e+21`, a fraction and a value past
+  int8 (`invalid input syntax for type bigint`, `value "<number>" is out of range for type bigint`), and holds
+  anything else. The statement follows the column, never the length of the query vector.
 - **Source-scoped offsets.** A scoped search walks the index too, or runs a plain pool statement, depending on the
   scope's share of the pages, which PGLite and Postgres read from planner statistics and an asynchronous count and
   this store does not weigh. Once the offset plus the candidate window `max(limit * 5, 100)` passes 42,949,672 (2^31 / 50,

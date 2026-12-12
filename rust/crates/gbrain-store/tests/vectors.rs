@@ -310,17 +310,21 @@ fn the_legacy_guard_takes_the_bigint_statement_and_a_source_scope_the_index_walk
         ),
         refused(text)
     );
-    // A query too wide for an HNSW index has no walk.
+    // The statement follows the column descriptor, never the query's length: a query wider than an HNSW index holds
+    // still takes the walk, so a fraction is refused as an integer, not as a bigint.
     let wide = vec![1.0; 2001];
     let dir = TempDir::new("vectors-offset-wide");
     let store = open(&dir);
     let err = store
         .search_vector(
             &wide,
-            &de::<VectorSearchOptions>(json!({"limit": 20, "offset": 1e21})),
+            &de::<VectorSearchOptions>(json!({"limit": 20, "offset": 1.5})),
         )
         .unwrap_err();
-    assert_eq!((err.code.to_string(), err.message), invalid(text));
+    assert_eq!(
+        (err.code.to_string(), err.message),
+        invalid("invalid input syntax for type integer: \"101.5\"")
+    );
 }
 
 #[test]

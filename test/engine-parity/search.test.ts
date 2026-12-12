@@ -439,6 +439,18 @@ describe('engine parity: search', () => {
     },
   );
 
+  parityTest(
+    'searchVector takes its offset statement from the column, not from the length of the query vector',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A query wider than an HNSW index holds still takes the index-walk statement for the default column, so a
+      // fraction is refused as an integer, not as a bigint.
+      const error = await engine.searchVector(new Float32Array(2001).fill(1), { limit: 20, offset: 1.5 }).then(() => null, (e: unknown) => e);
+      expect((error as Error).message).toBe('invalid input syntax for type integer: "101.5"');
+      return (error as Error).message;
+    },
+  );
+
   // A source-scoped search runs the index walk or a plain pool statement, chosen by the scope's share of the stored pages
   // (planner statistics and an asynchronous count the SQL engines keep), so its statement depends on state the Rust store
   // does not estimate. Up to SCOPED_WINDOW_LIMIT (2^31 / 50) for the offset plus the candidate window
