@@ -51,6 +51,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop', 'listProvenAttributionBatch', 'fillProvenAttribution',
   'listFactExtractionRequests', 'readLivePageIdText', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans', 'listRequestStatesByIds', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listLaterRequestCounts', 'readPageUpdatedAfter', 'listSupersedingRequests', 'listAdmittedRequestIds',
   'readRepairCursor', 'writeRepairCursor', 'deleteRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
   'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',

@@ -2,6 +2,7 @@
 import type { RequestState, WriteRequest } from '../persistence/model.ts';
 import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import type { RawQuery } from './executor.ts';
+import { attributionPhase, attributionProvenSql, type AttributionTable } from './part7b-7375-s.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** repair/core.ts readCursor. */
@@ -142,4 +143,37 @@ export async function listSupersedingRequests(exec: RawQuery, ids: readonly stri
 export async function listAdmittedRequestIds(exec: RawQuery, requestIds: readonly string[]): Promise<string[]> {
   const rows = await exec.executeRaw<{ request_id: string }>('SELECT request_id::text AS request_id FROM persistence_requests WHERE request_id=ANY($1::uuid[])', [[...requestIds]]);
   return rows.map(row => row.request_id);
+}
+
+/** repair/attribution-backfill.ts withoutNestedLoops, the planner setting in force. */
+export async function readPlannerNestLoop(exec: RawQuery): Promise<string> {
+  const [row] = await exec.executeRaw<{ prior: string }>("SELECT current_setting('enable_nestloop') AS prior");
+  return row!.prior;
+}
+
+/** repair/attribution-backfill.ts withoutNestedLoops, turned off for the rest of the transaction. */
+export async function disablePlannerNestLoop(exec: RawQuery): Promise<void> {
+  await exec.executeRaw('SET LOCAL enable_nestloop = off');
+}
+
+/** repair/attribution-backfill.ts withoutNestedLoops, the caller's setting put back. */
+export async function restorePlannerNestLoop(exec: RawQuery, prior: string): Promise<void> {
+  await exec.executeRaw("SELECT set_config('enable_nestloop', $1, true)", [prior]);
+}
+
+/** repair/attribution-backfill.ts fillBatch, the rows of one id range a single committed request proves. */
+export async function listProvenAttributionBatch(exec: RawQuery, table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<Array<{ source_id: string; slug: string }>> {
+  return exec.executeRaw<{ source_id: string; slug: string }>(attributionProvenSql(attributionPhase(table), true), [[...sourceIds], first, last]);
+}
+
+/** repair/attribution-backfill.ts fillBatch, the attribution of the proven rows of one id range, only while it is still unset; the ids filled. */
+export async function fillProvenAttribution(exec: RawQuery, table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<number[]> {
+  const phase = attributionPhase(table);
+  const [requestCol, kindCol, idCol] = phase.columns;
+  const updated = await exec.executeRaw<{ id: number }>(
+    [`UPDATE ${phase.table} t SET ${requestCol} = c.request_id::uuid, ${kindCol} = c.principal_kind, ${idCol} = c.principal_id
+         FROM (`, attributionProvenSql(phase, true), `) c
+        WHERE t.id = c.target_id AND t.${requestCol} IS NULL AND t.${kindCol} IS NULL
+       RETURNING t.id`].join(''), [[...sourceIds], first, last]);
+  return updated.map(row => Number(row.id));
 }

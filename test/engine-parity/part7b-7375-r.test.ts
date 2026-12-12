@@ -152,3 +152,32 @@ parityTest('readPageUpdatedAfter says whether a page changed after a moment (hel
   const none = await e.readPageUpdatedAfter('work', 'notes/none', '2000-01-01T00:00:00Z');
   return { past, future, none };
 });
+
+parityTest('the planner nested-loop setting is read, turned off and put back inside a transaction (no planner on Rust)', { methods: ['readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop'] }, async (e) => {
+  return e.transaction(async tx => {
+    const prior = await tx.readPlannerNestLoop();
+    await tx.disablePlannerNestLoop();
+    const off = await tx.readPlannerNestLoop();
+    await tx.restorePlannerNestLoop(prior);
+    const back = await tx.readPlannerNestLoop();
+    expect({ off, back }).toEqual({ off: 'off', back: prior });
+    return { prior, off, back };
+  });
+});
+
+parityTest('listProvenAttributionBatch and fillProvenAttribution fill what one committed request proves, once (held on Rust)', { methods: ['listProvenAttributionBatch', 'fillProvenAttribution'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/proved', note('proved'), { sourceId: 'work' });
+  await e.putPage('notes/unproved', note('unproved'), { sourceId: 'work' });
+  const revision = (await e.readLivePageRevisionText('work', 'notes/proved'))!;
+  const requestRow = await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/proved', requestId: D[0]!, done: { state: 'committed', outcome: { status: 'created_or_updated', revision } } });
+  const id = Number((await e.readLivePageIdText('work', 'notes/proved'))!);
+  const rows = (await e.listProvenAttributionBatch('pages', ['work'], id, id)) as unknown as Array<{ source_id: string; slug: string; target_id: number; request_id: string; principal_kind: string; principal_id: string }>;
+  const filled = await e.fillProvenAttribution('pages', ['work'], id, id);
+  const again = await e.fillProvenAttribution('pages', ['work'], id, id);
+  const after = await e.listProvenAttributionBatch('pages', ['work'], id, id);
+  expect({ again, after }).toEqual({ again: [], after: [] });
+  // The row id and the request's own id are generated per arm: compare what they name.
+  expect(rows.map(r => r.target_id)).toEqual([id]);
+  return { rows: rows.map(r => ({ source_id: r.source_id, slug: r.slug, principal_kind: r.principal_kind, principal_id: r.principal_id, requestIsId: r.request_id === requestRow.id })), filled: filled.map(n => n === id), again, after };
+});

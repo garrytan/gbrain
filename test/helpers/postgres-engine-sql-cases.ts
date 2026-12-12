@@ -221,6 +221,11 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'readPlannerNestLoop': 'out-of-scope:repair-attribution-backfill (member=readPlannerNestLoop; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
+  'disablePlannerNestLoop': 'out-of-scope:repair-attribution-backfill (member=disablePlannerNestLoop; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
+  'restorePlannerNestLoop': 'out-of-scope:repair-attribution-backfill (member=restorePlannerNestLoop; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
+  'listProvenAttributionBatch': 'out-of-scope:repair-attribution-backfill (member=listProvenAttributionBatch; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
+  'fillProvenAttribution': 'out-of-scope:repair-attribution-backfill (member=fillProvenAttribution; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
   'listFactExtractionRequests': 'out-of-scope:repair-failed-writes (member=listFactExtractionRequests; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
   'readLivePageIdText': 'out-of-scope:repair-failed-writes (member=readLivePageIdText; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
   'readFactsAbsorbRun': 'out-of-scope:repair-failed-writes (member=readFactsAbsorbRun; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',

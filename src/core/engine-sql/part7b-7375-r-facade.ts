@@ -2,6 +2,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { Part7b7375Base } from './part7b-7375-base.ts';
 import * as r from './part7b-7375-r.ts';
+import type { AttributionTable } from './part7b-7375-s.ts';
 
 export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   readRepairCursor(fingerprint: string) { return r.readRepairCursor(this._part7bSql, fingerprint); }
@@ -23,6 +24,11 @@ export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   readPageUpdatedAfter(sourceId: string, slug: string, at: string | Date) { return r.readPageUpdatedAfter(this._part7bSql, sourceId, slug, at); }
   listSupersedingRequests(ids: readonly string[]) { return r.listSupersedingRequests(this._part7bSql, ids); }
   listAdmittedRequestIds(requestIds: readonly string[]) { return r.listAdmittedRequestIds(this._part7bSql, requestIds); }
+  readPlannerNestLoop() { return r.readPlannerNestLoop(this._part7bSql); }
+  disablePlannerNestLoop() { return r.disablePlannerNestLoop(this._part7bSql); }
+  restorePlannerNestLoop(prior: string) { return r.restorePlannerNestLoop(this._part7bSql, prior); }
+  listProvenAttributionBatch(table: AttributionTable, sourceIds: readonly string[], first: number, last: number) { return r.listProvenAttributionBatch(this._part7bSql, table, sourceIds, first, last); }
+  fillProvenAttribution(table: AttributionTable, sourceIds: readonly string[], first: number, last: number) { return r.fillProvenAttribution(this._part7bSql, table, sourceIds, first, last); }
 }
 
 export interface Part7b7375RepairSqlMembers extends Pick<BrainEngine, 'executeRaw'> {}

@@ -1013,7 +1013,6 @@ src/core/remediation/run.ts	execute_raw	1
 src/core/repair/agent-session-facts.ts	execute_raw	9
 src/core/repair/aliases.ts	execute_raw	3
 src/core/repair/atoms-restore.ts	execute_raw	5
-src/core/repair/attribution-backfill.ts	execute_raw	5
 src/core/repair/captured-facts.ts	execute_raw	6
 src/core/repair/consolidate-ties.ts	execute_raw	3
 src/core/repair/contextual-mode.ts	execute_raw	1
@@ -1026,7 +1025,6 @@ src/core/repair/failed-writes.ts	execute_raw	1
 src/core/repair/fences.ts	execute_raw	4
 src/core/repair/file-drift-class.ts	execute_raw	12	came from #9614 and #9615 (whole-class held file-drift preview and apply), opened before this ratchet: the preview reads the held file_drift checkpoints and the source incarnation, and the apply adds its lease, progress and manifest reads and writes; these move behind typed engine methods with the next change in the repair area
 src/core/repair/file-drift.ts	execute_raw	7	+1 #9711: slugFileDriftHold reads one file_drift hold by slug for a --slug selection on a mirror
-src/core/repair/frontmatter.ts	execute_raw	2
 src/core/repair/ghost-pages.ts	execute_raw	1
 src/core/repair/label-write.ts	execute_raw	1
 src/core/repair/legacy-twins.ts	execute_raw	7
@@ -1051,7 +1049,6 @@ src/core/repair/rotation.ts	execute_raw	3
 src/core/repair/rows-behind.ts	execute_raw	1
 src/core/repair/safe-chunks.ts	execute_raw	1
 src/core/repair/secret-spans.ts	execute_raw	26	secret-spans --apply also redacts retained page_versions (selects and updates compiled_truth/frontmatter per version); no typed engine method for version redaction exists yet
-src/core/repair/segmented-mirror.ts	execute_raw	4
 src/core/repair/segmented-tiling.ts	execute_raw	7
 src/core/repair/settle.ts	execute_raw	1
 src/core/repair/slug-autoheal.ts	execute_raw	1

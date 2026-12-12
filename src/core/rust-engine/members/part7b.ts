@@ -7,6 +7,11 @@ export const PART7B_MEMBERS = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  readPlannerNestLoop: 'raw_sql',
+  disablePlannerNestLoop: 'raw_sql',
+  restorePlannerNestLoop: 'raw_sql',
+  listProvenAttributionBatch: 'pages',
+  fillProvenAttribution: 'pages',
   listFactExtractionRequests: 'persistence_journal',
   readLivePageIdText: 'pages',
   readFactsAbsorbRun: 'minion_queue',

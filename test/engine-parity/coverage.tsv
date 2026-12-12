@@ -8,8 +8,8 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1028/1268
-# part7b_7375_repair: 19/19
+# covered: 1033/1273
+# part7b_7375_repair: 24/24
 # part7b_7375_purge: 11/11
 # part7b_7375_page_scans: 10/10
 # part7b_7375_fence_scans: 8/8
@@ -289,6 +289,11 @@ listLaterRequestCounts	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_j
 readPageUpdatedAfter	part7b_7375_repair	yes	1	no	yes	yes	refuses:pages
 listSupersedingRequests	part7b_7375_repair	yes	1	no	yes	yes	refuses:persistence_journal
 listAdmittedRequestIds	part7b_7375_repair	yes	1	no	yes	yes	serves
+readPlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	refuses:raw_sql
+disablePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	refuses:raw_sql
+restorePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	refuses:raw_sql
+listProvenAttributionBatch	part7b_7375_repair	yes	1	no	yes	yes	refuses:pages
+fillProvenAttribution	part7b_7375_repair	yes	1	no	yes	yes	refuses:pages
 listWithdrawalSlugs	part7b_7375_purge	yes	1	no	yes	yes	serves
 countPurgedPageFacts	part7b_7375_purge	yes	1	no	yes	yes	serves
 listPurgedPageFactCandidates	part7b_7375_purge	yes	1	no	yes	yes	serves

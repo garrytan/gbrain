@@ -1,5 +1,6 @@
 /** Part 7b (7.3 purge and 7.5 repair): the BrainEngine members of group r, the statements the repair and purge-replay callers still ran through `executeRaw`. */
 import type { RequestState, WriteRequest } from '../persistence/model.ts';
+import type { AttributionTable } from '../engine-sql/part7b-7375-s.ts';
 import type { ExtractionRequestRow, LostCallerWriteRow, CommittedSlugSpan, CommittedDigestSpan, SupersessionRow } from '../engine-sql/part7b-7375-r.ts';
 
 export interface Part7b7375RepairMembers {
@@ -42,4 +43,15 @@ export interface Part7b7375RepairMembers {
   listSupersedingRequests(ids: readonly string[]): Promise<SupersessionRow[]>;
   /** The request ids among `requestIds` the journal already holds (repair segmented-mirror apply). */
   listAdmittedRequestIds(requestIds: readonly string[]): Promise<string[]>;
+
+  /** The query planner's `enable_nestloop` setting in force (repair attribution-backfill; a store with no planner has none and never asks). */
+  readPlannerNestLoop(): Promise<string>;
+  /** Turns the planner's nested loops off for the rest of the transaction (repair attribution-backfill). */
+  disablePlannerNestLoop(): Promise<void>;
+  /** Puts the planner's `enable_nestloop` back to `prior` for the rest of the transaction (repair attribution-backfill). */
+  restorePlannerNestLoop(prior: string): Promise<void>;
+  /** The source and slug of each `table` row in ids `first`..`last` of `sourceIds` that exactly one committed request proves and whose attribution is unset (repair attribution-backfill fillBatch). */
+  listProvenAttributionBatch(table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<Array<{ source_id: string; slug: string }>>;
+  /** Sets the attribution of those rows from the request that proves each, only while still unset; the ids it filled, ascending as the store answers (repair attribution-backfill fillBatch; run it in the batch's transaction). */
+  fillProvenAttribution(table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<number[]>;
 }

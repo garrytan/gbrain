@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as r from '../src/core/engine-sql/part7b-7375-r.ts';
+import { ATTRIBUTION_PHASES, attributionProvenSql } from '../src/core/engine-sql/part7b-7375-s.ts';
 
 /**
  * Master SQL pins for the group r members. Each text and bind vector below is copied from the caller at master 509054b0be
@@ -93,4 +94,30 @@ test('failed-writes.ts refused-write censuses bind the source ids and operations
   expect(calls[1]!.params).toEqual([['s'], ['put_page']]);
   expect(calls[0]!.text).toContain("jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string'");
   expect(calls[0]!.text).toContain('ORDER BY r.sequence');
+});
+
+// ---- attribution-backfill.ts (text from `git show 509054b0be:src/core/repair/attribution-backfill.ts`; the proof joins are pinned in part7b-7375-s-master-sql-pin.test.ts) ----
+test('attribution-backfill.ts planner setting statements are master\'s text and binds', async () => {
+  const { exec, calls } = recorder([[{ prior: 'on' }], [], []]);
+  expect(await r.readPlannerNestLoop(exec as never)).toBe('on');
+  await r.disablePlannerNestLoop(exec as never);
+  await r.restorePlannerNestLoop(exec as never, 'on');
+  expect(calls).toEqual([
+    { text: "SELECT current_setting('enable_nestloop') AS prior", params: undefined },
+    { text: 'SET LOCAL enable_nestloop = off', params: undefined },
+    { text: "SELECT set_config('enable_nestloop', $1, true)", params: ['on'] },
+  ]);
+});
+
+test('attribution-backfill.ts fillBatch read and update are master\'s text and binds', async () => {
+  const { exec, calls } = recorder([[], [{ id: 4 }, { id: '9' }]]);
+  await r.listProvenAttributionBatch(exec as never, 'pages', ['a'], 3, 10);
+  expect(await r.fillProvenAttribution(exec as never, 'page_versions', ['a'], 3, 10)).toEqual([4, 9]);
+  const phase = ATTRIBUTION_PHASES[0]!, versions = ATTRIBUTION_PHASES[1]!;
+  expect(calls[0]).toEqual({ text: attributionProvenSql(phase, true), params: [['a'], 3, 10] });
+  expect(calls[1]!.params).toEqual([['a'], 3, 10]);
+  expect(calls[1]!.text).toBe(`UPDATE page_versions t SET write_request_id = c.request_id::uuid, write_principal_kind = c.principal_kind, write_principal_id = c.principal_id
+         FROM (${attributionProvenSql(versions, true)}) c
+        WHERE t.id = c.target_id AND t.write_request_id IS NULL AND t.write_principal_kind IS NULL
+       RETURNING t.id`);
 });

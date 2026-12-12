@@ -21,7 +21,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { ATTRIBUTION_PHASES as PHASES, attributionProvenSql as provenSql } from '../engine-sql/part7b-7375-s.ts';
+import { ATTRIBUTION_PHASES as PHASES } from '../engine-sql/part7b-7375-s.ts';
 import { validateSlug } from '../utils.ts';
 import type { RepairHandler, RepairItem, RepairScope } from './core.ts';
 
@@ -39,11 +39,11 @@ const BATCH = 1000;
 async function withoutNestedLoops<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
   if (lacksRawSql(engine)) return fn(engine);
   return engine.transaction(async tx => {
-    const [{ prior }] = await tx.executeRaw<{ prior: string }>("SELECT current_setting('enable_nestloop') AS prior");
-    await tx.executeRaw('SET LOCAL enable_nestloop = off');
+    const prior = await tx.readPlannerNestLoop();
+    await tx.disablePlannerNestLoop();
     const result = await fn(tx);
     // SET LOCAL outlives a released savepoint, so a nested caller gets its own setting back.
-    await tx.executeRaw("SELECT set_config('enable_nestloop', $1, true)", [prior]);
+    await tx.restorePlannerNestLoop(prior);
     return result;
   });
 }
@@ -52,19 +52,12 @@ interface BatchRange { phase: number; first: number; last: number; source_ids: s
 
 async function fillBatch(engine: BrainEngine, range: BatchRange): Promise<number> {
   const phase = PHASES[range.phase];
-  const params = [range.source_ids, range.first, range.last];
   return withoutNestedLoops(engine, async tx => {
-    const rows = await tx.executeRaw<{ source_id: string; slug: string }>(provenSql(phase, true), params);
+    const rows = await tx.listProvenAttributionBatch(phase.table, range.source_ids, range.first, range.last);
     if (!rows.length) return 0;
     const keys = rows.flatMap(row => { try { validateSlug(row.slug); return [{ sourceId: row.source_id, slug: row.slug }]; } catch { return []; } });
     await tx.lockPageKeys(keys);
-    const [requestCol, kindCol, idCol] = phase.columns;
-    const updated = await tx.executeRaw<{ id: number }>(
-      `UPDATE ${phase.table} t SET ${requestCol} = c.request_id::uuid, ${kindCol} = c.principal_kind, ${idCol} = c.principal_id
-         FROM (${provenSql(phase, true)}) c
-        WHERE t.id = c.target_id AND t.${requestCol} IS NULL AND t.${kindCol} IS NULL
-       RETURNING t.id`, params);
-    return updated.length;
+    return (await tx.fillProvenAttribution(phase.table, range.source_ids, range.first, range.last)).length;
   });
 }
 

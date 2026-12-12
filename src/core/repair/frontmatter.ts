@@ -221,8 +221,7 @@ function resolution(hold: Pick<ContentRefusal, 'code' | 'reason' | 'key' | 'line
 /** The managed owner root, or the legacy checkout, of each source in scope; others are residuals. */
 async function sourceRoots(engine: BrainEngine, scope: RepairScope, residuals: Record<string, number>, warnings: string[]): Promise<SourceRoot[]> {
   const managed = await managedPersistenceEnabled(engine);
-  const rows = await engine.executeRaw<{ id: string; incarnation: string; local_path: string | null }>(
-    'SELECT id, incarnation::text AS incarnation, local_path FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+  const rows = await engine.listSourceIncarnations(scope.source_ids);
   const roots: SourceRoot[] = [];
   for (const row of rows) {
     if (managed) {
@@ -234,7 +233,7 @@ async function sourceRoots(engine: BrainEngine, scope: RepairScope, residuals: R
       }
       continue;
     }
-    const root = row.local_path ?? (row.id === 'default' ? await engine.getConfig('sync.repo_path') : null);
+    const root = (await engine.readSourceRow(row.id))?.local_path ?? (row.id === 'default' ? await engine.getConfig('sync.repo_path') : null);
     if (root && existsSync(root)) roots.push({ sourceId: row.id, incarnation: row.incarnation, mode: 'legacy', root });
   }
   return roots;
@@ -253,16 +252,14 @@ function markdownFiles(root: string): string[] {
 }
 
 const TOMBSTONE_PAGE = 1000;
-interface PageRow { id: number; slug: string; source_path: string; revision: string; title: string; head: string }
+interface PageRow { id: number; slug: string; source_path: string; revision: string; title: string; head: string | null }
 
 /**
  * Each recorded origin's canonical live page (#6948: twins resolve to the page whose slug the file derives, else stay ambiguous),
  * and each recorded origin's soft-deleted page slugs, from one read.
  */
 async function pagesByOrigin(engine: BrainEngine, sourceId: string): Promise<{ live: Map<string, PageRow | { ambiguous: string[] }>; deleted: Map<string, string[]> }> {
-  const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, knowledge_revision::text AS revision, title,
-      left(compiled_truth, 400) AS head
-    FROM pages WHERE source_id=$1 AND source_path IS NOT NULL AND deleted_at IS NULL ORDER BY slug`, [sourceId]);
+  const rows = await engine.listPagesByOriginPath(sourceId);
   const grouped = new Map<string, PageRow[]>();
   for (const row of rows) grouped.set(row.source_path, [...grouped.get(row.source_path) ?? [], { ...row, id: Number(row.id) }]);
   // The soft-deleted pages' slugs per recorded origin, by slug as the single read ordered them (the tombstone read answers by id).
@@ -303,7 +300,7 @@ function slugTitle(slug: string): string {
 /** Database-side damage worth a re-import from the canonical file. */
 function pageDamage(page: PageRow | undefined, content: string): string | null {
   if (!page) return null;
-  if (EMBEDDED_BLOCK.test(page.head)) return 'its stored body begins with an embedded frontmatter block';
+  if (EMBEDDED_BLOCK.test(page.head ?? '')) return 'its stored body begins with an embedded frontmatter block';
   const titleLine = /^---[^\n]*\n[\s\S]*?^title:[ \t]*\S/m.test(content.replace(/^\uFEFF/, ''));
   if (titleLine && page.title === slugTitle(page.slug)) return 'its stored title was derived from the slug although the file names a title';
   return null;
