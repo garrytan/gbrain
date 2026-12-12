@@ -448,6 +448,15 @@ export const RESOLVE_PARENT_SQL = `UPDATE minion_jobs SET status = 'waiting', st
                  AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
              )`;
 
+/** `RESOLVE_PARENT_SQL` as failJob sends it after `remove_dep`, `ignore` or `continue`: the main branch indented it two spaces deeper there. */
+const RESOLVE_PARENT_AFTER_FAIL_SQL = `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
+             WHERE id = $1 AND status = 'waiting-children'
+               AND NOT EXISTS (
+                 SELECT 1 FROM minion_jobs
+                 WHERE parent_job_id = $1
+                   AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
+               )`;
+
 /**
  * Throws when the finished row does not decode as the job MinionQueue returns (`rowToMinionJob`). completeJob and failJob
  * call it right after their UPDATE and cancelJobs (jobs-queue.ts) before it returns, all inside the transaction, so a
@@ -558,7 +567,7 @@ export async function failJob(
         await tx.executeRaw(`UPDATE minion_jobs SET parent_job_id = NULL, updated_at = now() WHERE id = $1`, [row.id]);
       }
       // 'remove_dep', 'ignore' and 'continue': the last child to finish through this path still wakes the parent.
-      await tx.executeRaw(RESOLVE_PARENT_SQL, [parentId]);
+      await tx.executeRaw(RESOLVE_PARENT_AFTER_FAIL_SQL, [parentId]);
     }
   }
   if (terminal && row.remove_on_fail === true) await tx.executeRaw(`DELETE FROM minion_jobs WHERE id = $1`, [row.id]);
