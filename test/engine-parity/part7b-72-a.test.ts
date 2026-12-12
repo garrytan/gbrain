@@ -623,7 +623,7 @@ parityTest('an id that is not a whole number is refused by every engine the same
     liveTier: await settleExact(() => e.readLiveFactRowTier(SRC, 'w/page', 1.5, 'whole row')), rowTier: await settleExact(() => e.readRowTrustTier('facts', id + 0.5)),
   };
   // The whole-number check is per column: the int8 ids name bigint in the cast's message, the int4 page ids and row numbers name integer.
-  const syntax = (type: 'integer' | 'bigint', text: string) => ({ rejected: true, code: '22P02', message: `invalid input syntax for type ${type}: "${text}"` });
+  const syntax = (type: 'integer' | 'bigint', text: string) => ({ rejected: true as const, code: '22P02', message: `invalid input syntax for type ${type}: "${text}"` });
   expect(refused).toEqual({
     factTier: syntax('bigint', '1.5'), factTierNaN: syntax('bigint', 'NaN'), entity: syntax('bigint', String(id + 0.5)),
     hasTake: syntax('integer', String(pageId + 0.5)), takeRows: syntax('integer', String(pageId + 0.5)), inline: syntax('integer', String(pageId + 0.5)),
