@@ -5,7 +5,7 @@
 mod common;
 
 use common::TempDir;
-use gbrain_store::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT};
+use gbrain_store::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, STORE_CORRUPT};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::sources::SourceInput;
@@ -949,4 +949,78 @@ fn hide_source_mentions_makes_an_entry_citing_a_hidden_page_no_sighting_for_get_
         seen("people/alice-example", privacy)["last_date"],
         json!("2026-07-02")
     );
+}
+
+#[test]
+fn on_this_day_refuses_a_stored_entry_whose_date_is_not_a_day_instead_of_panicking() {
+    // A record an older build left behind: the date column is free text in the stored JSON, and
+    // `202` ends before byte 4, `202\u{e9}-07-01` has a character across it.
+    for stored in [
+        "202",
+        "202\u{e9}-07-01",
+        "",
+        "2026-7-1",
+        "2026-07-01 junk",
+        "2026-07-0\u{e9}",
+    ] {
+        let mut b = Brain::new("tq-otd-corrupt");
+        let page = b.page("life/diary/history", "default", json!({}));
+        let event = b.event(
+            "life/events/2026-06-18-001",
+            "default",
+            "2026-06-18T09:00:00Z",
+            json!({"kind": "meeting"}),
+        );
+        b.entry("life/diary/history", "2025-06-18", "last year");
+        b.project(page, event, stored, "left behind");
+        let options: OnThisDayOptions =
+            serde_json::from_value(json!({"date": "2026-06-18"})).unwrap();
+        let error = b.store.get_on_this_day(&options).unwrap_err();
+        assert_eq!(error.code, STORE_CORRUPT, "{stored:?}");
+    }
+}
+
+#[test]
+fn a_removal_whose_date_has_text_after_the_time_is_refused_and_nothing_goes() {
+    let b = Brain::new("tq-remove-suffix");
+    let page = b.page("people/prune-suffix", "default", json!({}));
+    b.entry("people/prune-suffix", "2026-07-01", "ordinary");
+    b.entry("people/prune-suffix", "2026-07-02", "second");
+    let row = |summary: &str, date: &str| json!({"id": id_of(&b, "people/prune-suffix", summary), "date": date, "source": "diary", "summary": summary, "detail": "", "removed": true});
+    for date in [
+        "2026-07-01 gibberish",
+        "2026-07-01T12:00:00 gibberish",
+        "2026-07-01 25:00:00",
+        "2026-07-01T",
+    ] {
+        // A good row first: the whole batch is refused before any delete.
+        let error = b
+            .store
+            .remove_timeline_rows(
+                page as i64,
+                &removals(json!([row("second", "2026-07-02"), row("ordinary", date)])),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, INVALID_ARGUMENT, "{date:?}");
+        assert_eq!(rows_of(&b, "people/prune-suffix").len(), 2, "{date:?}");
+    }
+    // A time after the day is what the date cast reads past, so those rows still match.
+    let out = b
+        .store
+        .remove_timeline_rows(
+            page as i64,
+            &removals(json!([
+                row("ordinary", "2026-07-01 12:00:00"),
+                row("second", "2026-07-02T08:30:00.5+05:30")
+            ])),
+        )
+        .unwrap();
+    assert_eq!(
+        out,
+        json!([
+            {"date": "2026-07-01", "removed": true},
+            {"date": "2026-07-02", "removed": true}
+        ])
+    );
+    assert!(rows_of(&b, "people/prune-suffix").is_empty());
 }

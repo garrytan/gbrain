@@ -779,6 +779,51 @@ mod tests {
             .id
     }
 
+    /// The `::date` cast reads the whole text: a time after the day must be a time, and anything
+    /// else after it is refused as Postgres refuses it (`invalid input syntax for type date`).
+    #[test]
+    fn parse_date_reads_the_whole_text_and_refuses_a_suffix_that_is_not_a_time() {
+        for (text, day) in [
+            ("2026-07-01", "2026-07-01"),
+            ("  2026-07-01  ", "2026-07-01"),
+            ("2026/07/01", "2026-07-01"),
+            ("2026-07-01 12:00", "2026-07-01"),
+            ("2026-07-01 12:00:00", "2026-07-01"),
+            ("2026-07-01T12:00:00", "2026-07-01"),
+            ("2026-07-01T12:00:00.123456", "2026-07-01"),
+            ("2026-07-01T12:00:00Z", "2026-07-01"),
+            ("2026-07-01 12:00:00+05:30", "2026-07-01"),
+            ("2026-07-01 12:00:00 -0800", "2026-07-01"),
+            ("2026-07-01 12:00:00-08", "2026-07-01"),
+            ("2026-07-01 12:00:60", "2026-07-01"),
+            ("2026-07-01 24:00:00", "2026-07-01"),
+        ] {
+            assert_eq!(parse_date(text).unwrap(), day, "{text:?}");
+        }
+        for text in [
+            "2026-07-01 gibberish",
+            "2026-07-01 12:00:00 gibberish",
+            "2026-07-01T",
+            "2026-07-01 12",
+            "2026-07-01 12:00:00Zjunk",
+            "2026-07-01 12:00:00.x",
+            "2026-07-01 12:00:00+",
+            "2026-07-01 12:00:00+24",
+            "2026-07-01 12:00:00+05:3",
+            "2026-07-01 \u{e9}",
+            "2026-07-01 12:00:00 \u{754c}",
+            "2026-07-01 25:00:00",
+            "2026-07-01 12:60:00",
+            "2026-07-01 12:00:61",
+            "2026-07-01 24:00:01",
+            "2026-07-01 24:01:00",
+            "2026-02-30 12:00:00",
+        ] {
+            let error = parse_date(text).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{text:?}");
+        }
+    }
+
     fn entry(id: u64, page_id: u64, date: &str, summary: &str, at: i64) -> TimelineRecord {
         TimelineRecord {
             id,
