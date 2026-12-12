@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derivation-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) derivation sweep removes a completed empty record only within its source [239.81ms]
+(pass) derivation sweep honors a zero budget and then resumes the record [134.98ms]
+[pglite arm] test/engine-parity/derivation-sweep-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derivation-sweep-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 32 expect() calls
+Ran 2 tests across 1 file. [4.64s]

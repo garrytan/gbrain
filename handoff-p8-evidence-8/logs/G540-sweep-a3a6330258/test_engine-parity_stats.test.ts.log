@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/stats.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: stats without vectors > getStats counts chunks, links, tags and timeline entries, by scope, and an empty sourceIds matches nothing [499.05ms]
+(pass) engine parity: stats without vectors > getHealth counts dead links, entity coverage over the threshold, orphans and the most connected pages [402.41ms]
+(pass) engine parity: stats without vectors > getHealth by scope: below the entity threshold, an unknown source and an empty sourceIds [290.85ms]
+[gbrain] warn code=pg_statement_build_failed error=UNDEFINED_VALUE pool=read sql=INSERT_ingest_log param=$2 cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=UNDEFINED_VALUE pool=read sql=INSERT_ingest_log param=$4 cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=UNDEFINED_VALUE pool=read sql=INSERT_ingest_log param=$5 cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) engine parity: stats without vectors > logIngest stores JSON values and refuses missing columns; getIngestLog limits and scopes [189.18ms]
+(pass) engine parity: stats without vectors > listEnrichCandidates skips deleted, enriched, dream-generated and thick pages, and skips mentions and amends links [333.34ms]
+(pass) engine parity: stats without vectors > findAnomalies with no activity, an empty brain and a scope with no pages [280.80ms]
+[pglite arm] test/engine-parity/stats.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/stats.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/stats.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 69 expect() calls
+Ran 6 tests across 1 file. [6.27s]

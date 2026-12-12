@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-7375-r.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the repair cursor is written, replaced, read and dropped under its fingerprint [231.87ms]
+(pass) readJournalCounterTotals and listRequestStates read the counters and states the journal holds [133.20ms]
+(pass) page and journal lookups by slug and by request id answer the same: id, revision, row, states, admitted ids [221.18ms]
+(pass) listFactExtractionRequests lists the managed entity requests of the given input digests, in the given sources [237.78ms]
+(pass) readFactsAbsorbRun reads the newest facts-absorb job under a key, and none for another key or name [144.58ms]
+(pass) listLostCallerWrites and countCompactedCallerRefusals census the refused caller writes, with their pin and revision verdicts [484.71ms]
+(pass) listCommittedSlugSpans and listCommittedDigestSpans span the committed requests of a slug [234.62ms]
+(pass) listLaterRequestCounts and listSupersedingRequests count and name what came after a refused request [261.24ms]
+(pass) readPageUpdatedAfter says whether a page changed after a moment, for a live, a deleted and a missing page [154.59ms]
+(pass) the planner nested-loop setting is read, turned off and put back inside a transaction [138.11ms]
+(pass) listProvenAttributionBatch and fillProvenAttribution fill the pages and facts one committed request proves, once, inside the id range [464.02ms]
+(pass) the purge tombstone reads list what names a request, and hasPurgeTombstoneForRequest finds each kind [155.28ms]
+(pass) the restore coverage reads list the newest restored event of each source and tell whether an incarnation has coverage [215.72ms]
+(pass) the purge replay reads find the page, facts, takes and pages an intent names, and setWriteSources scopes the transaction [266.95ms]
+[pglite arm] test/engine-parity/part7b-7375-r.test.ts: 14 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-r.test.ts: 14 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-r.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 257 expect() calls
+Ran 14 tests across 1 file. [7.68s]

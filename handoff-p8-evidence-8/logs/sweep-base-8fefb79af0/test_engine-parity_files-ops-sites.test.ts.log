@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/files-ops-sites.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: files commands and file operations statements > the command upserts write a row, merge the metadata on a repeat, and the list reads see it [221.29ms]
+(pass) engine parity: files commands and file operations statements > readSourceLocalPathForVerify, sourceIdExists and readPageIdInSource read the source and page a file attaches to [169.25ms]
+(pass) engine parity: files commands and file operations statements > the file operations read the owner of a path, claim it for a page, keep it on a page-less upsert and register once [159.02ms]
+(pass) engine parity: files commands and file operations statements > the readable file reads hide a private page's attachment from a caller that excludes private pages [299.96ms]
+(pass) engine parity: files commands and file operations statements > a file names its page loosely, so a private page in any source hides it, a deleted one too, and a page id is read per source [346.41ms]
+(pass) engine parity: files commands and file operations statements > the lists stop at 100 rows after the readable filter, and the verify list at 1000 [336.14ms]
+(pass) engine parity: files commands and file operations statements > an upload binds the live page at its slug, a rename moves the file with the page, and an upload racing a rename takes the new slug (#10235, #10294) [205.61ms]
+(pass) engine parity: files commands and file operations statements > a write that names a source or page that does not exist writes nothing, and a claim on a missing path is a no-op [119.33ms]
+(pass) engine parity: files commands and file operations statements > a repeat upsert merges the new metadata keys into the stored object, in key order, and an operation upsert keeps the other keys [115.60ms]
+(pass) engine parity: files commands and file operations statements > a sync upsert binds no page on insert and keeps the row's page id and slug on a repeat [123.94ms]
+[pglite arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/files-ops-sites.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 148 expect() calls
+Ran 10 tests across 1 file. [5.72s]

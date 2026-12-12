@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-off-cost.test.ts:
+84 |   expect(factory.samePrototypeAsDirect).toBe(true);
+85 |   expect(factory.constructorName).toBe(direct.constructorName);
+86 |   expect(factory.protoNames).toEqual(direct.protoNames);
+87 |   expect(factory.ownKeys.filter((key) => !direct.ownKeys.includes(key))).toEqual(['disconnect']);
+88 |   expect(direct.ownKeys.filter((key) => !factory.ownKeys.includes(key))).toEqual([]);
+89 |   for (const name of [...factory.ownKeys, ...factory.protoNames]) expect(name).not.toMatch(/shadow|follow/i);
+                                                                                        ^
+error: expect(received).not.toMatch(expected)
+
+Expected substring or pattern: not /shadow|follow/i
+Received: "listSharedSkillFollowSources"
+
+      at expectSameEngineObject (/var/tmp/p8/wt-g540rr/test/helpers/shadow-off-cost.ts:89:84)
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/shadow-off-cost.test.ts:59:5)
+(fail) shadow mode off costs nothing (PGLite) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [10092.22ms]
+(pass) shadow mode off costs nothing (PGLite) > no hook module is loaded in the process, only the factory's own state.ts check [0.33ms]
+(pass) shadow mode off costs nothing (PGLite) > a fixed batch of writes sends the database the same statements as a direct engine [1.37ms]
+(pass) shadow mode off costs nothing (PGLite) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine [0.54ms]
+
+ 3 pass
+ 1 fail
+ 898 expect() calls
+Ran 4 tests across 1 file. [10.60s]

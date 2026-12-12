@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-7375-s.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) countLiveFileBackedPages counts the live pages of one source that record an origin [329.69ms]
+(pass) listOriginTwinGroups lists the origins two live pages record, by origin and bounded by the limit [186.13ms]
+(pass) listLegacyOriginPairs pairs a page recording prefix+origin with the live page recording the origin [269.94ms]
+(pass) countSegmentedOriginPages and listSegmentedSourcePageSlugs read the live segmented pages [475.38ms]
+(pass) listProvenAttributionTargets and countUnfilledAttribution read the rows a committed request proves [357.28ms]
+(pass) listProvenAttributionTargets refuses a table attribution-backfill does not fill, before any read [94.18ms]
+(pass) listFailedWriteRequests lists the refused requests of a source, by sequence, and one by id [224.41ms]
+(pass) listFailedWriteRequests lists a moved-entity fact request only when asked, and drops one a later request recovered [173.16ms]
+(pass) listAccessReaderDrift lists no page whose stored readers differ from its frontmatter, on every arm [158.31ms]
+(pass) listSourceIncarnations lists the named sources that exist by id, with the incarnation the source reads [113.09ms]
+[pglite arm] test/engine-parity/part7b-7375-s.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-s.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-s.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 136 expect() calls
+Ran 10 tests across 1 file. [6.50s]

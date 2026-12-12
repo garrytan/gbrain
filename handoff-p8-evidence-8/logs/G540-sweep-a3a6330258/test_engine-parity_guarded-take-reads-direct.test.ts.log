@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/guarded-take-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) held take rows compare a named writer and exclude other pages [273.50ms]
+(pass) guarded takes identify removed above-writer rows and empty inputs [195.67ms]
+[pglite arm] test/engine-parity/guarded-take-reads-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/guarded-take-reads-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/guarded-take-reads-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 26 expect() calls
+Ran 2 tests across 1 file. [4.58s]

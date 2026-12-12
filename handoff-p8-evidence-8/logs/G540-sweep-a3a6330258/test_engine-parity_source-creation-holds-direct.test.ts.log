@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/source-creation-holds-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) source creation preserves configuration and its exclusive lock has no read result [207.35ms]
+(pass) source creation reports duplicate id and name constraints without dropping their SQL fields [110.81ms]
+(pass) source creation preserves SQL acceptance of source IDs outside the native record grammar [94.00ms]
+(pass) page embedding holds retain size source and slug filters [178.58ms]
+[pglite arm] test/engine-parity/source-creation-holds-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-creation-holds-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-creation-holds-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 53 expect() calls
+Ran 4 tests across 1 file. [5.04s]

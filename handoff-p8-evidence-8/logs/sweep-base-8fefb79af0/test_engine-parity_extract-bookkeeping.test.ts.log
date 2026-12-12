@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/extract-bookkeeping.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extract bookkeeping > the rollup upsert inserts a day row, adds each later event to it and counts halts under their reason [215.37ms]
+(pass) engine parity: extract bookkeeping > the receipt reads answer null for no page, the page a slug holds, and whether its chunks are sealed [144.45ms]
+(pass) engine parity: extract bookkeeping > the one-kind 7-day rollup sums the kind's recent days, leaves out older days and other kinds, and is all null for a kind with no rows [110.08ms]
+(pass) engine parity: extract bookkeeping > the ontology rival is the newest open active row of the slot other than the excluded one, with its trust tier [105.73ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.11ms]
+[pglite arm] test/engine-parity/extract-bookkeeping.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/extract-bookkeeping.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/extract-bookkeeping.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 50 expect() calls
+Ran 5 tests across 1 file. [4.21s]

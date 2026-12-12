@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-links-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 6a links capability proof > relationship keys become stale from typed evidence, clear after state is written, and remove the manual producer after the transition is deleted [353.97ms]
+(pass) Part 6a links capability proof > probePageTypes exposes only plan-dependent multi-type ordering on the SQL arms [141.06ms]
+(pass) Part 6a links capability proof > page probes and sizes observe live populated pages while private and deleted rows stay outside their declared read controls [277.61ms]
+(pass) Part 6a links capability proof > twin relationship moves preserve live typed evidence on the survivor and report the moved relationship state [172.64ms]
+(pass) Part 6a links capability proof > page-status references sort bytewise across en_US-sensitive slugs while preserving duplicate references [164.87ms]
+(pass) Part 6a links capability proof > long-page sizes accept the int4 lower bound and return each qualifying page by ascending id [168.59ms]
+(pass) Part 6a links capability proof > an equal twin and survivor rewrites external relationships as SQL does [146.00ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) Part 6a lineage closure [pglite] > probePageTypes hides the marked SQL row and Rust refuses (unguarded) [11.76ms]
+(pass) Part 6a lineage closure [pglite] > readLongPageSizes hides the marked SQL row and Rust refuses (unguarded) [5.97ms]
+(pass) Part 6a lineage closure [pglite] > listPageStatusByRef hides the marked SQL row and Rust refuses (unguarded) [5.89ms]
+(pass) Part 6a lineage closure [pglite] > probePageTypes hides the marked SQL row and Rust refuses (row_security) [10.52ms]
+(pass) Part 6a lineage closure [pglite] > readLongPageSizes hides the marked SQL row and Rust refuses (row_security) [5.65ms]
+(pass) Part 6a lineage closure [pglite] > listPageStatusByRef hides the marked SQL row and Rust refuses (row_security) [5.57ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 6a lineage closure [postgres] > probePageTypes hides the marked SQL row and Rust refuses (unguarded) [11.02ms]
+(pass) Part 6a lineage closure [postgres] > readLongPageSizes hides the marked SQL row and Rust refuses (unguarded) [3.80ms]
+(pass) Part 6a lineage closure [postgres] > listPageStatusByRef hides the marked SQL row and Rust refuses (unguarded) [3.79ms]
+(pass) Part 6a lineage closure [postgres] > probePageTypes hides the marked SQL row and Rust refuses (row_security) [7.95ms]
+(pass) Part 6a lineage closure [postgres] > readLongPageSizes hides the marked SQL row and Rust refuses (row_security) [3.44ms]
+(pass) Part 6a lineage closure [postgres] > listPageStatusByRef hides the marked SQL row and Rust refuses (row_security) [3.15ms]
+[pglite arm] test/engine-parity/part6-links-proof.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-links-proof.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-links-proof.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 19 pass
+ 0 fail
+ 212 expect() calls
+Ran 19 tests across 1 file. [13.50s]

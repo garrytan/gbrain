@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-74-a1.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listSessionFactsForClassification lists active user-or-unattributed lane facts by id, and only the named ids [254.50ms]
+(pass) listSessionFactTwins reports the owner twin outside the lanes and the sessions of the lane twins [138.50ms]
+(pass) listCapturedFactsForClassification carries each fact's fingerprint and whether a legitimate twin exists [126.55ms]
+(pass) listSettledSessionFacts and listOtherAttributedFactIds answer the named facts that read back as other [163.67ms]
+(pass) listFenceRewriteRows and listExpiredFactIds read the claim and row number, and the facts that read back expired [112.53ms]
+(pass) listAgentSessionTakeCandidates lists the open self fact takes with their consolidated facts, and listInactiveTakeIds the retired ones [227.77ms]
+(pass) listPagelessEntityFacts groups the facts no live page answers for, and readEntityRehomeState reads both pages and the movable ids [228.88ms]
+(pass) readRepairBrainId answers the brain id the preview hash binds, the same one every time [122.31ms]
+[pglite arm] test/engine-parity/part7b-74-a1.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-a1.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-a1.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 269 expect() calls
+Ran 8 tests across 1 file. [5.29s]

@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/search-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: search reads > hasSupersedeEdges and supersedingPageSlugs: same-source live superseder only, policy scoped [445.90ms]
+(pass) engine parity: search reads > supersedingPageSlugs: a read that cannot run rejects instead of answering an empty map; an edge written after an empty answer is seen at once [142.61ms]
+(pass) engine parity: search reads > structuralExactLookup: a replaced page never takes the identity slot, on every arm, and a healthy read reports no degraded stage [181.46ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: search reads > hybridSearch: on a brain with a supersedes link the existence probe runs once, then every search reuses the answer; with none it runs on every search [532.96ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: the refs a rename made canonical, per source and policy [231.40ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [165.47ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: a policy reads only live pages the caller may see; no policy reads every page row [415.87ms]
+(pass) engine parity: search reads > resolveAliases: excludePrivate hides the aliases of private pages, as hybrid search passes it [257.14ms]
+(pass) engine parity: search reads > resolveAliases: a private page titled like a derived alias shadows it only for a caller that may read the page [159.79ms]
+(pass) engine parity: search reads > pageCollapseFacts: every page row answers by id, any source or deletion, with text-cast frontmatter and code-point bounds [169.23ms]
+(pass) engine parity: search reads > pageCollapseFacts: redirect target, bounded body length, md5 of a substantial body and its lead [184.37ms]
+(pass) engine parity: search reads > slugsEndingIn: live slugs equal to or ending in /word, LIKE-escaped, at most two [203.51ms]
+(pass) engine parity: search reads > generatedPagesIn, livePageIdsAt and pagesLinkingTo: the generated-page demotion reads [168.66ms]
+(pass) engine parity: search reads > slugsEndingIn: case-sensitive literal suffix after a slash, whole-slug match, exact source, restored pages [172.54ms]
+(pass) engine parity: search reads > generatedPagesIn: soft-deleted and other-source pages count, a JSON true or the text "true" at the top level only [206.47ms]
+(pass) engine parity: search reads > livePageIdsAt: one id per live page however often its ref repeats, source and slug together, restored pages [178.55ms]
+(pass) engine parity: search reads > cosinesByChunkIds: text-space cosine per visible embedded chunk; unembedded and deleted chunks are absent [207.99ms]
+(pass) engine parity: search reads > countOnboardSignal: the six onboarding counts under a per-source entity-type filter [239.20ms]
+(pass) engine parity: search reads > supersedingPageSlugs: a policy adds the live filter on both pages and the origin page; the source rule always holds [304.47ms]
+(pass) engine parity: search reads > pagesLinkingTo: ranking links from the listed pages to the targets, deleted linkers included, amends excluded [286.82ms]
+[pglite arm] test/engine-parity/search-reads.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-reads.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search-reads.test.ts: 16 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 20 pass
+ 0 fail
+ 311 expect() calls
+Ran 20 tests across 1 file. [8.97s]

@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-72-b.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) countRelinkCandidates counts the entity-less active facts a fence row owns, in the asked source only [263.99ms]
+(pass) listRelinkCandidateRows lists the loose active facts after an id, from a time, at most the limit [189.28ms]
+(pass) listRelinkCandidateRows from a time keeps only the facts saved since it [485.52ms]
+(pass) countUnfencedFactGroups counts the unfenced rows per source, entity and live page, for one source or all [231.45ms]
+(pass) listUnfencedFactRows lists the fenceable rows of the named sources in source, entity, id order [291.66ms]
+(pass) listUnfencedFactRows lists in byte order of source and entity, whatever the server locale [168.40ms]
+(pass) listUnfencedFactRows flags a row a write-gate flag receipt suppresses, at or below the agent tier only [200.64ms]
+(pass) listHeldFenceFactRows lists a page's live fence rows by position, a conversation extractor's rows and expired rows apart [133.92ms]
+(pass) listHeldHomeRows lists the rows a holding page holds about another entity, with whether the entity page is live [250.48ms]
+(pass) listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held [180.88ms]
+(pass) listOrphanedFenceRows lists the live fence rows whose page is gone or deleted, in id order, for one source [207.22ms]
+(pass) listLiveEntityPages lists the live, non-retired pages of any type named, and marks a private page as not world-readable [284.21ms]
+(pass) listLiveEntityPages marks a page under a restricted folder as not world-readable [160.08ms]
+(pass) listLivePersonTitles lists the live, non-retired person pages named, with their titles [175.12ms]
+(pass) listPageAliasNames lists the alias rows of the named pages of the source, and nothing for no pages [156.92ms]
+(pass) listCaptureDuplicateCandidates lists the live facts of the source with the same fingerprint, newest first, at most the scan limit [205.74ms]
+(pass) listCaptureDuplicateCandidates leaves out a replaced page's own conversation rows and the facts of a member's page [120.73ms]
+(pass) listFactsFromQuotedPages finds facts from a quoted page by slug or backstop session in their own source, deleted pages included [181.51ms]
+(pass) listFactsFromQuotedPages follows a derivation input edge to a quoted page [206.64ms]
+(pass) readReviewAcceptedMark finds an expired fact whose context carries the mark, in the asked source [201.96ms]
+(pass) readSupersessionReplacement reads the replacement's fence row, whether both facts share a page, and both validity starts and the old end [127.35ms]
+(pass) readWithdrawalAnchor says whether the withdrawal ledger covers one fact of the source, or null when the fact is not there [172.84ms]
+(pass) listOrphanedFenceHoldRows lists held fence rows whose page is gone and which keep no live fact, and narrows by owner, run, id and time [232.42ms]
+(pass) readPageVersion reads the whole version row of a page by version id and page id, and nothing for another page or an unknown id [214.40ms]
+(pass) readProposalTargetRevision reads the revision of the page a proposal targets, and nothing for another table, a missing page or an unknown proposal [154.24ms]
+[pglite arm] test/engine-parity/part7b-72-b.test.ts: 25 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-72-b.test.ts: 25 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-72-b.test.ts: 25 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 25 pass
+ 0 fail
+ 776 expect() calls
+Ran 25 tests across 1 file. [9.24s]

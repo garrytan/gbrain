@@ -1,0 +1,124 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/shared-skill-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: shared-skill membership > the catalog has no heads on an empty brain, and the brain id locks the same row the identity reads [200.79ms]
+(pass) engine parity: shared-skill membership > the follow sources are the live sources in both lists, by id; an archived source never binds [120.36ms]
+(pass) engine parity: shared-skill membership > a member reads only under its own principal; a re-enroll moves to the next epoch with its sequences reset [133.82ms]
+(pass) engine parity: shared-skill membership > a batch is reused for the same view, advances for a new one, reads only under its installation and epoch, and keeps the newest [231.67ms]
+(pass) engine parity: shared-skill membership > the migration rows list the members that follow a source, by adapter, with the approved incarnation and the acknowledged stage [434.47ms]
+(pass) engine parity: shared-skill membership > a stored head is listed with its policy and hides a private one; get_skill reads the revision and a new batch leases it [165.74ms]
+(pass) engine parity: shared-skill membership > the stored revision is the whole row the SQL reads [105.44ms]
+(pass) engine parity: shared-skill membership > an archived source hides its heads from the catalog [98.53ms]
+(pass) engine parity: shared-skill membership > hidePrivate casts metadata.private as Postgres casts text to boolean [233.81ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private text with 22P02, even past the limit [121.15ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private empty text with 22P02, even past the limit [137.54ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private number 2 with 22P02, even past the limit [129.28ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private object with 22P02, even past the limit [115.42ms]
+(pass) engine parity: shared-skill membership > a negative retainedBatches refuses with 2201W and rolls the issue back [107.33ms]
+(pass) engine parity: shared-skill membership > a rebind epoch past bigint refuses with 22003 and keeps the epoch [110.48ms]
+(pass) engine parity: shared-skill membership > a malformed uuid fails with 22P02 [99.53ms]
+(pass) shared-skill membership operations on the SQL arms > join, sync with an acknowledgment, replay, leave and re-join run end to end [317.64ms]
+(pass) shared-skill membership operations on the SQL arms > a published skill is followed by a join, read by get_skill and leased by the new batch [113.50ms]
+(pass) shared-skill membership operations on the SQL arms > a batch older than 24 hours is outside the replay window and the next issue drops it [94.40ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.24ms]
+[pglite arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-members.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [690.79ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [454.53ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [29.24ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [33.18ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [25.58ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [37.21ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [30.71ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [278.58ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.22ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.19ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.19ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.59ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.25ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.41ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [888.89ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.11ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.15ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [2.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.77ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.55ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.82ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.48ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.01ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.59ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.44ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.82ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.18ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.86ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [6.13ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.37ms]
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [2.36ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [21.58ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.70ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.52ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.07ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.12ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.09ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.53ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.06ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.04ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.20ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.08ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.04ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.25ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.07ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.04ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.35ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.64ms]
+
+test/shadow-off-cost.test.ts:
+(pass) shadow mode off costs nothing (PGLite) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [4939.90ms]
+(pass) shadow mode off costs nothing (PGLite) > no hook module is loaded in the process, only the factory's own state.ts check [0.23ms]
+(pass) shadow mode off costs nothing (PGLite) > a fixed batch of writes sends the database the same statements as a direct engine [0.19ms]
+(pass) shadow mode off costs nothing (PGLite) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine [0.30ms]
+
+test/e2e/shadow-off-cost.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  building idx_pages_spelling_key on ~0 rows, then analyzing pages; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  345 migration(s) applied
+  building persistence_effects_unfinished on ~0 rows, then analyzing persistence_effects; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building persistence_effects_unfinished on ~0 rows, then analyzing persistence_effects; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  345 migration(s) applied
+  345 migration(s) applied
+  building persistence_requests_created on ~0 rows, then analyzing persistence_requests; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building persistence_requests_committed_seen on ~0 rows, then analyzing persistence_requests; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building op_checkpoints_managed_atoms_page on ~0 rows, then analyzing op_checkpoints; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building persistence_requests_pass on ~0 rows, then analyzing persistence_requests; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building persistence_requests_atom_run on ~0 rows, then analyzing persistence_requests; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  building persistence_effects_unfinished on ~0 rows, then analyzing persistence_effects; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  345 migration(s) applied
+(pass) shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [2907.96ms]
+(pass) shadow mode off costs nothing (Postgres) > no hook module is loaded in the process, only the factory's own state.ts check [0.19ms]
+(pass) shadow mode off costs nothing (Postgres) > a fixed batch of writes sends the database the same statements as a direct engine [0.11ms]
+(pass) shadow mode off costs nothing (Postgres) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine [0.18ms]
+
+ 80 pass
+ 0 fail
+ 8848 expect() calls
+Ran 80 tests across 7 files. [19.20s]

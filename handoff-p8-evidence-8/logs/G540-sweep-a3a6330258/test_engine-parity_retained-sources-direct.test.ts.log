@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/retained-sources-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) retained source probe returns no rows for empty input [211.85ms]
+(pass) retained source probe does not invent recovery state for existing or missing sources [108.08ms]
+(pass) retained source probe returns a bound source with a real recovery record [145.21ms]
+[pglite arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 32 expect() calls
+Ran 3 tests across 1 file. [4.60s]

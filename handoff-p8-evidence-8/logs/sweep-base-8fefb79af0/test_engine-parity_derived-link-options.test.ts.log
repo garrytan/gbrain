@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [451.32ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [262.73ms]
+(pass) lineGrammar: a moved generation refuses and writes nothing [193.00ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [239.23ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [238.98ms]
+(pass) wanted: the origin's unresolved references are replaced with its links [290.11ms]
+(pass) wanted: a name row with no readAt refuses and writes nothing [168.68ms]
+(pass) batch: every option on every origin, in one transaction [300.42ms]
+(pass) batch: a moved generation on one origin refuses the whole batch [157.82ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [217.62ms]
+(pass) the Rust arm compares every derived-link option case, refusing none [0.21ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 77 expect() calls
+Ran 11 tests across 1 file. [5.95s]

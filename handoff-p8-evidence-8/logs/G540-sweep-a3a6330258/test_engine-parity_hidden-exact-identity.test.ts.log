@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [638.57ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [544.48ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [574.43ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [618.18ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [578.09ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [562.82ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [537.38ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [632.85ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [472.13ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [306.02ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [74.52ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [332.24ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [70.91ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.17ms]
+[pglite arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 469 expect() calls
+Ran 14 tests across 1 file. [10.27s]

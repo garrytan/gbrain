@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-window-chunk-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the get_page chunk reads > the live window chunk returns its stored text and span, and a chunk outside its page is absent [316.61ms]
+(pass) engine parity: the get_page chunk reads > the live chunk count includes the embedded chunk of an unsegmented page [210.11ms]
+[pglite arm] test/engine-parity/page-window-chunk-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-window-chunk-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-window-chunk-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [5.04s]

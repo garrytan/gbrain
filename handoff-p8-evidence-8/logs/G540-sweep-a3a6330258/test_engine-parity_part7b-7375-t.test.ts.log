@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-7375-t.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listTakePointers answers each take of the page with its stored pointer, and nothing for another or a missing page [284.06ms]
+(pass) readTakeRowTier answers the take at the page row with its stored tier, and null for another row, page or a missing one [157.74ms]
+(pass) listTakeSupersessionCandidates lists the live pages of the sources holding a struck take or a superseded-by source cell, by id [226.37ms]
+(pass) listTakeSupersedeReceipts answers the committed takes_supersede outcomes of the page, or of its slug when a request recorded no page [261.23ms]
+(pass) listAcceptedTakeRemovals joins each accepted forget proposal to the takes_remove request that applied it, by proposal id [306.97ms]
+(pass) readArchivedVersionBody answers the newest version of the page that the request archived, and null for another request or page [255.27ms]
+(pass) readVersionContent answers the content columns of the version, and null for another page or a missing version [145.45ms]
+(pass) readConfigForUpdate answers the stored value inside the caller's transaction and sees that transaction's own write, null for a missing key [144.95ms]
+(pass) readContentReceiptBinding answers the receipt with its owner binding, and null for a source missing any piece of it [135.55ms]
+[pglite arm] test/engine-parity/part7b-7375-t.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-t.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-t.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 176 expect() calls
+Ran 9 tests across 1 file. [6.02s]

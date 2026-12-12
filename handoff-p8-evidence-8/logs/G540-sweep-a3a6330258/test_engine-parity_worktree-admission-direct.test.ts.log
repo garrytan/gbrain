@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/worktree-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) unknown worktrees have no binding or refresh and refresh completion changes nothing [188.88ms]
+(pass) import-held counts exclude absent requests for each principal scope [91.83ms]
+(pass) a bound source passes only its own incarnation and generation during an active refresh [112.25ms]
+(pass) admission refuses unmodelled consumer capability and counts a real deferred import hold [133.42ms]
+[pglite arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 62 expect() calls
+Ran 4 tests across 1 file. [3.86s]

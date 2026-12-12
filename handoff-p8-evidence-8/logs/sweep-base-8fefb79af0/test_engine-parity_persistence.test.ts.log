@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/persistence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: write journal > readJournalLimitRows returns the persistence.limits.* and page-body config rows, then the segmented-page row [283.30ms]
+(pass) engine parity: write journal > readGitHoldRecords finds no git sync holds on a brain with no held files, for every source, one source or one run [144.13ms]
+(pass) engine parity: write journal > readGitHoldRetryRequest finds no pending retry-held request on a brain that never asked for one [135.42ms]
+(pass) engine parity: write journal > readGitHoldReportInputs finds no hold summary and reads the source mirror flag as text [163.85ms]
+(pass) engine parity: write journal > readWriteWatermarkRow reads the sync point and the outstanding requests of the source incarnation [188.23ms]
+(pass) engine parity: write journal > readSourceCheckoutRoot reads the source incarnation and its own path when this host binds no checkout [145.98ms]
+(pass) engine parity: write journal > readUnembeddedPageSummary counts the live pages of one source with a chunk that has no vector, skipping embed_skip [329.45ms]
+(pass) engine parity: write journal > the held fence read is empty on a brain with no held fence result [127.34ms]
+(pass) engine parity: write journal > readSourcePurgeEpoch reads a fresh source as 0 and an unknown source as null; readReasonPurgeTombstones finds none [136.25ms]
+(pass) engine parity: write journal > readReasonPurgeTombstones reads only the named source; readSourcePurgeEpoch reads a bumped epoch [188.84ms]
+(pass) engine parity: write journal > a readable fence clears its page's hold under the generation key lock [145.52ms]
+(pass) engine parity: write journal > one request is admitted, read, claimed, locked and completed, and its counters are charged then released [173.68ms]
+(pass) engine parity: write journal > readSourcePurgeEpoch reads a fresh source as 0 and an unknown source as null; readReasonPurgeTombstones finds none [147.78ms]
+(pass) engine parity: write journal > each journal member works on its own, outside a transaction [168.21ms]
+(pass) engine parity: write journal > readWriteRequestProgress returns the progress columns of a queued, running and finished request, and null for an unknown id [162.22ms]
+(pass) engine parity: write journal > a consumer heartbeat renews and stops without a failure, and leaves the host with no live owner [149.53ms]
+(pass) engine parity: write journal > countOutstandingBySource counts one principal's unfinished requests per source, most first and a tie in byte order [195.11ms]
+(pass) engine parity: write journal > the managed-worktree admission reads answer no worktree, no refresh and no held write on a brain with none [158.03ms]
+(pass) engine parity: write journal > readCounterRows reads the existing counter rows in key byte order without creating or locking any [154.02ms]
+(pass) engine parity: write journal > readAdmissionRate samples the latest admissions of one principal or the brain, with the brain's first request id [166.02ms]
+(pass) engine parity: write journal > readSourceMembership returns the incarnation and archive flag, locked or not, and null for an unknown source [135.65ms]
+(pass) engine parity: write journal > readLedgerSource reports no purges or coverage on a fresh brain, and the batch view adds the managed rows and plan mode [141.99ms]
+(pass) engine parity: write journal > findTopologyChanges finds nothing for requests that changed no topology [149.36ms]
+(pass) engine parity: write journal > a lifecycle receipt is stored, read back by (writer, request id), and a second one with the same id is refused [172.55ms]
+(pass) engine parity: write journal > readTopologyChangeDigest reads the digest a request id recorded for a source, whichever writer recorded it [200.58ms]
+(pass) engine parity: write journal > findTopologyChanges finds the request id a lifecycle receipt of the same writer used [175.95ms]
+(pass) engine parity: write journal > hasClaimableWrite is false on an empty journal and true once a queued request waits [193.39ms]
+(pass) engine parity: write journal > readHeadBlockerRows names the earlier head a queued request waits behind, queued then running, readRecoveringHeadRow finds no recovering head, and a malformed uuid refuses [190.55ms]
+(pass) engine parity: write journal > a withdrawal queued under an uppercase request id is stored and found by the mirror gate as Postgres reads a uuid [157.41ms]
+(pass) engine parity: write journal > completeWrite with no lock held asks for synchronous commit, declares, locks and ends the claimed request [185.72ms]
+(pass) engine parity: write journal > renewWriteClaim extends a claim held under its token and refuses any other token [168.21ms]
+(pass) engine parity: write journal > releaseUnpublishedClaim returns a claim to queued under its token so the writer claims it again [156.27ms]
+(pass) engine parity: write journal > expireStaleWriteClaims returns an expired claim to queued, charges a preparing one when asked, and frees a dead owner's claim [188.94ms]
+(pass) engine parity: write-journal housekeeping > claimHousekeepingTurn leases a free turn once, and completeHousekeepingTurn frees it after its interval [212.40ms]
+(pass) engine parity: write-journal housekeeping > readReceiptBudget reads the retention setting, the brain's reserved terminal bytes and the cutoff [142.76ms]
+(pass) engine parity: write-journal housekeeping > listCompactableReceipts lists finished receipts older than the retention, oldest first [177.26ms]
+(pass) engine parity: write-journal housekeeping > readCapacityForecastInputs buckets the window per writer and day, with the history and what compaction frees [180.39ms]
+(pass) engine parity: write-journal housekeeping > readCapacityForecastInputs lists the counters in byte order of their keys, whatever the server locale [172.79ms]
+[pglite arm] test/engine-parity/persistence.test.ts: 38 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence.test.ts: 38 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+
+ 38 pass
+ 0 fail
+ 391 expect() calls
+Ran 38 tests across 1 file. [10.51s]

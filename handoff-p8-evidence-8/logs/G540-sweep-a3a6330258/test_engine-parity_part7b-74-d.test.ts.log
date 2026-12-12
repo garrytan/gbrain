@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-74-d.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listSegmentedPageSlugs keeps only the live segmented pages among the named (source, slug) pairs [427.56ms]
+(pass) listLivePageIdsBySlugs lists the live pages whose source and slug are each among the named ones, with their ids [192.16ms]
+(pass) listLiveSlugSources lists, in source order, the asked sources that hold the slug as a live page [175.44ms]
+(pass) listRetainedVersionBodies lists a page's inline version bodies newest first, at most the limit [241.21ms]
+(pass) listRetainedVersionBodies rejects a negative limit as SQL does (2201W), whatever the page, and answers a zero limit with nothing [153.15ms]
+(pass) readPageSourcePath reads the source path of a live page, null for a page that has none and nothing for a deleted, other-source or missing page [161.53ms]
+(pass) readPageInlineBody reads a page by id with its bodies, both null for a segmented page, and nothing for an unknown id [158.10ms]
+(pass) restoreUnwithdrawnFact gives a retired fact its recorded lifecycle and row number back, or the next free number, and refuses a fact that changed [241.04ms]
+(pass) restoreUnwithdrawnFact fails with the integer overflow error, and changes nothing, when the next free row number does not fit [218.64ms]
+(pass) restoreUnwithdrawnFact reads each recorded lifecycle id from its text as the SQL casts do, and a spelling the casts refuse changes nothing [340.56ms]
+(pass) deleteOrphanedFenceHoldRow deletes exactly the named orphaned hold and refuses a changed or non-orphaned one [267.35ms]
+[pglite arm] test/engine-parity/part7b-74-d.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-d.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-d.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 398 expect() calls
+Ran 11 tests across 1 file. [6.87s]

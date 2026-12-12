@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chronicle session-zone restoration preserves SQL output and served Rust UTC parity [759.43ms]
+(pass) master timeline contract: stored day near midnight [420.90ms]
+(pass) master timeline contract: ISO weeks across DST [373.44ms]
+(pass) master timeline contract: UTC event text and ordering [288.06ms]
+(pass) master timeline contract: since date and event kind [230.23ms]
+(pass) master timeline contract: Feb 29 anniversaries [246.72ms]
+(pass) master timeline contract: last seen matching and day math [293.79ms]
+(pass) master timeline contract: UTC current date defaults [245.78ms]
+(pass) master timeline contract: date maps and millisecond precision [314.97ms]
+(pass) master timeline contract: batch dates and atomic rejection [370.65ms]
+(pass) Rust timeline uses UTC only; non-UTC session zones refuse [33.02ms]
+(pass) Rust connect refuses an explicit non-UTC timezone instead of ignoring it [104.89ms]
+(pass) engine parity: timeline entries > addTimelineEntry inserts, dedups on (date, summary) and reports whether a row was written [204.06ms]
+(pass) engine parity: timeline entries > getTimeline orders newest first and applies limit and the after/before window [210.99ms]
+(pass) engine parity: timeline entries > addTimelineEntriesBatch counts inserted rows, drops missing pages and replays as no-ops [276.32ms]
+(pass) engine parity: timeline entries > removeTimelineRows deletes only the rows that still match field for field, never an event projection or another page, and reports each deleted date [320.19ms]
+(pass) engine parity: timeline entries > removeTimelineRows reads dates as dates and keeps the page order of the deleted rows [169.36ms]
+(pass) engine parity: timeline entries > updateTimelineDetails rewrites a detail only while the stored one is still the preimage, on the page own rows [232.62ms]
+(pass) engine parity: chronicle reads and event projection > upsertEventProjection updates in place on the same (event, date) and refuses missing pages [174.66ms]
+(pass) engine parity: chronicle reads and event projection > getTimelineForDate returns one day or its ISO week, ordered by event effective_date [199.91ms]
+(pass) engine parity: chronicle reads and event projection > getSince filters by lower-bound date and event kind [205.21ms]
+(pass) engine parity: chronicle reads and event projection > getOnThisDay returns the same month-day from prior years only [163.91ms]
+(pass) engine parity: chronicle reads and event projection > getLastSeen finds an entity via its own page or an event who, bounded by asof [231.01ms]
+(pass) engine parity: ontology > mergeOntologyFact inserts, dedups, corroborates and forward-supersedes; getOntology reads asof [191.10ms]
+(pass) engine parity: ontology > novel dimensions quarantine; includeQuarantined and visibility filters change what getOntology returns [154.34ms]
+(pass) engine parity: ontology > findOntologyConflicts surfaces a backdated disagreement but not a forward supersession [132.53ms]
+(pass) engine parity: ontology > discoverOntologyDimensions rolls up entities and observations per dimension [134.67ms]
+(pass) engine parity: ontology > getOntology and findOntologyConflicts drop rows whose provenance or entity page excludePrivate hides [392.12ms]
+[pglite arm] test/engine-parity/timeline.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/timeline.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/timeline.test.ts: 13 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 28 pass
+ 0 fail
+ 392 expect() calls
+Ran 28 tests across 1 file. [14.58s]

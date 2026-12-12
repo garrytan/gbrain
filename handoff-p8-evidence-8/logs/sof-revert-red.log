@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/shadow-off-cost.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  building persistence_effects_unfinished on ~0 rows, then analyzing persistence_effects; this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command
+  345 migration(s) applied
+  345 migration(s) applied
+  345 migration(s) applied
+84 |   expect(factory.samePrototypeAsDirect).toBe(true);
+85 |   expect(factory.constructorName).toBe(direct.constructorName);
+86 |   expect(factory.protoNames).toEqual(direct.protoNames);
+87 |   expect(factory.ownKeys.filter((key) => !direct.ownKeys.includes(key))).toEqual(['disconnect']);
+88 |   expect(direct.ownKeys.filter((key) => !factory.ownKeys.includes(key))).toEqual([]);
+89 |   for (const name of [...factory.ownKeys, ...factory.protoNames]) expect(name).not.toMatch(/shadow|follow/i);
+                                                                                        ^
+error: expect(received).not.toMatch(expected)
+
+Expected substring or pattern: not /shadow|follow/i
+Received: "listSharedSkillFollowSources"
+
+      at expectSameEngineObject (/var/tmp/p8/wt-g540rr/test/helpers/shadow-off-cost.ts:89:84)
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/e2e/shadow-off-cost.test.ts:56:5)
+(fail) shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [4431.06ms]
+(pass) shadow mode off costs nothing (Postgres) > no hook module is loaded in the process, only the factory's own state.ts check [0.34ms]
+(pass) shadow mode off costs nothing (Postgres) > a fixed batch of writes sends the database the same statements as a direct engine [0.37ms]
+(pass) shadow mode off costs nothing (Postgres) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine [0.41ms]
+
+ 3 pass
+ 1 fail
+ 904 expect() calls
+Ran 4 tests across 1 file. [5.04s]

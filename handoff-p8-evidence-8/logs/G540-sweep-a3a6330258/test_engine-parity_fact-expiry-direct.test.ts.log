@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/fact-expiry-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fact date expiry preserves the first expiry date and removes the active row [244.08ms]
+(pass) fact supersession expiry retains an explicit instant and ignores repeated expiry [124.38ms]
+[pglite arm] test/engine-parity/fact-expiry-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/fact-expiry-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/fact-expiry-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 29 expect() calls
+Ran 2 tests across 1 file. [4.54s]

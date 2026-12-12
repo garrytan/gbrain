@@ -1,0 +1,56 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/search-privacy.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeyword: without excludePrivate it reads the private, owner-only and other-source pages alike [529.89ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeyword: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [449.14ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeyword: excludePrivate scoped to the other source, to the owner-only source and to a list of both [385.71ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordChunks: without excludePrivate it reads the private, owner-only and other-source pages alike [320.74ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordChunks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [353.21ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordChunks: excludePrivate scoped to the other source, to the owner-only source and to a list of both [363.51ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > countKeywordPages: without excludePrivate it reads the private, owner-only and other-source pages alike [307.88ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > countKeywordPages: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [363.59ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > countKeywordPages: excludePrivate scoped to the other source, to the owner-only source and to a list of both [410.98ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordPages: without excludePrivate it reads the private, owner-only and other-source pages alike [309.87ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordPages: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [322.29ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeywordPages: excludePrivate scoped to the other source, to the owner-only source and to a list of both [381.86ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchTitles: without excludePrivate it reads the private, owner-only and other-source pages alike [341.90ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchTitles: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [357.89ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchTitles: excludePrivate scoped to the other source, to the owner-only source and to a list of both [368.45ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkPage: without excludePrivate it reads the private, owner-only and other-source pages alike [385.40ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [568.43ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkPage: excludePrivate scoped to the other source, to the owner-only source and to a list of both [568.65ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkWindows: without excludePrivate it reads the private, owner-only and other-source pages alike [339.66ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkWindows: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [358.36ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > getChunkWindows: excludePrivate scoped to the other source, to the owner-only source and to a list of both [420.75ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeyword: excludePrivate with the closed owner-only form hides every page of a brain that holds an owner-only source [427.35ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > searchKeyword: excludePrivate in a brain with no owner-only source hides the private pages and nothing else [387.30ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > findByTitleFuzzy: finds the private, owner-only and other-source pages by title, unscoped and in each source [314.42ms]
+(pass) private pages, owner-only pages and other sources across the search and chunk-read members > countChunklessPagesWithContent and listChunklessPagesWithContent: read the private, owner-only and other-source pages, unscoped and per source [208.54ms]
+(pass) the Rust arm answers or refuses each private-page case the way this file says > searchKeyword, searchTitles, countKeywordPages and searchKeywordPages serve excludePrivate and return exactly what PGLite leaves visible; the other members refuse it [54.79ms]
+(pass) the Rust arm answers or refuses each private-page case the way this file says > every member refuses an option it does not handle, naming it, with the pages untouched [34.09ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeyword (notAnOption) refuses with engine_capability_missing and reads nothing [0.21ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeyword (minTrust) refuses with engine_capability_missing and reads nothing [0.05ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeyword (suppressFlagged) refuses with engine_capability_missing and reads nothing [0.03ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeywordChunks (type) refuses with engine_capability_missing and reads nothing [0.04ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeywordChunks (excludePrivate) refuses with engine_capability_missing and reads nothing [0.03ms]
+(pass) a member refuses an option it does not handle before it reads the store > countKeywordPages (notAnOption) refuses with engine_capability_missing and reads nothing [0.04ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeywordPages (notAnOption) refuses with engine_capability_missing and reads nothing [0.08ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchKeywordPages (notAnOption) refuses with engine_capability_missing and reads nothing [0.05ms]
+(pass) a member refuses an option it does not handle before it reads the store > searchTitles (notAnOption) refuses with engine_capability_missing and reads nothing [0.03ms]
+(pass) a member refuses an option it does not handle before it reads the store > getChunkPage (excludePrivate) refuses with engine_capability_missing and reads nothing [0.04ms]
+(pass) a member refuses an option it does not handle before it reads the store > getChunkPage (requireSafeChunks) refuses with engine_capability_missing and reads nothing [0.02ms]
+(pass) a member refuses an option it does not handle before it reads the store > getChunkWindows (excludePrivate) refuses with engine_capability_missing and reads nothing [0.04ms]
+(pass) a member refuses an option it does not handle before it reads the store > getChunkWindows (requireSafeChunks) refuses with engine_capability_missing and reads nothing [0.05ms]
+(pass) a member refuses an option it does not handle before it reads the store > countChunklessPagesWithContent (excludePrivate) refuses with engine_capability_missing and reads nothing [0.04ms]
+(pass) a member refuses an option it does not handle before it reads the store > listChunklessPagesWithContent (excludePrivate) refuses with engine_capability_missing and reads nothing [0.02ms]
+[pglite arm] test/engine-parity/search-privacy.test.ts: 25 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-privacy.test.ts: 25 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search-privacy.test.ts: 19 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+
+ 42 pass
+ 0 fail
+ 328 expect() calls
+Ran 42 tests across 1 file. [13.71s]

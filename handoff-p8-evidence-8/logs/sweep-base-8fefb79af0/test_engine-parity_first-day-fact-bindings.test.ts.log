@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/first-day-fact-bindings.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: first-day fact bindings > lockSourceShared permits the source write in its transaction [252.35ms]
+(pass) engine parity: first-day fact bindings > listFactsToRetireFromPage selects session and exact or pattern context only [146.57ms]
+(pass) engine parity: first-day fact bindings > listLexicalContestCandidates respects trust, source and member-page boundaries [151.57ms]
+(pass) engine parity: first-day fact bindings > listRestatedPrivateCopies requires a stronger same-entity private row and no world copy [134.62ms]
+(pass) engine parity: first-day fact bindings > pruneHoldingPageVersions keeps the newest versions past the retention and per-write caps and is idempotent [625.49ms]
+(pass) engine parity: first-day fact bindings > readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows [233.47ms]
+(pass) engine parity: first-day fact bindings > readFactVisibility never returns another source fact [103.75ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal applies the members own-page and readable provenance rules [291.51ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal counts a backing row with no pages row for an owner with no member principal [159.66ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close [182.02ms]
+(pass) engine parity: first-day fact bindings > readReplacementTarget enforces source and private provenance with explicit own-page override [162.51ms]
+(pass) engine parity: first-day fact bindings > readPendingWriteReceipt matches the principal and request and returns queued state [101.72ms]
+(pass) engine parity: first-day fact bindings > keyless managed remember saves new, replacement and holding-page facts (the Rust arm stops on raw_sql) [1451.74ms]
+[pglite arm] test/engine-parity/first-day-fact-bindings.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/first-day-fact-bindings.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 252 expect() calls
+Ran 13 tests across 1 file. [7.77s]

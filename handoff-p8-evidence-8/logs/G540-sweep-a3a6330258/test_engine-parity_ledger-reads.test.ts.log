@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/ledger-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: value ledger reads > ledger_entries, get_action and the minutes totals read the same actions on every engine [340.83ms]
+(pass) engine parity: value ledger reads > get_action reads an action back by request_id through the typed write-request read on every engine [659.75ms]
+[pglite arm] test/engine-parity/ledger-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/ledger-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/ledger-reads.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 17 expect() calls
+Ran 2 tests across 1 file. [5.67s]

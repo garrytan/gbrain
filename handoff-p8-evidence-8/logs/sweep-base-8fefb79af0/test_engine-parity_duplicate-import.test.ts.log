@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/duplicate-import.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: duplicate-import reads > a directory already imported into another source is found and refused with the same receipt and text [430.33ms]
+(pass) engine parity: duplicate-import reads > a folder that was never imported matches nothing, even beside imported ones [279.78ms]
+(pass) engine parity: duplicate-import reads > findDuplicateSourceOverlap reports the origin match and the legacy default content-hash twins until default syncs [400.53ms]
+(pass) engine parity: duplicate-import reads > the first-sync advisory prints the same stderr lines, once, for an origin match and for legacy default twins [198.97ms]
+[pglite arm] test/engine-parity/duplicate-import.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/duplicate-import.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/duplicate-import.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 103 expect() calls
+Ran 4 tests across 1 file. [4.89s]

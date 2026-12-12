@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slug-normalize.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: slug normal form > get_page reads a capitalised or decomposed spelling of the stored slug [688.07ms]
+(pass) engine parity: slug normal form > pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm [259.50ms]
+(pass) engine parity: slug normal form > putPage stores an NFD slug in NFC, and an NFD wikilink names that page [170.06ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes [311.86ms]
+(pass) engine parity: slug normal form > two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte [242.44ms]
+(pass) engine parity: slug normal form > delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin [850.73ms]
+(pass) engine parity: slug normal form > restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin [1336.46ms]
+(pass) engine parity: slug normal form > ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike [261.02ms]
+(pass) engine parity: slug normal form > add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin [1177.00ms]
+(pass) engine parity: slug normal form > every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found) [898.58ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes [191.15ms]
+(pass) engine parity: slug normal form > a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters [189.40ms]
+(pass) engine parity: slug normal form > rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte [317.08ms]
+[pglite arm] test/engine-parity/slug-normalize.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/slug-normalize.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slug-normalize.test.ts: 1 equal to PGLite, 12 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 94 expect() calls
+Ran 13 tests across 1 file. [14.57s]

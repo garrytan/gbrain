@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/timeline-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: timeline reads > sampleEffectiveDates and sampleEffectiveDateSources read the newest pages, soft-deleted ones included [333.87ms]
+(pass) engine parity: timeline reads > readMaxTimelineEntryId, listStoredTimelineRowsOrdered, storedTimelineRowsByPageIds and deleteTimelineRows see own rows only [183.20ms]
+(pass) engine parity: timeline reads > countSegmentedTimelinePages, countTimelineCommentMarkupRows and listTimelineOrphanPages read live own rows of the sources [236.58ms]
+(pass) engine parity: timeline reads > deleteTimelineRows clears the keyword stale flag when it deletes the row that set it [234.45ms]
+[pglite arm] test/engine-parity/timeline-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/timeline-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/timeline-reads.test.ts: 0 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 96 expect() calls
+Ran 4 tests across 1 file. [5.06s]

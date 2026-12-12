@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-74-b.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listLabelFactCandidates lists each label-page segment fact with its evidence and leaves every control out [398.74ms]
+(pass) listLabelFactCandidates orders each page facts by id, keeps each page together, and matches the label line with ASCII case folding only [281.52ms]
+(pass) countLabelFacts counts only the evidenced, unexcluded epoch rows and caps like the SQL [335.05ms]
+(pass) listSegmentedLabelPages lists live segmented pages with undecided segment facts, in page order [298.36ms]
+(pass) hasActiveAuditMarker is true for an active marker of either source and false for an expired, other-page or other-source one [140.04ms]
+(pass) listRedactedFactCandidates lists active unsuperseded rows holding the marker, by id filter or source, and nothing else [137.68ms]
+(pass) restoreRedactedFactTexts rewrites only the rows still exactly as previewed and appends the marker once [161.53ms]
+(pass) listProjectedFenceRows answers the ascending row numbers of the page's active facts that hold the given text [129.21ms]
+(pass) listUnexpiredFactIds answers the named active facts, ascending, and leaves out expired and unnamed ones [117.73ms]
+(pass) readMaxFactRowNum answers the page's largest row number, expired rows included, and null for a page with none [119.39ms]
+(pass) expireFactWithNote expires an active fact and appends its note once, and leaves expired and other-source facts alone [127.69ms]
+(pass) expirePageFactsBySource expires the page's active facts of the named sources and counts them, one source or two [150.15ms]
+(pass) lockFactRows runs on the transaction engine, changes no row, and accepts an empty or unknown id list [164.23ms]
+[pglite arm] test/engine-parity/part7b-74-b.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-b.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-b.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 328 expect() calls
+Ran 13 tests across 1 file. [6.58s]

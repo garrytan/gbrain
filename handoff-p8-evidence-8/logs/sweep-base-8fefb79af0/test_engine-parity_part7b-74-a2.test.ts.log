@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-74-a2.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listDuplicateFactRows lists same-claim active facts in group order and leaves unique, expired and excluded-source facts out [314.35ms]
+(pass) listFactsOnValidDay lists the active facts that start on a UTC day, with the day their validity ends [180.58ms]
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) listFactsOnValidDay rejects a day that is not on the calendar as the date cast does, and serves the real ones [115.57ms]
+(pass) listLiveDuplicateRows keeps the named facts that still state the claim, and drops a moved-on or retired copy [133.35ms]
+(pass) hasDatabaseOnlyClaim is true only for a database-only fact of that entity with that exact claim [123.91ms]
+(pass) readLivePageByPath finds the live page recorded at a path and nothing for a deleted page, another source or path [193.90ms]
+(pass) readSourceCloneRow answers a source's checkout path and config, and null for an unknown source [136.26ms]
+(pass) readFactRestorePage returns the live page with its body and the largest fact row it holds, and null for a deleted or missing page [168.75ms]
+(pass) listOntologyFactCandidates lists moved ontology observations with their withdrawn, consolidated and duplicate verdicts [131.93ms]
+(pass) listExtractorFactsForClassification lists expired fenceless extractor facts of a page with their page evidence [164.27ms]
+(pass) listCommittedRestorePages lists the pages whose restore committed under this preview or one of the named requests [162.27ms]
+(pass) listUnwithdrawnFacts lists an expired unnumbered fact a fence generation retired, and nothing for a held, active or edited one [193.38ms]
+[pglite arm] test/engine-parity/part7b-74-a2.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-a2.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-a2.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 12 pass
+ 0 fail
+ 240 expect() calls
+Ran 12 tests across 1 file. [6.10s]

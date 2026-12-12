@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-sources-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 6a sources capability proof > doctor source rows keep a typed guest row, a config-only guest, live checkout roots, and an isolated pending roster after archiving another populated source [237.57ms]
+(pass) Part 6a sources capability proof > default source file counts distinguish file-backed live pages, unbacked live pages, and a deleted file-backed page [185.51ms]
+(pass) Part 6a sources capability proof > adopted skill-pack source enumeration includes a current-incarnation live head and excludes an ordinary populated source [154.83ms]
+(pass) Part 6a sources capability proof > trust claim targets classify claimed, ordinary, connector, and archived source rows without widening a named scope [132.21ms]
+(pass) Part 6a sources capability proof > source controls distinguish the sole default source, a stale historic source, fresh rows, and a persisted upstream observation [149.12ms]
+(pass) checkout roots include only the requested host bindings, preserve null source identity, and deduplicate paths [151.25ms]
+(pass) pending roster reads committed sync anchors and host roots for live bound pathless sources [143.05ms]
+(pass) doctor source projections retain sync anchors, source modes, all-source drift rows, and SQL missing-source validation [132.51ms]
+(pass) sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader [146.42ms]
+(pass) source rename changes only the display name, preserves identity and pages, and ignores unknown IDs [191.28ms]
+(pass) sources rename CLI preserves exact output and reaches typed members on every engine [128.43ms]
+[pglite arm] test/engine-parity/part6-sources-proof.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-sources-proof.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-sources-proof.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 215 expect() calls
+Ran 11 tests across 1 file. [6.13s]

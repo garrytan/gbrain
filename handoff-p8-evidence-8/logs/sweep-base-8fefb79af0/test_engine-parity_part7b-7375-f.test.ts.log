@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-7375-f.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listContactRowPages lists live inline pages with two or more contact rows by id, past a cursor, among slugs, within a limit [299.08ms]
+(pass) listSplitFactsPages lists inline pages with a facts fence in both sections and segmented pages with one in both regions [259.06ms]
+(pass) listAtomFenceCandidates and listPageTruths read world atoms whose source page names a fence and the compiled truth of pages [242.32ms]
+(pass) listConnectorFencePages lists live connector-source pages with a fence in the timeline, or the segmented ones [240.56ms]
+(pass) listDateBulletPages lists live inline pages holding a dated bullet, past a cursor, among slugs, within a limit [180.88ms]
+(pass) listMaterializedMarkerPages lists live pages whose body holds a materialized-row marker, past a cursor [183.83ms]
+(pass) listTimelineMarkupRows lists non-event rows with comment markup on live pages, by source scope or page, also inside a transaction [211.06ms]
+(pass) the published-request lookup of the repairs answers canonical ids for any UUID spelling, as master's request_id::text did [108.95ms]
+[pglite arm] test/engine-parity/part7b-7375-f.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-f.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-f.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 194 expect() calls
+Ran 8 tests across 1 file. [5.04s]

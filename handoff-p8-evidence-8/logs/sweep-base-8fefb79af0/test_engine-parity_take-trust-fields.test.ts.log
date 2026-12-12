@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-trust-fields.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take trust fields > a take written under a declared trust context reads back its tier and origin, origin keys in jsonb order [277.97ms]
+(pass) engine parity: take trust fields > a content update restamps the take; weight, resolve, supersede and embedding writes keep the stored pair [196.58ms]
+(pass) engine parity: take trust fields > a declared tier above operator_curated without owner confirmation refuses every take write [159.40ms]
+(pass) engine parity: take trust fields > a trust floor hides takes below it from listTakes and searchTakes [185.45ms]
+(pass) engine parity: take trust fields > flag suppression hides a take an instruction-family write-gate receipt flags [178.81ms]
+(pass) engine parity: take trust fields > a pending supersede_take proposal marks its target challenged and its related take challenger [180.45ms]
+(pass) engine parity: take trust fields > Take rows from listTakes carry no trust columns on any engine [125.70ms]
+(pass) the Rust arm compares 2 cases and stops on a typed refusal in 5 [0.10ms]
+[pglite arm] test/engine-parity/take-trust-fields.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-trust-fields.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-trust-fields.test.ts: 2 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 89 expect() calls
+Ran 8 tests across 1 file. [5.52s]

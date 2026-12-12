@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/cli-reads-import.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: CLI import reads > listSourceRecords lists every source, default first then by id, with its import columns [195.96ms]
+(pass) engine parity: CLI import reads > readSourceIncarnation returns the config and a uuid incarnation; an unknown id is null [96.90ms]
+(pass) engine parity: CLI import reads > readSyncDispatchRow returns one routing row: the source columns, no claim or company receipt, and the persistence mode; an unknown id has null columns [108.47ms]
+(pass) engine parity: CLI import reads > readRetainedSources keeps no source whose worktree holds no recovery record, and an empty list reads nothing [117.45ms]
+(pass) engine parity: CLI import reads > hasCompanyBrainReceipt is false for a source with no ingestion receipt [108.38ms]
+(pass) engine parity: CLI import reads > readGuestSourceRow finds no guest_sources row for a config-only guest or a plain source, and is not hidden [104.56ms]
+(pass) engine parity: CLI import reads > listGuestSourceIds keeps the named sources whose config says guest, each once; hasGuestSource sees any [110.01ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads pages by id (deleted too) and by key (live unless includeDeleted) [179.97ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads the tier and origin the page write stamped under the write trust context [191.76ms]
+(pass) engine parity: CLI import reads > readPageTrustRows flags a page at or below agent_written with an instruction-family flag receipt [186.53ms]
+(pass) engine parity: CLI import reads > pageActivationVerdicts labels live pages by key with the stored tier, origin and flag, and applies the floor and flag suppression [163.79ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin and activation flag each timeline write stamped; an unknown id reads none [162.51ms]
+(pass) engine parity: CLI import reads > readPageTrustRows and the fact rows of readRowTrustRows carry the source precedence class (master #10320): guest external, an approved page, the source setting, chat sources, curated [274.22ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin, activation flag and supersede proposal of each fact; an unknown id reads none [161.69ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier and origin each take write stamped, with its activation flag and supersede proposal [197.48ms]
+(pass) engine parity: CLI import reads > readDatabaseClock returns the UTC clock with microseconds [94.87ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadata lists live pages by source then slug, with aliases, attendance fields and the knowledge revision [151.75ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadataForSlugs reads only the named live pages of one source, by slug [157.52ms]
+(pass) engine parity: CLI import reads > listAttendedOriginSlugs names the pages of one source with a body or frontmatter self attended link [234.62ms]
+(pass) engine parity: CLI import reads > listStoredTimelineRows returns the stored timeline rows of one page with dates as YYYY-MM-DD [132.32ms]
+(pass) the Rust arm compares the page-metadata reads and refuses only the trust-row reads [0.13ms]
+[pglite arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-import.test.ts: 10 equal to PGLite, 10 stopped on a typed refusal, 0 expected divergences
+
+ 21 pass
+ 0 fail
+ 295 expect() calls
+Ran 21 tests across 1 file. [7.05s]

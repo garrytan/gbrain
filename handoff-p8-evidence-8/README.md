@@ -114,3 +114,61 @@ the generator. regen:all fails on e61dc4f6d3 alone ("Browser build cannot import
   - hand-port e61dc4f6d3: +123/-24; cherry-pick -x 313c718d2d on top: +34/-30
 - carried: imp +177/-45, flagreg +66/-18
 - inherited: 7b +6100/-828
+
+# Checkpoint 2326a906e9 (G5-40 and the shadow-off-cost red)
+
+2326a906e9 = c7aa6312c6 + merge of vorflux/part8-g540 466c1aed65 (a3a6330258, no conflicts) + merge of
+vorflux/part8-sof f6b7749aed (no conflicts). Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+
+Postgres refuses the shadow seed (fail-closed, master en-us-v1 table).
+
+## G5-40: the Rust-arm check ignores a refusal from a declared member the case never called
+
+| Log | Tree | Result |
+|---|---|---|
+| logs/G540-green-a3a6330258.log | a3a6330258 | test/rust-arm-harness.test.ts 13 pass / 0 fail |
+| logs/G540-revert-red.log | a3a6330258 with test/engine-parity/harness.ts from c7aa6312c6 (old capability set) | 12 pass / 1 fail: "FALSE PASS 3" |
+
+Full sweep: all 344 files under test/engine-parity/ on 3 arms, addon from the 8fefb79af0 Rust source, Postgres on
+the pin. Baseline at 8fefb79af0 (sweep-base-8fefb79af0/) and fix at a3a6330258 (G540-sweep-a3a6330258/), each with
+summary.tsv (file, rc, pass, fail) and one log per file. All 344 files were rerun because the base, the addon and
+the Postgres image all changed since the partial sweep on evidence-7.
+
+- "never called" flips: 0 (`grep -rl "never called"` finds no log).
+- Rust tallies: baseline 1519 equal / 247 refused / 0 diverged; fix 1520 / 247 / 0. coverage.test.ts has no Rust
+  tally line in either sweep.
+- Files that changed state: 1 of 344, test/engine-parity/retrieval-coverage.test.ts. Baseline rc 1 (4 pass / 1 fail,
+  Rust 4/0/0), fix rc 0 (5/0, Rust 5/0/0). Cause: environment, not G5-40. The failing case is the [postgres]
+  "readProjectionReadinessGeneration advances after a page write": `before` was null. The generation returns null
+  unless `pg_snapshot_xmin(pg_current_snapshot()) = pg_snapshot_xmax(...)`, which is cluster-wide: the two sweeps
+  ran at the same time on the same Postgres server (different databases), so an open transaction in the other
+  sweep read as "a page write in flight". Reruns: rc-base-pin2-{1,2,3}.log and rc-base-fresh.log (8fefb79af0,
+  5/0 each), rc-g540-pin2-{1,2,3}.log (5/0 each). The SQL is master code (src/core/engine-sql/retrieval-coverage.ts).
+
+## shadow-off-cost red (introduced by 9fb1301e72)
+
+listSharedSkillFollowSources matched the `/shadow|follow/i` check in test/helpers/shadow-off-cost.ts
+(expectSameEngineObject). f6b7749aed renames it to listSharedSkillEnrollableSources in every layer (facade, SQL,
+Rust store and napi, Rust member map, store member, member-access, confirming-reads, caller, coverage, goldens,
+census). The helper is unchanged, so the check is as strict as before. Not on master, so no master surface changes.
+
+| Log | Tree | Result |
+|---|---|---|
+| logs/sof-red-c7aa6312c6.log | c7aa6312c6, e2e Postgres twin | 3 pass / 1 fail: Received "listSharedSkillFollowSources" |
+| logs/sof-pglite-8fefb79af0.log | 8fefb79af0 (same member surface), PGLite twin test/shadow-off-cost.test.ts | 3 pass / 1 fail |
+| logs/sof-green.log, logs/sof-pglite-green.log | f6b7749aed | 4 pass / 0 fail each |
+| logs/sof-revert-red.log, logs/sof-pglite-revert-red.log | f6b7749aed with its src and rust diff reversed | 3 pass / 1 fail each, same name |
+| logs/sof-parity-green.log | f6b7749aed + its addon: shared-skill-members (Rust 16/0/0), coverage, surface, rule409, confirming-reads, both shadow-off-cost twins | 80 pass / 0 fail |
+| logs/sof-cargo-test.log | gbrain-store shared_skill_members + shared_skill_catalog | 13 passed |
+
+## Checkpoint run at 2326a906e9
+
+- logs/ckpt-2326a906e9.out, -postmerge-summary.tsv (every step 0, dirty 0), -gates-SUMMARY.txt (every gate 0,
+  verify 0), -verify.log, -fmt.log (0), -clippy.log (0).
+- logs/ckpt-2326a906e9-targeted.log: 57 files (checkpoint 8 list + rust-arm-harness, shared-skill-members, both
+  shadow-off-cost twins, retrieval-coverage) on 3 arms with the f6b7749aed addon: 1202 pass / 0 fail.
+- Named red, inherited from part 7b: test/part7-repair33-caller-bytes.test.ts (logs/r33-c7aa6312c6.log).
+
+## B1 for this checkpoint (src + rust)
+
+- own, G5-40: +0/-0 (tests +24/-2)
+- own, shadow-off-cost rename: +21/-21 (tests and goldens +14/-14)

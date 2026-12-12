@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-trust-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take trust reads > readTakeRowTrust reads the stored claim and tier at a row number, null where the page has none [271.05ms]
+(pass) engine parity: take trust reads > readTakeRowTrust reads the tier a later content write restamped, inside the writing transaction [138.48ms]
+(pass) the Rust arm compares every take trust read case, refusing none [0.16ms]
+[pglite arm] test/engine-parity/take-trust-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-trust-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-trust-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 48 expect() calls
+Ran 3 tests across 1 file. [4.22s]

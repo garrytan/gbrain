@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/retirement-hop.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: retirement-hop entity resolution > readRetirementHop returns the source-scoped row and followRetirement follows its trimmed redirects [333.50ms]
+[pglite arm] test/engine-parity/retirement-hop.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/retirement-hop.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/retirement-hop.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 34 expect() calls
+Ran 1 test across 1 file. [4.48s]

@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-takes-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take weight health counts a populated real off-grid counterexample [241.96ms]
+(pass) take rows and health retain private, deleted, and other-source populated pages while reading exact rows and stamped trust [189.83ms]
+(pass) held take-fence reads expose populated resolved rows only for the exact held source, kind, and owner generation [153.87ms]
+(pass) salience take health counts active zero-weight pages and nonzero pages despite private, deleted, inactive, and source boundaries [187.94ms]
+[pglite arm] test/engine-parity/part6-takes-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-takes-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-takes-proof.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 61 expect() calls
+Ran 4 tests across 1 file. [4.14s]

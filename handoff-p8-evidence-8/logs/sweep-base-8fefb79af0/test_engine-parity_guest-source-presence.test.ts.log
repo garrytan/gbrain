@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/guest-source-presence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: guest source presence > hasGuestSource answers false on a fresh brain and true after a source is configured as a guest [185.28ms]
+[pglite arm] test/engine-parity/guest-source-presence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/guest-source-presence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/guest-source-presence.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 10 expect() calls
+Ran 1 test across 1 file. [3.70s]

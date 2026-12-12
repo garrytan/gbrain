@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/import-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import members > getPageSealState reads the chunker version of a live page, 0 before any, and null otherwise [291.77ms]
+(pass) engine parity: import members > refreshPageOrigin sets a live page's path, keeps its uri when none is given, and skips a missing page [181.37ms]
+(pass) engine parity: import members > setChunkerVersion stamps a page as a smallint and refuses what the cast refuses [138.59ms]
+(pass) engine parity: import members > readSourceChunkerVersion is null for a source with no stamp and for an unknown source [124.13ms]
+(pass) engine parity: import members > writeTextProjectionSeal seals only the current revision, in any case, and refuses a non-uuid [135.00ms]
+(pass) engine parity: import members > moveChunkIndexes moves chunks wave by wave with their vectors and spans, and refuses a duplicate index [175.98ms]
+(pass) engine parity: import members > getChunkReuseRows reads each chunk's input hash, text-only and unembedded flags and the page mode [152.86ms]
+(pass) engine parity: import members > putPage keeps the chunker version only for an unchanged body, lowers it below the safe fence on a body change, and marks protected text -1 [223.34ms]
+(pass) the Rust arm compares every import member case, refusing none [0.18ms]
+[pglite arm] test/engine-parity/import-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-members.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 117 expect() calls
+Ran 9 tests across 1 file. [5.04s]

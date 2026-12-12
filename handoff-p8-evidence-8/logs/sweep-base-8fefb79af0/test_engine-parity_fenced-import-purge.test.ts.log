@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/fenced-import-purge.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[import] people/fenced-import-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] people/fenced-import-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) engine parity: a fenced import over fact purges > importFromContent drops the fence rows a tombstone covers at its visibility, for subject * or the page [450.36ms]
+[pglite arm] test/engine-parity/fenced-import-purge.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/fenced-import-purge.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/fenced-import-purge.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 18 expect() calls
+Ran 1 test across 1 file. [4.07s]

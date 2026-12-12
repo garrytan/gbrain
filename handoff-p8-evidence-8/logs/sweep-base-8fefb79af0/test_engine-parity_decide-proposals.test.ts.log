@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/decide-proposals.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: decide proposal tables > readProposalReviewRates counts pending, accepted and rejected proposals per kind over both tables [251.63ms]
+(pass) engine parity: decide proposal tables > insertDecideProposal returns null and uses up an id when a sweep slot or a claim sweep pair is taken [112.38ms]
+(pass) engine parity: decide proposal tables > listDecideProposalIds lists one sweep status by pair index, and listDecideProposedPairs the pairs naming a fact [104.88ms]
+(pass) engine parity: decide proposal tables > transitionDecideProposal moves a proposal from one status once, keeps a state a null does not replace, and stamps the decision [105.91ms]
+(pass) engine parity: decide proposal tables > listDecideProposals joins the facts text, filters by status or all, orders oldest first and limits [168.87ms]
+(pass) engine parity: decide proposal tables > review proposals are inserted once per key, listed by status, read and moved from one status once [114.27ms]
+(pass) engine parity: decide proposal tables > the review queue takes a pair once, hands back the due rows of a kind and source oldest first, and clears or defers a row that exists [130.72ms]
+(pass) engine parity: decide proposal tables > the sweep retry table backs a fact off, takes relinked facts once and hands back the due ones by fact id [116.95ms]
+[pglite arm] test/engine-parity/decide-proposals.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/decide-proposals.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/decide-proposals.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 179 expect() calls
+Ran 8 tests across 1 file. [4.56s]

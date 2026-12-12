@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/alias-fanout-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: alias fan-out reads > findPagesByTitles matches live pages of the listed sources and types, by source then slug [327.16ms]
+(pass) engine parity: alias fan-out reads > findPagesByTitles applies the caller page policy only under excludePrivate [241.01ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases finds no row for frontmatter aliases, which are never case-sensitive [127.20ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases and readPageAliasRows return the derived rows by source, slug, alias, then origin [141.08ms]
+(pass) engine parity: alias fan-out reads > readEntityAliasRows returns every alias row of the listed slugs in one source, by alias [165.39ms]
+(pass) engine parity: alias fan-out reads > readPageTitle reads the title of a live or soft-deleted page in its own source, and null for no page [201.31ms]
+(pass) engine parity: alias fan-out reads > readPageAliasRows returns the frontmatter rows of the listed slugs in the listed sources, by source, slug, then alias [183.76ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > resolveCaseSensitiveAliases returns the case-sensitive rows replaceDerivedAliases wrote, with their alias text [128.43ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > readPageAliasRows returns the alias text replaceDerivedAliases wrote, and null for a frontmatter row [134.42ms]
+[pglite arm] test/engine-parity/alias-fanout-reads.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/alias-fanout-reads.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/alias-fanout-reads.test.ts: 2 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 79 expect() calls
+Ran 9 tests across 1 file. [5.58s]

@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-purge-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageFiles removes the file records of the page in its source, and the gate receipt and timeline members answer for a brain with none [435.54ms]
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing [313.87ms]
+(pass) engine parity: page purge sweep members, called directly > listPageTimelineReceipts lists a slug's add_timeline_entry receipts, and its edit_page diffs when asked, in sequence order after a cursor, up to a limit, in its source only [344.05ms]
+(pass) engine parity: page purge sweep members, called directly > the segment members answer a page's shas, manifest rows and stagings, and sweep claim texts a chunk at a time [301.72ms]
+[pglite arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 67 expect() calls
+Ran 4 tests across 1 file. [7.14s]

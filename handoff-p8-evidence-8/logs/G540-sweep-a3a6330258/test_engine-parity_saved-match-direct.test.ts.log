@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/saved-match-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) saved-fact matching selects full term coverage and exact source [267.29ms]
+(pass) saved-fact matching omits expired or unmatched facts [155.86ms]
+(pass) saved-fact matching preserves a nullable valid_from as its nullable at field [112.35ms]
+[pglite arm] test/engine-parity/saved-match-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/saved-match-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/saved-match-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 39 expect() calls
+Ran 3 tests across 1 file. [4.69s]

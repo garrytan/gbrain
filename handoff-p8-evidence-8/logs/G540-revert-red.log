@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-arm-harness.test.ts:
+(pass) the Rust arm check > the capability names the tests rely on exist [0.44ms]
+(pass) the Rust arm check > an equal answer passes and is counted equal [0.42ms]
+(pass) the Rust arm check > a different answer without a row fails [0.22ms]
+(pass) the Rust arm check > ending on the typed refusal of a reached capability passes and is counted refused [0.28ms]
+(pass) the Rust arm check > FALSE PASS 1: a refusal caught earlier no longer excuses a different failure [0.12ms]
+(pass) the Rust arm check > a case that caught a refusal and then returned a value does not pass either [0.13ms]
+79 |     const capability = rustMemberCapability(REFUSED)!;
+80 |     const t = tally();
+81 |     await expect(checkRustArm(rustCase({
+82 |       opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED]),
+83 |       run: async () => { throw refusal(capability); },
+84 |     }), t)).rejects.toThrow();
+                         ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/rust-arm-harness.test.ts:84:21)
+(fail) the Rust arm check > FALSE PASS 3: a refusal naming the capability of a declared member the case never called does not count as refused [0.20ms]
+(pass) the Rust arm check > a divergence row passes only when both answers are equal after its normaliser, and they still differ raw [0.67ms]
+(pass) the Rust arm check > FALSE PASS 2: a divergence row no longer excuses a thrown error [0.18ms]
+(pass) the Rust arm check > a divergence row does not excuse a different set of rows [0.14ms]
+(pass) the Rust arm check > a stale divergence row (the answers now match) fails [0.08ms]
+(pass) the Rust arm check > a divergence row that names no normaliser, or an unknown one, fails [0.06ms]
+(pass) the Rust arm check > every row of test/rust-expected-divergence/ names a normaliser that exists [0.20ms]
+
+ 12 pass
+ 1 fail
+ 37 expect() calls
+Ran 13 tests across 1 file. [466.00ms]

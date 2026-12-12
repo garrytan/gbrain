@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slot-ends.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) recall shows a slotted fact closed at the next distinct slotted value [307.90ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [209.34ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [194.60ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [142.00ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [142.83ms]
+(pass) an active-only slot reader drops the stints that were already ended [156.05ms]
+(pass) a private unslotted change still closes a stint for the owner [152.89ms]
+(pass) a private unslotted change does not close a stint for a remote reader [210.60ms]
+[pglite arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-ends.test.ts: 4 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 64 expect() calls
+Ran 8 tests across 1 file. [5.30s]

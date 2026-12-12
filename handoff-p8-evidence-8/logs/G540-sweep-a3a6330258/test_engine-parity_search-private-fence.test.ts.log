@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/search-private-fence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) protected fence text and the search members > a page the default put wrote never returns its fenced secret from searchKeyword under excludePrivate [336.21ms]
+(pass) protected fence text and the search members > searchKeywordChunks under excludePrivate never returns the fenced secret of a default-put page [145.98ms]
+(pass) protected fence text and the search members > searchKeywordPages under excludePrivate never returns the fenced secret of a default-put page [222.24ms]
+(pass) protected fence text and the search members > searchTitles under excludePrivate never returns the fenced secret of a default-put page [232.52ms]
+(pass) protected fence text and the search members > getChunkWindows under excludePrivate never returns the fenced secret of a default-put page [208.54ms]
+[pglite arm] test/engine-parity/search-private-fence.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-private-fence.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search-private-fence.test.ts: 3 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 48 expect() calls
+Ran 5 tests across 1 file. [5.34s]

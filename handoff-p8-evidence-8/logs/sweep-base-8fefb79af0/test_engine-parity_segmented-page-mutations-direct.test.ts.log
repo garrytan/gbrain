@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-page-mutations-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) materializing revision participates in transaction settings and rolls back with its scope [286.65ms]
+(pass) materializing a populated generation preserves its revision and seal [233.38ms]
+(pass) segmented mutations restore missing page [140.40ms]
+(pass) segmented mutations restore exact page [137.10ms]
+[pglite arm] test/engine-parity/segmented-page-mutations-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-page-mutations-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-page-mutations-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 58 expect() calls
+Ran 4 tests across 1 file. [4.83s]

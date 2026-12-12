@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/sync-routing-job-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) an idempotency key returns the row that holds it and a freed key inserts again [240.31ms]
+(pass) identical payloads coalesce on their hash, a name over its waiting quota is refused and a source at its cap gets the waiting row [143.75ms]
+(pass) a child joins a live parent, counts against its max_children and is refused under a missing or finished parent [121.33ms]
+[pglite arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 81 expect() calls
+Ran 3 tests across 1 file. [4.62s]

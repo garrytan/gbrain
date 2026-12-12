@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [228.74ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [140.88ms]
+(pass) a scope-page withdrawal keeps a scope-page fact out of the stale-embedding census and flags it in the batch beside an eligible control [119.85ms]
+(pass) an unbacked-name withdrawal under another subject keeps the fact out of the stale-embedding census, and a member-page withdrawal does not [121.68ms]
+(pass) embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one [281.09ms]
+(pass) embedStaleFacts under a registered CLI writer embeds with a source-wide grant and is refused with slug prefixes [164.87ms]
+(pass) listOversizedStaleFacts lists the stale facts over the limit, not a withdrawn or short one, and the command skips them [161.26ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 135 expect() calls
+Ran 7 tests across 1 file. [4.59s]

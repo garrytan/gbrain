@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/generation-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) generation reads and tie cleanup do not invent ledger rows [197.95ms]
+(pass) generation held filters validate zoned instants on every engine [101.25ms]
+(pass) generation reads and tie cleanup return populated live and held rows [120.25ms]
+[pglite arm] test/engine-parity/generation-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/generation-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/generation-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 60 expect() calls
+Ran 3 tests across 1 file. [4.10s]

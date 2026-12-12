@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/wake-forget-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: Wakeshift watch, terms and forget members, called directly > openWakeWatch returns one id for one open Wakeshift subscription and takes its new expiry, and a new subscription gets its own row [191.63ms]
+(pass) engine parity: Wakeshift watch, terms and forget members, called directly > recordWakeTermsAcceptance records an acceptance once, and hasWakeTermsAcceptance reads it for that principal and version only [108.44ms]
+(pass) engine parity: Wakeshift watch, terms and forget members, called directly > forgetWakeMember ends the member's open watches, queues one forget per user it watched under and drops its acceptances, and a second call ends and queues nothing new [128.12ms]
+(pass) engine parity: Wakeshift watch, terms and forget members, called directly > forgetWakeCredential ends every open watch of the credential, queues forgets only for its member-less watches, matches a token id in lower case and drops its acceptances [117.43ms]
+[pglite arm] test/engine-parity/wake-forget-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/wake-forget-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/wake-forget-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 58 expect() calls
+Ran 4 tests across 1 file. [3.99s]

@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/sync-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: sync + aliases > updateSlug renames a page in place, keeps its chunks, and returns 0 when the old slug is absent [497.46ms]
+(pass) engine parity: sync + aliases > updateSlug is source-scoped and rejects a path-traversal new slug [294.26ms]
+(pass) engine parity: sync + aliases > a rename records an alias: resolveSlugWithAlias maps the old slug to the new one, per source [249.01ms]
+(pass) engine parity: sync + aliases > setPageAliases replaces a page alias set; resolveAliases maps normalized aliases to slugs with source scope [325.12ms]
+(pass) engine parity: sync + aliases > refreshPageBody rewrites body, timeline and content hash; skips soft-deleted pages and other sources [315.43ms]
+(pass) engine parity: sync + aliases > updatePageContextualRetrievalState stamps the CR mode without touching the body [279.57ms]
+(pass) engine parity: sync + aliases > migrateFactsToCanonical moves active phantom facts, leaves expired ones, and is idempotent [346.35ms]
+(pass) engine parity: sync + aliases > rewriteLinks after updateSlug is a no-op: links follow the page id, not the slug [387.44ms]
+[pglite arm] test/engine-parity/sync-aliases.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-aliases.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-aliases.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 152 expect() calls
+Ran 8 tests across 1 file. [10.14s]

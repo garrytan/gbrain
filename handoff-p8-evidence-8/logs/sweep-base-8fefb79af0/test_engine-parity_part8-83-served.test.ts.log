@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.3 members are served > the files members [385.80ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [177.44ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [117.92ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [186.24ms]
+(pass) engine parity: 8.3 members are served > the git-gap source-wide rows keep a live page that awaits re-derivation [248.19ms]
+(pass) engine parity: 8.3 members are served > the git-gap newest pages order by the output columns before the limit [224.64ms]
+(pass) engine parity: 8.3 members are served > the carried 5/6 caller reads [263.62ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [118.94ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 112 expect() calls
+Ran 8 tests across 1 file. [5.70s]

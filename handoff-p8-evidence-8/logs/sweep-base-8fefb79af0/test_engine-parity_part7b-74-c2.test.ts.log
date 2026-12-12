@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-74-c2.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) readRepairBusyRows lists a source's open requests by admission and honours the excluded ids and the sync-only filter [243.67ms]
+(pass) readRepairBusyRows reads the open sync cursors of one incarnation and the held paths only while a cursor is open [132.99ms]
+(pass) loadRepairBusySet builds the busy set from the typed rows and the sync manifest, in a transaction too [172.69ms]
+(pass) readReindexSpendInputs counts the live markdown pages that lag or never decided their contextual mode, by type [240.71ms]
+(pass) listFactRowsByIds returns whole rows with the SQL fence columns and nulls, by id, within the named sources [150.11ms]
+[pglite arm] test/engine-parity/part7b-74-c2.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-c2.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-c2.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 170 expect() calls
+Ran 5 tests across 1 file. [5.05s]

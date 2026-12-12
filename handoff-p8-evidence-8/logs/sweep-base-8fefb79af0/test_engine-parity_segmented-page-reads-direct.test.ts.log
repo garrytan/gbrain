@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-page-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) segment region offsets serve only live segmented chunks [343.88ms]
+(pass) segment region offsets ignore zero hit page metadata [192.06ms]
+(pass) segment region offsets ignore missing hit page metadata [169.05ms]
+(pass) segment region offsets ignore mismatched hit page metadata [226.05ms]
+(pass) segmented projections retain deleted timestamps and populated occurrence rows [248.47ms]
+(pass) segmented read cohort inspects missing page [163.30ms]
+(pass) segmented read cohort inspects inline page [141.96ms]
+[pglite arm] test/engine-parity/segmented-page-reads-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-page-reads-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-page-reads-direct.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 160 expect() calls
+Ran 7 tests across 1 file. [5.54s]

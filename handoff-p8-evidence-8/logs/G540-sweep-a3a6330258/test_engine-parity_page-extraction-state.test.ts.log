@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-extraction-state.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page extraction state > the watermark read, commit and receipt round trip through the extraction watermark policy [296.29ms]
+(pass) engine parity: page extraction state > the engine members answer the same rows, and a write the table constraints refuse stores nothing [155.01ms]
+(pass) engine parity: page extraction state > a hard delete, a purge and a source delete remove the rows; a soft delete keeps them [418.45ms]
+(pass) engine parity: page extraction state > receipts are kept per page and pipeline, a receipt with no kind and a chosen format read back as written [239.56ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.16ms]
+[pglite arm] test/engine-parity/page-extraction-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-extraction-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-extraction-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 101 expect() calls
+Ran 5 tests across 1 file. [5.67s]

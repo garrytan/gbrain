@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-71a.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) countPageConversationFacts and countActiveConversationFacts count the live extractor rows of one page and skip audit, expired and foreign rows [227.39ms]
+(pass) countConversationWindowFacts and countConversationFactsOutsideWindows follow the anchored window keys and keep unanchored rows outside [130.06ms]
+(pass) countConversationPagesToExtract counts pages with no outcome row, all with force, and drops an OpenClaw cron page unless its job is allowed [232.70ms]
+(pass) countConversationPagesToExtract keeps SQL three-valued cron logic: an absent or null harness drops a cron-shaped page that no allowed job names, a different harness keeps it [214.37ms]
+(pass) countEmbeddedFactsAmong counts only the named facts that carry an embedding [167.94ms]
+(pass) findSameClaimFenceRow finds the page fence row of a claim and source, and findOntologyTwin the page row that shares an observation key [142.37ms]
+(pass) the persistence reads find a spent batch request, list its pending members, read a stored entry and the writer counters [131.80ms]
+(pass) listClearedRelinkedFacts returns the prior relinked rows of the asked claims, with the carried flag the active scope decides [149.18ms]
+(pass) the relink planners list pages by unlinked rows, skip tried claims, and read the unlinked and unbacked rows with the master filters [125.71ms]
+(pass) listEntityHintPages reads the live pages of the asked slugs with the retired and folder-restricted flags [136.26ms]
+(pass) listHeldFactSlots lists a page slot rows and readConversationSlotValueHash reads the newest extractor value at or before a date [104.69ms]
+(pass) listMergedEntityAliases returns an alias whose page is gone and whose canonical page is live, and no other alias [140.99ms]
+(pass) listPurgeTombstoneMatches reports the claim positions that match a purge tombstone, never an outcome row [115.70ms]
+(pass) readRelinkSource reads an active source and answers null for an unknown one [103.26ms]
+(pass) the relink bookkeeping members read the newest extractor row, the re-extract outcome row, a fact context, and keep and delete the attempt memos [147.12ms]
+[pglite arm] test/engine-parity/part7b-71a.test.ts: 15 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-71a.test.ts: 15 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-71a.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 15 pass
+ 0 fail
+ 333 expect() calls
+Ran 15 tests across 1 file. [6.24s]

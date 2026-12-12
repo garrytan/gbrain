@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/setup-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > readChunkVectorColumn reads the embedding width and the fixed image and multimodal widths [243.57ms]
+(pass) engine parity: fresh setup and embedding identity > readEmbeddingIdentity reads the configured model with the stored width, before and after a vector is stored [179.57ms]
+(pass) engine parity: fresh setup and embedding identity > listEmbeddingStores names the four tables that carry an embedding column in the order the embedding commands visit them [100.39ms]
+(pass) engine parity: fresh setup and embedding identity > hasStoredVectors is false for empty stores and true once a chunk, a fact or a take holds a vector [253.04ms]
+(pass) engine parity: fresh setup and embedding identity > readContentSetupSource reads a registered source and nothing for an archived or unknown one [114.36ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > readFreshContentDatabase is true until the schema exists and false after initSchema [3561.23ms]
+(pass) engine parity: fresh setup and embedding identity > keptEmbeddingIdentity and the embedding_plane_disagreement check read the stored identity the same way [213.11ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > initialized embedding schema identity remains visible inside a transaction [1586.47ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > reopened brains retain embedding stores and warn about disabled file settings over stored vectors [3294.09ms]
+(pass) engine parity: fresh setup and embedding identity > setupSharedBrainContent refuses an archived or unregistered source from the engine read before it touches anything else [124.69ms]
+(pass) engine parity: fresh setup and embedding identity > setupSharedBrainContent reads the source and the existing pages through the engine and prints the same receipt (the Rust engine stops at the source policy read, which is not one of these members) [155.11ms]
+[pglite arm] test/engine-parity/setup-identity.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/setup-identity.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/setup-identity.test.ts: 10 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 169 expect() calls
+Ran 11 tests across 1 file. [14.01s]

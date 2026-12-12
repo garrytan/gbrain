@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/persistence-watermark-dates-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) populated write watermarks return pending and source timestamps as Dates [251.13ms]
+(pass) host consumer lease reads refuse rather than claim no running consumer [143.26ms]
+(pass) native watermark snapshot excludes a queued request after source creation between reads [105.86ms]
+(pass) native watermark snapshot excludes a queued request after source recreation between reads [115.41ms]
+(pass) native watermark keeps transaction-local and nested writes and missing-source global maximum [80.62ms]
+[pglite arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 35 expect() calls
+Ran 5 tests across 1 file. [4.65s]

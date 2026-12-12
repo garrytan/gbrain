@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-twin.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) page twin freshest helper > two Rust stamps in one millisecond: the later microsecond is the freshest [0.38ms]
+(pass) page twin freshest helper > an exact tie keeps the first row by source id, on Date and ISO stamps alike [0.09ms]
+(pass) engine parity: page twin reads > readPageTwinCandidates and readPageTwinMeta: live pages of a slug in live sources with their source facts, scoped by source and by caller policy [528.18ms]
+(pass) engine parity: page twin reads > get_page twin step: an unscoped read of a proven copy pair answers the fresher synced twin; an unrelated same-slug pair stays on the primary; an explicit source is never switched [439.91ms]
+(pass) engine parity: page twin reads > get_page twin step: a private synced twin is never shown to a remote caller (the public copy answers), and a trusted local caller gets the fresher twin [319.24ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: page twin reads > hybrid search collapses a proven copy pair to the fresher twin and keeps unrelated same-slug pages apart [472.49ms]
+(pass) engine parity: page twin reads > keyless recall collapses a proven copy pair to the fresher twin and keeps unrelated same-slug pages apart [399.29ms]
+(pass) engine parity: page twin reads > the search operation collapses a proven copy pair the same way on every arm [588.12ms]
+[pglite arm] test/engine-parity/page-twin.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-twin.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-twin.test.ts: 3 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 124 expect() calls
+Ran 8 tests across 1 file. [6.80s]

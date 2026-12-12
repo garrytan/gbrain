@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/cycle-locks.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: cycle locks > a free lock is acquired, a held lock is refused [185.64ms]
+(pass) engine parity: cycle locks > an expired lease is stolen once the steal grace has passed [102.34ms]
+(pass) engine parity: cycle locks > the steal grace protects an expired lease that refreshed recently [91.68ms]
+(pass) engine parity: cycle locks > refresh renews only the holder that owns the token [109.86ms]
+(pass) engine parity: cycle locks > release deletes the row only for the holder, and frees the lock [101.78ms]
+(pass) engine parity: cycle locks > readCycleLocks reads by id, by ids, stale, and all [98.59ms]
+(pass) engine parity: cycle locks > deleteCycleLock removes the row only for the observed holder [95.13ms]
+(pass) engine parity: cycle locks > deleteCycleLockIfStale removes only a holder that stopped refreshing [102.03ms]
+(pass) engine parity: cycle locks > listSourceLocalPaths returns every registered path and drops sources without one [109.90ms]
+[pglite arm] test/engine-parity/cycle-locks.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cycle-locks.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cycle-locks.test.ts: 1 equal to PGLite, 8 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 105 expect() calls
+Ran 9 tests across 1 file. [4.50s]

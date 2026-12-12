@@ -1,0 +1,70 @@
+   Compiling version_check v0.9.5
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling rand_core v0.10.1
+   Compiling serde_core v1.0.230
+   Compiling autocfg v1.5.1
+   Compiling getrandom v0.4.3
+   Compiling generic-array v0.14.7
+   Compiling zmij v1.0.23
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling hashbrown v0.17.1
+   Compiling redb v4.6.0
+   Compiling getrandom v0.3.4
+   Compiling num-traits v0.2.19
+   Compiling serde v1.0.230
+   Compiling foldhash v0.2.0
+   Compiling syn v3.0.10
+   Compiling indexmap v2.14.2
+   Compiling cpufeatures v0.2.17
+   Compiling itoa v1.0.19
+   Compiling memchr v2.8.3
+   Compiling tinyvec v1.13.3
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.3.1
+   Compiling chacha20 v0.10.2
+   Compiling sha2 v0.10.9
+   Compiling unicode-normalization v0.1.26
+   Compiling rand v0.10.4
+   Compiling rand_xorshift v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling bitflags v2.13.2
+   Compiling unarray v0.1.4
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-sof/rust/crates/gbrain-sim)
+   Compiling serde_derive v1.0.230
+   Compiling proptest v1.12.0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-sof/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 08s
+     Running tests/shared_skill_catalog.rs (target/debug/build/gbrain-store/931b92804e40d40d/out/shared_skill_catalog-931b92804e40d40d)
+
+running 6 tests
+test revision_reads_back_refuses_a_duplicate_and_hides_private_heads ... ok
+test read_revision_returns_every_column_of_the_row ... ok
+test policy_write_reads_back_and_joins_the_head_list ... ok
+test a_batch_leases_a_retained_revision_and_a_missing_one_refuses_whole ... ok
+test private_flag_follows_the_postgres_boolean_cast ... ok
+test an_invalid_private_text_is_a_boolean_syntax_error_under_hide_private_only ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/shared_skill_members.rs (target/debug/build/gbrain-store/fe5a5f5d88e58f0d/out/shared_skill_members-fe5a5f5d88e58f0d)
+
+running 7 tests
+test token_secret_is_seeded_hex_and_stable ... ok
+test enrollable_sources_skip_archived_and_filter_by_both_lists ... ok
+test a_negative_retained_batches_refuses_and_rolls_the_issue_back ... ok
+test delivery_batch_outside_the_replay_window_is_unread_and_pruned ... ok
+test the_epoch_and_sequence_counters_refuse_to_pass_their_column_types ... ok
+test enroll_inserts_then_rejoins_at_the_next_epoch_and_refuses_a_second_installation ... ok
+test issue_reuses_advances_retains_and_acknowledges_with_the_greater_sequence ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+

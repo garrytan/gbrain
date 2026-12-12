@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/purge-slug-stores.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: purge slug stores > deletePurgedSlugStoreRows and deletePurgedSlugHolds remove the purged slug in its source only [383.49ms]
+(pass) engine parity: purge slug stores > deletePurgedSlugHolds drops the holds of several slugs at once, up to each page's deletedAt, with the receipts of those holds only [215.43ms]
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=WITH_unnest cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=WITH_unnest cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) engine parity: purge slug stores > deletePurgedSlugHolds reads deletedAt as Postgres text and with a UTC offset, and refuses text that is not a time [565.02ms]
+(pass) engine parity: purge slug stores > the stores with no typed writer: core edit notices, slug aliases, rename history and page secret occurrences [167.71ms]
+(pass) the Rust arm compares 0 cases and stops on a typed refusal in 4 [0.16ms]
+[pglite arm] test/engine-parity/purge-slug-stores.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/purge-slug-stores.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/purge-slug-stores.test.ts: 0 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 27 expect() calls
+Ran 5 tests across 1 file. [5.50s]

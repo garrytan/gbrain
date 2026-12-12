@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the grade cache keeps the first verdict at a key, reads it back by its whole key and drops it [266.30ms]
+(pass) a take is found by its page and row number, and a live page by its slug in a source [150.56ms]
+(pass) a live page and its take at a row number are found in one read of a slug and a source [173.98ms]
+(pass) a take before-state is the stored row, by id or by row number, with the rows an incoming write replaces [141.84ms]
+(pass) a take before-state is found for an incoming row whose fields are accessors [120.38ms]
+(pass) the count of takes an MCP caller resolved follows the source and holder scope [176.04ms]
+(pass) the Rust arm compares every take read case, refusing none [0.19ms]
+[pglite arm] test/engine-parity/take-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-reads-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 115 expect() calls
+Ran 7 tests across 1 file. [4.93s]

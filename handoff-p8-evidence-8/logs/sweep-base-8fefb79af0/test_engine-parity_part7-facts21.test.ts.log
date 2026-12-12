@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [220.40ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [126.21ms]
+(pass) expireFactsByIds returns and expires only named active target [108.77ms]
+(pass) setFactSupersededBy links target to successor and leaves control [116.92ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [100.84ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [123.34ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [107.69ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [134.38ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [110.09ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [100.41ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [120.38ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [123.59ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [114.04ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [113.28ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [106.56ms]
+(pass) updateFenceFactCells changes target cells and preserves control [118.08ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [104.53ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [108.71ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [92.93ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [111.86ms]
+(pass) placeRelinkedFact refuses an action other than link or retire and leaves the fact unplaced [114.07ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [129.29ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [127.72ms]
+(pass) installFactEmbeddings stops a batch when its signal fires during a row and installs nothing [122.40ms]
+(pass) installFactEmbeddings rolls back a one-row batch whose signal fires during its install [122.68ms]
+(pass) installFactEmbeddings called directly rolls back when its signal fires as the write is dispatched [115.49ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [163.06ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [118.74ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 28 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 28 pass
+ 0 fail
+ 429 expect() calls
+Ran 28 tests across 1 file. [6.74s]

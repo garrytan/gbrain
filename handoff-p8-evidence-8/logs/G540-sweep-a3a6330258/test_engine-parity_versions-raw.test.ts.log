@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/versions-raw.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: versions > createVersion snapshots the current page; getVersions lists snapshots newest-first [272.31ms]
+(pass) engine parity: versions > createVersion snapshots the page's stamped trust tier and write origin, not the snapshot writer's [155.54ms]
+(pass) engine parity: versions > createVersion stamps a sync's Git reason; getVersions shows it, withheld from a remote reader when the successor is private [203.73ms]
+(pass) engine parity: versions > createVersion on a missing page throws; getVersions of a missing page is empty [97.65ms]
+(pass) engine parity: versions > createVersion keeps its reason; getVersions reads it back as replaced_because [134.80ms]
+(pass) engine parity: versions > revertToVersion restores body and frontmatter from the snapshot [132.96ms]
+(pass) engine parity: versions > versions are source-scoped: a same-slug page in another source keeps its own history and revert target [177.59ms]
+(pass) engine parity: versions > a change reason stamps the versions after a mark; getVersions reads it as replaced_because [159.22ms]
+(pass) engine parity: versions > createVersion stores the import reason and drops one whose commit and path a purge tombstoned [140.68ms]
+(pass) engine parity: versions > getVersions under excludePrivate hides a hidden live page and every private, pinned or reader-named snapshot [279.80ms]
+(pass) engine parity: versions > getVersions under excludePrivate withholds a snapshot's reason when the next snapshot is private or names readers [182.82ms]
+(pass) engine parity: versions > getVersions withholds an owner-visible version reason when its successor is private through an access alias [137.13ms]
+(pass) engine parity: versions > pruneInlineVersionsById deletes exactly the named inline versions of the live page, honors the type fence and keep, and records the history gap [222.20ms]
+(pass) engine parity: versions > pruneHoldingPageVersions keeps the newest five versions, deletes the older ones and records the history gap [208.16ms]
+(pass) engine parity: versions > getVersions under excludePrivate applies a caller's reader identity and private-readable grant [267.03ms]
+(pass) engine parity: versions > getVersions under excludePrivate withholds a reason whose successor is hidden from the caller or was pruned [538.88ms]
+(pass) engine parity: raw data + files > putRawData upserts per (page, source); getRawData filters by source [134.11ms]
+(pass) engine parity: raw data + files > raw data follows the page soft-delete; includeDeleted opts in; sources scope same-slug pages [149.34ms]
+(pass) engine parity: raw data + files > upsertFile creates then no-ops on same hash, updates in place on a new hash; getFile reads by identity [108.70ms]
+(pass) engine parity: raw data + files > listFilesForPage returns the files attached to that page only [118.24ms]
+(pass) engine parity: raw data + files > listFiles lists every file by page slug then filename, or one slug in any source, up to the limit [104.21ms]
+(pass) engine parity: attachments follow a renamed page > updateSlug moves the page's attachments by page id; a slug-only one and another page's stay [151.36ms]
+(pass) engine parity: attachments follow a renamed page > updateSlug leaves a slug-only attachment an earlier rename left behind when an unrelated page reused the name [162.06ms]
+(pass) engine parity: attachments follow a renamed page > updateSlug leaves a slug-only attachment when a later page reuses the name after the earlier page was deleted [207.23ms]
+[pglite arm] test/engine-parity/versions-raw.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/versions-raw.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/versions-raw.test.ts: 15 equal to PGLite, 9 stopped on a typed refusal, 0 expected divergences
+
+ 24 pass
+ 0 fail
+ 406 expect() calls
+Ran 24 tests across 1 file. [7.92s]

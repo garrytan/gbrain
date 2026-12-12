@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/lifecycle.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: lifecycle > transaction commits writes made through the tx handle and returns the callback value [278.51ms]
+(pass) engine parity: lifecycle > transaction rolls back every write when the callback throws and rethrows the same error [198.48ms]
+(pass) engine parity: lifecycle > a failed transaction leaves the engine usable for the next transaction [197.69ms]
+(pass) engine parity: lifecycle > transactionDirect commits on success and rolls back on throw [163.39ms]
+(pass) engine parity: lifecycle > a nested transaction joins the outer one: an outer throw rolls back inner writes too [167.63ms]
+(pass) engine parity: lifecycle > registerBeforeDisconnect returns an unregister function and does not run the hook until shutdown [109.48ms]
+(pass) engine parity: lifecycle > withReservedConnection passes the callback value through, propagates errors, and leaves the engine usable [136.09ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: lifecycle > initSchema on an initialised brain is idempotent: pages, config and links survive [2303.59ms]
+(pass) engine parity: lifecycle > reconnect keeps stored data and leaves the engine writable [279.85ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: lifecycle > connect, initSchema, write, then disconnect runs the shutdown hooks and closes the engine [2957.37ms]
+(pass) engine parity: lifecycle > holdSchemaMigrationLock runs the callback under the held lock, returns its value, and releases on a throw [134.02ms]
+[pglite arm] test/engine-parity/lifecycle.test.ts: 10 served, 0 typed refusals, 1 capability exclusions
+[postgres arm] test/engine-parity/lifecycle.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/lifecycle.test.ts: 9 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 166 expect() calls
+Ran 11 tests across 1 file. [11.06s]

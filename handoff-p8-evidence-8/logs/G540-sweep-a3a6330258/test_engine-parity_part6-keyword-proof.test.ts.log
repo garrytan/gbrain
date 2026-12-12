@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-keyword-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) keyword trigger replacement preserves populated page and chunk searches [332.67ms]
+(pass) keyword backfill checkpoints populated pages before a repeated call reports no rows [188.59ms]
+(pass) keyword backfill resumes above a nonzero cursor and advances across a sparse high-id range [173.48ms]
+(pass) a resumed chunks backfill crosses two full windows before its final checkpoint [2426.92ms]
+(pass) a resumed pages backfill advances past a full first window [54537.75ms]
+(pass) an existing English facts index stays present with populated facts [742.11ms]
+(pass) a Spanish trigger replacement changes SQL pg_proc bodies while the native English-only store refuses it [272.13ms]
+(pass) a Spanish facts keyword index is real on SQL engines while the native English-only store refuses it [162.90ms]
+[pglite arm] test/engine-parity/part6-keyword-proof.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-keyword-proof.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-keyword-proof.test.ts: 6 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 106 expect() calls
+Ran 8 tests across 1 file. [62.90s]

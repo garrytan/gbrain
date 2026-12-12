@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/traversal-cache.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: code_traversal_cache members > a cache row is found by symbol, depth, source and generation only, and a put on its key replaces the row [272.43ms]
+(pass) engine parity: code_traversal_cache members > the cached response comes back in the key order and number form Postgres jsonb prints [130.34ms]
+(pass) engine parity: code_traversal_cache members > the three members answer a miss with null, a put with nothing, and a clear with the number of rows it removed [136.37ms]
+(pass) engine parity: code_traversal_cache members > clearCodeTraversalCache removes one source or every source and counts the rows it removed [200.66ms]
+[pglite arm] test/engine-parity/traversal-cache.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/traversal-cache.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/traversal-cache.test.ts: 0 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 54 expect() calls
+Ran 4 tests across 1 file. [6.80s]

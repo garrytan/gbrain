@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-off-cost.test.ts:
+(pass) shadow mode off costs nothing (PGLite) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [8266.58ms]
+(pass) shadow mode off costs nothing (PGLite) > no hook module is loaded in the process, only the factory's own state.ts check [0.28ms]
+(pass) shadow mode off costs nothing (PGLite) > a fixed batch of writes sends the database the same statements as a direct engine [0.25ms]
+(pass) shadow mode off costs nothing (PGLite) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine [0.44ms]
+
+ 4 pass
+ 0 fail
+ 1754 expect() calls
+Ran 4 tests across 1 file. [8.64s]

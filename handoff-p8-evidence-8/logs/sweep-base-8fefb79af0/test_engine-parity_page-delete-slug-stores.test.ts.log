@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-delete-slug-stores.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) deletePages removes the take proposals and open loops filed under the deleted slug, and only those [326.87ms]
+(pass) purgeDeletedPages removes the take proposals and open loops filed under a purged slug, and only those [230.42ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.14ms]
+[pglite arm] test/engine-parity/page-delete-slug-stores.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-delete-slug-stores.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-delete-slug-stores.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 51 expect() calls
+Ran 3 tests across 1 file. [4.19s]

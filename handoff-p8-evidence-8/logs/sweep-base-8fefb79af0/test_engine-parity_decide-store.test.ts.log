@@ -1,0 +1,51 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/decide-store.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: decide state > upsertDecideState keeps the last value, readDecideState answers null for an absent key, deleteDecideState forgets one key [244.70ms]
+(pass) engine parity: decide state > decide state keeps empty, unicode and multi-line values and tells keys apart by exact text [134.36ms]
+(pass) engine parity: decide state > ensureDecideState keeps the first value, answers the stored one, and never overwrites a later upsert [128.59ms]
+(pass) engine parity: decide state > decide state refuses a null value or a NUL byte and keeps what was stored [134.61ms]
+(pass) engine parity: decide spend > insertDecideSpend, dailyDecideSpend and listDecideSpendBySlot answer zero and an empty list on an empty ledger [126.31ms]
+(pass) engine parity: decide spend > dailyDecideSpend adds typesafe spend from `since` on and splits out the remote part; other providers do not count [102.02ms]
+(pass) engine parity: decide spend > dailyDecideSpend adds the costs in insertion order across batches [110.42ms]
+(pass) engine parity: decide spend > insertDecideSpend keeps the first row of a request id, within a batch and across batches [124.77ms]
+(pass) engine parity: decide spend > listDecideSpendBySlot groups by slot in byte order and totals tokens, cost and requests [128.37ms]
+(pass) engine parity: decide spend > insertDecideSpend keeps a request id, a null source and model, a zero cost and unicode text exactly [117.88ms]
+(pass) engine parity: decide spend > insertDecideSpend refuses a null in a NOT NULL column, a NUL byte and a number that is not an int, and records none of the batch [130.92ms]
+(pass) engine parity: decide spend > a refused row after good rows records none of them, and a request id may be used again afterwards [114.91ms]
+(pass) engine parity: decide spend > dailyDecideSpend refuses a date that is not a date [104.19ms]
+(pass) engine parity: decide receipts > every receipt read answers an empty list or zero on an empty table, and an empty insert or prune does nothing [128.00ms]
+(pass) engine parity: decide receipts > listDecideReceiptStats groups by slot, mode, outcome and error reason in byte order (a null reason last) and aggregates the non-null values [122.35ms]
+(pass) engine parity: decide receipts > listDecideReceiptStats interpolates percentiles over one, two and many latencies, and answers null when every latency is null [114.08ms]
+(pass) engine parity: decide receipts > receipt REAL columns keep the single-precision value Postgres would, in the replay read and in the mean [119.26ms]
+(pass) engine parity: decide receipts > receipt means add the values in insertion order, so a sum that depends on order comes out the same [127.50ms]
+(pass) engine parity: decide receipts > decideSlotUsage counts distinct decisions, rows, tokens, errors, skips and egress refusals per slot in byte order [181.34ms]
+(pass) engine parity: decide receipts > decideConflictNoEntityCounts counts only conflict receipts and only no_entity skips, and the window cuts everything off at zero hours [180.81ms]
+(pass) engine parity: decide receipts > listDecideReplayReceipts keeps the replay outcomes of one slot, ordered by decision id in byte order, then rank (null last), then insertion [181.23ms]
+(pass) engine parity: decide receipts > listDecideResolvedModels and listDecideMixedModelDecisions group the window per slot, skip rows without a model, and list the newest group first [317.03ms]
+(pass) engine parity: decide receipts > pruneDecideReceipts deletes receipts older than the window and answers how many; spend is kept for at least 31 days [106.99ms]
+(pass) engine parity: decide receipts > receipts keep null columns, unicode text and extreme integers exactly [89.64ms]
+(pass) engine parity: decide receipts > a token total past int4 is refused by the read that sums it, as Postgres refuses the cast [110.27ms]
+(pass) engine parity: decide receipts > insertDecideReceipts refuses a null in a NOT NULL column, a NUL byte, a number that is not an int or a real, and records none of the batch [112.06ms]
+(pass) engine parity: decide receipts > the receipt reads and the prune refuse a window that is not a whole number of hours or days, or reaches before the first timestamp [107.82ms]
+(pass) engine parity: decide calibrations > every calibration read answers empty or null on an empty table, and a write to an unknown id changes nothing [103.60ms]
+(pass) engine parity: decide calibrations > insertDecideCalibration answers a new id each time and getDecideCalibration reads the row back with its defaults and single-precision REAL columns [103.27ms]
+(pass) engine parity: decide calibrations > listDecideCalibrations orders by slot in byte order, then newest first, then highest id, and filters by slot and by retired [133.41ms]
+(pass) engine parity: decide calibrations > storeDecideQualification replaces the three qualification columns, null included, and stamps qualified_at [107.99ms]
+(pass) engine parity: decide calibrations > setDecideCalibrationRetired stamps and clears retired_at, answers whether the row exists, and keeps the other columns [103.37ms]
+(pass) engine parity: decide calibrations > a calibration keeps null columns, unicode text, the smallest and largest ints and negative or zero REALs exactly [106.91ms]
+[gbrain] warn code=pg_statement_build_failed error=UNDEFINED_VALUE pool=read sql=INSERT_decide_calibrations param=$1 cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=UNDEFINED_VALUE pool=read sql=INSERT_decide_calibrations param=$16 cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) engine parity: decide calibrations > insertDecideCalibration refuses a null in a NOT NULL column, a NUL byte and a number that is not an int or a real, and records nothing [127.11ms]
+(pass) engine parity: decide calibrations > the calibration members that take an id refuse an id that is not a whole number in the bigint range, and the qualification refuses a NUL byte or a bad REAL [97.36ms]
+[pglite arm] test/engine-parity/decide-store.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/decide-store.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/decide-store.test.ts: 35 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 35 pass
+ 0 fail
+ 515 expect() calls
+Ran 35 tests across 1 file. [8.08s]

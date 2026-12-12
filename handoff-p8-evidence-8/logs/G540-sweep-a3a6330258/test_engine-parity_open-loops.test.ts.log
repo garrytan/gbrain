@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/open-loops.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: open loops > upsertOpenLoop inserts, keeps a closed loop on equal activity, reopens on newer activity, and takes ids on every call [441.18ms]
+(pass) engine parity: open loops > a mute holds a loop for the same counterparty email, an email change or a re-check mark lets it reopen [178.15ms]
+(pass) engine parity: open loops > listOpenLoops filters by sources, status, type, counterparty and id, clamps the limit and orders by activity then id [267.85ms]
+(pass) engine parity: open loops > readEntityOpenLoops reads the open loops whose counterparty page is the card, newest first, at most the limit [291.07ms]
+(pass) engine parity: open loops > readEntityOpenLoops leaves out a loop of another source whose counterparty email equals the slug [184.88ms]
+(pass) engine parity: open loops > readEntityOpenLoops finds an older linked loop behind 1,000 newer loops that match only by email [3645.27ms]
+(pass) engine parity: open loops > readEntityOpenLoops breaks a tie in last activity by the newest loop id, so tied loops read in one order [180.81ms]
+(pass) engine parity: open loops > upsertOpenLoop refuses an offset time that names a day the calendar lacks, and leaves a closed loop as it was [192.75ms]
+(pass) engine parity: open loops > closeOpenLoop closes only an open loop in the named source, and refuses a status the table does not allow [196.17ms]
+(pass) engine parity: open loops > countOpenLoopsByCounterpartyEmail counts every open loop of the type per sender email in the source, with no limit [190.45ms]
+[pglite arm] test/engine-parity/open-loops.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/open-loops.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/open-loops.test.ts: 9 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 78 expect() calls
+Ran 10 tests across 1 file. [14.47s]

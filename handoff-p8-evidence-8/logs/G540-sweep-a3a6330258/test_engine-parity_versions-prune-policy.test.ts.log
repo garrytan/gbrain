@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/versions-prune-policy.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: versions under excludePrivate > getVersions under excludePrivate hides a hidden live page and every private, pinned or reader-named snapshot [434.60ms]
+(pass) engine parity: versions under excludePrivate > getVersions under excludePrivate applies a caller's reader identity and private-readable grant [294.82ms]
+(pass) engine parity: versions under excludePrivate > getVersions under excludePrivate withholds a reason whose successor is hidden from the caller [220.03ms]
+(pass) engine parity: pruneInlineVersionsById > pruneInlineVersionsById deletes exactly the named inline versions of the live page, honors the type fence and keep, and withholds the reason before the gap [312.89ms]
+(pass) the Rust arm compares every excludePrivate and prune case, refusing none [0.14ms]
+[pglite arm] test/engine-parity/versions-prune-policy.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/versions-prune-policy.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/versions-prune-policy.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 131 expect() calls
+Ran 5 tests across 1 file. [4.60s]

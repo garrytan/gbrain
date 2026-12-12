@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/generation-ledger-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listGenerationSourceIncarnations lists the source ids in id order [195.83ms]
+(pass) listHeldGenerationInputRows lists the pinned held rows of one kind across sources in byte order, and currentHoldIds reads them in one call [159.95ms]
+(pass) the publish walk: replay, activation, held rows of one input, attempt counter and valve [159.77ms]
+(pass) the managed activation records, flips, gates and settles a member, and the lists order by the engine text order [218.56ms]
+(pass) an activation id that is not a uuid refuses on every engine, before anything is written [141.74ms]
+(pass) a generation JSON number past the double range refuses on every engine, before anything is written [123.10ms]
+(pass) the text scrub reads jsonb numbers as Postgres keeps them and a JSON null column is a value [184.37ms]
+(pass) the page scrub nulls the preimages and proposals of one page and deletes its held fence rows [167.13ms]
+(pass) the Rust arm compares every generation ledger case, refusing none [0.14ms]
+[pglite arm] test/engine-parity/generation-ledger-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/generation-ledger-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/generation-ledger-members.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 144 expect() calls
+Ran 9 tests across 1 file. [5.56s]

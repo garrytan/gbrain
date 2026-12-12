@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/takes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[takes] TAKES_WEIGHT_CLAMPED: 2 row(s) had weight outside [0,1]; clamped
+[takes] TAKES_WEIGHT_CLAMPED: 2 row(s) had weight outside [0,1]; clamped
+[takes] TAKES_WEIGHT_CLAMPED: 2 row(s) had weight outside [0,1]; clamped
+(pass) engine parity: takes > addTakesBatch inserts rows, is idempotent per (page, row_num), updates changed rows in place, clamps weight [372.60ms]
+(pass) engine parity: takes > listTakes filters by page, holder, kind, active, resolved and holder allow-list [244.18ms]
+(pass) engine parity: takes > listTakes orders newest-first by default and by weight or since_date on request; pages with limit/offset [200.70ms]
+(pass) engine parity: takes > listTakes scopes to a source through the take page [256.43ms]
+[takes] TAKES_WEIGHT_CLAMPED: updateTake clamped weight 9 → 1
+[takes] TAKES_WEIGHT_CLAMPED: updateTake clamped weight 9 → 1
+[takes] TAKES_WEIGHT_CLAMPED: updateTake clamped weight 9 → 1
+(pass) engine parity: takes > updateTake changes weight/since_date/source only, clamps weight, and rejects a missing row [187.12ms]
+(pass) engine parity: takes > supersedeTake appends the new row, deactivates the old one, and refuses missing or resolved rows [192.79ms]
+(pass) engine parity: takes > resolveTake derives quality/outcome, stores resolution metadata, and is immutable [196.75ms]
+(pass) engine parity: takes > getScorecard counts bets, accuracy, Brier and partial/unresolvable rates, scoped by holder, domain, dates, allow-list and source [280.67ms]
+(pass) engine parity: takes > getCalibrationCurve bins resolved correct/incorrect bets by weight and honors holder, bucket size and allow-list [203.48ms]
+(pass) engine parity: takes > addSynthesisEvidence inserts provenance rows once per (synthesis, take page, take row) [203.44ms]
+(pass) engine parity: takes > listActiveTakesForPages groups active takes per page in row order, filters by allow-list, and keys empty pages [212.79ms]
+(pass) engine parity: takes > searchTakes ranks active takes by trigram similarity and applies holder allow-list, source and limit [194.05ms]
+(pass) engine parity: takes > take embeddings: write, read back, vector search, and staleness accounting [358.66ms]
+(pass) engine parity: takes > matchTakeRows lists the stored takes a fence row would collide with, null-safe, ascending, limited, for one page only [187.08ms]
+(pass) engine parity: takes > deleteTakeRows deletes the page takes at the listed row numbers with their evidence, and an empty list deletes nothing [212.33ms]
+(pass) engine parity: takes > a claim edited through the batch upsert drops out of a vector search that ran before the edit [186.59ms]
+(pass) engine parity: takes > eligibility hides soft-deleted, quarantined, and needs_rederive pages and takes across listTakes, searchTakes, and searchTakesVector [249.65ms]
+(pass) engine parity: contradiction probe runs and judge cache > writeContradictionsRun is idempotent on run_id; loadContradictionsTrend returns runs newest first with parsed JSON [146.25ms]
+(pass) engine parity: contradiction probe runs and judge cache > judge cache: put/get by the full 5-part key, upsert refreshes the verdict, other keys miss [121.06ms]
+(pass) engine parity: dream verdict cache > putDreamVerdict/getDreamVerdict round-trip by (file, hash); a re-put replaces; sweep spares live rows [109.37ms]
+(pass) the Rust arm compares 19 cases and stops on a typed refusal in 1 [0.16ms]
+[pglite arm] test/engine-parity/takes.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/takes.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/takes.test.ts: 19 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 21 pass
+ 0 fail
+ 468 expect() calls
+Ran 21 tests across 1 file. [8.80s]

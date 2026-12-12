@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: search > searchKeyword ranks the same pages for the same query [508.18ms]
+(pass) engine parity: search > searchKeyword honors limit, offset, type, types and slug excludes [361.73ms]
+(pass) engine parity: search > searchKeyword hides the prefixes GBRAIN_SEARCH_EXCLUDE names; include_slug_prefixes opts back in [344.48ms]
+(pass) engine parity: search > searchKeyword hides soft-deleted, quarantined and hard-excluded pages; include_slug_prefixes opts back in [312.18ms]
+(pass) engine parity: search > searchKeyword scopes by sourceId and sourceIds [236.49ms]
+(pass) engine parity: search > searchKeyword orFallback retries with OR terms and tags the rows keyword_relaxed [316.19ms]
+(pass) engine parity: search > countKeywordPages and searchKeywordPages page through strict keyword matches [352.65ms]
+(pass) engine parity: search > searchKeywordChunks returns chunk-grain rows where searchKeyword returns one row per page [179.36ms]
+(pass) engine parity: search > searchTitles finds pages by title, falls back to relaxed OR, and honors filters [320.61ms]
+(pass) engine parity: search > searchVector ranks by cosine similarity and applies filters and paging [411.71ms]
+(pass) engine parity: search > searchVector: a dense page cannot starve the page-grain result [1104.20ms]
+(pass) engine parity: search > searchVector: a long run of equal distances takes its window by chunk id [1483.42ms]
+(pass) engine parity: search > getEmbeddingsByChunkIds returns stored vectors keyed by chunk id [501.04ms]
+(pass) engine parity: search > keyword pages and chunks agree on scores, phrase and handle boosts, where, dates, sources and boosts [469.53ms]
+(pass) engine parity: search > searchKeyword serves the hybrid arm options: OR retry by rarity, identifier probe, handles, phrase, rank query and windows [438.08ms]
+(pass) engine parity: search > searchKeyword with excludePrivate hides the pages the private-page policy hides and a limit counts only visible pages [620.53ms]
+(pass) engine parity: search > the Rust arm answers excludePrivate and still refuses the options it cannot answer beside it [14.74ms]
+(pass) engine parity: search > searchTitles with excludePrivate hides the pages the private-page policy hides, matches titles only and counts only visible pages [582.66ms]
+(pass) engine parity: search > searchTitles: sealed timelines, timeline entries, the candidate cut, the OR retry by rarity, identifiers and paging [424.52ms]
+(pass) engine parity: search > searchTitles: a re-put of an unchanged sealed page reads the trigger vector (title, raw timeline, every entry) [198.01ms]
+[pglite arm] test/engine-parity/search.test.ts: 19 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search.test.ts: 19 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search.test.ts: 19 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 20 pass
+ 0 fail
+ 454 expect() calls
+Ran 20 tests across 1 file. [13.31s]

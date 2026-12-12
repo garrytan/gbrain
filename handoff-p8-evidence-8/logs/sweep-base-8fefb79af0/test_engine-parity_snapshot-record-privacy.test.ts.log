@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/snapshot-record-privacy.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does [299.21ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > readPageSnapshot under excludePrivate erases a page hit by a star global purge [161.12ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a private-pages grant reads the private page of an unrestricted brain, the default single-user shape [347.45ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a captured caller record judges by its own coverage, not by pending prefixes applied after it [209.33ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a caller record with a private-readable grant reads the private page of its granted source [146.21ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a caller record that names a covered prefix hides the page under it, whatever the store holds live [188.42ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families [698.71ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a folder-ruled page the restamp stamps hides from a reader-only caller in every family [535.89ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seed-id read that fails once is retried on the next call, never pinned on the handle [105.55ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded Rust copy refuses the SQL primary reader record, through every reader-only family [109.01ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy refuses every callerless guard by name, whatever the primary it was cut from [46.11ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy of a restricted primary refuses the callerless access guards, which the real rulebook answers [63.99ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > empty inputs answer 0 and [] on a native store, as SQL does, on every arm [131.38ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy of a restricted primary refuses every rule-judging callerless read, which the real rulebook answers [232.46ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy refuses the access-only evaluators a restricted record reaches [148.19ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a native handle that a seed claims afterwards stops serving the restricted record [105.44ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a widened fact policy refuses by name, never skipping the canonical check [35.97ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an in-flight seed-id read that resolves after a seed claim does not unseed the handle [50.22ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an unrestricted native brain serves every reader-only and access-only call the SQL engines serve [404.23ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a captured record answers by its own coverage, not the pending prefixes applied after it [284.16ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an unrestricted record that names a reader still hides the page that names them, in every family [237.10ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > the world read answers under both privacy relax settings, and the live pending prefix narrows it, on every arm [213.33ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > each seed transition wrapper alone flips a cached-native handle to seeded [137.34ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seed transition while a transaction is live flips the transaction with the root store [42.45ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a restricted:false caller inside a transaction of a seeded copy refuses by the seed signal, and reads on a native one [120.29ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > the Rust arm compares and refuses the same number of cases as it does today [0.24ms]
+[pglite arm] test/engine-parity/snapshot-record-privacy.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/snapshot-record-privacy.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/snapshot-record-privacy.test.ts: 11 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 26 pass
+ 0 fail
+ 295 expect() calls
+Ran 26 tests across 1 file. [9.11s]

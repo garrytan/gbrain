@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/backlinks-hidden-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: get_backlinks hidden target equals missing target > a hidden target answers like a missing one, on every read shape [750.27ms]
+(pass) engine parity: get_backlinks hidden target equals missing target > a hidden page does not shadow a readable page with the same slug in another source [455.36ms]
+(pass) engine parity: get_backlinks hidden target equals missing target > a trusted local caller still has an unknown type refused on a private page [213.56ms]
+(pass) engine parity: get_backlinks hidden target equals missing target > MCP: the hidden and missing answers are byte-identical on every arm [797.47ms]
+[pglite arm] test/engine-parity/backlinks-hidden-target.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/backlinks-hidden-target.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/backlinks-hidden-target.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 70 expect() calls
+Ran 4 tests across 1 file. [6.26s]

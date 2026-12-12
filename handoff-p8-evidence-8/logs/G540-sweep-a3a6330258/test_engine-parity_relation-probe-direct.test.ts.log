@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/relation-probe-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) relation presence recognizes page, fact, request, retrieval, and other native stores with public qualification [198.15ms]
+(pass) stored receipt relation presence must succeed, never end on a typed refusal [136.75ms]
+(pass) relation presence reports conversation_parser_llm_cache on SQL and refuses its unsupported native store [176.31ms]
+(pass) relation presence reports eval_takes_quality_runs on SQL and refuses its unsupported native store [130.26ms]
+(pass) relation presence reports memory_proposals on SQL and refuses its unsupported native store [139.47ms]
+(pass) relation presence reports migration_impact_log on SQL and refuses its unsupported native store [135.98ms]
+(pass) relation presence reports persistence_graduation on SQL and refuses its unsupported native store [120.20ms]
+(pass) relation presence reports source_ingestion_receipts on SQL and refuses its unsupported native store [115.33ms]
+(pass) relation presence reports think_ab_results on SQL and refuses its unsupported native store [112.37ms]
+(pass) relation presence reports page_body_staging_parts on SQL and refuses its unsupported native store [121.04ms]
+(pass) relation presence reports learning_items on SQL and refuses its unsupported native store [117.08ms]
+(pass) relation presence reports model_batch_items on SQL and refuses its unsupported native store [108.71ms]
+(pass) relation presence reports people_candidate_labels on SQL and refuses its unsupported native store [118.81ms]
+(pass) relation presence reports core_edit_notices on SQL and refuses its unsupported native store [120.92ms]
+(pass) relation presence reports page_view_digests on SQL and refuses its unsupported native store [134.28ms]
+(pass) relation presence reports query_cache on SQL and refuses its unsupported native store [126.56ms]
+(pass) relation presence reports drift_decisions on SQL and refuses its unsupported native store [111.04ms]
+(pass) relation presence refuses unsupported query cache spelled public.query_cache [113.26ms]
+(pass) relation presence refuses unsupported query cache spelled QUERY_CACHE [90.24ms]
+(pass) relation presence refuses the unmodelled take-drift decision store on Rust [80.70ms]
+(pass) relation presence does not invent unknown relation names [85.53ms]
+[pglite arm] test/engine-parity/relation-probe-direct.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/relation-probe-direct.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/relation-probe-direct.test.ts: 3 equal to PGLite, 18 stopped on a typed refusal, 0 expected divergences
+
+ 21 pass
+ 0 fail
+ 255 expect() calls
+Ran 21 tests across 1 file. [6.75s]

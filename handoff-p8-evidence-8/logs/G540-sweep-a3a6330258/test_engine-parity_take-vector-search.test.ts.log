@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-vector-search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take vector search > searchTakesVector returns the full hit of every active embedded take, nearest first, with its score [399.09ms]
+(pass) engine parity: take vector search > searchTakesVector applies the allow-list, source scope, limit, excludePrivate, a reader identity and the eligibility policy [334.40ms]
+(pass) engine parity: take vector search > searchTakesVector refuses a query vector of another width [256.47ms]
+(pass) the Rust arm compares 0 cases and stops on a typed refusal in 3 [0.25ms]
+[pglite arm] test/engine-parity/take-vector-search.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-vector-search.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-vector-search.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 32 expect() calls
+Ran 4 tests across 1 file. [4.89s]

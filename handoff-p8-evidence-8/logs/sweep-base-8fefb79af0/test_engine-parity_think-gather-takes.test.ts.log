@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/think-gather-takes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: think gather reads takes under a remote read policy > runGather's takes stream under excludePrivate returns only takes on pages the page policy keeps, with no stream warning [752.42ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.15ms]
+[pglite arm] test/engine-parity/think-gather-takes.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/think-gather-takes.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/think-gather-takes.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [5.16s]

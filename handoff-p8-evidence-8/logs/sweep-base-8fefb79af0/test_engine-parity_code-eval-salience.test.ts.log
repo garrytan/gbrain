@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/code-eval-salience.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: code edges > addCodeEdges splits resolved and unresolved edges, is idempotent, and getCallers/getCallees/getEdgesByChunk read them [401.42ms]
+(pass) engine parity: code edges > getCallersOf/getCalleesOf scope by the anchor chunk source unless allSources is set [231.28ms]
+(pass) engine parity: code edges > deleteCodeEdgesForChunks wipes edges in both directions across resolved and unresolved tables [235.05ms]
+(pass) engine parity: eval capture > logEvalCandidate round-trips every field through listEvalCandidates, with tool filter and limit [229.51ms]
+(pass) engine parity: eval capture > listEvalCandidates since-window and deleteEvalCandidatesBefore split old from new rows [122.54ms]
+(pass) engine parity: eval capture > logEvalCaptureFailure records reasons; listEvalCaptureFailures filters by since [106.93ms]
+(pass) engine parity: salience + enrich + anomalies > batchLoadEmotionalInputs returns tags and active takes per page; slug filter narrows [168.58ms]
+(pass) engine parity: salience + enrich + anomalies > setEmotionalWeightBatch counts changed rows only, is source-keyed, and feeds getRecentSalience ordering [175.93ms]
+(pass) engine parity: salience + enrich + anomalies > listEnrichCandidates picks thin pages by type, counts inbound links, orders and limits, and scopes by source [240.52ms]
+(pass) engine parity: salience + enrich + anomalies > findAnomalies flags a cohort with unusual activity today and respects source scope and sigma [213.94ms]
+[pglite arm] test/engine-parity/code-eval-salience.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/code-eval-salience.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/code-eval-salience.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 217 expect() calls
+Ran 10 tests across 1 file. [6.01s]

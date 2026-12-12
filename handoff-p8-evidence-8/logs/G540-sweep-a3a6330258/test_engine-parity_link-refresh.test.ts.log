@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/link-refresh.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) refresh: addLink [595.44ms]
+(pass) refresh: addLinksBatch [417.16ms]
+(pass) refresh: removeLink [474.20ms]
+(pass) refresh: replaceDerivedLinks [456.27ms]
+(pass) refresh: replaceDerivedLinksBatch [381.34ms]
+(pass) refresh: removeLinksByPagesAndSource [273.23ms]
+(pass) refresh: mixed-case single empty replacement retains only past evidence [321.54ms]
+(pass) refresh: mixed-case batch empty replacement retains only past evidence [307.80ms]
+(pass) refresh: scoped removal retains typed keep pairs, other producers and sources [291.42ms]
+(pass) refresh: derived batch remove and recreate matches ordered history [335.12ms]
+(pass) refresh: duplicate batch does not rebuild untouched state [285.64ms]
+(pass) refresh: derived origin clears orphan state and rebuilds transition-only state [292.79ms]
+[pglite arm] test/engine-parity/link-refresh.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/link-refresh.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/link-refresh.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 12 pass
+ 0 fail
+ 219 expect() calls
+Ran 12 tests across 1 file. [11.06s]

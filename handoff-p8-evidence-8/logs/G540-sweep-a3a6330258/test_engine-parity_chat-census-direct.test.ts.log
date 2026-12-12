@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chat-census-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chat census counts selected channels with privacy filter false [289.94ms]
+(pass) chat census counts selected channels with privacy filter true [177.33ms]
+(pass) chat census keeps populated results under a member caller [137.87ms]
+(pass) chat census excludes owner-only origins visibility=world owner=false [132.62ms]
+(pass) chat census excludes owner-only origins visibility=world owner=true [136.87ms]
+(pass) chat census excludes owner-only origins visibility=undefined owner=false [122.04ms]
+(pass) chat census excludes owner-only origins visibility=undefined owner=true [133.28ms]
+[pglite arm] test/engine-parity/chat-census-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chat-census-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chat-census-direct.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 91 expect() calls
+Ran 7 tests across 1 file. [5.11s]

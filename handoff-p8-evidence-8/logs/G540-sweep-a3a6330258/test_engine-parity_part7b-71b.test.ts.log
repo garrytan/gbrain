@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-71b.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listFreshExtractionOutcomes lists the unexpired audit rows of the named pages, the preferred source first [267.17ms]
+(pass) listFreshExtractionOutcomes carries each row's context, which is how a noise-scrubber outcome reopens [125.63ms]
+(pass) listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and keeps the cli rows apart [122.98ms]
+(pass) countLegacyFactsPending counts the unfenced rows of live entity pages in a source with a checkout [229.63ms]
+(pass) findBulkFactDays finds the days that clear the thresholds, with their top sources and self-dated claims [178.74ms]
+(pass) the fence row reads name the occupant of a row number, the largest row number of a page and each numbered row's expiry and successor [160.84ms]
+(pass) listHeldWideningFactIds names the facts a pending, rejected or undone visibility proposal still holds, and no others [162.67ms]
+(pass) the deleted-page reads name the rows to expire, the page body and the pages that still hold active rows [153.68ms]
+(pass) listOntologyObservationSlugs lists the root pages that source an active ontology observation [140.35ms]
+(pass) listHeldFactRows reads the held rows of a holding page and how long each waited, listFencedFactsOfMissingPages the fenced rows of a missing page [180.83ms]
+(pass) listFactsReconcileBacklog lists the due pages that hold a fence or fence rows with their invalid mark, in byte order, and leaves out settled, fenceless and deleted pages [219.88ms]
+(pass) readHeldAccessState reads whether the access state is readable, an exact page rule covers the entity and a folder rule restricts it [144.00ms]
+(pass) listHeldMoveRows lists a holding page's live held rows and listStruckHeldRows its struck ones, keyed by page and entity [254.67ms]
+(pass) the held rows of a nested holding page and a soft-deleted holding page are listed in byte order by page, entity and id [201.60ms]
+(pass) readHeldRowVisibility says whether every reader can read a live page, null for none, and reads only the asked source [230.77ms]
+(pass) readHeldConfigValue reads one config row, null when unset, and an empty value stays empty [133.78ms]
+(pass) readHeldPageLocation reads a live page's file path and URI, null for a deleted or missing page, with or without a time bound [145.98ms]
+(pass) readHeldVersionsEdited reads the segmented versions a held-fact move did not edit, 0 when none was recorded [154.52ms]
+(pass) the held and fence reads answer on a transaction handle as they do on the root engine [174.94ms]
+(pass) the fence reads on a transaction handle see the transaction's own uncommitted row (master read them on the transaction) [133.81ms]
+(pass) listClaimConflictPairs and countClaimConflictPairs find the active same-slot claims with different values, newest over oldest, capped [182.24ms]
+(pass) listClaimConflictPairs buckets claims by cadence, keeps owned pages apart and leaves out the pairs a proposal covers [256.40ms]
+(pass) listUnarchivedSourceRows and listAllUnarchivedSourceIds list the sources that are not archived, by id [111.68ms]
+(pass) readLiveFactEntityPage reads one live page of the source, none for a deleted, missing or other-source page, and none under the floor for a private one [217.45ms]
+(pass) listContestedProposalPairs lists the pending proposals naming a fact, both facts readable under the policy, in proposal order [387.84ms]
+(pass) listFactSourcePages names the live page each fact was written on, never the fact's own entity page or a deleted or missing page [187.36ms]
+(pass) listFactHoldingRefs names each fact's source, holding page and entity, and an unknown id adds nothing [129.81ms]
+(pass) listTypedClaimFactsAtPages returns the typed-claim facts held on the named pages about the named entities [136.00ms]
+(pass) readFactWrittenDates gives each fact the UTC day it is valid from, or was saved when it has no event date; a missing or repeated id adds nothing [144.89ms]
+(pass) listReadablePageSlugs keeps the live pages the read scope admits in the asked source, at most the limit [235.69ms]
+(pass) listExistingPageFacts lists a page's fact rows by row number then id, without a cli row or a struck row that has no row number [158.84ms]
+(pass) listPageDateFields reads the frontmatter and import filename of each named page, a deleted page too [137.60ms]
+(pass) listAdmittedPageDateFields keeps the named live pages the scope admits, and answers a ref listed twice twice [177.33ms]
+(pass) listReadableEntityPages lists the live pages of any source with the slugs that the scope admits [167.02ms]
+(pass) listSlugHolderSourceIds lists the sources holding a live page of the slug, ordered by source id, and not a deleted or other page [202.88ms]
+[pglite arm] test/engine-parity/part7b-71b.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-71b.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-71b.test.ts: 35 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 35 pass
+ 0 fail
+ 893 expect() calls
+Ran 35 tests across 1 file. [10.30s]

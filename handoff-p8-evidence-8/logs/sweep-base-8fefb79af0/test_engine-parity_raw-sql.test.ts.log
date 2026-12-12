@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: raw_sql > executeRaw binds parameters, returns typed rows and sees the typed writes [261.77ms]
+(pass) engine parity: raw_sql > executeRawDirect answers like executeRaw and joins an open transaction [125.36ms]
+(pass) engine parity: raw_sql > runMigration runs every statement of a multi-statement script [111.43ms]
+(pass) engine parity: raw_sql > keywordBoundedRead runs the read and returns its value; a throw propagates and the engine stays usable [143.74ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) engine parity: raw_sql > entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal) [360.42ms]
+[addLinksBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [107.33ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 35 expect() calls
+Ran 6 tests across 1 file. [4.97s]

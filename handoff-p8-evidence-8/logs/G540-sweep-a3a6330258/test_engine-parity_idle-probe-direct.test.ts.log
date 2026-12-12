@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/idle-probe-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) idle work probe counts a queued effect but excludes it when effects are paused [293.64ms]
+[pglite arm] test/engine-parity/idle-probe-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/idle-probe-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/idle-probe-direct.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 8 expect() calls
+Ran 1 test across 1 file. [4.21s]

@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-76.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take horizons: set, replace, read, scan and clear one take, with a missing take and a bad basis refused [341.80ms]
+(pass) take horizons: a calendar-impossible horizon date is refused by the date cast and stores nothing [123.60ms]
+(pass) forecast predictions: the active non-fact takes of live pages, filtered by source, holders, page prefix and date, in source, slug and row order [175.09ms]
+(pass) prediction ledger events: take events and first publications of each listed page's open lifetime, by event id, without backfill or ended lifetimes [216.65ms]
+(pass) latest take grades: the newest verdict of each listed take, with none for an ungraded take, even after its take is gone [186.19ms]
+(pass) dream journal reads: a deferral receipt by journal id, the later requests on a page, and the committed put_page rows of request ids [213.46ms]
+[pglite arm] test/engine-parity/part7b-76.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-76.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-76.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 181 expect() calls
+Ran 6 tests across 1 file. [5.34s]

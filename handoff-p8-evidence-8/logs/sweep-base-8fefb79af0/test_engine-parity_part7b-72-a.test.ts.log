@@ -1,0 +1,43 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-72-a.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listRetiredFenceItems lists the retired rows of live fence generations with their before-state, and leaves out proven, preimage-less and other-source rows [216.28ms]
+(pass) listRetiredFenceItems narrows to one page, and answers nothing for an empty source list, a page with no retired row or another source [121.61ms]
+(pass) listRecordedFenceItemKeys lists the distinct keys a live generation recorded, never a retired key, another owner or another source [140.23ms]
+(pass) listInlineVersionTexts lists a page's inline version bodies oldest first, and nothing for another page, an unknown id or a page with no version [222.69ms]
+(pass) listFenceVersionBodies lists the newest-first versions whose body or timeline holds a facts fence, from a cursor, up to a limit [229.86ms]
+(pass) countSegmentedVersionsOfPage counts only versions whose body is kept in segments, per source and slug [281.45ms]
+(pass) hasBodylessPageVersion is true only for a page that has a version with no stored text [235.61ms]
+(pass) listPageStates gives the live page row with its tags, then its newest text versions, and nothing for an absent page or source [137.56ms]
+(pass) readFenceOriginGone is false only for a live page, and true for a deleted, absent or other-source page [113.69ms]
+(pass) readFenceHoldFiles names the live pages among the slugs of the sources, each with whether the page has no file path [146.04ms]
+(pass) readFenceHoldFiles reads a path of only spaces as no file and any other whitespace as a file, as the SQL btrim (U+0020 only) does [189.14ms]
+(pass) countSegmentedFencePages counts live segmented pages with no walked file: no path, or a source whose checkout was not walked [238.27ms]
+(pass) hasActiveFactText is true for an unexpired fact of the page with the same text and visibility, and false for an expired, other-visibility, other-source or other-page one [133.12ms]
+(pass) listFenceFactRowNums lists a page's numbered fact rows in ascending order, expired ones too, and skips unnumbered, other-page and other-source rows [137.62ms]
+(pass) listFenceRowClaims lists the numbered rows of a page with their claim and source, and nothing for unnumbered, other-page or other-source rows [125.35ms]
+(pass) readLiveFactRowTier reads the id and stored tier of the unexpired fact at a row with that claim, and null for an expired, other-claim, other-row or other-source one [143.98ms]
+(pass) readFactTrustTier reads a fact's stored tier by id, and null for an unknown id [121.12ms]
+(pass) readFactEntitySlugById reads the entity slug of a fact by id, null for a fact with no entity or an unknown id [117.83ms]
+(pass) listTakeRowNums lists a page's take row numbers in ascending order, and nothing for another page or an unknown page id [145.42ms]
+(pass) hasTakeClaim is true for a page that holds a take with exactly that claim, and false for another page, claim or an unknown page id [137.87ms]
+(pass) readTakeRowTierByClaim reads the id and stored tier of the take at a row with that claim, and null for another row, claim or page [141.65ms]
+(pass) readRowTrustTier reads the stored tier of a fact, a take or a page by id, and null for an unknown id [149.31ms]
+(pass) readRowTrustTier refuses a table that is not facts, takes or pages, on every engine [103.38ms]
+(pass) an id that is not a whole number is refused by every engine the same way, and a whole id still answers [137.19ms]
+(pass) readFactCacheWatermark counts a source's withdrawals with the newest withdrawal time and a rules fingerprint that moves when an access rule or pending coverage is added [120.28ms]
+(pass) readTrustGeneration answers a decimal string on every engine; a brain whose SQL trust generation was never bumped refuses [88.19ms]
+(pass) readTrustGeneration is stable while nothing is written and moves when a trust config changes [88.70ms]
+(pass) readPageKind answers the stored page kind of a page by id (the unfenced-fact fence write's kind read), and null for an unknown id [93.42ms]
+(pass) readLatestVersionId answers the newest version id of a page as the page-handlers read does: null with no version, the newest after writes, null for another page [131.14ms]
+[pglite arm] test/engine-parity/part7b-72-a.test.ts: 29 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-72-a.test.ts: 29 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-72-a.test.ts: 29 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 29 pass
+ 0 fail
+ 473 expect() calls
+Ran 29 tests across 1 file. [7.83s]

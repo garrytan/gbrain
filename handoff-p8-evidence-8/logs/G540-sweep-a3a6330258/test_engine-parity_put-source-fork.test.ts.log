@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/put-source-fork.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: unsourced put keeps a page in its source > an unsourced put of a slug held by one other source is refused with the retry, and forks nothing [358.21ms]
+(pass) engine parity: unsourced put keeps a page in its source > a batch put with no source refuses the page held by one other source, names the retry, and writes nothing there [221.33ms]
+(pass) engine parity: unsourced put keeps a page in its source > an upload that begins a new page with no source refuses the page held by one other source, and stages nothing [215.60ms]
+[pglite arm] test/engine-parity/put-source-fork.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/put-source-fork.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/put-source-fork.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 22 expect() calls
+Ran 3 tests across 1 file. [5.08s]

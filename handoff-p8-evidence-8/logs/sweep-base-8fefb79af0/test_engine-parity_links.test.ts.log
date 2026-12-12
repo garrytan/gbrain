@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: links > addLink then getLinks/getBacklinks round-trip with provenance; duplicates are idempotent [480.12ms]
+(pass) engine parity: links > addLinksBatch inserts new edges, dedups conflicts and drops edges to missing pages [171.29ms]
+(pass) engine parity: links > removeLink honors link type and provenance and returns the deleted row count [221.88ms]
+(pass) engine parity: links > removeLinksByPagesAndSource deletes only the named provenance for the named pages [186.24ms]
+(pass) engine parity: links > listLinkSources counts edges per provenance, count DESC then name ASC [197.76ms]
+(pass) engine parity: links > findByTitleFuzzy returns the best title match above the threshold, honoring prefix and source [180.32ms]
+(pass) engine parity: links > replaceDerivedLinks swaps one origin's derived edges and leaves manual edges alone [254.29ms]
+(pass) engine parity: links > replaceDerivedLinksBatch replaces many origins in one call [246.89ms]
+(pass) engine parity: links > getLinks/getBacklinks hide soft-deleted endpoints and respect source scope [230.06ms]
+(pass) engine parity: graph traversal > traverseGraph returns identical nodes for depth 1..3 and survives a cycle [209.26ms]
+(pass) engine parity: graph traversal > traverseGraph source scope keeps cross-source nodes out of a scoped walk [236.85ms]
+(pass) engine parity: graph traversal > traversePaths returns ordered edges across depth and direction, with link type filter [268.30ms]
+(pass) engine parity: graph traversal > traversePaths source scope: scalar and federated grants stop at the source boundary [213.54ms]
+(pass) engine parity: graph traversal > traversePathsDetailed reports the paths and an untruncated walk [199.90ms]
+(pass) engine parity: graph traversal > traversal hides soft-deleted pages and recovers them after restore [211.09ms]
+(pass) engine parity: relational fan-out > relationalFanout walks typed edges, excludes mentions by default and orders deterministically [345.80ms]
+(pass) engine parity: relational fan-out > relationalChainHop orients and collapses edges from frontier page ids [390.83ms]
+(pass) engine parity: relational fan-out > requireSafeChunks withholds edge context and canonical chunks of unsealed or fenced pages [508.36ms]
+(pass) engine parity: backlink and page signal reads > getBacklinkCounts counts distinct linkers per page id, excluding mentions [165.97ms]
+(pass) engine parity: backlink and page signal reads > getAdjacencyBoosts aggregates in-set linkers only [190.07ms]
+(pass) engine parity: backlink and page signal reads > getContentFlagsByPageIds and getUnverifiedExtractionPageIds read frontmatter markers [162.64ms]
+(pass) engine parity: backlink and page signal reads > getPageTimestamps and getEffectiveDates return dates only for existing live pages [175.97ms]
+(pass) engine parity: backlink and page signal reads > getSalienceScores combines emotional weight and take count [182.64ms]
+(pass) engine parity: backlink and page signal reads > the salience boost applies through the post-fusion stage, which passes the hybrid option bag [199.66ms]
+(pass) engine parity: backlink and page signal reads > findOrphanPages: islanded default vs inbound mode, with source scope [179.41ms]
+(pass) engine parity: backlink and page signal reads > findByTitleFuzzy: exact float4 scores, slug ties, LIKE wildcards in dirPrefix, soft-deleted pages per arm [158.85ms]
+[pglite arm] test/engine-parity/links.test.ts: 26 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/links.test.ts: 26 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/links.test.ts: 26 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 26 pass
+ 0 fail
+ 425 expect() calls
+Ran 26 tests across 1 file. [9.80s]

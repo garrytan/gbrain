@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/extract-takes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the takes re-extract write > extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest [432.54ms]
+(pass) engine parity: the takes re-extract write > extractTakesFromFs projects the checkout's fences onto their pages, skips a page not in the brain and a quarantined page [233.12ms]
+(pass) the Rust arm compares 0 cases and stops on a typed refusal in 2 [0.14ms]
+[pglite arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/extract-takes.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 21 expect() calls
+Ran 3 tests across 1 file. [4.71s]

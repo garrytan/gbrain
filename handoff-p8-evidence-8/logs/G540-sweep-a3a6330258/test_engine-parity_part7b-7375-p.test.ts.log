@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-7375-p.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listWithdrawalSlugs lists the fence page, else the entity, of the live facts of the claim, by source, visibility and subject [352.96ms]
+(pass) countPurgedPageFacts counts the retirable facts of purged pages by class and caps the count [207.25ms]
+(pass) listPurgedPageFactCandidates lists the gone-page facts with their flags in source, slug, id order, or only the named ids [209.71ms]
+(pass) listVersionsByChangeReason lists the versions of the source whose change reason is named, by version [219.68ms]
+(pass) readPurgeReplaySchema keeps the listed stores that exist, in the order given, and reports the optional column and tables [129.97ms]
+(pass) listActivePositionedFactIds keeps the named facts that are active and hold a fence row number [123.06ms]
+(pass) listExpiredArchivedSources lists the archives past their recovery window by id, not live or unexpired ones [131.84ms]
+(pass) listUnverifiedArchivedSourceIds lists the archives whose times are missing, by id, not verified ones [127.79ms]
+(pass) listSourceOAuthClients lists the clients that name the source by client id, revoked ones flagged [120.97ms]
+(pass) readSourceDeleteImpact counts the pages, chunks, embeddings and facts a delete removes, null for an unknown source [234.54ms]
+(pass) listFileTombstones lists the deleted pages that record a file, newest id first, below a cursor, within a limit [245.88ms]
+[pglite arm] test/engine-parity/part7b-7375-p.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-p.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-p.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 263 expect() calls
+Ran 11 tests across 1 file. [6.38s]

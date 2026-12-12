@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/cli-reads-export.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: export reads > listExportPageKeys pages live keys after the cursor with their payload sizes [300.95ms]
+(pass) engine parity: export reads > readExportPageRows reads live pages by id with their tags [171.45ms]
+(pass) engine parity: export reads > normalizeFenceLines lower-cases and folds whitespace line by line [105.86ms]
+(pass) engine parity: export reads > readSegmentedPageHead reads the body columns and revision of a page [186.55ms]
+(pass) engine parity: export reads > readBodyManifestRows reads a generation's published rows in seq order [147.14ms]
+(pass) engine parity: export reads > readBodyManifestMeta reads the entry state and protected regions of named occurrences [148.24ms]
+(pass) engine parity: export reads > listAccessPolicySourceIds lists no source on a brain without folder rules [86.51ms]
+(pass) engine parity: export reads > listAccessPolicySourceIds lists each source with folder rules in id order [95.98ms]
+(pass) engine parity: export reads > segmented reads find forced cuts and a version's recorded size [184.86ms]
+[pglite arm] test/engine-parity/cli-reads-export.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-export.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-export.test.ts: 0 equal to PGLite, 9 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 60 expect() calls
+Ran 9 tests across 1 file. [4.89s]

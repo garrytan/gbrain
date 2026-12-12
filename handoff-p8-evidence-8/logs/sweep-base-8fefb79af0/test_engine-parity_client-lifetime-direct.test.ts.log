@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/client-lifetime-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) client lifetime writes preserve exact client identity and deleted-row storage [185.16ms]
+(pass) migration-clamp reads refuse until the Rust adapter exposes audit rows [87.12ms]
+(pass) missing client writes return false [94.73ms]
+[pglite arm] test/engine-parity/client-lifetime-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/client-lifetime-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/client-lifetime-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 45 expect() calls
+Ran 3 tests across 1 file. [3.79s]

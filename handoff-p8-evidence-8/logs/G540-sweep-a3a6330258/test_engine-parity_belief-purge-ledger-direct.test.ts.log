@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/belief-purge-ledger-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) belief ledger redaction is source filtered and idempotent [331.06ms]
+(pass) belief carrier field rewrites preserve and rechain predecessor hashes [192.56ms]
+(pass) belief purge inventory reads page streams and missing version positions [207.70ms]
+(pass) purge carrier visibility stays closed for an owner caller on an owner-only page [234.93ms]
+(pass) future v353 schema: belief purge reaches events recorded under a purged claim's legacy fingerprint [280.00ms]
+(pass) future v353 schema: legacy claim fingerprints name each claim an event recorded under its pre-v353 fingerprint, in input order [168.30ms]
+(pass) future v353 schema: legacy claim fingerprints need the claim in the stored value, a stored value and the named source [202.17ms]
+(pass) unchanged v350 schema: no claim has a legacy fingerprint, and a purge reaches events recorded under the current ones [192.14ms]
+[pglite arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 150 expect() calls
+Ran 8 tests across 1 file. [5.76s]

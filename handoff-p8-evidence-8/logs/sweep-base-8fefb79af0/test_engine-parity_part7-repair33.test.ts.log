@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [194.39ms]
+(pass) restoreArchivedSource restores exactly one archived source [96.15ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [89.00ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [133.96ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [100.66ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [102.62ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [118.11ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [93.81ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [114.17ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [145.74ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [122.83ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [122.80ms]
+[pglite arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 12 pass
+ 0 fail
+ 186 expect() calls
+Ran 12 tests across 1 file. [4.81s]

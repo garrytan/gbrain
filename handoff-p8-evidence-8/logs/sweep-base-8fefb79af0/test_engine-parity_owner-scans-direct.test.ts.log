@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/owner-scans-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner held-write scan refuses rather than claim no eligible owned work exists [185.83ms]
+(pass) owner recovery-head scan refuses rather than claim no owned recovery exists [103.29ms]
+(pass) owner source commit reads retain known, missing, duplicate, and cross-source semantics [96.85ms]
+[pglite arm] test/engine-parity/owner-scans-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/owner-scans-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/owner-scans-direct.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 30 expect() calls
+Ran 3 tests across 1 file. [3.87s]

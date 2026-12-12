@@ -1,0 +1,53 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [440.61ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [253.72ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [250.58ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [202.11ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [145.12ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [136.80ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [199.10ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [197.98ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [212.18ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [173.88ms]
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [107.13ms]
+(pass) engine parity: edge inputs > page text round-trips: NEL [124.31ms]
+(pass) engine parity: edge inputs > page text round-trips: no-break space [124.50ms]
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [131.30ms]
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [123.24ms]
+(pass) engine parity: edge inputs > page text round-trips: NFC [130.23ms]
+(pass) engine parity: edge inputs > page text round-trips: NFD [113.73ms]
+(pass) engine parity: edge inputs > leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it) [147.22ms]
+(pass) engine parity: edge inputs > frontmatter keeps integer-like and odd text keys the same on every arm [115.34ms]
+(pass) engine parity: edge inputs > frontmatter -0 is stored the same on every arm [129.52ms]
+(pass) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [169.61ms]
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [208.86ms]
+(pass) engine parity: edge inputs > link context with edge text is stored the same on every arm [232.86ms]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [163.24ms]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [153.20ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [132.65ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [154.49ms]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [151.32ms]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [150.08ms]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [141.12ms]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [135.73ms]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [135.98ms]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [141.44ms]
+(pass) engine parity: edge inputs > slug with BOM [113.84ms]
+(pass) engine parity: edge inputs > slug with NEL [95.93ms]
+(pass) engine parity: edge inputs > slug with no-break space [121.63ms]
+(pass) engine parity: edge inputs > slug with lone surrogate [146.59ms]
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [200.25ms]
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [181.67ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 39 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 39 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 39 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 39 pass
+ 0 fail
+ 315 expect() calls
+Ran 39 tests across 1 file. [10.63s]

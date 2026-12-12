@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/large-page.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: large-page write guard > readStoredBodyBytes measures inline bodies in UTF-8 bytes, segmented bodies by body_bytes, and no dead page [516.30ms]
+(pass) engine parity: large-page write guard > readPageBodySizes answers a page's body and truth sizes by id, deleted or not, and null for no page [307.93ms]
+[pglite arm] test/engine-parity/large-page.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/large-page.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/large-page.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 33 expect() calls
+Ran 2 tests across 1 file. [5.75s]

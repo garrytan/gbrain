@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/private-page-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: excludePrivate on page reads > getRecentSalience under excludePrivate drops the pages the page policy hides before it ranks and limits [664.80ms]
+(pass) engine parity: excludePrivate on page reads > getSalienceScores under excludePrivate scores only the pages the page policy keeps [393.66ms]
+(pass) engine parity: excludePrivate on page reads > findAnomalies under excludePrivate counts only the pages the page policy keeps, per tag and per type [637.63ms]
+[pglite arm] test/engine-parity/private-page-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/private-page-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/private-page-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 42 expect() calls
+Ran 3 tests across 1 file. [5.62s]

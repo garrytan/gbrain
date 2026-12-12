@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/handover-counts-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) handover counts read live pages and their facts by exact slug [269.88ms]
+(pass) handover prefix pages match the exact slug or every live slug under a folder prefix [163.03ms]
+(pass) handover record reads answer none on every engine [91.89ms]
+(pass) handover row lookup answers none for an unknown id on every engine [88.93ms]
+[pglite arm] test/engine-parity/handover-counts-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/handover-counts-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/handover-counts-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 43 expect() calls
+Ran 4 tests across 1 file. [4.20s]

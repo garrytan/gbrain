@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-access-control-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 6a access-control capability proof > OAuth bound-source schema is present, accepts a client bound to a populated real source, and returns no false dangling rows for that valid client [194.73ms]
+(pass) Part 6a access-control capability proof > OAuth dangling-client diagnostic receives a typed-writer positive row where the bound-source foreign key is not enforced [101.95ms]
+(pass) Part 6a access-control capability proof > reader diagnostics retain malformed pages, unknown and removed readers, an empty group, and exclude valid or deleted reader pages [266.39ms]
+(pass) Part 6a access-control capability proof > reader narrowing returns a page that gained readers from its newest broad version and excludes an already-restricted page within the supplied seven-day window [166.77ms]
+(pass) Part 6a access-control capability proof > page access keys preserve derived readers and raw labels, distinguish a private snapshot, and omit an unknown page id [124.31ms]
+[pglite arm] test/engine-parity/part6-access-control-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-access-control-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-access-control-proof.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 58 expect() calls
+Ran 5 tests across 1 file. [4.22s]

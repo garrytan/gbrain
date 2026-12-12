@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/search-delivery-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: typed search delivery reads > probeTargetRows preserves readable database source order through explain-target [346.69ms]
+(pass) engine parity: typed search delivery reads > probeTargetRows preserves each backend’s source collation through explain-target [177.87ms]
+(pass) engine parity: typed search delivery reads > resolveFrozenHits preserves frozen hit order and marks missing chunks unresolved through evidence delivery [222.94ms]
+(pass) engine parity: typed search delivery reads > resolveFrozenHits treats excludePrivate as a safe-chunk read without an explicit requireSafeChunks option [214.04ms]
+[pglite arm] test/engine-parity/search-delivery-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-delivery-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search-delivery-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 55 expect() calls
+Ran 4 tests across 1 file. [5.04s]

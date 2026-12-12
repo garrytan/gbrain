@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: segmented page bodies > a segmented page publishes generation 1 from staged texts and manifest rows [415.41ms]
+(pass) engine parity: segmented page bodies > a replace flips to generation 2, closes retired rows and refuses a stale generation [249.16ms]
+(pass) engine parity: segmented page bodies > sweepSegments deletes closed rows and unreferenced texts and expires stale stagings [281.38ms]
+(pass) engine parity: segmented page bodies > segment derivations upsert by (page, kind, occurrence), read in order and retire dead occurrences [210.51ms]
+(pass) engine parity: segmented page bodies, one call at a time > a segmented page publishes generation 1 from separate staging, manifest and flip calls [197.61ms]
+(pass) engine parity: segmented page bodies, one call at a time > a second generation closes retired occurrences and refuses a stale or spent staging [200.87ms]
+(pass) engine parity: segmented page bodies, one call at a time > a flip refuses a missing page, a skipped generation, an aborted staging and rows that do not tile the body [180.26ms]
+(pass) engine parity: segmented page bodies, one call at a time > a staging moves through its live states and refuses to revive once it ended [164.37ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment writes refuse what the tables refuse [175.54ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment derivations of a shell page upsert, read in order and retire without an outer transaction [136.89ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment chunks stage for the live or a later generation and refuse a stale, missing or unpublished target [218.86ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealing a segmented page shows its chunks at the current revision, again after a replace that keeps older chunks [295.86ms]
+(pass) engine parity: segmented page bodies, one call at a time > a sealed segmented page is found by its title and timeline lead [273.60ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealChunks refuses a segmented page and leaves its chunks as they were [222.22ms]
+(pass) engine parity: segmented page bodies, one call at a time > createVersion of a segmented page versions it on PGLite and is a typed refusal on the Rust store [197.09ms]
+(pass) engine parity: segmented page bodies, one call at a time > pageCollapseFacts reads a segmented page through its stored truth lead [160.29ms]
+(pass) engine parity: segmented page bodies, one call at a time > updateSlug of a segmented page versions it by reference and then moves it, on PGLite and on the Rust store [209.03ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 16 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 17 pass
+ 0 fail
+ 167 expect() calls
+Ran 17 tests across 1 file. [7.84s]

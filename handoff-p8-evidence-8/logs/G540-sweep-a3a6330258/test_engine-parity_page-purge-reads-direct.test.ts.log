@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-purge-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge members, called directly > listPurgeClaimFacts, listPurgeClaimTakes, listPurgeSegmentClaims, listPageMirrorFacts and listPageMirrorTakeHashes answer for a page, an empty page, another source and an unknown id [462.80ms]
+(pass) engine parity: page purge members, called directly > listQueuedPagePurges lists the queued purge requests of a source after a sequence, by sequence, each with its page [214.44ms]
+(pass) engine parity: page purge members, called directly > readPurgePageBody, listPageVersionBodiesForPurge, listPageVersionSourcePaths and countPageCascadeRows read the page's stored body, versions and cascade [313.10ms]
+(pass) engine parity: page purge members, called directly > insertPageFactPurges tombstones each distinct claim with canonical, compact, and braced UUID request ids, outcome markers apart [318.66ms]
+(pass) engine parity: page purge members, called directly > listPageLinkStreams names the stream of every link to or from the page, the origin page's slug when it has one [314.77ms]
+(pass) engine parity: page purge members, called directly > deletePurgedPageFacts deletes the page's facts, filed or extracted and the outcome marker too, in its source only [293.70ms]
+[pglite arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 147 expect() calls
+Ran 6 tests across 1 file. [5.78s]

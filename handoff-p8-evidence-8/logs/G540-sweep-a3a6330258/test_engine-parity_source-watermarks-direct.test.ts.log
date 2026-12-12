@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/source-watermarks-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) unembedded summaries count populated embedding holds only in the selected source [655.68ms]
+(pass) host-specific checkout reads refuse rather than ignore a requested host [175.31ms]
+(pass) embedding summaries refuse unsupported columns rather than scan the default [183.63ms]
+(pass) watermarks and checkout roots preserve missing source sentinels and configured source paths [178.73ms]
+(pass) missing embedding summaries preserve empty sources without touching another source [155.62ms]
+[pglite arm] test/engine-parity/source-watermarks-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-watermarks-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-watermarks-direct.test.ts: 3 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 80 expect() calls
+Ran 5 tests across 1 file. [9.97s]
