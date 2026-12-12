@@ -160,7 +160,7 @@ export async function getHealth(
         CROSS JOIN LATERAL (
           SELECT count(*) AS chunks,
                  count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
-            FROM content_chunks cc
+            FROM content_chunks cc -- chunk-visibility-ok: scoped twin of unscoped health chunk_pages CTE counting chunks for live eligible pages
            WHERE cc.page_id = sp.id
           OFFSET 0
         ) c

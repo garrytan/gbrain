@@ -545,6 +545,7 @@ test/guard-ledger-recreate-errors.test.ts
 test/guest-notes-scoped-role.test.ts
 test/harness-skills-epoch.test.ts
 test/harness-verify-member-credential.test.ts
+test/health-scoped-sql-f3.test.ts
 test/held-bare-name-move-gst2492.test.ts
 test/held-concept-report-pkey-10541.test.ts
 test/held-fence-readers-gst2492.test.ts
@@ -1066,6 +1067,7 @@ test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/scripts/test-stress-postgres.test.ts
+test/scripts/upgrade-matrix-content-l1.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
 test/search-keyword-evidence-label-gbra449.test.ts

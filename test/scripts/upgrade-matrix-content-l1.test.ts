@@ -90,20 +90,10 @@ async function seedFixture(h: EngineHarness): Promise<void> {
   );
 }
 
-function registerL1Suite(name: string, createHarness: () => Promise<EngineHarness>, enabled = true) {
-  const d = enabled ? describe : describe.skip;
-  d(`GST-6559 L1 (${name}): live body bytes, segmented storage, duplicates, and reorder control`, () => {
-    let h: EngineHarness;
-
-    beforeAll(async () => {
-      h = await createHarness();
-    });
-
-    afterAll(async () => {
-      await h.close();
-    });
+function registerL1Tests(getHarness: () => EngineHarness) {
 
     test('catches all 8 planted content-loss mutations even when stored content_hash is unchanged', async () => {
+      const h = getHarness();
       await seedFixture(h);
       const baseline = await takeSnapshot(h.query, { catalog: false });
       expect(diffContent(baseline, baseline)).toEqual([]);
@@ -168,6 +158,7 @@ function registerL1Suite(name: string, createHarness: () => Promise<EngineHarnes
     }, 30_000);
 
     test('reorder control stays green with reversed insertion order, fresh surrogate IDs, and frontmatter JSONB key reorder', async () => {
+      const h = getHarness();
       await seedFixture(h);
       const before = await takeSnapshot(h.query, { catalog: false });
 
@@ -215,53 +206,74 @@ function registerL1Suite(name: string, createHarness: () => Promise<EngineHarnes
       const after = await takeSnapshot(h.query, { catalog: false });
       expect(diffContent(before, after)).toEqual([]);
     }, 30_000);
-  });
 }
 
-registerL1Suite('PGLite', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return {
-    name: 'PGLite',
-    query: (sql, params) => engine.executeRaw<Record<string, unknown>>(sql, params ?? []),
-    exec: async (sql, params) => { await engine.executeRaw(sql, params ?? []); },
-    reset: async () => {
-      await engine.executeRaw('DELETE FROM timeline_entries');
-      await engine.executeRaw('DELETE FROM facts');
-      await engine.executeRaw('DELETE FROM page_body_manifest');
-      await engine.executeRaw('DELETE FROM page_segment_texts');
-      await engine.executeRaw('DELETE FROM pages');
-    },
-    close: () => engine.disconnect(),
-  };
-}, true);
+describe('GST-6559 L1 (PGLite): live body bytes, segmented storage, duplicates, and reorder control', () => {
+  let engine: PGLiteEngine;
+  let h: EngineHarness;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    h = {
+      name: 'PGLite',
+      query: (sql, params) => engine.executeRaw<Record<string, unknown>>(sql, params ?? []),
+      exec: async (sql, params) => { await engine.executeRaw(sql, params ?? []); },
+      reset: async () => {
+        await engine.executeRaw('DELETE FROM timeline_entries');
+        await engine.executeRaw('DELETE FROM facts');
+        await engine.executeRaw('DELETE FROM page_body_manifest');
+        await engine.executeRaw('DELETE FROM page_segment_texts');
+        await engine.executeRaw('DELETE FROM pages');
+      },
+      close: () => engine.disconnect(),
+    };
+  });
+
+  afterAll(async () => {
+    await engine.disconnect();
+  });
+
+  registerL1Tests(() => h);
+});
 
 const pgUrl = process.env.DATABASE_URL;
-registerL1Suite('Postgres 16', async () => {
-  assertSafeE2eDatabaseUrl(pgUrl!);
-  const pg = new PostgresEngine();
-  await pg.connect({ database_url: pgUrl! });
-  await pg.initSchema();
-  return {
-    name: 'Postgres 16',
-    query: (sql, params) => pg.executeRaw<Record<string, unknown>>(sql, params ?? []),
-    exec: async (sql, params) => { await pg.executeRaw(sql, params ?? []); },
-    reset: async () => {
-      await pg.executeRaw("DELETE FROM timeline_entries WHERE page_id IN (SELECT id FROM pages WHERE source_id = 'l1-src')");
-      await pg.executeRaw("DELETE FROM facts WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM page_body_manifest WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM page_segment_texts WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM pages WHERE source_id = 'l1-src'");
-    },
-    close: async () => {
-      await pg.executeRaw("DELETE FROM timeline_entries WHERE page_id IN (SELECT id FROM pages WHERE source_id = 'l1-src')");
-      await pg.executeRaw("DELETE FROM facts WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM page_body_manifest WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM page_segment_texts WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM pages WHERE source_id = 'l1-src'");
-      await pg.executeRaw("DELETE FROM sources WHERE id = 'l1-src'");
-      await pg.disconnect();
-    },
-  };
-}, Boolean(pgUrl));
+(pgUrl ? describe : describe.skip)('GST-6559 L1 (Postgres 16): live body bytes, segmented storage, duplicates, and reorder control', () => {
+  let pg: PostgresEngine;
+  let h: EngineHarness;
+
+  beforeAll(async () => {
+    assertSafeE2eDatabaseUrl(pgUrl!);
+    pg = new PostgresEngine();
+    await pg.connect({ database_url: pgUrl! });
+    await pg.initSchema();
+    h = {
+      name: 'Postgres 16',
+      query: (sql, params) => pg.executeRaw<Record<string, unknown>>(sql, params ?? []),
+      exec: async (sql, params) => { await pg.executeRaw(sql, params ?? []); },
+      reset: async () => {
+        await pg.executeRaw("DELETE FROM timeline_entries WHERE page_id IN (SELECT id FROM pages WHERE source_id = 'l1-src')");
+        await pg.executeRaw("DELETE FROM facts WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM page_body_manifest WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM page_segment_texts WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM pages WHERE source_id = 'l1-src'");
+      },
+      close: async () => {
+        await pg.executeRaw("DELETE FROM timeline_entries WHERE page_id IN (SELECT id FROM pages WHERE source_id = 'l1-src')");
+        await pg.executeRaw("DELETE FROM facts WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM page_body_manifest WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM page_segment_texts WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM pages WHERE source_id = 'l1-src'");
+        await pg.executeRaw("DELETE FROM sources WHERE id = 'l1-src'");
+        await pg.disconnect();
+      },
+    };
+  });
+
+  afterAll(async () => {
+    await h.close();
+  });
+
+  registerL1Tests(() => h);
+});
