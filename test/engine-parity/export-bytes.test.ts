@@ -18,7 +18,12 @@
  *  - The git-gap census and the git conversion read pages through export-snapshot.ts (readExportWithdrawals,
  *    readExportPages); the second case runs that path with withdrawn fact rows, so the overlay's fence normalization
  *    (normalizeFenceLines) runs too.
- *  - Seam: none; every page is written through importFromContent and putPage, and the export runs end to end. A
+ *  - Seam: the first case opens the export's own snapshot read (beginSnapshotRead, read only) once before the export.
+ *    The export turns any error into process.exit(1), so a Rust arm that refuses beginSnapshotRead (the transactions
+ *    capability, not served yet) would end the test process; the probe surfaces that refusal as the typed refusal the
+ *    harness tallies, as the import refusal did before the Rust import members were served. On PGLite and Postgres the
+ *    probe is a read-only transaction that writes nothing. Every page is written through importFromContent and
+ *    putPage, and the export runs end to end. A
  *    segmented page (a body over 1 MiB) is not here: its import on Rust refuses page body staging
  *    (page-body/limits.ts stageBatchBytes), which the page body lane serves.
  */
@@ -87,6 +92,8 @@ describe('engine parity: the export tree', () => {
         await importFromContent(engine, 'people/front', FRONTMATTER_PAGE, { sourceId: 'default' });
         await importFromContent(engine, 'notes/long', LONG_PAGE, { sourceId: 'default' });
         await engine.putPage('notes/new', { type: 'note', title: 'New page', compiled_truth: 'Fresh body.', timeline: '' }, { sourceId: 'default' });
+        // The export's first statement, alone: a refusal here is typed; inside runExport it is process.exit(1).
+        await engine.transaction(async tx => { await tx.beginSnapshotRead({ readOnly: true }); });
         await runExport(engine, ['--dir', dir]);
         const files = tree(dir);
         expect(Object.keys(files)).toEqual(expect.arrayContaining(['people/front.md', 'notes/long.md', 'notes/new.md']));

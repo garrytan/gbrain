@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity — command and op reads that ran their own SQL through `executeRaw`, now typed engine reads:
- * `gbrain takes horizon set|clear` finds its take (readLivePageIdBySlug, findTakeId); delta and context_pack read each
+ * `gbrain takes horizon set|clear` finds its take (findLiveTakeId: the live page and its take in one statement); delta and context_pack read each
  * fact's provenance (listFactProvenance); `gbrain recall "<name> <topic>"` pre-checks its name spans
  * (factsOrAliasesMayMatch).
  *
@@ -59,7 +59,7 @@ async function pageWithTakes(engine: BrainEngine, slug: string, claims: string[]
 
 describe('engine parity: the take lookup of gbrain takes horizon', () => {
   parityTest('takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message', {
-    methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'readLivePageIdBySlug', 'findTakeId'],
+    methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'findLiveTakeId'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await pageWithTakes(engine, 'notes/h-live', ['one']);

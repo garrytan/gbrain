@@ -1425,7 +1425,7 @@ bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
 listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
-readLivePageIdBySlug	pages	yes	2	no	yes	yes	serves
+readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
 searchKeyword	search	yes	35	yes	yes	yes	serves
 countKeywordPages	search	yes	6	no	yes	yes	serves
 searchKeywordPages	search	yes	10	no	yes	yes	serves
@@ -1582,8 +1582,8 @@ countOffGridTakeWeights	takes	yes	2	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
 readTakeRowTrust	takes	yes	3	no	yes	yes	serves
-findTakeId	takes	yes	7	no	yes	yes	serves
-findLiveTakeId	takes	yes	1	no	yes	yes	serves
+findTakeId	takes	yes	6	no	yes	yes	serves
+findLiveTakeId	takes	yes	2	no	yes	yes	serves
 listLatestTakeGrades	takes	yes	3	no	yes	yes	serves
 readTakeGrade	takes	yes	2	no	yes	yes	serves
 insertTakeGrade	takes	yes	4	no	yes	yes	serves

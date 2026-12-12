@@ -316,21 +316,24 @@ async function gatedRollupOwner() {
   return { server, added, calls, open };
 }
 
-describe('an extract rollup add whose reply was lost (trunk lead ruling B, option 2)', () => {
-  // Value: protects=upsertExtractRollupDay is classed on the owner socket with a read of the day's row and the note that this
-  // read cannot confirm one delta, in the advice and in internal/docs/designs/RUST_ENGINE.md, and the socket never resends the call by
-  // itself after a deadline or a cancel (one owner call, error retryable false, nothing sent again while the caller waits);
-  // fails_when=the entry or its note is dropped, the advice says the call is safe to rerun, or the client replays a lost-reply
-  // write (the owner then holds two calls and the day is counted twice); why_new=the member was the one the port left
-  // unclassed; seam=none; no_claim=the generic no-resend of every write (rust-owner-ipc.test.ts covers insertFact's cancel and
-  // deadline, and this file the insertFact and insertTakeNudge replays by a caller that follows the advice)
+describe('an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1)', () => {
+  // Value: protects=upsertExtractRollupDay is classed on the owner socket as an operator-inspection write: the advice says
+  // "Do not retry" and never promises a safe rerun, because parallel extractions add to the same day row and a rerun after
+  // an unseen commit double-counts it (internal/docs/designs/RUST_ENGINE.md, the extract-rollup-confirming-read backlog
+  // item); the socket never resends the call by itself after a deadline or a cancel (one owner call, error retryable
+  // false, nothing sent again while the caller waits);
+  // fails_when=the entry moves back to a confirming read, the advice or the lost-reply error says the call is safe to
+  // rerun, or the client replays a lost-reply write (the owner then holds two calls and the day is counted twice);
+  // why_new=the member was the one the port left unclassed, and part 8 (Astra 6.3 P8-G3-1) moved it to the
+  // operator-inspection set; seam=none; no_claim=the generic no-resend of every write (rust-owner-ipc.test.ts covers
+  // insertFact's cancel and deadline, and this file the insertFact and insertTakeNudge replays by a caller that follows
+  // the advice)
   test('the classing and its note are pinned', () => {
-    expect(OWNER_IPC_CONFIRMING_READS.upsertExtractRollupDay).toContain('readExtractKindRollup7d for that kind');
+    expect(OWNER_IPC_CONFIRMING_READS.upsertExtractRollupDay).toBe('operator inspection required');
     const advice = confirmingReadAdvice('upsertExtractRollupDay');
-    expect(advice).toContain('rerun it only if it did not');
-    expect(advice).toContain('Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day');
-    expect(advice).toContain('report-only cache that the JSONL audit can rebuild');
-    expect(advice).toContain('never reruns a call whose reply was lost');
+    expect(advice).toStartWith('Do not retry upsertExtractRollupDay: no public confirming-read member verifies every affected row');
+    expect(advice).not.toContain('rerun it only if it did not');
+    expect(advice).not.toContain('Before you rerun');
     const design = readFileSync(join(import.meta.dir, '..', 'internal', 'docs', 'designs', 'RUST_ENGINE.md'), 'utf8');
     expect(design).toContain('parallel extractions share that row, so the read cannot confirm one delta and a rerun can double-count a report-only cache that the JSONL audit can rebuild');
     const todos = readFileSync(join(import.meta.dir, '..', 'internal', 'archive', 'TODOS.md'), 'utf8');
@@ -352,8 +355,8 @@ describe('an extract rollup add whose reply was lost (trunk lead ruling B, optio
       if (how === 'cancel') controller.abort();
       const error = await first;
       expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
-      expect(error!.suggestion).toContain('Before you rerun upsertExtractRollupDay');
-      expect(error!.suggestion).toContain('cannot confirm this one delta');
+      expect(error!.suggestion).toContain('Do not retry upsertExtractRollupDay');
+      expect(error!.suggestion).not.toContain('Before you rerun');
       // The client sends nothing more: wait past any retry timer, then let the orphaned call finish. One call reached the owner and one add landed.
       await Bun.sleep(300);
       expect(owner.calls).toEqual([delta]);
