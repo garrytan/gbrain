@@ -734,7 +734,7 @@ src/core/schema-pack/page-to-alias.ts	runPageToAliasCore	field	LEAD
 src/core/schema-pack/page-to-link.ts	resolveSlug	field	LEAD	
 src/core/schema-pack/page-to-link.ts	runPageToLinkCore	field	LEAD	
 src/core/search-vector-backfill.ts	backfillPageVectors	sql	LEAD	
-src/core/search-vector-backfill.ts	backfillPageVectors	field	LEAD	
+src/core/search-vector-backfill.ts	sealedPageTimeline	field	LEAD	moved from backfillPageVectors unchanged; the Rust store's backfillSearchVectors member calls it too, so both engines read the timeline at this one site
 src/core/search/chunk-windows.ts	mapChunkWindowRows	field	STREAM	
 src/core/search/evidence-delivery.ts	deliverEvidence	field	STREAM	inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
 src/core/search/exact-scan.ts	buildExactBatchStatement	sql	META	#7191: octet_length of the body columns (stored size, never the body) decides an unreadable page

@@ -22,9 +22,8 @@ import { DERIVED_TRANSITION_PRODUCERS } from '../../engine-sql/link-temporal.ts'
 import type { RelationshipEvidence, RelationshipKey, RelationshipStateWrite } from '../../link-relationships.ts';
 import { temporalLinkTypes } from '../../link-validity.ts';
 import { readsAsRemoteCaller } from '../../search/private-visibility.ts';
-import { BACKFILL_BATCH_SIZE, BACKFILL_RANGE, type VectorBackfillOpts } from '../../search-vector-backfill.ts';
+import { BACKFILL_BATCH_SIZE, BACKFILL_RANGE, sealedPageTimeline, type VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import { checkpointKey } from '../../backfill-base.ts';
-import { sanitizeRemoteBody } from '../../remote-body.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -224,17 +223,13 @@ export const backfillSearchVectors = async function backfillSearchVectors(this: 
       const end = cursor + range;
       // SQL compares `id > cursor AND id <= end` as numbers, and ids are whole, so a fractional saved cursor (0.5) selects the same ids as its floor.
       const batch: { hi: number; n: number; last: number; pages?: BackfillPage[] } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, Math.floor(cursor), Math.floor(end)));
-      // The page vector's timeline is the seal's: sanitizeRemoteBody (TypeScript only) of the timeline, a withdrawn or purged
+      // The page vector's timeline is the seal's (sealedPageTimeline, shared with the SQL engines): sanitized, a withdrawn or purged
       // page's read through its snapshot overlay. The store keeps it under the page's seal and drops it on any later write.
       const rows: { id: number; revision: string; timeline: string }[] = [];
       for (const page of batch.pages ?? []) {
-        let timeline = page.timeline ?? '';
-        if (page.withdrawn) {
-          const snapshot = await this.readPageSnapshot(page.slug, { sourceId: page.sourceId, includeDeleted: true });
-          if (!snapshot) continue;
-          timeline = snapshot.page.timeline ?? '';
-        }
-        rows.push({ id: page.id, revision: page.knowledgeRevision, timeline: sanitizeRemoteBody(timeline) });
+        const timeline = await sealedPageTimeline(this, page.slug, page.sourceId, page.withdrawn, page);
+        if (timeline === null) continue;
+        rows.push({ id: page.id, revision: page.knowledgeRevision, timeline });
       }
       if (rows.length > 0) await storeCall({ member: 'backfillSearchVectors' }, () => brain.recordSearchTimelines(rows));
       hi ??= batch.hi;

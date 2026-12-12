@@ -82,6 +82,24 @@ export async function backfillChunkVectors(engine: BrainEngine, opts: VectorBack
 }
 
 /**
+ * The timeline a page's seal indexes, for one backfill row: the row's own timeline, or for a page with a database
+ * withdrawal or purge the snapshot's (which carries that overlay), sanitized as the seal does. Null when a withdrawn
+ * page has no snapshot, so the pass skips it. Shared by the SQL engines' pass below and the Rust store's
+ * backfillSearchVectors member, so both index the same text.
+ */
+export async function sealedPageTimeline(
+  engine: Pick<BrainEngine, 'readPageSnapshot'>, slug: string, sourceId: string, withdrawn: boolean, row: { timeline: string | null },
+): Promise<string | null> {
+  let timeline = row.timeline ?? '';
+  if (withdrawn) {
+    const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if (!snapshot) return null;
+    timeline = snapshot.page.timeline ?? '';
+  }
+  return sanitizeRemoteBody(timeline);
+}
+
+/**
  * #6374: page vectors rebuilt with the seal's own expression. The pages
  * trigger fires only on `UPDATE OF title,timeline` (and a segmented page's
  * timeline_lead) and indexes the RAW
@@ -121,14 +139,10 @@ export async function backfillPageVectors(engine: BrainEngine, opts: VectorBackf
     const timelines: string[] = [];
     const revisions: string[] = [];
     for (const r of rows) {
-      let timeline = r.timeline ?? '';
-      if (r.withdrawn) {
-        const snapshot = await engine.readPageSnapshot(r.slug, { sourceId: r.source_id, includeDeleted: true });
-        if (!snapshot) continue;
-        timeline = snapshot.page.timeline ?? '';
-      }
+      const timeline = await sealedPageTimeline(engine, r.slug, r.source_id, r.withdrawn, r);
+      if (timeline === null) continue;
       ids.push(Number(r.id));
-      timelines.push(sanitizeRemoteBody(timeline));
+      timelines.push(timeline);
       revisions.push(r.knowledge_revision);
     }
     if (ids.length > 0) await engine.executeRaw(`
