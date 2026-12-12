@@ -63,12 +63,20 @@ const LONE_SURROGATES: Array<[string, string]> = [
 
 const EDGE_TEXTS: Array<[string, string]> = [...PAGE_TEXTS, ...LONE_SURROGATES];
 
-/** The value, or the refusal's message: an engine that refuses odd input must refuse it on every arm. */
+/**
+ * The value, or the refusal as one comparable record: the error's class name, its `code` (the typed contract code, when
+ * it has one) and its message. An engine that refuses odd input must refuse it with the same class, code and message on
+ * every arm. A thrown value that is not an Error, or a store failure reported as `internal_error`, is a defect and is
+ * rethrown, so it cannot pass as an agreed refusal.
+ */
 async function settle<T>(run: () => Promise<T>): Promise<T | string> {
   try {
     return await run();
   } catch (e) {
-    return `refused: ${(e as Error).message}`;
+    if (!(e instanceof Error)) throw e;
+    const code = (e as { code?: unknown }).code;
+    if (code === 'internal_error') throw e;
+    return `refused: ${e.constructor.name} code=${String(code)}: ${e.message}`;
   }
 }
 
@@ -93,15 +101,11 @@ async function attendanceVerdict(
   await engine.putPage(origin.slug, page(origin.slug, { type: origin.type, frontmatter: origin.frontmatter }));
   const snap = await engine.readPageSnapshot(origin.slug, { sourceId: 'default' });
   expect(snap).not.toBeNull();
-  try {
-    const result = await engine.replaceDerivedLinks(
-      { slug: origin.slug, sourceId: 'default', expectedRevision: snap!.revision, sourceIncarnation: snap!.sourceIncarnation },
-      [{ from_slug: 'people/edge-person', to_slug: origin.slug, link_type: 'attended', link_source: 'frontmatter', origin_slug: origin.slug }],
-    );
-    return `accepted ${JSON.stringify(result)}`;
-  } catch (e) {
-    return `refused: ${(e as Error).message}`;
-  }
+  const result = await settle(() => engine.replaceDerivedLinks(
+    { slug: origin.slug, sourceId: 'default', expectedRevision: snap!.revision, sourceIncarnation: snap!.sourceIncarnation },
+    [{ from_slug: 'people/edge-person', to_slug: origin.slug, link_type: 'attended', link_source: 'frontmatter', origin_slug: origin.slug }],
+  ));
+  return typeof result === 'string' ? result : `accepted ${JSON.stringify(result)}`;
 }
 
 test('settle compares the error class and code as well as the message', async () => {
