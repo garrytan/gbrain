@@ -1358,8 +1358,9 @@ export function detectInstallMethod(): 'bun' | 'bun-link' | 'binary' | 'unknown'
     return 'binary';
   }
 
-  // #8464: never `clawhub update gbrain`. We publish no gbrain skill on ClawHub, and that
-  // command installs whatever skill anyone else publishes under the name.
+  // #8464: never `clawhub update gbrain`. Even with the ClawHub OpenClaw code plugin
+  // (packages/openclaw-plugin), `clawhub update gbrain` updates a ClawHub *skill* rather than
+  // the gbrain binary, so `gbrain upgrade` never invokes `clawhub`.
   return 'unknown';
 }
 

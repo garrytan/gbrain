@@ -72,6 +72,21 @@ audit() {
 
 audit .
 audit admin "${admin_ignores[@]}"
+if [ -f "packages/openclaw-plugin/bun.lock" ]; then
+  audit packages/openclaw-plugin
+elif [ -f "packages/openclaw-plugin/package.json" ]; then
+  if ! jq -e '
+    ((.dependencies // {}) | length == 0)
+    and ((.devDependencies // {}) | length == 0)
+    and ((.optionalDependencies // {}) | length == 0)
+    and ((.overrides // {}) | length == 0)
+    and ((.resolutions // {}) | length == 0)
+    and ((.trustedDependencies // []) | length == 0)
+    and ((.patchedDependencies // {}) | length == 0)
+  ' packages/openclaw-plugin/package.json >/dev/null 2>&1; then
+    incomplete+="${incomplete:+; }packages/openclaw-plugin: package.json declares dependencies (or is unreadable) without packages/openclaw-plugin/bun.lock"
+  fi
+fi
 
 blocking=true; [ "${BLOCKING:-true}" = false ] && blocking=false
 problems=0

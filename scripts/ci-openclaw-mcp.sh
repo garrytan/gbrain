@@ -36,14 +36,19 @@ server=$(GBRAIN_REPO="$PWD" bun -e '
 : > "$GBRAIN_TEST_TIER2_MCP_TAP_LOG"
 : > "$GBRAIN_TEST_TIER2_MCP_TAP_LOG.responses"
 "$openclaw" mcp set gbrain "$server"
-shown=$("$openclaw" mcp show gbrain --json 2>&1) || true
+shown=$("$openclaw" mcp show gbrain --json 2>/dev/null) || true
 if ! EXPECTED="$server" SHOWN="$shown" bun -e '
   let b;
   try { b = JSON.parse(process.env.SHOWN); } catch { process.exit(1); }
   const a = JSON.parse(process.env.EXPECTED);
+  const envKeysA = Object.keys(a.env ?? {}).sort();
+  const envKeysB = Object.keys(b.env ?? {}).sort();
+  // OpenClaw >= 2026.12 redacts secret-like env values (e.g. DATABASE_URL) to "__OPENCLAW_REDACTED__" in `mcp show --json`.
+  const envSame = JSON.stringify(envKeysA) === JSON.stringify(envKeysB)
+    && envKeysA.every(k => b.env[k] === a.env[k] || b.env[k] === "__OPENCLAW_REDACTED__");
   const same = ["command", "cwd"].every(k => a[k] === b[k])
     && JSON.stringify(a.args) === JSON.stringify(b.args)
-    && JSON.stringify(a.env) === JSON.stringify(b.env);
+    && envSame;
   process.exit(same ? 0 : 1);
 '; then
   echo "::error::OpenClaw does not report the gbrain MCP server that was just saved; \`openclaw mcp show gbrain --json\` printed: $shown" >&2

@@ -1423,23 +1423,25 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## ClawHub bundle plugin publish (manual)
+## ClawHub OpenClaw plugin (`packages/openclaw-plugin`)
 
-`openclaw.plugin.json` makes this repository a ClawHub bundle plugin (see
-[docs/mcp/OPENCLAW.md](mcp/OPENCLAW.md)). Publishing a new version to ClawHub is
-a manual step outside `release.yml`, run from a clean checkout of the release
-tag by an owner with an authenticated `clawhub` CLI:
+The official ClawHub OpenClaw code plugin lives in `packages/openclaw-plugin/`
+(zero runtime dependencies, zero Bun requirement, plugin ID `gbrain`). The old
+root `prepublish:clawhub` / `publish:clawhub` scripts were removed so the
+monorepo root (`gbrain-context-engine`, Tier 2 power plugin) can never be
+published onto the unscoped `gbrain` ClawHub slug.
+
+Validate and pack locally before publishing:
 
 ```bash
-bun run prepublish:clawhub   # bun run build:all: bin/gbrain-darwin-arm64 + bin/gbrain-linux-x64
-bun run publish:clawhub      # clawhub package publish . --family bundle-plugin
+bun run --cwd packages/openclaw-plugin build
+cd packages/openclaw-plugin && npm pack --dry-run
+clawhub package validate ./packages/openclaw-plugin
 ```
 
-`build:all` compiles only those two targets; the full binary matrix ships
-through the GitHub release job above. `gbrain upgrade` never runs
-`clawhub update gbrain` (#8464): that command updates a ClawHub *skill* named
-gbrain from any publisher, and we publish none, so it would install someone
-else's package.
+`gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command
+updates a ClawHub *skill* rather than the gbrain CLI binary, so `gbrain upgrade`
+never invokes `clawhub`.
 
 ## Plugin dist tree (codex/claude lanes)
 
