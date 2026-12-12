@@ -50,16 +50,19 @@ const search_by_image: Operation = {
     const queryRefinement = p.query as string | undefined;
     const sourceIdParam = typeof p.source_id === 'string' ? p.source_id : undefined;
 
+    // A member's read (a remote key or a --as preview) never reads a host file, so its inputs are refused alike.
+    const asMember = appliesHiddenCitationPolicy(ctx);
+
     // D18 P0 — remote callers cannot pass image_path. Rejecting at handler
     // entry, before any file I/O fires. validateParams catches it too at the
     // dispatch layer; this is defense-in-depth.
-    if (ctx.remote !== false && imagePath) {
+    if (asMember && imagePath) {
       throw opError('permission_denied',
         'permission_denied: image_path is not permitted for remote callers (D18). Use image_url or image_data instead.',
         'Pass the image as `image_data` (base64 PNG/JPEG/WebP) or `image_url` (http(s)) instead of `image_path`.');
     }
 
-    if (ctx.remote !== false && imageUrl && !/^https?:\/\//.test(imageUrl)) {
+    if (asMember && imageUrl && !/^https?:\/\//.test(imageUrl)) {
       throw opError('permission_denied',
         'permission_denied: image_url must be an http(s):// URL for remote callers; local files are never read for them.',
         'Pass the image as `image_data` (base64 PNG/JPEG/WebP) or an http(s) `image_url`.');
@@ -67,7 +70,7 @@ const search_by_image: Operation = {
 
     if (!imagePath && !imageUrl && !imageData) {
       throw opError('invalid_params', 'search_by_image requires one of: image_path, image_url, image_data',
-        ctx.remote === false
+        !asMember
           ? `Pass one image input: ${paramUse(ctx, 'image_path', 'photo.png')}, ${paramUse(ctx, 'image_url', 'https://example.com/photo.png')} or ${paramUse(ctx, 'image_data')} with base64 bytes.`
           : 'Pass one image input: `image_data` (base64 PNG/JPEG/WebP) or `image_url` (http(s) URL).');
     }
@@ -85,11 +88,11 @@ const search_by_image: Operation = {
     // tighter byte cap.
     const remoteCap = await getRemoteMaxBytes(ctx.engine);
     const localCap = await getLocalMaxBytes(ctx.engine);
-    const cap = ctx.remote === false ? localCap : remoteCap;
+    const cap = asMember ? remoteCap : localCap;
     const { loadImageInput } = await import('../search/image-loader.ts');
     const loaded = await loadImageInput(
       (imagePath ?? imageUrl ?? `data:${imageMime ?? 'image/png'};base64,${imageData}`)!,
-      { maxBytes: cap, allowLocalPath: ctx.remote === false },
+      { maxBytes: cap, allowLocalPath: !asMember },
     );
 
     // Resolve source-scope through the single trust+grant resolver. Pre-fix
@@ -173,8 +176,8 @@ const search_by_image: Operation = {
     // A remote reader gets what `query { image }` gives it: no citation bullet of a page it cannot read, and a trust label
     // on every hit. Filtered after the settle so the paid call is still metered; a filter error blocks the response.
     // The trusted local caller keeps the rows as stored; a local --as preview gets them as the member's key does.
-    if (!appliesHiddenCitationPolicy(ctx)) return results;
-    return stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), undefined, undefined, worldOnlyFacts(ctx.remote));
+    if (!asMember) return results;
+    return stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), undefined, undefined, worldOnlyFacts(asMember));
   },
   cliHints: { name: 'search-by-image' },
 };
