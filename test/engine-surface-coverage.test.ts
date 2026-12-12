@@ -263,6 +263,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'edgeValidityCounts', 'listPageStatusByRef', 'readPageReferenceDate', 'replaceSearchVectorTriggerFunction',
   'backfillSearchVectors', 'ensureFactsKeywordIndex', 'logChatUsage', 'countOffGridTakeWeights', 'listTakeRowsForPage',
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
+  // Graduation's schema reads (cut 5.1h listCatalogRelations, cut 6.7 readCatalogSchemaVersion; engine-members/part6a.ts;
+  // parity in engine-parity/doctor-callers-typed.test.ts).
+  'listCatalogRelations', 'readCatalogSchemaVersion',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
   // The derived generation ledger members of generations/publish.ts, managed.ts and ledger-scrub.ts (part 8.1; parity in
   // engine-parity/generation-ledger-members.test.ts).
