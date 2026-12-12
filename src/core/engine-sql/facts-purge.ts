@@ -252,7 +252,7 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
   )).map(row => ({ ...row, n: Number(row.n) }));
 }
 
-/** planUnfencedFacts: the fenceable rows (an entity with a live page, in `fenceableSourceIds`), by source, entity, id, with the tier and the activation flag the fence adoption reads. */
+/** planUnfencedFacts: the fenceable rows (an entity with a live page, in `fenceableSourceIds`), in byte order of source and entity (COLLATE "C", whatever the server locale), then id, with the tier and the activation flag the fence adoption reads. */
 export async function listUnfencedFactRows(raw: EngineRawRead, opts: { fenceableSourceIds: string[] }): Promise<UnfencedFactRow[]> {
   if (opts.fenceableSourceIds.length === 0) return [];
   const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
@@ -262,7 +262,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { fenceable
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
         AND source_id = ANY(${opts.fenceableSourceIds}::text[]) AND entity_slug IS NOT NULL AND ${trustedSql(PAGE_LIVE)}
-      ORDER BY source_id, entity_slug, id`);
+      ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id`);
   return raw<UnfencedFactRow>(text, params);
 }
 

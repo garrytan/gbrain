@@ -15,6 +15,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PredictionQuery, TakeHorizonRow } from '../../src/core/engine-members/part7b-76.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -51,9 +52,16 @@ afterAll(() => {
   for (const backend of selected()) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true);
 });
 
-/** The refusal's message reduced to the constraint or cast it names, or 'ok'. */
-async function refusal(run: () => Promise<unknown>, pattern: RegExp): Promise<string> {
-  try { await run(); return 'ok'; } catch (error) { return pattern.exec(error instanceof Error ? error.message : String(error))?.[0] ?? `unmatched: ${error instanceof Error ? error.message : String(error)}`; }
+/**
+ * The refusal reduced to the constraint or cast its message names and the SQLSTATE it carries, or 'ok'. A panic-derived `internal_error`
+ * or a typed refusal fails the case, whatever its message says; the Rust store's own code for the SQLSTATE's class (`constraint_violation`,
+ * `invalid_argument`) is accepted as that SQLSTATE and no other code is (test/helpers/parity-rejections.ts).
+ */
+async function refusal(run: () => Promise<unknown>, pattern: RegExp, sqlstate: string): Promise<string> {
+  try { await run(); return 'ok'; } catch (error) {
+    const { code } = rejectionOf(error, sqlstate);
+    return `${pattern.exec(error instanceof Error ? error.message : String(error))?.[0] ?? `unmatched: ${error instanceof Error ? error.message : String(error)}`} [${code}]`;
+  }
 }
 const SHA = 'a'.repeat(64);
 const SHA2 = 'b'.repeat(64);
@@ -96,8 +104,8 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   const scanOther = (await e.listHorizonScanRows('other')).map(r => ({ ...r, id: label(r.id) }));
   const scanNone = await e.listHorizonScanRows('missing-source');
   const refusals = {
-    missingTake: await refusal(() => e.upsertTakeHorizon({ takeId: 999_999, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'owner' }), /take_horizons_take_id_fkey/),
-    badBasis: await refusal(() => e.upsertTakeHorizon({ takeId: t2, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'guess' as never }), /take_horizons_basis_check/),
+    missingTake: await refusal(() => e.upsertTakeHorizon({ takeId: 999_999, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'owner' }), /take_horizons_take_id_fkey/, '23503'),
+    badBasis: await refusal(() => e.upsertTakeHorizon({ takeId: t2, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'guess' as never }), /take_horizons_basis_check/, '23514'),
   };
   const afterRefusals = (await e.listTakeHorizons(null)).length;
   const cleared = { first: await e.deleteTakeHorizon(t1), again: await e.deleteTakeHorizon(t1), never: await e.deleteTakeHorizon(t2) };
@@ -114,7 +122,7 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   expect(scanAll.find(r => r.id === 'h1#2')).toMatchObject({ basis: null, horizon_date: null, claim_sha256: null });
   expect(scanOther.map(r => r.id)).toEqual(['h2#1']);
   expect(scanNone).toEqual([]);
-  expect(refusals).toEqual({ missingTake: 'take_horizons_take_id_fkey', badBasis: 'take_horizons_basis_check' });
+  expect(refusals).toEqual({ missingTake: 'take_horizons_take_id_fkey [23503]', badBasis: 'take_horizons_basis_check [23514]' });
   expect(afterRefusals).toBe(2);
   expect(cleared).toEqual({ first: true, again: false, never: false });
   expect(afterDelete).toEqual([]);
@@ -128,14 +136,14 @@ parityTest('take horizons: a calendar-impossible horizon date is refused by the 
   const page = await e.putPage('notes/bad-date', note('bad date'));
   await e.addTakesBatch([{ page_id: Number(page.id), row_num: 1, claim: 'a dated bet', kind: 'bet', holder: 'alice', since_date: '2024-01-01' }]);
   const [take] = await e.listTakes({ page_id: Number(page.id) });
-  const badDate = await refusal(() => e.upsertTakeHorizon({ takeId: Number(take!.id), claimSha256: SHA, horizonDate: '2026-02-30', basis: 'owner' }), /date\/time field value out of range/);
+  const badDate = await refusal(() => e.upsertTakeHorizon({ takeId: Number(take!.id), claimSha256: SHA, horizonDate: '2026-02-30', basis: 'owner' }), /date\/time field value out of range/, '22008');
   const stored = (await e.listTakeHorizons(null)).map(r => r.horizon_date);
   if (backend === 'postgres') {
     // Master's Postgres path never reaches the server's date check: postgres.js serializes a `date` parameter through
     // `new Date(text)`, which rolls 2026-02-30 over to 2026-03-02. That is master's behavior, kept byte for byte (the SQL
     // text and binds are pinned by test/part7b-76-master-sql-pin.test.ts); PGLite and the Rust store refuse as the date cast does.
     expect({ badDate, stored }).toEqual({ badDate: 'ok', stored: ['2026-03-02'] });
-    return { badDate: 'date/time field value out of range', stored: [] };
+    return { badDate: 'date/time field value out of range [22008]', stored: [] };
   }
   return { badDate, stored };
 });
@@ -320,7 +328,7 @@ parityTest('dream journal reads: a deferral receipt by journal id, the later req
   const receipt = await e.readDreamDeferralReceipt(first.id);
   const queuedReceipt = await e.readDreamDeferralReceipt(queued.id);
   const missing = await e.readDreamDeferralReceipt(randomUUID());
-  const badId = await refusal(() => e.readDreamDeferralReceipt('not-a-uuid'), /invalid input syntax for type uuid: "not-a-uuid"/);
+  const badId = await refusal(() => e.readDreamDeferralReceipt('not-a-uuid'), /invalid input syntax for type uuid: "not-a-uuid"/, '22P02');
   const answers = {
     later: shape(laterRows), laterAfterQueued: shape(laterAfterQueued), otherIncarnation: otherIncarnation.length,
     committed: committed.map(c => ({ request: c.request.request_id, state: c.request.state, operation: c.request.operation, slug: c.request.slug, revision: (c.request.outcome as { revision?: string } | null)?.revision })),
@@ -338,7 +346,7 @@ parityTest('dream journal reads: a deferral receipt by journal id, the later req
   expect(answers.receipt).toEqual({ state: 'committed', error_code: null, error_message: null });
   expect(answers.queuedReceipt).toEqual({ state: 'queued', error_code: null, error_message: null });
   expect(answers.missing).toBeNull();
-  expect(answers.badId).toBe('invalid input syntax for type uuid: "not-a-uuid"');
+  expect(answers.badId).toBe('invalid input syntax for type uuid: "not-a-uuid" [22P02]');
   void elsewhere;
   return answers;
 });

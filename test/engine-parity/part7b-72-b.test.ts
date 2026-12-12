@@ -10,6 +10,7 @@ import { parityArms, createSource, restrictFolder, sorted, type ParityBackend } 
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { settleRejection } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 
@@ -64,13 +65,8 @@ const LONG_AGO = new Date('2020-01-01T00:00:00Z');
 const note = (title: string, frontmatter: Record<string, unknown> = {}, type = 'note') => ({ type: type as 'note', title, compiled_truth: title, frontmatter });
 const iso = (v: unknown): string | null => (v == null ? null : new Date(v as string).toISOString());
 const num = (v: unknown): number | null => (v == null ? null : Number(v));
-/** Runs one call; a plain rejection answers `rejected`, a typed refusal (the Rust arm cannot answer) still fails the case. */
-async function settle<T>(run: () => Promise<T>): Promise<{ value: T } | { rejected: true }> {
-  try { return { value: await run() }; } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' || String((error as Error)?.message).includes('typed refusal')) throw error;
-    return { rejected: true };
-  }
-}
+/** Runs one call; an ordinary rejection answers `{ rejected, code }` (the SQLSTATE or engine code), while a panic-derived `internal_error` or a typed refusal (the Rust arm cannot answer) fails the case. */
+const settle = settleRejection;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** One fact through the typed `insertFact`; returns the id as a number. */
@@ -271,6 +267,25 @@ parityTest('listUnfencedFactRows lists the fenceable rows of the named sources i
   expect(typeof here[0]!.trust_tier).toBe('string');
   expect(here.every(r => r.page_exists === true)).toBe(true);
   return { here: view(here), both: view(both), otherOnly: view(otherOnly), unknown, none };
+}));
+
+parityTest('listUnfencedFactRows lists in byte order of source and entity, whatever the server locale', { methods: ['listUnfencedFactRows'] }, tracked(async (e, b) => {
+  // en_US.UTF-8 puts people/ä before people/z and ignores the hyphen of `a-b` against `aa`; byte order (COLLATE "C") reverses both.
+  await createSource(e, b, 'a-b');
+  await createSource(e, b, 'aa');
+  for (const sourceId of ['a-b', 'aa']) {
+    await e.putPage('people/z', note('Z', {}, 'person'), { sourceId });
+    await e.putPage('people/ä', note('A umlaut', {}, 'person'), { sourceId });
+  }
+  const ids: Record<string, number> = {};
+  for (const sourceId of ['aa', 'a-b']) {
+    for (const entity of ['people/ä', 'people/z']) ids[`${sourceId}|${entity}`] = await fact(e, `fact of ${entity} in ${sourceId}`, { entity_slug: entity }, sourceId);
+  }
+  const name = namer(ids);
+  const rows = await e.listUnfencedFactRows({ fenceableSourceIds: ['aa', 'a-b'] });
+  const order = rows.map(r => name(r.id));
+  expect(order).toEqual(['a-b|people/z', 'a-b|people/ä', 'aa|people/z', 'aa|people/ä']);
+  return order;
 }));
 
 parityTest('listUnfencedFactRows flags a row a write-gate flag receipt suppresses, at or below the agent tier only', { methods: ['listUnfencedFactRows'] }, tracked(async (e, b) => {

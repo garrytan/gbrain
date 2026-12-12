@@ -69,6 +69,39 @@ parityTest('listFactsOnValidDay lists the active facts that start on a UTC day, 
   return rows.map(r => ({ ...r, id: at(Number(r.id)) }));
 }));
 
+/**
+ * The SQLSTATE of a rejection; a call that throws before it returns a promise, or resolves, is not a rejection. The Postgres arm's
+ * driver (postgres.js) serializes the `$2::date` bind with `new Date(day).toISOString()` before the server sees it (as the 7.6
+ * horizon case notes), so master's statement there fails with the driver's `RangeError: Invalid Date` for a day JavaScript cannot
+ * read (month 13, day 00) and silently rolls a day such as 2026-02-29 over to the next one. Those two outcomes are that one arm's
+ * documented difference (`driver`), read as the date cast's 22008; no other arm may leak a RangeError or resolve.
+ */
+async function rejectionCode(call: () => Promise<unknown>, driver: boolean): Promise<unknown> {
+  const pending = call(); // a synchronous throw (a RangeError or a refusal) escapes here and fails the case
+  try { await pending; } catch (error) {
+    if (error instanceof RangeError) {
+      if (driver && /vendor\/postgres\/src\/connection\.js/.test(error.stack ?? '')) return '22008';
+      throw new Error(`a raw RangeError escaped: ${error.message}`);
+    }
+    return (error as { code?: unknown } | null)?.code;
+  }
+  return driver ? '22008' : 'resolved';
+}
+
+parityTest('listFactsOnValidDay rejects a day that is not on the calendar as the date cast does, and serves the real ones', { methods: ['listFactsOnValidDay'] }, async (e, b) => strict(b, 'listFactsOnValidDay', async () => {
+  await insert(e, [fact('Leap day fact', { valid_from: new Date('2024-02-29T12:00:00Z') })]);
+  const codes: Record<string, unknown> = {};
+  for (const day of ['2026-13-01', '2026-00-01', '2026-02-29', '2100-02-29', '2026-04-31', '2026-01-00', '2026-01-32', '0000-01-01']) {
+    codes[day] = await rejectionCode(() => e.listFactsOnValidDay('default', day), b === 'postgres');
+  }
+  expect(codes).toEqual(Object.fromEntries(Object.keys(codes).map(day => [day, '22008']))); // date/time field value out of range
+  const leap = await e.listFactsOnValidDay('default', '2024-02-29');
+  expect(leap.map(r => r.fact)).toEqual(['Leap day fact']);
+  expect(await e.listFactsOnValidDay('default', '2000-02-29')).toEqual([]);
+  expect(await e.listFactsOnValidDay('default', '2026-02-28')).toEqual([]);
+  return { codes, leap: leap.map(r => r.fact) };
+}));
+
 parityTest('listLiveDuplicateRows keeps the named facts that still state the claim, and drops a moved-on or retired copy', { methods: ['listDuplicateFactRows', 'listLiveDuplicateRows', 'expireFactsByIds'] }, async (e, b) => strict(b, 'listLiveDuplicateRows', async () => {
   const ids = await insert(e, [fact('Live dup claim'), fact('Live dup claim'), fact('Other claim')]);
   const [{ fp }] = await e.listDuplicateFactRows(['default'], []);

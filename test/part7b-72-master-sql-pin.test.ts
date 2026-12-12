@@ -137,7 +137,12 @@ test('the unfenced-fact reads retain their master statements and bind vectors', 
   await factsPurge.countUnfencedFactGroups(raw, {});
   await factsPurge.listUnfencedFactRows(raw, { fenceableSourceIds: ['a', 'b'] });
   expect(await factsPurge.listUnfencedFactRows(raw, { fenceableSourceIds: [] })).toEqual([]);
-  expect(calls).toEqual([master('countUnfencedFactGroups', ['a']), master('countUnfencedFactGroupsAll', []), master('listUnfencedFactRows', [['a', 'b']])]);
+  // The caller statement (509054b0be) ordered by the server's locale; the engine-sql helper on master (b1ec662196, facts-purge.ts listUnfencedFactRows)
+  // orders by byte order, "whatever the server locale". The member keeps the helper's contract, so its pin is the caller text with that order by.
+  const byteOrder = { text: callers.listUnfencedFactRows!.text.replace('ORDER BY source_id, entity_slug, id', 'ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id'), params: [['a', 'b']] };
+  expect(byteOrder.text).not.toBe(callers.listUnfencedFactRows!.text);
+  expect(calls).toEqual([master('countUnfencedFactGroups', ['a']), master('countUnfencedFactGroupsAll', []), byteOrder]);
+  expect(calls[2]!.text).toContain('ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id');
 });
 
 test('the relink candidate reads retain their master statements and bind vectors', async () => {

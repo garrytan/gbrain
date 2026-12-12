@@ -2,7 +2,7 @@
 import type { DreamDeferralReceipt, HorizonScanRow, Part7b76Members, PredictionLedgerEvent, PredictionRow, TakeGradeRow, TakeHorizonRow } from '../../engine-members/part7b-76.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, withDates } from '../store-codec.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { dateOutOfRange, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const ints = (member: string, values: readonly number[]): number[] => {
@@ -18,6 +18,8 @@ export const readTakeClaim: Member<'readTakeClaim'> = async (brain, takeId) => {
 
 export const upsertTakeHorizon: Member<'upsertTakeHorizon'> = async (brain, h) => {
   ints('upsertTakeHorizon', [h.takeId]);
+  const outOfRange = dateOutOfRange(h.horizonDate); // the SQL's `$::date` cast refuses a day that is not on the calendar (22008) before it reads the take
+  if (outOfRange) throw outOfRange;
   await storeCall({ member: 'upsertTakeHorizon' }, () => brain.upsertTakeHorizon({ takeId: h.takeId, claimSha256: h.claimSha256, horizonDate: h.horizonDate, basis: h.basis }));
 };
 
