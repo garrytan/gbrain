@@ -150,7 +150,7 @@ describe('engine parity: one ordered transaction stream', () => {
     await engine.putPage(slug, { type: 'meeting', title: 'store call', compiled_truth: 'Alice and Bob met about the beta plan.', timeline: '' } as never);
     const page = (await engine.getPage(slug, { sourceId: 'default' }))!;
     const key = { sourceId: 'default', pageId: Number(page.id), contentHash: String(page.content_hash), extractorVersion: CHRONICLE_EXTRACTOR_VERSION };
-    return { key, tuple: [key.sourceId, key.pageId, key.contentHash, key.extractorVersion] as [string, number, string, string] };
+    return { key, tuple: [key.sourceId, key.pageId, key.contentHash, key.extractorVersion] as [string, number, string, number] };
   }
   const row = (key: object) => ({ ...key, slug: '', state: 'pending', reason: null, trigger: 'auto', principalKind: null, principalId: null,
     requestId: null, noExtract: false, nextAttemptAt: null });
