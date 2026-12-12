@@ -1,0 +1,10 @@
+file	resolution
+internal/docs/designs/rust-engine/status.md	generated: took part 8, then regenerated (bun run regen:all --goldens)
+plugins/gbrain-context-engine/index.js	generated: took part 8, then regenerated (regen:all)
+src/core/rust-engine/member-access.ts	hand: kept both sides (part 8 findLiveTakeId, readLivePageIdBySlug, matchTakeRows; part 9 readStoredConfigValue, getLatestCalibrationProfile)
+src/shadow/adapter-digests.generated.ts	generated: took part 8, then regenerated (regen:all)
+test/engine-parity/coverage.tsv	generated: took part 8, then regenerated (bun test/engine-parity/coverage.ts --write; 1458/1650)
+test/fixtures/goldens/exports/runtime.json	generated: took part 8, then regenerated (regen:all --goldens); union of both sides
+test/fixtures/goldens/exports/types.json	generated: took part 8, then regenerated (regen:all --goldens); signature 2026-12-11.v1 from part 8
+test/fixtures/goldens/sql-text/_classification.json	generated: took part 8, then regenerated (regen:all --goldens); counts only went up
+test/postgres-unit-arms.txt	hand: kept both lines (rust-engine-special-json-members.test.ts, rust-init-db-only.serial.test.ts)

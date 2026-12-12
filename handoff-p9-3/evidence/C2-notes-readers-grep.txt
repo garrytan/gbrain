@@ -1,0 +1,20 @@
+# readers of OWNER_IPC_CONFIRMING_NOTES (src, test, scripts)
+src/core/rust-engine/owner-ipc/confirming-reads.ts:1029:export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
+src/core/rust-engine/owner-ipc/routes.ts:27:  OWNER_IPC_CONFIRMING_NOTES, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED, OWNER_IPC_WHOLE_OP_CONFIRMING_READS,
+src/core/rust-engine/owner-ipc/routes.ts:139:  const note = OWNER_IPC_CONFIRMING_NOTES[member];
+
+# routes.ts confirmingReadAdvice: the operator-set return comes before the note read
+export function confirmingReadAdvice(member: string): string {
+  if (ownerMemberOnlyReads(member)) return `Before you rerun ${member}: it only reads, so nothing was written and running it again is safe.`;
+  const read = OWNER_IPC_CONFIRMING_READS[member] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[member] ?? 'a read of every row the call writes';
+  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member)) {
+    return `Do not retry ${member}: no public confirming-read member verifies every affected row and the lost response for this call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next.`;
+  }
+  const note = OWNER_IPC_CONFIRMING_NOTES[member];
+  if (read.startsWith('nothing:')) return `Before you rerun ${member}, there is ${read}.` + (note ? ` ${note}` : '');
+  return `Before you rerun ${member}, run ${read} to see whether it committed; rerun it only if it did not. `
+    + `The owner answers that read only after the earlier ${member} call has ended, so what it finds is final.`
+    + (note ? ` ${note}` : '');
+
+# upsertExtractRollupDay is in OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED
+993:  'advanceSourcePurgeEpoch', 'upsertExtractRollupDay',

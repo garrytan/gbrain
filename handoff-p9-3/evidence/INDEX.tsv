@@ -1,0 +1,103 @@
+log	pass	fail	first_failing_case
+C1-export-bytes-cli-pin-green.log	2	0	
+C1-export-bytes-revert-red-exit2.log	1	1	engine parity: the export tree > export writes the same files with the same bytes [1287.20ms]
+C1-export-bytes-revert-red-message.log	1	1	engine parity: the export tree > export writes the same files with the same bytes [1328.49ms]
+C2-advice-after.tsv			
+C2-advice-before.tsv			
+C2-notes-readers-grep.txt			
+CONFLICTS-merge1-05a6724a52.tsv			
+CONFLICTS-merge2-c8947fcf81.tsv			
+MERGE-caller-typed-reads-green.log	8	0	
+MERGE-caller-typed-reads-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
+MERGE-caller-typed-reads-revert-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
+MERGE-export-bytes-green.log	2	0	
+MERGE-export-bytes-red.log			
+MERGE-owner-ipc-orphans-green.log	21	0	
+MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2) > the classing and its note are pinned [0.30ms]
+MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [0.27ms]
+MERGE1-05a6724a52-merge.log			
+MERGE2-c8947fcf81-merge.log			
+RLS-inventory-green-part8-e046d2830d.log	1	0	
+RLS-inventory-green.log	1	0	
+RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [370.05ms]
+RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [322.38ms]
+WAITS-p9-3.md			
+cargo-clippy-merge2.log			
+cargo-test-merge2.log			
+engine-swap-kill-no-DATABASE_URL.log	10	0	
+gates-05a6724a52/function-size.log			
+gates-05a6724a52/gates.tsv			
+gates-05a6724a52/master-preserved.log			
+gates-05a6724a52/module-size.log			
+gates-05a6724a52/postgres-lanes.log			
+gates-05a6724a52/raw-sql-ratchet.log			
+gates-05a6724a52/regen-all.log			
+gates-05a6724a52/rust-ci-evidence.log	12	0	
+gates-05a6724a52/store-boundary-tests.log	281	0	
+gates-05a6724a52/store-boundary.log			
+gates-05a6724a52/typecheck.log			
+gates-05a6724a52/verify.log			
+gates-1788c4fdfd/function-size.log			
+gates-1788c4fdfd/gates.tsv			
+gates-1788c4fdfd/master-preserved.log			
+gates-1788c4fdfd/module-size.log			
+gates-1788c4fdfd/postgres-lanes.log			
+gates-1788c4fdfd/raw-sql-ratchet.log			
+gates-1788c4fdfd/regen-all.log			
+gates-1788c4fdfd/rust-ci-evidence.log	12	0	
+gates-1788c4fdfd/store-boundary-tests.log	281	0	
+gates-1788c4fdfd/store-boundary.log			
+gates-1788c4fdfd/typecheck.log			
+gates-1788c4fdfd/verify.log			
+gates-3ea98c82d3/function-size.log			
+gates-3ea98c82d3/gates.tsv			
+gates-3ea98c82d3/master-preserved.log			
+gates-3ea98c82d3/module-size.log			
+gates-3ea98c82d3/postgres-lanes.log			
+gates-3ea98c82d3/raw-sql-ratchet.log			
+gates-3ea98c82d3/regen-all.log			
+gates-3ea98c82d3/rust-ci-evidence.log	12	0	
+gates-3ea98c82d3/store-boundary-tests.log	281	0	
+gates-3ea98c82d3/store-boundary.log			
+gates-3ea98c82d3/typecheck.log			
+gates-3ea98c82d3/verify.log			
+gates-7ae07b6f2c/function-size.log			
+gates-7ae07b6f2c/gates.tsv			
+gates-7ae07b6f2c/master-preserved.log			
+gates-7ae07b6f2c/module-size.log			
+gates-7ae07b6f2c/postgres-lanes.log			
+gates-7ae07b6f2c/raw-sql-ratchet.log			
+gates-7ae07b6f2c/regen-all.log			
+gates-7ae07b6f2c/rust-ci-evidence.log	12	0	
+gates-7ae07b6f2c/store-boundary-tests.log	281	0	
+gates-7ae07b6f2c/store-boundary.log			
+gates-7ae07b6f2c/typecheck.log			
+gates-7ae07b6f2c/verify.log			
+sweep-merge1/sw1-summary.tsv			
+sweep-merge1/sw2-rerun-summary.tsv			
+sweep-merge2/summary.tsv			
+sweep-merge2/test_attendance-retrieval.test.ts.log	389	0	
+sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14950.45ms]
+sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [11236.18ms]
+sweep-merge2/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
+sweep-merge2/test_engine-parity_chunk-safe-fence.test.ts.log	5	0	
+sweep-merge2/test_engine-parity_derived-link-options.test.ts.log	11	0	
+sweep-merge2/test_engine-parity_edge-inputs.test.ts.log	39	0	
+sweep-merge2/test_engine-parity_export-bytes.test.ts.log	2	0	
+sweep-merge2/test_engine-parity_import-command.test.ts.log	9	0	
+sweep-merge2/test_engine-parity_link-evidence-direct.test.ts.log	19	0	
+sweep-merge2/test_engine-parity_link-refresh.test.ts.log	12	0	
+sweep-merge2/test_engine-parity_links.test.ts.log	26	0	
+sweep-merge2/test_engine-parity_part7-repair33.test.ts.log	12	0	
+sweep-merge2/test_engine-parity_wanted-links.test.ts.log	5	0	
+sweep-merge2/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.5
+sweep-merge2/test_extract-endpoint-revision.serial.test.ts.log	27	0	
+sweep-merge2/test_link-cross-source.test.ts.log	28	0	
+sweep-merge2/test_mcp-backup-nag.serial.test.ts.log	14	0	
+sweep-merge2/test_migrate-engine-uppercase-slug-11326.test.ts.log	5	0	
+sweep-merge2/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move [3.86ms]
+sweep-merge2/test_persistence-sync-company.serial.test.ts.log	11	0	
+sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [332.45ms]
+sweep-merge2/test_pregate-allowlist-cache-keys.test.ts.log	55	0	
+sweep-merge2/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
+sweep-merge2/test_rust-owner-ipc-orphans.test.ts.log	21	0	

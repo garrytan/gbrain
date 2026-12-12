@@ -1,0 +1,2 @@
+file	resolution
+(none)	merge 2 (c8947fcf81, e046d2830d) had 0 conflicts; regen:all --goldens and coverage --write produced no diff
