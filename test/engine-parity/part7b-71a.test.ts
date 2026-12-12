@@ -164,6 +164,35 @@ parityTest('the persistence reads find a spent batch request, list its pending m
     counters: counters && { outstanding: Number(counters.outstanding_count), bytes: Number(counters.terminal_bytes), lifetime: Number(counters.lifetime_ids) }, noCounters };
 }));
 
+parityTest('listConversationBatchRequests reads an attempt as the int4 Postgres reads, spellings and refusals included', { methods: ['listConversationBatchRequests'] }, async (e, b) => strict(b, ['listConversationBatchRequests'], async () => {
+  let incarnation: string;
+  const counterKey = 'p71a-attempt-counter';
+  if (b === 'rust') {
+    const { brain } = (e as RustEngine).openStore('insertWriteRequestGroup');
+    incarnation = (await brain.readSourceState('default')).incarnation; await brain.lockPersistenceCounters([counterKey]);
+  } else { incarnation = (await e.readSourceMembership('default'))!.incarnation; await e.lockPersistenceCounters([counterKey]); }
+  const admit = (n: number, slug: string, attempts: unknown[]) => e.insertWriteRequestGroup({ principalKind: 'local_cli', principalId: 'p71a-attempt', operation: 'submit_job', sourceId: 'default', sourceIncarnation: incarnation,
+    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'p71a' }, admitterVersion: 'p71a', admitterHostId: null, counterKeys: [counterKey],
+    items: [{ requestId: `71a00000-0000-4000-8000-0000000000${n}`, pageId: null, slug, digest: `dig-${n}`, intent: { kind: 'conversation_facts', pages: attempts.map((attempt, i) => ({ generation: `gen-${i}`, attempt, rows: [] })) },
+      intentBytes: 40, terminalReservation: 1000, clientRequestId: null }] });
+  const spellings = [' 7 ', '1_000', '0x10', '\u000b5', '+3', '-2147483648', '2147483647', 4, 5.0];
+  await admit(10, '.maintenance/attempt-ok', spellings);
+  const read = async (slug: string) => { try { return { rows: (await e.listConversationBatchRequests('local_cli', 'p71a-attempt', 'default', slug)).map(r => r.members) }; } catch (error) { const { code, message } = error as { code?: unknown; message?: unknown }; return { code, message }; } };
+  const ok = await read('.maintenance/attempt-ok');
+  expect(ok).toEqual({ rows: [[{ generation: 'gen-0', attempt: 7 }, { generation: 'gen-1', attempt: 1000 }, { generation: 'gen-2', attempt: 16 }, { generation: 'gen-3', attempt: 5 }, { generation: 'gen-4', attempt: 3 },
+    { generation: 'gen-5', attempt: -2147483648 }, { generation: 'gen-6', attempt: 2147483647 }, { generation: 'gen-7', attempt: 4 }, { generation: 'gen-8', attempt: 5 }]] });
+  const refused: Record<string, unknown> = {};
+  let n = 20;
+  for (const attempt of ['2147483648', '-2147483649', '1.5', 'x1', '1__0', '_1', '0x', '1 2']) {
+    const slug = `.maintenance/attempt-${n}`;
+    await admit(n++, slug, [attempt]);
+    refused[attempt] = await read(slug);
+  }
+  expect(refused['2147483648']).toEqual({ code: '22003', message: 'value "2147483648" is out of range for type integer' });
+  expect(refused['1.5']).toEqual({ code: '22P02', message: 'invalid input syntax for type integer: "1.5"' });
+  return { ok, refused };
+}));
+
 parityTest('listClearedRelinkedFacts returns the prior relinked rows of the asked claims, with the carried flag the active scope decides', { methods: ['listClearedRelinkedFacts'] }, async (e, b) => strict(b, ['listClearedRelinkedFacts'], async () => {
   const slug = 'conversations/p71a-cleared';
   await page(e, 'people/p71a-linked');
@@ -182,7 +211,10 @@ parityTest('listClearedRelinkedFacts returns the prior relinked rows of the aske
     noCandidates: await view({ candidates: ['unknown claim'] }), emptyCandidates: await view({ candidates: [] }),
     otherPage: (await e.listClearedRelinkedFacts('default', 'conversations/p71a-cleared-control', { candidates: claims })).length,
   };
-  expect(out.unscoped).toEqual(['claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true', 'claim other|people/p71a-linked|false'].sort((x, y) => out.unscoped.indexOf(x) - out.unscoped.indexOf(y)));
+  // ORDER BY (retiring first), f.id DESC: the exact order, with ids ascending in claim order (expired=1, active=2, ghost=3, windowed=4, other=5).
+  expect(out.unscoped).toEqual(['claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true']);
+  expect(out.all).toEqual(['claim windowed|people/p71a-linked|true', 'claim active|people/p71a-linked|true', 'claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true']);
+  expect(out.replaceW1).toEqual(['claim windowed|people/p71a-linked|true', 'claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim active|people/p71a-linked|false', 'claim expired|people/p71a-linked|true']);
   expect(out.unscoped).toHaveLength(3); expect(out.all.some(r => r === 'claim active|people/p71a-linked|true')).toBe(true); expect(out.none.some(r => r === 'claim active|people/p71a-linked|false')).toBe(true);
   expect(out.noCandidates).toEqual([]); expect(out.emptyCandidates).toEqual([]); expect(out.otherPage).toBe(0);
   return out;
@@ -190,9 +222,12 @@ parityTest('listClearedRelinkedFacts returns the prior relinked rows of the aske
 
 parityTest('the relink planners list pages by unlinked rows, skip tried claims, and read the unlinked and unbacked rows with the master filters', { methods: ['listConversationRelinkPages', 'listUnlinkedConversationRows', 'listUnbackedConversationRows', 'upsertFactRelinkAttempt', 'factRelinkAttemptsTableExists'] }, async (e, b) => strict(b, ['listConversationRelinkPages', 'listUnlinkedConversationRows', 'listUnbackedConversationRows', 'upsertFactRelinkAttempt', 'factRelinkAttemptsTableExists'], async () => {
   const [big, small, tried, unbacked, linked] = ['conversations/p71a-rl-big', 'conversations/p71a-rl-small', 'conversations/p71a-rl-tried', 'conversations/p71a-rl-unbacked', 'conversations/p71a-rl-linked'];
-  const ids = await seed(e, [row(big, 1, 'big a'), row(big, 2, 'big b'), row(big, 3, 'big c'), row(small, 1, 'small a'), row(small, 2, 'speaker', { context: 'speaker unknown' }), row(small, 3, 'agent said', { attributed_to: 'assistant' }),
-    row(tried, 1, 'tried a'), row('conversations/p71a-rl-assistant', 1, 'assistant only', { attributed_to: 'assistant' }), row(unbacked, 1, 'unbacked a', { entity_slug: 'zed-nobody' }), row(linked, 1, 'linked', { entity_slug: 'people/someone' }), row(big, 4, 'outcome', { source: TERMINAL })]);
-  const triedId = ids[6]!;
+  // Inserted out of (slug, id) order on purpose, so only the ORDER BY puts the rows in the order asserted below.
+  const earlyUnbacked = 'conversations/p71a-rl-a-unbacked';
+  const ids = await seed(e, [row(small, 1, 'small a'), row(small, 2, 'speaker', { context: 'speaker unknown' }), row(big, 1, 'big a'), row(tried, 1, 'tried a'), row(big, 2, 'big b'), row(small, 3, 'agent said', { attributed_to: 'assistant' }),
+    row('conversations/p71a-rl-assistant', 1, 'assistant only', { attributed_to: 'assistant' }), row(unbacked, 1, 'unbacked a', { entity_slug: 'zed-nobody' }), row(linked, 1, 'linked', { entity_slug: 'people/someone' }), row(big, 3, 'big c'),
+    row(big, 4, 'outcome', { source: TERMINAL }), row(earlyUnbacked, 1, 'unbacked b', { entity_slug: 'zed-nobody' }), row(unbacked, 2, 'unbacked c', { entity_slug: 'zed-nobody' })]);
+  const triedId = ids[3]!;
   const assistantOnly = 'conversations/p71a-rl-assistant';
   expect(await e.factRelinkAttemptsTableExists()).toBe(true);
   const before = await e.listConversationRelinkPages('default', { limit: 10, unbacked: false, skipTried: true });
@@ -201,11 +236,13 @@ parityTest('the relink planners list pages by unlinked rows, skip tried claims, 
   const untriedFilter = await e.listConversationRelinkPages('default', { limit: 10, unbacked: false, skipTried: false });
   const limited = await e.listConversationRelinkPages('default', { limit: 1, unbacked: false, skipTried: false });
   const unbackedPages = await e.listConversationRelinkPages('default', { limit: 10, unbacked: true, skipTried: false });
-  const unlinkedRows = (await e.listUnlinkedConversationRows('default', [big, small, tried, linked])).map(r => ({ fact: r.fact, slug: r.slug, visibility: r.visibility, attributed_to: r.attributed_to, context: r.context })).sort((x, y) => x.fact.localeCompare(y.fact));
-  const unbackedRows = (await e.listUnbackedConversationRows('default', [unbacked, linked])).map(r => ({ fact: r.fact, slug: r.slug, entity_slug: r.entity_slug })).sort((x, y) => x.fact.localeCompare(y.fact));
+  const unlinkedRows = (await e.listUnlinkedConversationRows('default', [big, small, tried, linked])).map(r => ({ fact: r.fact, slug: r.slug, visibility: r.visibility, attributed_to: r.attributed_to, context: r.context }));
+  const unbackedRows = (await e.listUnbackedConversationRows('default', [unbacked, linked, earlyUnbacked])).map(r => ({ fact: r.fact, slug: r.slug, entity_slug: r.entity_slug }));
   expect(before).toContain(tried); expect(before).not.toContain(assistantOnly); expect(before).not.toContain(linked); expect(afterTried).not.toContain(tried); expect(untriedFilter).toContain(tried);
   expect(before[0]).toBe(big); expect(limited).toEqual([big]); expect(unbackedPages).toContain(unbacked); expect(unbackedPages).not.toContain(linked);
-  expect(unlinkedRows.map(r => r.fact)).toEqual(['agent said', 'big a', 'big b', 'big c', 'small a', 'tried a']); expect(unbackedRows.map(r => r.fact)).toEqual(['unbacked a']);
+  // ORDER BY f.source_markdown_slug, f.id: slugs ascending, then ids (insertion order) within a slug.
+  expect(unlinkedRows.map(r => r.fact)).toEqual(['big a', 'big b', 'big c', 'small a', 'agent said', 'tried a']);
+  expect(unbackedRows.map(r => r.fact)).toEqual(['unbacked b', 'unbacked a', 'unbacked c']);
   return { before, afterTried, untriedFilter, limited, unbackedPages, unlinkedRows, unbackedRows };
 }));
 
@@ -282,10 +319,10 @@ parityTest('the relink bookkeeping members read the newest extractor row, the re
   await e.deleteFactRelinkMemos('default', 'mention', 'people/p71a-x');
   const afterDelete = (await e.listFactRelinkOutcomes('default', [c!], ['linked'])).length;
   const keptModel = (await e.listFactRelinkOutcomes('default', [a!], ['ambiguous'])).length;
-  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(Number(reextract!.id)).toBe(outcome); expect(reextract!.source_session).toBe('session-71a'); expect(iso(reextract!.effective_date)).toBe('2026-04-05T06:07:08.000Z'); expect(reextract!.hash.length).toBeGreaterThan(0); expect(reextractNone).toBeNull();
+  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(reextract!.effective_date).toBeInstanceOf(Date); expect(Number(reextract!.id)).toBe(outcome); expect(reextract!.source_session).toBe('session-71a'); expect(iso(reextract!.effective_date)).toBe('2026-04-05T06:07:08.000Z'); expect(reextract!.hash.length).toBeGreaterThan(0); expect(reextractNone).toBeNull();
   expect(ctx).toEqual({ context: 'ctx first' }); expect(ctxNull).toEqual({ context: null }); expect(ctxMissing).toBeNull();
   expect(outcomes).toEqual(['a:ambiguous']); expect(outcomesNone).toEqual([]); expect([afterWrongDelete, afterDelete, keptModel]).toEqual([1, 0, 1]);
-  return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: iso(reextract.effective_date), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
+  return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: (reextract.effective_date as Date).toISOString(), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
 }));
 
 const fingerprint = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim.trim().toLowerCase().replace(/\s+/g, ' '))).digest('hex');

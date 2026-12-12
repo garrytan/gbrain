@@ -9,6 +9,7 @@ import type { PageKind } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 import { withDates } from '../store-codec.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
@@ -19,16 +20,6 @@ type Row = Record<string, unknown>;
 const FENCE_DATES = ['valid_from', 'valid_until'] as const;
 const guarded = <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
 const call = <T>(member: string, run: () => Promise<T>, ctx: { sourceId?: string; slug?: string } = {}): Promise<T> => guarded(() => storeCall({ member, ...ctx }, run));
-/** An id bound to a bigint column: as Postgres fails the cast, a fraction, NaN or an infinity is 22P02 and one past the safe range 22003. */
-const whole = (_member: string, _what: string, ...values: number[]): void => {
-  for (const v of values) {
-    if (Number.isSafeInteger(v)) continue;
-    const range = Number.isInteger(v);
-    throw Object.assign(new Error(range ? `value "${String(v)}" is out of range for type bigint` : `invalid input syntax for type bigint: "${String(v)}"`), { code: range ? '22003' : '22P02' });
-  }
-};
-/** SQL `btrim(text)` with no character set strips U+0020 only; JavaScript `trim()` also strips tabs, U+00A0, U+FEFF and other whitespace. */
-const SPACES_AROUND = /^ +| +$/g;
 const tierRow = (row: { id: number; trust_tier: string | null } | null) => row && { id: Number(row.id), trust_tier: row.trust_tier };
 
 export const countRelinkCandidates: Member<'countRelinkCandidates'> = async (brain, sourceId) => Number(await call('countRelinkCandidates', () => brain.countRelinkCandidates({ sourceId })));
@@ -93,7 +84,7 @@ export const listHeldHomeRows: Member<'listHeldHomeRows'> = async (brain, source
 };
 /** The store answers the held fence rows whose page is gone, `id` a number and `created_at` the `timestamptz::text`, as master's statement reads them. */
 export const listOrphanedFenceHoldRows: Member<'listOrphanedFenceHoldRows'> = async (brain, sourceIds, kinds, filter = {}) => {
-  if (filter.id !== undefined) whole('listOrphanedFenceHoldRows', 'a generation id', filter.id);
+  if (filter.id !== undefined) checkPgIntegers('int8', filter.id);
   const rows = await call('listOrphanedFenceHoldRows', () => brain.listOrphanedFenceHoldRows([...sourceIds], [...kinds], { ...checkedRepairFilter(filter) })) as Row[];
   return rows.map(row => ({ ...row, id: Number(row.id) })) as never;
 };
@@ -102,36 +93,36 @@ export const listOrphanedFenceRows: Member<'listOrphanedFenceRows'> = (brain, so
 export const listRetiredFenceItems: Member<'listRetiredFenceItems'> = (brain, sourceIds, only) =>
   call('listRetiredFenceItems', () => brain.listRetiredFenceItems([...sourceIds], only?.source_id ?? null, only?.slug ?? null));
 export const listInlineVersionTexts: Member<'listInlineVersionTexts'> = async (brain, pageId) => {
-  whole('listInlineVersionTexts', 'a page id', pageId);
+  checkPgIntegers('int4', pageId);
   const rows: Array<{ id: number; compiled_truth: string; timeline: string | null }> = await call('listInlineVersionTexts', () => brain.listInlineVersionTexts(pageId));
   return rows.map(row => ({ id: Number(row.id), compiled_truth: row.compiled_truth, timeline: row.timeline ?? null }));
 };
 export const hasActiveFactText: Member<'hasActiveFactText'> = (brain, sourceId, slug, fact, visibility) =>
   call('hasActiveFactText', () => brain.hasActiveFactText({ sourceId, slug, fact, visibility }), { sourceId, slug });
-export const hasTakeClaim: Member<'hasTakeClaim'> = (brain, pageId, claim) => { whole('hasTakeClaim', 'a page id', pageId); return call('hasTakeClaim', () => brain.hasTakeClaim(pageId, claim)); };
-export const readFactTrustTier: Member<'readFactTrustTier'> = (brain, id) => { whole('readFactTrustTier', 'a fact id', id); return call('readFactTrustTier', () => brain.readFactTrustTier(id)); };
+export const hasTakeClaim: Member<'hasTakeClaim'> = (brain, pageId, claim) => { checkPgIntegers('int4', pageId); return call('hasTakeClaim', () => brain.hasTakeClaim(pageId, claim)); };
+export const readFactTrustTier: Member<'readFactTrustTier'> = (brain, id) => { checkPgIntegers('int8', id); return call('readFactTrustTier', () => brain.readFactTrustTier(id)); };
 export const listFenceFactRowNums: Member<'listFenceFactRowNums'> = async (brain, sourceId, slug) =>
   (await call('listFenceFactRowNums', () => brain.listFenceFactRowNums({ sourceId, slug, sources: [] }), { sourceId, slug }) as number[]).map(Number);
 export const listTakeRowNums: Member<'listTakeRowNums'> = async (brain, pageId) => {
-  whole('listTakeRowNums', 'a page id', pageId);
+  checkPgIntegers('int4', pageId);
   return (await call('listTakeRowNums', () => brain.listTakeRowNums(pageId)) as number[]).map(Number);
 };
 export const readLiveFactRowTier: Member<'readLiveFactRowTier'> = async (brain, sourceId, slug, rowNum, fact) => {
-  whole('readLiveFactRowTier', 'a row number', rowNum);
+  checkPgIntegers('int4', rowNum);
   return tierRow(await call('readLiveFactRowTier', () => brain.readLiveFactRowTier({ sourceId, slug, rowNum, fact }), { sourceId, slug }));
 };
 export const readTakeRowTierByClaim: Member<'readTakeRowTierByClaim'> = async (brain, pageId, rowNum, claim) => {
-  whole('readTakeRowTierByClaim', 'a page id or row number', pageId, rowNum);
+  checkPgIntegers('int4', pageId, rowNum);
   return tierRow(await call('readTakeRowTierByClaim', () => brain.readTakeRowTierByClaim(pageId, rowNum, claim)));
 };
 
 /** The store answers the page's indexing state (`{ chunker_version, corpus_generation, page_kind }` or null); only the kind is read. */
 export const readPageKind: Member<'readPageKind'> = async (brain, pageId) => {
-  whole('readPageKind', 'a page id', pageId);
+  checkPgIntegers('int4', pageId);
   const state = await call('readPageKind', () => brain.readPageIndexingState(pageId)) as { page_kind: PageKind } | null;
   return state?.page_kind ?? null;
 };
-export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = (brain, id) => { whole('readFactEntitySlugById', 'a fact id', id); return call('readFactEntitySlugById', () => brain.readFactEntitySlugById({ id })); };
+export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = (brain, id) => { checkPgIntegers('int8', id); return call('readFactEntitySlugById', () => brain.readFactEntitySlugById({ id })); };
 /** The store answers `{ withdrawals, latest_withdrawn_at, access_rules }`; the caller reads master's `{ n, at, rules }`. */
 export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = async (brain, sourceId) => {
   const mark = await call('readFactCacheWatermark', () => brain.readFactCacheWatermark(sourceId), { sourceId }) as { withdrawals: number; latest_withdrawn_at: string | null; access_rules: string };
@@ -139,42 +130,32 @@ export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = async (b
 };
 export const readTrustGeneration: Member<'readTrustGeneration'> = brain => call('readTrustGeneration', () => brain.readTrustGeneration());
 export const readReviewAcceptedMark: Member<'readReviewAcceptedMark'> = (brain, id, sourceId, mark) => {
-  whole('readReviewAcceptedMark', 'a fact id', id);
+  checkPgIntegers('int8', id);
   return call('readReviewAcceptedMark', () => brain.readReviewAcceptedMark({ id, sourceId, mark }), { sourceId });
 };
 export const readSupersessionReplacement: Member<'readSupersessionReplacement'> = async (brain, newId, oldId) => {
-  whole('readSupersessionReplacement', 'a fact id', newId, oldId);
+  checkPgIntegers('int8', newId, oldId);
   const row: Row | null = await call('readSupersessionReplacement', () => brain.readSupersessionReplacement({ newId, oldId }));
   return row ? withDates(row, ['valid_from', 'old_from', 'old_until']) as never : null;
 };
 export const readWithdrawalAnchor: Member<'readWithdrawalAnchor'> = (brain, factId, sourceId) => {
-  whole('readWithdrawalAnchor', 'a fact id', factId);
+  checkPgIntegers('int8', factId);
   return call('readWithdrawalAnchor', () => brain.readWithdrawalAnchor({ factId, sourceId }), { sourceId });
 };
 /** A table the SQL reads is checked before the id, as the SQL checks it before it binds one; the id then fails the bigint cast as it does there (22P02, not the store's own code). */
 export const readRowTrustTier: Member<'readRowTrustTier'> = async (brain, table, id) => {
   // The SQL helper's own refusal (engine-sql/part7b-72.ts readRowTrustTier): a plain error, before any read or id cast.
   if (table !== 'facts' && table !== 'takes' && table !== 'pages') throw new Error(`readRowTrustTier: unknown table ${String(table)}`);
-  whole('readRowTrustTier', 'id', id);
+  checkPgIntegers(table === 'pages' ? 'int4' : 'int8', id);
   return await call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
 };
 
-type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;
-/** Whether `slug` is deleted (or gone) in `sourceId`: the store's page snapshot with deleted pages included, as the SQL reads `pages` by exact slug. */
-export const readFenceOriginGone: Member<'readFenceOriginGone'> = async (brain, sourceId, slug) => {
-  const snapshot: StoredPage = await call('readFenceOriginGone', () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }), { sourceId, slug });
-  return snapshot === null || snapshot.page.deleted_at != null;
-};
-export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = async (brain, sourceIds, slugs) => {
-  const rows: Array<{ source_id: string; slug: string; database_only: boolean }> = [];
-  for (const sourceId of new Set(sourceIds)) {
-    for (const slug of new Set(slugs)) {
-      const snapshot: StoredPage = await call('readFenceHoldFiles', () => brain.readPageSnapshot(slug, { sourceId }), { sourceId, slug });
-      if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: (snapshot.page.source_path ?? '').replace(SPACES_AROUND, '') === '' });
-    }
-  }
-  return rows;
-};
+/** Whether `slug` is deleted (or gone) in exactly `sourceId`: one native read by exact key, as the SQL reads `pages` by `source_id = $1 AND slug = $2`. */
+export const readFenceOriginGone: Member<'readFenceOriginGone'> = (brain, sourceId, slug) =>
+  call('readFenceOriginGone', () => brain.readFenceOriginGone(sourceId, slug), { sourceId, slug });
+/** The live pages among the sources and slugs, from one native read under one snapshot (the SQL names them with `= ANY(...)`). */
+export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = (brain, sourceIds, slugs) =>
+  call('readFenceHoldFiles', () => brain.readFenceHoldFiles([...sourceIds], [...slugs]));
 
 export const listRecordedFenceItemKeys: Member<'listRecordedFenceItemKeys'> = (brain, key, itemKeys) =>
   call('listRecordedFenceItemKeys', () => brain.listRecordedFenceItemKeys(key, [...itemKeys]), { sourceId: key.sourceId });
@@ -184,11 +165,11 @@ export const listFenceVersionBodies: Member<'listFenceVersionBodies'> = (brain, 
 
 /** The store answers the whole `page_versions` row; `snapshot_at` reads as the Date a SQL engine returns. */
 export const readPageVersion: Member<'readPageVersion'> = async (brain, versionId, pageId) => {
-  whole('readPageVersion', 'a version or page id', versionId, pageId);
+  checkPgIntegers('int4', versionId, pageId);
   const row = await call('readPageVersion', () => brain.readPageVersion(versionId, pageId)) as Row | null;
   return row === null ? null : withDates(row, ['snapshot_at']) as never;
 };
 export const readProposalTargetRevision: Member<'readProposalTargetRevision'> = (brain, proposalId) => {
-  whole('readProposalTargetRevision', 'a proposal id', proposalId);
+  checkPgIntegers('int8', proposalId);
   return call('readProposalTargetRevision', () => brain.readProposalTargetRevision(proposalId));
 };

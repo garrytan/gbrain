@@ -46,9 +46,8 @@ export const updateSlug: StoreMember<[oldSlug: string, newSlug: string, opts?: {
   const slug = validateSlug(newSlug);
   const o = takeOptions('updateSlug', opts, ['sourceId']);
   const sourceId = o.sourceId as string | undefined;
-  // A segmented page is refused (the store answers `invalid_state` before it writes): the SQL engines version it as a
-  // reference to its live body generation before the move, which the Rust store does not keep (see createVersion). A
-  // transaction left rollback-only rejects with its own `invalid_state`, which passes through.
+  // The store snapshots the live segmented generation before the move. It refuses a NULL body with no
+  // generation behind it; a rollback-only transaction's `invalid_state` passes through unchanged.
   return storeCall({ member: 'updateSlug', slug: oldSlug, sourceId }, () => brain.updateSlug(oldSlug, slug, sourceId ?? null)
     .catch((error: unknown) => {
       if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('updateSlug', 'a segmented page');

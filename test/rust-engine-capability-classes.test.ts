@@ -17,6 +17,8 @@ import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
 import { ENGINE_CAPABILITIES } from '../src/core/engine-capabilities.ts';
+import { PART7B_MEMBERS } from '../src/core/rust-engine/members/part7b.ts';
+import { refuseMember } from '../src/core/rust-engine/store-members/common.ts';
 
 /**
  * `kind` and `capabilities` are own instance properties, not prototype methods, and
@@ -66,5 +68,18 @@ describe('the Rust engine capability floor', () => {
       expect(member in STORE_MEMBERS, `${member} is classed contradictions and must be served`).toBe(true);
       expect(rustMemberCapability(member), `${member} is served, so no capability is missing`).toBe(null);
     }
+  });
+
+  test('every part 7b member names the capability it belongs to, so a refusal from its adapter names a real capability', () => {
+    for (const member of Object.keys(PART7B_MEMBERS)) {
+      const cls = (PART7B_MEMBERS as Record<string, string>)[member]!;
+      expect(cls, `${member} is classed ${cls}, not a capability`).not.toBe('implemented');
+      let thrown: unknown;
+      try { refuseMember(member, 'a refused input'); } catch (error) { thrown = error; }
+      expect(thrown, `${member}: refuseMember names the member's capability`).toMatchObject({ code: 'engine_capability_missing', reason: cls });
+    }
+    let twin: unknown;
+    try { refuseMember('findOntologyTwin', 'a fractional fact id'); } catch (error) { twin = error; }
+    expect(twin).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
   });
 });

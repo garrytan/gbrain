@@ -2,8 +2,9 @@
  * Part 7b (7.4, group b): the Rust store adapters for the members in engine-members/part7b-74-b.ts, served from
  * rust/crates/gbrain-store/src/facts/{repair,label_repair,text_repair}.rs. None applies a read policy, so none takes one.
  * The label line must have the shape labelsOf reads (label-line.ts); any other pattern refuses, so the store evaluates no
- * regular expression. lockFactRows makes no store call: a store write transaction holds the whole store until it ends, so
- * the rows the SQL locks with FOR UPDATE are already held by the caller's transaction (it still runs on that transaction).
+ * regular expression. lockFactRows locks no row: a store write transaction holds the whole store until it ends, so
+ * the rows the SQL locks with FOR UPDATE are already held by the caller's transaction. It still makes a write-path round trip
+ * on that transaction, so a closed store or a read-only transaction refuses it as the SQL does.
  */
 import type { Part7b74BMembers } from '../../engine-members/part7b-74-b.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
@@ -75,7 +76,15 @@ export const listUnexpiredFactIds: Member<'listUnexpiredFactIds'> = (brain, ids)
   return rows.map(Number);
 });
 
-export const lockFactRows: Member<'lockFactRows'> = (_brain, _sourceId, ids) => guarded(async () => { wholeIds('lockFactRows', ids); });
+export const lockFactRows: Member<'lockFactRows'> = (brain, sourceId, ids) => guarded(async () => {
+  wholeIds('lockFactRows', ids);
+  // The round trip takes the write path, so a closed store fails and a read-only transaction refuses it as SELECT ... FOR UPDATE does.
+  await storeCall({ member: 'lockFactRows', sourceId }, () => brain.pingStoreWith([sourceId], true)).catch((error: unknown) => {
+    // Postgres names the statement, not the member: `SELECT FOR UPDATE`.
+    if ((error as { code?: unknown } | null)?.code === '25006') throw Object.assign(new Error('cannot execute SELECT FOR UPDATE in a read-only transaction'), { code: '25006' });
+    throw error;
+  });
+});
 
 export const expireFactWithNote: Member<'expireFactWithNote'> = (brain, sourceId, id, note) => guarded(async () => {
   wholeIds('expireFactWithNote', [id]);

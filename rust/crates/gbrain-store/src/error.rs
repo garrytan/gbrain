@@ -93,6 +93,17 @@ pub const INVALID_DATETIME_FORMAT: &str = "invalid_datetime_format";
 /// An interval field that does not fit its integer (Postgres SQLSTATE 22015, `interval_field_overflow`). The message is
 /// the one Postgres gives, the text included; the engine raises the SQL error code with it.
 pub const INTERVAL_FIELD_OVERFLOW: &str = "interval_field_overflow";
+/// A text parameter holds a NUL byte (Postgres SQLSTATE 22021, `character_not_in_repertoire`, `invalid byte sequence for
+/// encoding "UTF8": 0x00`). The message is the one Postgres gives; the engine raises the SQL error code with it.
+pub const INVALID_BYTE_SEQUENCE: &str = "invalid_byte_sequence";
+/// A date or time text with a field past its range, or a timestamp outside the range Postgres stores (SQLSTATE 22008,
+/// `datetime_field_overflow`: `date/time field value out of range: "<text>"`, `timestamp out of range: "<text>"`). The
+/// message is the one Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const DATETIME_FIELD_OVERFLOW: &str = "datetime_field_overflow";
+/// A timestamp text whose zone is beyond +/-15:59:59 (SQLSTATE 22009, `invalid_time_zone_displacement_value`,
+/// `time zone displacement out of range: "<text>"`). The message is the one Postgres gives, the text included; the engine
+/// raises the SQL error code with it.
+pub const INVALID_TIME_ZONE_DISPLACEMENT: &str = "invalid_time_zone_displacement";
 /// A text an integer cast cannot read (Postgres SQLSTATE 22P02, `invalid_text_representation`). The message is the one
 /// Postgres gives, the text included; the engine raises the SQL error code with it.
 pub const INVALID_TEXT_REPRESENTATION: &str = "invalid_text_representation";

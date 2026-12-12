@@ -365,7 +365,7 @@ fn the_facts_home_scans_report_page_flags_age_and_missing_pages() {
             ))
             .unwrap_err()
             .code,
-            "invalid_argument",
+            "invalid_datetime_format",
             "{bad}"
         );
     }
