@@ -45,7 +45,8 @@ const sync_brain: Operation = {
   scope: 'admin',
   localOnly: true,
   handler: async (ctx, p) => {
-    if (appliesHiddenCitationPolicy(ctx)) throw await unknownToTheMember('sync_brain'); // a member's key is told there is no such tool
+    // A member's key is told there is no such tool: a local --as preview, and any transport but the local stdio pipe (the dispatcher refuses those first).
+    if (ctx.transport !== 'stdio' && appliesHiddenCitationPolicy(ctx)) throw await unknownToTheMember('sync_brain');
     const { performSync } = await import('../../commands/sync.ts');
     // #3765 routing precedence: explicit source_id param > repo-derived source
     // (dotfile / registered local_path anchored at the REPO dir, #3765) >
