@@ -233,23 +233,58 @@ function buildChunkDrivenCountSql(m: KeywordMatch, broadScopeCheck?: string): st
     ),
     `
     : '';
-  const broadGuard = broadScopeCheck ? '(SELECT is_broad FROM scope_check)' : '';
-  const sampleWhere = broadGuard ? `WHERE ${broadGuard}` : '';
-  const overflowGuard = broadGuard
-    ? `CASE WHEN ${broadGuard} THEN (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE} ELSE false END`
-    : `(SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE}`;
-  // chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc') once across all candidate arms
-  const narrowArm = broadScopeCheck
-    ? `
-    UNION ALL
-    SELECT page_id, body_generation, NULL::bigint AS prior_gen, false AS had_sample FROM (
-      -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
-      SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
-      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-      WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
-      ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
-    ) narrow_cc`
-    : '';
+  const sampleWhere = broadScopeCheck ? 'WHERE (SELECT is_broad FROM scope_check)' : '';
+  // chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc') once across all candidate phases.
+  // Scoped broad-vs-narrow uses UNION ALL so each branch stays completely unexecuted when its guard is false; unscoped chunkDriven uses VALUES + fenced LATERAL so queries without slug handles keep zero UNION tokens.
+  const candSql = broadScopeCheck
+    ? `SELECT sd.page_id, sd.body_generation, NULL::bigint AS prior_gen, false AS had_sample
+      FROM sample_distinct sd
+      WHERE (SELECT is_broad FROM scope_check)
+      UNION ALL
+      SELECT page_id, body_generation, prior_gen, had_sample FROM (
+        SELECT overflow_cc.page_id, overflow_cc.body_generation, sd.body_generation AS prior_gen, (sd.page_id IS NOT NULL) AS had_sample
+        FROM (
+          SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
+          FROM (${fenced}) cc
+          ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
+        ) overflow_cc
+        LEFT JOIN sample_distinct sd ON sd.page_id = overflow_cc.page_id
+      ) overflow_joined
+      WHERE CASE WHEN (SELECT is_broad FROM scope_check) THEN (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE} ELSE false END
+      UNION ALL
+      SELECT narrow_cc.page_id, narrow_cc.body_generation, NULL::bigint AS prior_gen, false AS had_sample
+      FROM (
+        -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+        SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
+        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
+        ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
+      ) narrow_cc`
+    : `SELECT COALESCE(p1.page_id, p2.page_id) AS page_id,
+             COALESCE(p1.body_generation, p2.body_generation) AS body_generation,
+             p2.prior_gen,
+             COALESCE(p2.had_sample, false) AS had_sample
+      FROM (VALUES (1), (2)) AS phase(n)
+      LEFT JOIN LATERAL (
+        SELECT page_id, body_generation, prior_gen, had_sample FROM (
+          SELECT overflow_cc.page_id, overflow_cc.body_generation, sd.body_generation AS prior_gen, (sd.page_id IS NOT NULL) AS had_sample
+          FROM (
+            SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
+            FROM (${fenced}) cc
+            ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
+          ) overflow_cc
+          LEFT JOIN sample_distinct sd ON sd.page_id = overflow_cc.page_id
+        ) overflow_joined
+        WHERE phase.n = 2 AND (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE}
+        OFFSET 0
+      ) p2 ON true
+      LEFT JOIN LATERAL (
+        SELECT sd.page_id, sd.body_generation
+        FROM sample_distinct sd
+        WHERE phase.n = 1
+        OFFSET 0
+      ) p1 ON true
+      WHERE COALESCE(p1.page_id, p2.page_id) IS NOT NULL`;
   // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied once in the LATERAL probe;
   // DISTINCT ON (page_id) ORDER BY body_generation ASC NULLS FIRST preserves (body_generation IS NULL OR body_generation <= p.body_generation) while emitting at most one row per page so LIMIT stops immediately.
   return `WITH ${scopeCheckCte}sample_chunks AS MATERIALIZED (
@@ -264,19 +299,7 @@ function buildChunkDrivenCountSql(m: KeywordMatch, broadScopeCheck?: string): st
       ORDER BY page_id, body_generation ASC NULLS FIRST
     ),
     cand AS (
-      SELECT page_id, body_generation, NULL::bigint AS prior_gen, false AS had_sample
-      FROM sample_distinct${broadGuard ? ` WHERE ${broadGuard}` : ''}
-      UNION ALL
-      SELECT page_id, body_generation, prior_gen, had_sample FROM (
-        SELECT overflow_cc.page_id, overflow_cc.body_generation, sd.body_generation AS prior_gen, (sd.page_id IS NOT NULL) AS had_sample
-        FROM (
-          SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
-          FROM (${fenced}) cc
-          ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
-        ) overflow_cc
-        LEFT JOIN sample_distinct sd ON sd.page_id = overflow_cc.page_id
-      ) overflow_joined
-      WHERE ${overflowGuard}${narrowArm}
+      ${candSql}
     )
     SELECT count(*)::int AS n FROM (
       SELECT p.id

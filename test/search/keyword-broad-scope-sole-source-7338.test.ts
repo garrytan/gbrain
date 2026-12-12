@@ -196,27 +196,29 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
   });
 
   test('body_generation filtering and non-positive source boosts match across broad and narrow scopes', async () => {
-    // Stage one future-only page (must be invisible) and one mixed page (future + live chunk, must count once) in both broad ('bench') and narrow ('side') sources.
+    // Seed an independent narrow source so this test runs standalone in any order.
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side-gen', 'Side Gen', false) ON CONFLICT (id) DO NOTHING");
+    // Stage one future-only page (must be invisible) and one mixed page (future + live chunk, must count once) in both broad ('bench') and narrow ('side-gen') sources.
     await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
       VALUES
         ('bench/gen-future', 'bench', 'note', 'Future Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
         ('bench/gen-mixed', 'bench', 'note', 'Mixed Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('side/gen-future', 'side', 'note', 'Future Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('side/gen-mixed', 'side', 'note', 'Mixed Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
+        ('side-gen/gen-future', 'side-gen', 'note', 'Future Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+        ('side-gen/gen-mixed', 'side-gen', 'note', 'Mixed Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
     await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
-      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-future', 'side/gen-future')
+      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-future', 'side-gen/gen-future')
       UNION ALL
-      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-mixed', 'side/gen-mixed')
+      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')
       UNION ALL
-      SELECT id, 1, 'genboundarytoken7338', 'compiled_truth', 1 FROM pages WHERE slug IN ('bench/gen-mixed', 'side/gen-mixed')`);
+      SELECT id, 1, 'genboundarytoken7338', 'compiled_truth', 1 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')`);
 
-    for (const [sourceId, expectedSlug] of [['bench', 'bench/gen-mixed'], ['side', 'side/gen-mixed']] as const) {
+    for (const [sourceId, expectedSlug] of [['bench', 'bench/gen-mixed'], ['side-gen', 'side-gen/gen-mixed']] as const) {
       const baseOpts: SearchOpts = { sourceId, excludePrivate: true, requireSafeChunks: true };
       expect(await engine.countKeywordPages('genboundarytoken7338', baseOpts)).toBe(1);
       expect((await engine.searchKeywordPages('genboundarytoken7338', baseOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
 
       // Zero boost exercises the !allPositiveBoosts branch in pagesStatement.
-      const zeroBoostOpts: SearchOpts = { ...baseOpts, source_boosts: { 'bench/': 0, 'side/': 0 } };
+      const zeroBoostOpts: SearchOpts = { ...baseOpts, source_boosts: { 'bench/': 0, 'side-gen/': 0 } };
       expect((await engine.searchKeywordPages('genboundarytoken7338', zeroBoostOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
     }
     expect(await engine.countKeywordPages('genboundarytoken7338', { excludePrivate: true, requireSafeChunks: true })).toBe(2);
