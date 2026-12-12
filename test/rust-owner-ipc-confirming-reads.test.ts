@@ -89,9 +89,12 @@ describe('the confirming read for each forwarded write', () => {
     acquirePeoplePromotionLease: ['readPeoplePromotionReceipt'],
     releasePeoplePromotionLease: ['readPeoplePromotionReceipt'],
     settleNoopEmbeddingRows: ['readNoopEmbeddingCandidates'],
+    // Additive writes whose named read cannot show whether this call's increment landed (P8-G3-1).
+    advanceSourcePurgeEpoch: ['readSourcePurgeEpoch'],
+    upsertExtractRollupDay: ['readExtractKindRollup7d'],
   };
   test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
-    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(48);
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(50);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
       expect(writes).toContain(member);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
@@ -101,7 +104,7 @@ describe('the confirming read for each forwarded write', () => {
       expect(advice).toContain('Wait until the earlier owner call has ended before an operator inspects the durable store state');
       expect(advice).not.toContain('The owner answers that read');
       expect(advice).not.toContain('rerun it only if it did not');
-      // Only the five writes whose row a served read still shows hold that read back (as on master); every other
+      // Only the seven writes whose row a served read still shows hold that read back (as on master); every other
       // operator-inspection write holds nothing.
       expect([...membersWaitingFor(member)]).toEqual(OPERATOR_HELD_READS[member] ?? []);
     }
@@ -115,6 +118,19 @@ describe('the confirming read for each forwarded write', () => {
       expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member), member).toBe(true);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
       expect(confirmingReadAdvice(member)).toContain(`Do not retry ${member}`);
+    }
+  });
+
+  // Astra 6.3 P8-G3-1: both writes add to a stored count, so a rerun after an unseen commit counts twice. The read the
+  // advice used to name cannot tell whether this call's increment landed (the 7-day sum, the epoch value), and on Rust
+  // readSourcePurgeEpoch is refused, so "rerun it only if it did not" had no way to be followed.
+  test('additive writes whose named read cannot show the call\'s own increment never promise a safe rerun', () => {
+    for (const member of ['advanceSourcePurgeEpoch', 'upsertExtractRollupDay']) {
+      const advice = confirmingReadAdvice(member);
+      expect(advice, member).toContain(`Do not retry ${member}`);
+      expect(advice, member).not.toContain('rerun it only if it did not');
+      expect(advice, member).not.toContain('to see whether it committed');
+      expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member), member).toBe(true);
     }
   });
 
