@@ -393,6 +393,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readMirrorGateRows',
   'hasRearmableTargets',
   'listNotifierHostSourceRows',
+  'holdsNotifierLease',
   // Part 8.6: the take grade cache, nudge log, proposal queue and take reads are SELECTs only, with the local scope.
   'listLatestTakeGrades', 'readTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds', 'listTakeNudges',
   'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',

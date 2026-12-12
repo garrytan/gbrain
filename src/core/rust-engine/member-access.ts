@@ -447,8 +447,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // C1 journal reads: the admission source, the journal limits, a grouped admission's replays, the counter rows and the
   // shared skillpack table probe a remember or put_pages admission reads. Each native call only reads the store.
   'readAdmissionSource', 'readJournalLimitRows', 'readWriteRequestsByRequestIds', 'readCounterRows', 'sharedSkillPackTablePresent',
-  // The notifier resident's host source list.
-  'listNotifierHostSourceRows',
+  // The notifier resident's host source list and its fencing check.
+  'listNotifierHostSourceRows', 'holdsNotifierLease',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

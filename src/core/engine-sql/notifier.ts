@@ -117,6 +117,13 @@ export async function claimNotifierLease(exec: RawExec, l: NotifierLeaseClaimInp
   return { owner: false, holder: await readNotifierLease(exec, l.hostId) };
 }
 
+/** The fencing check before a start: the host's lease is still `ownerId`'s, with the token it claimed, and unexpired. */
+export async function holdsNotifierLease(exec: RawExec, hostId: string, ownerId: string, fence: number): Promise<boolean> {
+  const rows = await exec.executeRaw<{ host_id: string }>(
+    'SELECT host_id FROM sync_notifier_leases WHERE host_id = $1 AND owner_id = $2 AND fence = $3 AND expires_at > now()', [hostId, ownerId, fence]);
+  return rows.length > 0;
+}
+
 /** One source as the resident's host source list reads it: its checkout, managed binding and recorded syncer host. */
 export interface NotifierHostSourceRow { id: string; local_path: string | null; last_commit: string | null; bound: boolean; owner: string | null; root: string | null; syncer: string | null; config: unknown }
 

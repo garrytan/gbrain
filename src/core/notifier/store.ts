@@ -193,10 +193,8 @@ export async function readLease(engine: Exec, hostId: string): Promise<LeaseHold
 }
 
 /** The fencing check before a start: still the owner, with the token this resident claimed, and unexpired. */
-export async function holdsLease(engine: Exec, hostId: string, ownerId: string, fence: number): Promise<boolean> {
-  const rows = await engine.executeRaw<{ host_id: string }>(
-    'SELECT host_id FROM sync_notifier_leases WHERE host_id = $1 AND owner_id = $2 AND fence = $3 AND expires_at > now()', [hostId, ownerId, fence]);
-  return rows.length > 0;
+export async function holdsLease(engine: Pick<BrainEngine, 'holdsNotifierLease'>, hostId: string, ownerId: string, fence: number): Promise<boolean> {
+  return engine.holdsNotifierLease(hostId, ownerId, fence);
 }
 
 /** Releases the lease only while this resident still holds it, so a clean stop hands over at once. */

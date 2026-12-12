@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "5ea3a03e4570610fb82836617f5879cc72e5747da422ad777ab047ed8e76243b"],
 
-  ["members/persistence.ts", "22c31d70bcdedc63c40acea2d3fe413e81eb3e3f04298621bcd7b10a9563891d"],
+  ["members/persistence.ts", "75da9b1f7d35f8bdabe495e014db26e082ebdd37cdf7878d6d44a8ac87f55151"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -243,7 +243,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/noop-settle.ts", "f3473937b18c3e3f4bd0eb87f63a32dca3b25a5dadd675b560e2ac0d6d25d464"],
 
-  ["store-members/notifier.ts", "274fb527c707b3d9b9b02826fe5d21824007c6342663e515cec6bd18d83cf3de"],
+  ["store-members/notifier.ts", "0aa30753f725a074239fd0fa65ec33a3be5a4dbdb6a27abe9ce6b8eb7de82321"],
 
   ["store-members/oauth-client-reads.ts", "525ec046aae135e2155ab96e6691d0408c3a834c815a5bb4284d18b17e34a4f8"],
 

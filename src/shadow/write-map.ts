@@ -306,6 +306,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'liveGenerationForOperation', 'heldGenerationRowsForInput', 'filterPagesAtRevision', 'lockSharedSkillBrainId',
   // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
   'takeProposalCached',
+  // The notifier resident's fencing check: a SELECT of its own lease row (the name carries no read prefix).
+  'holdsNotifierLease',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',

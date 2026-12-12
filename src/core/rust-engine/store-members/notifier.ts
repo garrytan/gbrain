@@ -30,3 +30,7 @@ export const claimNotifierLease: StoreMember<[l: NotifierLeaseClaimInput], Notif
  */
 export const listNotifierHostSourceRows: StoreMember<[], NotifierHostSourceRow[]> = (brain) =>
   storeCall({ member: 'listNotifierHostSourceRows' }, () => brain.listNotifierHostSourceRows()) as Promise<NotifierHostSourceRow[]>;
+
+/** The fencing check: the lease is still the owner's, with its fence, and unexpired. */
+export const holdsNotifierLease: StoreMember<[hostId: string, ownerId: string, fence: number], boolean> = (brain, hostId, ownerId, fence) =>
+  storeCall({ member: 'holdsNotifierLease' }, () => brain.holdsNotifierLease(hostId, ownerId, fence)) as Promise<boolean>;

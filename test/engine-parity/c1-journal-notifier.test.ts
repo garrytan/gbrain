@@ -25,7 +25,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listHostSources } from '../../src/core/notifier/resident.ts';
-import { claimLease } from '../../src/core/notifier/store.ts';
+import { claimLease, holdsLease } from '../../src/core/notifier/store.ts';
 import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -88,6 +88,27 @@ describe('engine parity: C1 journal notifier lease', () => {
     return answers;
   });
 
+  parityTest('holdsLease is true only for the owner, with its fence, while the lease is live', {
+    methods: ['holdsNotifierLease'],
+    timeout: 60000,
+  }, async engine => {
+    const holds = (hostId: string, ownerId: string, fence: number) => strictly(() => holdsLease(engine, hostId, ownerId, fence));
+    const none = await holds(HOST_A, 'owner-1', 1);
+    await strictly(() => claimLease(engine, { hostId: HOST_A, ownerId: 'owner-1', kind: 'autopilot', pid: 101, leaseMs: 60_000 }));
+    await strictly(() => claimLease(engine, { hostId: HOST_B, ownerId: 'owner-2', kind: 'serve', pid: 202, leaseMs: 1 }));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const answers = {
+      none,
+      owner: await holds(HOST_A, 'owner-1', 1),
+      staleFence: await holds(HOST_A, 'owner-1', 2),
+      otherOwner: await holds(HOST_A, 'owner-2', 1),
+      otherHost: await holds(HOST_B, 'owner-1', 1),
+      expired: await holds(HOST_B, 'owner-2', 1),
+    };
+    expect(answers).toEqual({ none: false, owner: true, staleFence: false, otherOwner: false, otherHost: false, expired: false });
+    return answers;
+  });
+
   parityTest('listHostSources lists the classic sources this host syncs and says why it skips the others', {
     methods: ['listNotifierHostSourceRows'],
     timeout: 60000,
@@ -126,5 +147,5 @@ describe('engine parity: C1 journal notifier lease', () => {
 test('the Rust arm compares every C1 journal notifier case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-notifier.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });
