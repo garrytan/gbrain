@@ -7,8 +7,7 @@ import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdra
 
 /** The source prefix of conversation-extractor facts. */
 export const EXTRACTOR_FACTS_SOURCE_PREFIX = 'cli:extract-conversation-facts';
-/** The a2 members a doctor check (`extractor_facts_expired`, `unwithdrawn_facts`) reaches; each replaced a statement the doctor bounded through its deadline-bound executeRaw (statement-deadline.ts keeps that bound on them). */
-export const PART7B_74_A2_DOCTOR_MEMBERS: readonly string[] = ['listExtractorFactsForClassification', 'listUnwithdrawnFacts'];
+export { PART7B_74_A2_DOCTOR_MEMBERS } from './part7b-74-a2-doctor-members.ts';
 const INSTANT = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 // duplicate-facts (src/core/repair/duplicate-facts.ts findDuplicateFacts)

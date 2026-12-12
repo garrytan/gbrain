@@ -34,7 +34,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
 import { DOCTOR_READ_MEMBERS } from './engine-sql/doctor-reads.ts';
 import { DOCTOR_DERIVED_MEMBERS } from './engine-sql/doctor-derived.ts';
-import { PART7B_74_A2_DOCTOR_MEMBERS } from './engine-sql/part7b-74-a2.ts';
+import { PART7B_74_A2_DOCTOR_MEMBERS } from './engine-sql/part7b-74-a2-doctor-members.ts';
 import { DOCTOR_PERSISTENCE_MEMBERS } from './engine-sql/doctor-persistence.ts';
 import { DOCTOR_PAGES_MEMBERS } from './engine-sql/doctor-pages.ts';
 import { DOCTOR_SEARCH_MEMBERS } from './engine-sql/doctor-search.ts';
