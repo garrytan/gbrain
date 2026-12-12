@@ -6,7 +6,6 @@
  */
 import { formatUsdAmount } from '../../core/budget/format-usd.ts';
 import { writeCliError } from '../cli-error.ts';
-import { mergeDbPlaneConfig } from '../db-plane-config.ts';
 import { type EmbedBackfillPlan } from '../../core/embed-consent.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { getCliOptions, lastBackgroundJob } from '../../core/cli-options.ts';
@@ -26,9 +25,8 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
   }
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
-  // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting so consent and execution see identical settings without running migrations.
-  const selected = SELECTED_CONFIG_BY_ENGINE.get(engine);
-  if (selected) await mergeDbPlaneConfig(engine, selected, new WeakMap());
+  // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).
+  await ctx.hydrateDbPlaneConfig?.(engine);
   const consent = await authorizeEmbed(engine, args);
   if (!consent) return;
   await ctx.completeStartup?.(engine);
@@ -87,9 +85,14 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
       }
       return { authorization: null, plan };
     }
+    const previewArgv = [
+      ...argv.filter(a => a !== '--background'),
+      ...(queuedTextOnly && !opts.includes('--images') && !opts.includes('--no-images') ? ['--no-images'] : []),
+      '--dry-run',
+    ];
     const authorization = await requireEmbedBackfillConsent(engine, {
       command: 'embed', argv, args, scope, plan,
-      ...(estimable && !opts.includes('--facts') ? { preview_argv: [...argv.filter(a => a !== '--background'), '--dry-run'] } : {}),
+      ...(estimable && !opts.includes('--facts') ? { preview_argv: previewArgv } : {}),
     });
     return { authorization, plan };
   } catch (e) {

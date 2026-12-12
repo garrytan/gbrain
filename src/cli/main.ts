@@ -1850,8 +1850,8 @@ function thinRefusalSubcommand(command: string): string[] {
 const ENGINE_CONNECT_HOOKS: EngineConnectHooks = { SELECTED_CONFIG_BY_ENGINE, completeStartup: completeEngineStartup };
 /** Dispatcher-owned pieces the command modules under src/cli/commands/ receive (see CliDispatchContext). */
 const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
-  connectEngine,
-  completeStartup: completeEngineStartup,
+  connectEngine, completeStartup: completeEngineStartup,
+  hydrateDbPlaneConfig: async (engine) => { const cfg = SELECTED_CONFIG_BY_ENGINE.get(engine); if (cfg && !MOUNT_ENGINES.has(engine)) await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, cfg, MERGED_CONFIG_BY_ENGINE); },
   dbMarkerBrainId,
   SELECTED_CONFIG_BY_ENGINE,
   cliModuleUrl: new URL('../cli.ts', import.meta.url).href,

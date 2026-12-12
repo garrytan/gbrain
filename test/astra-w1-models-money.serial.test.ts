@@ -922,6 +922,7 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
             setCliExitVerdict(0);
             await runEmbedCli(engine, ['--stale', '--source', 'mm-ocr-src'], {
               SELECTED_CONFIG_BY_ENGINE: selectedMap,
+              hydrateDbPlaneConfig: async (e: any) => { await mergeDbPlaneConfig(e, selectedMap.get(e), new WeakMap()); },
               completeStartup: async () => { startupCalled = true; },
             } as any);
             expect(currentExitCode()).toBe(3);
@@ -932,20 +933,56 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
             expect(plan.est_usd).not.toBeNull();
             expect(plan.est_usd!).toBeGreaterThan(0);
 
-            // Queued text-only --background on Postgres sets noImages: true so text-only queued jobs do not quote image sweep
+            // Mounted brain: when hydrateDbPlaneConfig skips mounts, a connection-only mount entry in SELECTED_CONFIG_BY_ENGINE never clobbers the host gateway
+            const mountMap = new WeakMap<any, any>([[engine, { engine: 'pglite' }]]);
+            let mountCompleteCalled = false;
+            setCliExitVerdict(0);
+            await runEmbedCli(engine, ['--stale', '--source', 'mm-ocr-src', '--no-images', '--dry-run', '--json'], {
+              SELECTED_CONFIG_BY_ENGINE: mountMap,
+              hydrateDbPlaneConfig: async () => {},
+              completeStartup: async () => { mountCompleteCalled = true; },
+            } as any);
+            expect(currentExitCode()).toBe(0);
+            expect(mountCompleteCalled).toBe(true);
+
+            // Queued text-only --background on Postgres sets noImages: true so consent quotes text-only (no image/OCR refusal) and paid preview_argv carries --no-images
             const pgCaps = new Set([...engine.capabilities].filter(c => c !== 'single_owner'));
             const pgLike = Object.create(engine, { kind: { value: 'postgres' }, capabilities: { value: pgCaps } });
-            const pgPlan = await planEmbedBackfill(pgLike, { sourceId: 'mm-ocr-src', noImages: true });
-            expect(pgPlan.imagePlan).toBeUndefined();
-            // Exercise authorizeEmbed via runEmbedCli --stale --background --dry-run on Postgres-capability engine
             const pgSelected = new WeakMap<any, any>([[pgLike, selectedMap.get(engine)]]);
             setCliExitVerdict(0);
-            await runEmbedCli(pgLike, ['--stale', '--source', 'mm-ocr-src', '--background', '--dry-run', '--json'], {
+            await runEmbedCli(pgLike, ['--stale', '--source', 'mm-ocr-src', '--background', '--json'], {
               SELECTED_CONFIG_BY_ENGINE: pgSelected,
               completeStartup: async () => {},
             } as any);
             expect(currentExitCode()).toBe(0);
+
+            // Paid text + --background on Postgres quotes text-only without image/OCR and advertises --no-images on preview_argv
+            configureGateway({
+              embedding_model: 'openai:text-embedding-3-small',
+              embedding_dimensions: 1536,
+              embedding_multimodal_model: 'voyage:voyage-multimodal-3.5',
+              env: { OPENAI_API_KEY: 'sk-openai-test', VOYAGE_API_KEY: 'pa-voyage-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+            });
+            const paidOut: string[] = [];
+            const origOut = process.stdout.write.bind(process.stdout);
+            process.stdout.write = ((chunk: unknown) => { paidOut.push(String(chunk)); return true; }) as any;
+            try {
+              setCliExitVerdict(0);
+              await runEmbedCli(pgLike, ['--stale', '--source', 'mm-ocr-src', '--background', '--json'], {
+                SELECTED_CONFIG_BY_ENGINE: pgSelected,
+                completeStartup: async () => {},
+              } as any);
+              expect(currentExitCode()).toBe(3);
+              const payload = JSON.parse(paidOut.join(''));
+              expect(String(payload.user_message ?? '')).not.toContain('OCR images');
+              expect(String(payload.user_message ?? '')).not.toContain('stale images');
+              expect(payload.preview?.argv).toContain('--no-images');
+              expect(payload.preview?.argv).toContain('--dry-run');
+            } finally {
+              process.stdout.write = origOut;
+            }
           } finally {
+            await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'embed'").catch(() => undefined);
             process.stderr.write = origErr;
             setCliExitVerdict(prevVerdict ?? 0);
           }

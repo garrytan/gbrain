@@ -530,10 +530,11 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
     const worker = new MinionWorker(engine, { pollInterval: 25 });
     worker.register('embed-backfill', handler);
     const running = worker.start();
+    let finalStatus: string | undefined;
     try {
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 400; i++) {
         const j = await queue.getJob(jobId);
-        if (j?.status === 'completed' || j?.status === 'failed' || j?.status === 'dead') break;
+        if (j?.status === 'completed' || j?.status === 'failed' || j?.status === 'dead') { finalStatus = j.status; break; }
         await new Promise(r => setTimeout(r, 25));
       }
     } finally {
@@ -541,6 +542,7 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
       await running;
     }
 
+    expect(finalStatus).toBe('completed');
     const [row] = await engine.executeRaw<{ status: string; result: any; progress: any }>(
       'SELECT status, result, progress FROM minion_jobs WHERE id = $1',
       [jobId],
