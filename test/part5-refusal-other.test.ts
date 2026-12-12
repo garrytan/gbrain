@@ -370,10 +370,11 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     const outcomes: Array<{ name: string; found: unknown }> = [];
     for (const [name, engine] of [['pglite', sql], ['postgres', postgres], ['rust', rust.engine]] as const) {
       await createSource(engine, name, 'part5-twin-src');
-      await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+      await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: ['part5-twin-group'], bindTokenId: null });
       const note = { type: 'note' as const, title: 'Twin', compiled_truth: 'twin body', timeline: '', frontmatter: {} };
       await engine.putPage('part5/twin', note);
-      await engine.putPage('part5/twin', note, { sourceId: 'part5-twin-src' });
+      // Only the member's group reads the twin, so the answer depends on the member's groups reaching the scan.
+      await engine.putPage('part5/twin', { ...note, frontmatter: { readable_by: ['group:part5-twin-group'] } }, { sourceId: 'part5-twin-src' });
       outcomes.push({ name, found: await openTwins(engine, [{ source_id: 'default', slug: 'part5/twin' }], [], (source, slugs) => `cover ${source} ${slugs.join(',')}`) });
     }
     expect(outcomes[0]!.found).toEqual({

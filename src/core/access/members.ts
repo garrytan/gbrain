@@ -131,6 +131,14 @@ export async function listMembers(engine: BrainEngine, opts: { includeRemoved?: 
   return rows.map(toRecord);
 }
 
+/**
+ * The enabled and disabled members that are not removed, with their groups, read through the typed `readAccessMembers`
+ * member, so a Rust brain answers it too. `listMembers` is the same read through executeRaw, which the Rust engine refuses.
+ */
+export async function listLiveMembers(engine: Pick<BrainEngine, 'readAccessMembers'>): Promise<MemberRecord[]> {
+  return (await engine.readAccessMembers({ includeRemoved: false })).map(row => toRecord(row as unknown as Record<string, unknown>));
+}
+
 export async function existingMember(engine: BrainEngine, raw: unknown, action: string): Promise<MemberRecord> {
   const id = assertAccessId(raw);
   const member = await getMember(engine, id);
