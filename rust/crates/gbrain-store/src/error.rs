@@ -93,6 +93,13 @@ pub const INVALID_DATETIME_FORMAT: &str = "invalid_datetime_format";
 /// An interval field that does not fit its integer (Postgres SQLSTATE 22015, `interval_field_overflow`). The message is
 /// the one Postgres gives, the text included; the engine raises the SQL error code with it.
 pub const INTERVAL_FIELD_OVERFLOW: &str = "interval_field_overflow";
+/// A text an integer cast cannot read (Postgres SQLSTATE 22P02, `invalid_text_representation`). The message is the one
+/// Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INVALID_TEXT_REPRESENTATION: &str = "invalid_text_representation";
+/// A text an integer cast reads past the range of its type (Postgres SQLSTATE 22003, `numeric_value_out_of_range`,
+/// `value "<text>" is out of range for type <type>`). The message is the one Postgres gives, the text included; the
+/// engine raises the SQL error code with it.
+pub const VALUE_OUT_OF_RANGE: &str = "value_out_of_range";
 
 /// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
 /// its read before this error returned.

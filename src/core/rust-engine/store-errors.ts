@@ -12,6 +12,8 @@
  *  - `numeric_value_out_of_range`, `invalid_row_count_in_limit_clause` and `timestamp_out_of_range` are the errors Postgres raises
  *    for an integer sum past int4, a negative LIMIT and a time outside the stored range: the same message under SQLSTATE
  *    `22003`, `2201W` and `22008`.
+ *  - `invalid_datetime_format`, `interval_field_overflow`, `invalid_text_representation` and `value_out_of_range` carry
+ *    the message Postgres gives, the input text included, under SQLSTATE `22007`, `22015`, `22P02` and `22003`.
  *  - Every other code stays on the original error, which already carries it (`invalid_slug`, `empty_overwrite`, ...).
  */
 import { opError } from '../ops/contract.ts';
@@ -62,6 +64,8 @@ const SQL_ERRORS = {
 const SQL_ERRORS_WITH_TEXT = {
   invalid_datetime_format: '22007',
   interval_field_overflow: '22015',
+  invalid_text_representation: '22P02',
+  value_out_of_range: '22003',
 } as const;
 
 export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
@@ -95,6 +99,8 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
       return Object.assign(new Error(SQL_ERRORS[code][1]), { code: SQL_ERRORS[code][0] });
     case 'invalid_datetime_format':
     case 'interval_field_overflow':
+    case 'invalid_text_representation':
+    case 'value_out_of_range':
       return Object.assign(new Error(detail), { code: SQL_ERRORS_WITH_TEXT[code] });
     case 'unmodeled_input':
       if (ctx.member === 'listEffectRecoveries') return capabilityMissing('persistence_journal', ctx.member);

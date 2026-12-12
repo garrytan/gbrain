@@ -171,8 +171,8 @@ fn retire(b: &Brain, id: u64) -> String {
 
 fn restore(b: &Brain, id: u64, fact_text: &str, row_num: Option<i32>, retired_at: &str) -> bool {
     b.restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
-        "sourceId": "default", "slug": SLUG, "id": id as f64, "retiredAt": retired_at,
-        "preimage": { "fact": fact_text, "row_num": row_num, "expired_at": null, "valid_until": null,
+        "sourceId": "default", "slug": SLUG, "id": id.to_string(), "retiredAt": retired_at,
+        "preimage": { "fact": fact_text, "row_num": row_num.map(|n| n.to_string()), "expired_at": null, "valid_until": null,
                       "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
     })))
     .unwrap()
@@ -217,8 +217,8 @@ fn try_restore(
     retired_at: &str,
 ) -> gbrain_store::Result<bool> {
     b.restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
-        "sourceId": "default", "slug": SLUG, "id": id as f64, "retiredAt": retired_at,
-        "preimage": { "fact": fact_text, "row_num": row_num, "expired_at": null, "valid_until": null,
+        "sourceId": "default", "slug": SLUG, "id": id.to_string(), "retiredAt": retired_at,
+        "preimage": { "fact": fact_text, "row_num": row_num.map(|n| n.to_string()), "expired_at": null, "valid_until": null,
                       "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
     })))
 }
@@ -302,8 +302,8 @@ fn the_restore_only_applies_while_the_fact_is_as_the_retirement_left_it() {
     );
     let other: bool = b
         .restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
-            "sourceId": "other", "slug": SLUG, "id": id as f64, "retiredAt": at,
-            "preimage": { "fact": "Alice lives in Paris", "row_num": 1, "expired_at": null, "valid_until": null,
+            "sourceId": "other", "slug": SLUG, "id": id.to_string(), "retiredAt": at,
+            "preimage": { "fact": "Alice lives in Paris", "row_num": "1", "expired_at": null, "valid_until": null,
                           "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
         })))
         .unwrap();

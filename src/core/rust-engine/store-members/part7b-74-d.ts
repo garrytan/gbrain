@@ -58,20 +58,28 @@ export const readPageInlineBody: Member<'readPageInlineBody'> = (brain, pageId) 
   return row === null || row === undefined ? null : { id: Number(row.id), compiled_truth: row.compiled_truth, timeline: row.timeline, body_storage: row.body_storage };
 });
 
+/**
+ * A recorded id or row number as the text the SQL engines bind for its `::bigint` / `::integer` cast: a number as
+ * `String(n)` (what postgres.js sends), text as it is, null as null. The store reads the text as the cast does, so a
+ * spelling the cast refuses (`'1e2'`, `''`, `1.5`) fails with the cast's error rather than turning into another id.
+ * Postgres and PGLite cast a boolean differently, so any other type is refused by name.
+ */
+const bindText = (what: string, value: unknown): string | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number' || typeof value === 'string') return String(value);
+  return refuseMember('restoreUnwithdrawnFact', `${what} that is neither a number nor text`);
+};
+
 export const restoreUnwithdrawnFact: Member<'restoreUnwithdrawnFact'> = (brain, restore) => guarded(async () => {
-  whole('restoreUnwithdrawnFact', restore.id, 'a fact id');
   const p = restore.preimage;
-  for (const [what, id] of [['a superseding fact id', p.superseded_by], ['a consolidated-into fact id', p.consolidated_into]] as const) {
-    if (id !== null && id !== undefined) whole('restoreUnwithdrawnFact', Number(id), what);
-  }
+  const id = bindText('a fact id', restore.id);
+  const preimage = {
+    fact: p.fact, row_num: bindText('a row number', p.row_num), expired_at: p.expired_at ?? null, valid_until: p.valid_until ?? null,
+    superseded_by: bindText('a superseding fact id', p.superseded_by), consolidated_at: p.consolidated_at ?? null,
+    consolidated_into: bindText('a consolidated-into fact id', p.consolidated_into),
+  };
   return storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
-    sourceId: restore.sourceId, slug: restore.slug, id: restore.id, retiredAt: restore.retiredAt,
-    preimage: {
-      fact: p.fact, row_num: p.row_num ?? null, expired_at: p.expired_at ?? null, valid_until: p.valid_until ?? null,
-      superseded_by: p.superseded_by === null || p.superseded_by === undefined ? null : Number(p.superseded_by),
-      consolidated_at: p.consolidated_at ?? null,
-      consolidated_into: p.consolidated_into === null || p.consolidated_into === undefined ? null : Number(p.consolidated_into),
-    },
+    sourceId: restore.sourceId, slug: restore.slug, id, retiredAt: restore.retiredAt, preimage,
   }));
 });
 
