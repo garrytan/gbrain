@@ -566,7 +566,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
     else duplicates++;
   }
-  const { deleted, ids, purged } = await withWriteTrust(tx, derivation.trust, async () => {
+  const { deleted, ids, purged, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
@@ -578,7 +578,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
     return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
-  const stored = published.filter((_, i) => !purged.has(i));
+  const stored = published.filter((_, i) => !purged.has(i) && !superseded.has(i));
   // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
   // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
   // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
@@ -601,7 +601,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
  * the prior batch may be retired.
  */
 export async function replaceConversationFacts(tx: BrainEngine, sourceId: string, slug: string,
-  rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ deleted: number; inserted: number; ids: number[]; purged: Set<number> }> {
+  rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ deleted: number; inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }> {
   const deleted = await clearConversationFacts(tx, sourceId, slug);
   return { deleted, ...await insertConversationFacts(tx, sourceId, slug, rows, opts) };
 }
@@ -613,16 +613,39 @@ export async function replaceConversationFacts(tx: BrainEngine, sourceId: string
  * would otherwise refuse the whole statement.
  * #7778: never the page outcome row, which no tombstone applies to (the guard exempts it too).
  */
-async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[]; purged: Set<number> }> {
-  if (!rows.length) return { inserted: 0, ids: [], purged: new Set() };
+async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }> {
+  if (!rows.length) return { inserted: 0, ids: [], purged: new Set(), superseded: new Set() };
   if (!opts?.skipRelinkCarry) rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
-  const matches = await tx.executeRaw<{ ord: number | string }>(`SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
-    WHERE NOT ${outcomeMarkerSql('n')} AND EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-      AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
-  [sourceId, rows.map(row => ensureWellFormed(row.fact)), rows.map(row => row.visibility ?? 'private'), rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null), rows.map(row => row.source ?? null)]);
-  const purged = new Set(matches.map(match => Number(match.ord) - 1));
-  rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !purged.has(i)));
-  if (!rows.length) return { inserted: 0, ids: [], purged };
+  const rowFacts = rows.map(row => ensureWellFormed(row.fact));
+  const rowVis = rows.map(row => row.visibility ?? 'private');
+  const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
+  const rowSources = rows.map(row => row.source ?? null);
+  const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
+  // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
+  // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
+      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
+        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+      EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+          AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+          AND f.valid_from IS NOT DISTINCT FROM n.valid_from
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
+    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
+    WHERE NOT ${outcomeMarkerSql('n')}`,
+  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
+  const purged = new Set<number>();
+  const superseded = new Set<number>();
+  for (const match of blocked) {
+    const idx = Number(match.ord) - 1;
+    const pFlag = match.is_purged === true || (match.is_purged as unknown) === 't';
+    const sFlag = match.is_superseded === true || (match.is_superseded as unknown) === 't';
+    if (pFlag) purged.add(idx);
+    else if (sFlag) superseded.add(idx);
+  }
+  rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !purged.has(i) && !superseded.has(i)));
+  if (!rows.length) return { inserted: 0, ids: [], purged, superseded };
   const [top] = await tx.executeRaw<{ n: number | string | null }>(
     'SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
   const start = top?.n == null ? 0 : Number(top.n) + 1;
@@ -638,7 +661,7 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
     const owner = ownerOf(identity, sourceId);
     if (!identity.degraded && subjects.includes(owner.entity)) await recordOwnerEntityChoice(tx, sourceId, identity, owner.entity);
   }
-  return { inserted, ids, purged };
+  return { inserted, ids, purged, superseded };
 }
 
 /**
