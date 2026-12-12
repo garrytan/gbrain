@@ -330,6 +330,9 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'registerFileRow', 'upsertCliFileRow',
   'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow', 'writeConnectorDbCursor', 'writeSourceSyncHeartbeat',
   'writeOpCheckpointRecord',
+  // part8-87
+  'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
+  'leaveSharedSkillMember', 'rebindSharedSkillMember',
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',

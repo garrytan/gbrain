@@ -32,6 +32,14 @@ const PART8_81_ALLOWED = [
   'scrubGenerationPageRows',
   'scrubGenerationTextRows',
 ];
+// Part 8.7 carries these historical names back, each with a three-engine implementation, for the shared-skill join,
+// sync and restore callers (membership-authority.ts, restore.ts, catalog.ts); each is reached on PGLite, Postgres and
+// Rust by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts.
+const PART8_87_ALLOWED = [
+  'readLocalWriterMemberGrant',
+  'readOAuthClientMemberGrant',
+  'readSharedSkillRevision',
+];
 // Part 7b area 7.6 brings these historical names back, each with a three-engine implementation, for the forecast
 // journal, take grades and dream-journal readers; each is reached on PGLite, Postgres and Rust by
 // test/engine-parity/part7b-76.test.ts.
@@ -108,5 +116,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART7B_76_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART7B_76_ALLOWED])].sort());
 });

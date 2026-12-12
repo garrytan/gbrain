@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1124/1328
+# covered: 1140/1344
 # chunks_p8_83: 3/3
 # doctor_pages_p8_83: 1/1
 # doctor_search_p8_83: 1/1
@@ -53,6 +53,8 @@
 # stale_origin_release_direct: 1/1
 # origin_purge_scan_direct: 1/1
 # shared_serving_epoch_direct: 1/1
+# shared_skill_members: 13/13
+# shared_skill_member_grants_direct: 3/3
 # derivation_edges_write_direct: 1/1
 # untiled_scan_direct: 1/1
 # chat_census_direct: 1/1
@@ -393,10 +395,10 @@ readAccessTokenReceiptGrant	access_credentials_direct	yes	2	no	yes	yes	serves
 revokeAccessTokensNamed	access_credentials_direct	yes	1	no	yes	yes	serves
 revokeAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
 insertOauthClientGrant	access_credentials_direct	yes	1	no	yes	yes	serves
-readOauthAccessTokenRows	access_credentials_direct	yes	2	no	yes	yes	serves
+readOauthAccessTokenRows	access_credentials_direct	yes	3	no	yes	yes	serves
 readActiveAccessTokenByHash	access_credentials_direct	yes	1	no	yes	yes	serves
 deleteExpiredOauthCredentials	access_credentials_direct	yes	1	no	yes	yes	serves
-readOauthCodeChallenge	access_credentials_direct	yes	1	no	yes	yes	serves
+readOauthCodeChallenge	access_credentials_direct	yes	2	no	yes	yes	serves
 insertAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
 upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
@@ -436,8 +438,8 @@ countMemberBoundCredentials	handover_counts_direct	yes	1	no	yes	yes	serves
 readLastUndoneHandoverId	handover_counts_direct	yes	1	no	yes	yes	serves
 readHandoverRow	handover_counts_direct	yes	2	no	yes	yes	serves
 readOauthClientColumns	client_mutations_direct	yes	1	no	yes	yes	serves
-deleteOAuthClient	client_mutations_direct	yes	2	no	yes	yes	serves
-insertOauthClient	client_mutations_direct	yes	5	no	yes	yes	serves
+deleteOAuthClient	client_mutations_direct	yes	3	no	yes	yes	serves
+insertOauthClient	client_mutations_direct	yes	7	no	yes	yes	serves
 patchOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
 listAccessMemberLinks	credential_bindings_direct	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	credential_bindings_direct	yes	1	no	yes	yes	serves
@@ -461,7 +463,7 @@ listLiveEmbedSegments	segmented_page_reads_direct	yes	2	no	yes	yes	serves
 listSegmentChunkRows	segmented_page_reads_direct	yes	2	no	yes	yes	serves
 deletePurgedPageHolds	catalog_hold_triple_direct	yes	1	no	yes	yes	serves
 deleteOriginHoldRows	catalog_hold_triple_direct	yes	1	no	yes	yes	serves
-readSharedSkillCatalogIdentity	catalog_hold_triple_direct	yes	1	no	yes	yes	serves
+readSharedSkillCatalogIdentity	catalog_hold_triple_direct	yes	2	no	yes	yes	serves
 setAccessMemberDisabled	access_member_mutations_direct	yes	6	no	yes	yes	serves
 setAccessMemberEmail	access_member_mutations_direct	yes	1	no	yes	yes	serves
 setAccessMemberKind	access_member_mutations_direct	yes	1	no	yes	yes	serves
@@ -480,6 +482,22 @@ listDueWakeWatches	wake_due_direct	yes	1	no	yes	yes	serves
 releaseStaleOriginParkHolds	stale_origin_release_direct	yes	1	no	yes	yes	serves
 listPurgeOrigins	origin_purge_scan_direct	yes	1	no	yes	yes	serves
 readSharedSkillServingEpoch	shared_serving_epoch_direct	yes	1	no	yes	yes	serves
+listSharedSkillCatalogHeads	shared_skill_members	yes	3	no	yes	yes	serves
+listSharedSkillFollowSources	shared_skill_members	yes	1	no	yes	yes	serves
+lockSharedSkillBrainId	shared_skill_members	yes	5	no	yes	yes	serves
+readSharedSkillMember	shared_skill_members	yes	2	no	yes	yes	serves
+countSharedSkillMembers	shared_skill_members	yes	1	no	yes	yes	serves
+listSharedMemberMigrationRows	shared_skill_members	yes	1	no	yes	yes	serves
+enrollSharedSkillMember	shared_skill_members	yes	4	no	yes	yes	serves
+rebindSharedSkillMember	shared_skill_members	yes	2	no	yes	yes	serves
+leaveSharedSkillMember	shared_skill_members	yes	2	no	yes	yes	serves
+issueSharedSkillDeliveryBatch	shared_skill_members	yes	4	no	yes	yes	serves
+readSharedSkillDeliveryBatch	shared_skill_members	yes	3	no	yes	yes	serves
+acknowledgeSharedSkillDeliveryBatch	shared_skill_members	yes	2	no	yes	yes	serves
+readSharedSkillRevision	shared_skill_members	yes	2	no	yes	yes	serves
+expireAllOauthCredentials	shared_skill_member_grants_direct	yes	1	no	yes	yes	serves
+readLocalWriterMemberGrant	shared_skill_member_grants_direct	yes	2	no	yes	yes	serves
+readOAuthClientMemberGrant	shared_skill_member_grants_direct	yes	1	no	yes	yes	serves
 recordDerivationEdges	derivation_edges_write_direct	yes	3	no	yes	yes	serves
 listUntiledSegmentedPages	untiled_scan_direct	yes	1	no	yes	yes	refuses:pages
 readChatCensusRows	chat_census_direct	yes	3	no	yes	yes	serves
@@ -564,7 +582,7 @@ listAccessTokenRows	token_rows_direct	yes	2	no	yes	yes	serves
 deleteOauthTokenByHash	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
-issueOauthTokens	issue_tokens_direct	yes	5	no	yes	yes	serves
+issueOauthTokens	issue_tokens_direct	yes	6	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	4	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	3	no	yes	yes	serves
@@ -588,7 +606,7 @@ recordConnectorSyncAttempt	connector_attempt_direct	yes	2	no	yes	yes	serves
 readSourceArchivedForShare	source_share_direct	yes	2	no	yes	yes	serves
 deleteOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
 readOauthCodeForUpdate	oauth_codes_direct	yes	2	no	yes	yes	serves
-insertOauthCode	oauth_codes_direct	yes	3	no	yes	yes	serves
+insertOauthCode	oauth_codes_direct	yes	4	no	yes	yes	serves
 listUnboundTokenNames	unbound_tokens_direct	yes	2	no	yes	yes	serves
 wordLexemes	lexical_reads_direct	yes	1	no	yes	yes	serves
 matchHeadStems	lexical_reads_direct	yes	1	no	yes	yes	serves
@@ -817,7 +835,7 @@ countOutstandingBySource	journal_receipt_reads	yes	3	no	yes	yes	serves
 listTopologyRecoveries	journal_receipt_reads	yes	2	no	yes	yes	serves
 readTopologyChange	journal_receipt_reads	yes	3	no	yes	yes	serves
 listLocalWriters	journal_receipt_reads	yes	2	no	yes	yes	serves
-revokeLocalWriterRow	journal_receipt_reads	yes	1	no	yes	yes	serves
+revokeLocalWriterRow	journal_receipt_reads	yes	2	no	yes	yes	serves
 readGitHoldRecords	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldReportInputs	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
@@ -970,7 +988,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journa
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	13	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	17	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1066,7 +1084,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	54	no	yes	yes	serves
+transaction	lifecycle	yes	59	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1348,9 +1366,9 @@ hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
-readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
+readPersistenceBrainId	import_guards	yes	3	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	16	no	yes	yes	serves
 readLedgerSource	import_guards	yes	14	no	yes	yes	serves

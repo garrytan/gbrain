@@ -64,4 +64,22 @@ export const PART8_MEMBERS = {
   readRetiredChunkVectors: 'page_body',
   readTextMentionPages: 'pages',
   writeOpCheckpointRecord: 'persistence_journal',
+  // part8-87: shared skills and group publish (engine-members/part8-87.ts, part56-carried-87.ts)
+  acknowledgeSharedSkillDeliveryBatch: 'persistence_journal',
+  countSharedSkillMembers: 'persistence_journal',
+  enrollSharedSkillMember: 'persistence_journal',
+  issueSharedSkillDeliveryBatch: 'persistence_journal',
+  leaveSharedSkillMember: 'persistence_journal',
+  listSharedMemberMigrationRows: 'persistence_journal',
+  listSharedSkillCatalogHeads: 'persistence_journal',
+  listSharedSkillFollowSources: 'persistence_journal',
+  lockSharedSkillBrainId: 'persistence_journal',
+  readSharedSkillDeliveryBatch: 'persistence_journal',
+  readSharedSkillMember: 'persistence_journal',
+  rebindSharedSkillMember: 'persistence_journal',
+  // part8-87 carried: part 5/6 members its callers call
+  expireAllOauthCredentials: 'minion_queue',
+  readLocalWriterMemberGrant: 'persistence_journal',
+  readOAuthClientMemberGrant: 'persistence_journal',
+  readSharedSkillRevision: 'persistence_journal',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

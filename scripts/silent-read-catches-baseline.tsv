@@ -284,7 +284,6 @@ src/commands/doctor/checks/search-eval.ts#computeConversationFactsBacklogCheck	c
 src/commands/doctor/checks/secret-store.ts#inspectSecretStore	promise_catch_empty	1
 src/commands/doctor/checks/self-capture.ts#harnessSessionIds	catch_empty	1
 src/commands/doctor/checks/shared-agent-access.ts#sharedAgentVerdict	capability_refusal_swallowed	1
-src/commands/doctor/checks/shared-skills.ts#checkSharedSkillsSources	capability_refusal_swallowed	1
 src/commands/doctor/checks/slug-collisions.ts#slugCollisionsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/slug-path-mismatch.ts#runSlugPathMismatch	capability_refusal_swallowed	1
 src/commands/doctor/checks/stale-embedding-effects.ts#staleEmbeddingEffectsCheck	capability_refusal_swallowed	1
@@ -1298,7 +1297,6 @@ src/core/ops/search.ts#query.handler	catch_empty	1
 src/core/ops/search.ts#query.handler	promise_catch_empty	2
 src/core/ops/search.ts#resolveSnippetCap	catch_empty	1
 src/core/ops/search.ts#startEntityResolution	promise_catch_empty	1
-src/core/ops/skills-catalog.ts#get_status_snapshot.handler	capability_refusal_swallowed	1
 src/core/ops/sources.ts#sources_status.handler	promise_catch_empty	1
 src/core/ops/sources.ts#whoami.handler	catch_empty	1
 src/core/ops/takes.ts#countMcpResolved	capability_refusal_swallowed	1
@@ -1815,7 +1813,6 @@ src/core/setup/turn-hook-check.ts#inspectTurnHook	catch_empty	1
 src/core/setup/turn-hook-check.ts#readJson	catch_empty	1
 src/core/setup/turn-hook.ts#readJson	catch_empty	1
 src/core/shared-skills/adopted-packs.ts#adoptedSkillPackSourceIds	capability_refusal_swallowed	1
-src/core/shared-skills/membership.ts#issue	capability_refusal_swallowed	1
 src/core/shared-skills/migration-export.ts#exportDatabaseContent	capability_refusal_swallowed	1
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	capability_refusal_swallowed	2
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	catch_empty	1

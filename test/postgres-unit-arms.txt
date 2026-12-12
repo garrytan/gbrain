@@ -391,6 +391,8 @@ test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
 test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
+test/engine-parity/shared-skill-member-grants-direct.test.ts
+test/engine-parity/shared-skill-members.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
 test/engine-parity/slot-ends.test.ts

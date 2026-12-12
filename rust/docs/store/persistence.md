@@ -122,8 +122,11 @@ not have; a token id matches in any case. Their BrainEngine members `readOAuthCl
 `readAccessTokenMemberGrant` reads through `brain.readAccessToken` and returns `undefined` for a missing or revoked
 token (`store-members/access.ts`). The `lock` option changes nothing in these single-writer reads.
 `readSharedSkillServingEpoch` is served from a stable UUID derived from the brain identity, or `null` before that
-identity exists (`store-members/persistence-identity.ts`). There are no `readOAuthClientMemberGrant` or
-`readLocalWriterMemberGrant` members.
+identity exists (`store-members/persistence-identity.ts`). `readLocalWriterMemberGrant` reads the writer through
+`readLocalWriterRow` and returns its grant ceiling and `revoked_at`, revoked or not (a malformed id fails with 22P02,
+as on the SQL engines). `readOAuthClientMemberGrant` reads the client through `brain.readOauthClient` and returns
+`undefined` for a missing or deleted client (`store-members/part56-carried-87.ts`); its `lock` option changes nothing in
+these single-writer reads.
 
 ## Receipt list
 
