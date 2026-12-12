@@ -48,3 +48,15 @@ Red on origin/master (PGLite and Postgres, logs/privacy-timeline-baseline*.log),
 - (c) a limit over the visible count with hidden entries interleaved returns all visible and none hidden;
 - (d) the default limit with more than 100 newer hidden entries still returns the visible ones;
 - (e) an after/before window with a limit hides its hidden entries too; chronicle_day and chronicle_since hide hidden source mentions before their limit.
+
+## Bare-word sources: master vs head (`bareword-replay.ts`, outputs in `bareword/`)
+
+Same fixtures, same reads and writes, fresh brain per run, on master ffab42f2bb and the PR head (TS identical to 38a02e6920). Bare-word (no '/') sources: a private root, a quarantined root, a soft-deleted private root, a soft-deleted quarantined root, a missing word, `life-chronicle:event:<private root>`, and the labels `meeting`, `manual`, `phone call with the team`. Callers: owner, allowed member, unlisted member, local CLI. Reads: get_page (full, default, window, section, grep, anchor, as_of, edit view, timeline entries), get_versions (body, diff), get_chunks, get_timeline, chronicle_day/since/on_this_day/last_seen, keyword search, recall; writes by the unlisted writer (edit_page old_text on each bare-word line, a spanning edit, an append citing the private root) and label-only saves by owner, allowed and unlisted (edit, append, put), then every read again.
+
+| Backend | Result |
+|---|---|
+| PGLite | BARE_IDENTICAL 164/164 |
+| Postgres | BARE_IDENTICAL 164/164 |
+| PGLite, head with bare words hidden only when the page exists (revert check) | BARE_DIFFERS 40/164 |
+
+Rerun: `PRIVACY_REPO=<checkout> PRIVACY_BACKEND=pglite|postgres [PRIVACY_DB_URL=<fresh db>] PRIVACY_OUT=<out.json> bun bareword-replay.ts`, then `bun bareword-replay.ts compare <master.json> <head.json>`.
