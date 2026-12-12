@@ -654,6 +654,21 @@ export function validateFilename(name: string): void {
   }
 }
 
+/** A local `--as <member>` preview: the member's read policy applies to a caller that is otherwise the trusted local one. */
+function previewing(ctx: OperationContext): boolean {
+  return ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true;
+}
+
+/** Whether private pages are hidden from this reader; the callee reads the caller's preview identity, so a `--as` preview answers as its member. */
+export function readerExcludePrivate(ctx: OperationContext): Promise<boolean> {
+  return resolveExcludePrivatePages(ctx.engine, ctx.remote);
+}
+
+/** Whether a page is hidden from this reader (remoteTargetHidden decides for a remote caller and a `--as` preview; the trusted CLI sees every page). */
+export function targetHiddenFromReader(ctx: OperationContext, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
+  return remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug, memberAccessOnly);
+}
+
 /**
  * v0.34.1 (#861, D9 — P0 leak seal): resolve the source-scope filter for a
  * read-side op handler. Returns an opts fragment ready to spread into the
@@ -689,10 +704,13 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   // rejected at creation), so the read fail-closes to empty rather than
   // widening past the caller's grant. Do NOT "simplify" this to `{}`.
   if (ctx.sourceId === ALL_SOURCES) {
-    return ctx.remote === false ? {} : { sourceId: ctx.sourceId };
+    if (!appliesHiddenCitationPolicy(ctx)) return {};
+    // A --as preview spans its member's floor (the sources the member's key reads), never the brain; with no floor it
+    // fails closed on the literal, as a remote caller's does.
+    return previewing(ctx) && ctx.localFederatedSourceIds?.length ? { sourceIds: [...ctx.localFederatedSourceIds] } : { sourceId: ctx.sourceId };
   }
   if (ctx.sourceId) return { sourceId: ctx.sourceId };
-  if (ctx.remote !== false && allowed !== undefined) {
+  if (appliesHiddenCitationPolicy(ctx) && allowed !== undefined) {
     throw opError('permission_denied', 'No readable source is granted for this request.',
       "This connection's grant names no readable source; ask the brain host's operator to grant one (command in fix).",
       { fix: sourceGrantFix(ctx.auth) });
@@ -704,15 +722,16 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
  * Confine an explicitly named source id to the caller's resolved READ scope
  * (#4433 wave-L posture; used by sources_status — the destructive
  * sources_remove keys on `assertSourceInCallerWriteScope` below instead):
- * EVERY untrusted caller (anything not strictly `remote === false`) may only
- * name a source inside the canonical `sourceScopeOpts` ladder — federated
- * grant > scalar bound source. An out-of-scope id answers `not_found`, exactly
- * like a nonexistent source (anti-enumeration). The trusted local CLI passes
- * unconditionally (full operator view). Returns void; throws otherwise.
+ * EVERY caller the member read policy applies to (a remote caller, a local
+ * `--as <member>` preview) may only name a source inside its reader scope
+ * (readerSourceScope: federated grant > scalar bound source, or a preview's
+ * floor). An out-of-scope id answers `not_found`, exactly like a nonexistent
+ * source (anti-enumeration). The trusted local CLI passes unconditionally
+ * (full operator view). Returns void; throws otherwise.
  */
 export function assertSourceInCallerScope(ctx: OperationContext, id: string): void {
-  if (ctx.remote === false) return;
-  const scope = sourceScopeOpts(ctx);
+  if (!appliesHiddenCitationPolicy(ctx)) return;
+  const scope = readerSourceScope(ctx);
   const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   if (allowed && !allowed.includes(id)) {
     throw opError('not_found', `Unknown source: ${id}`, 'Pass a source id from sources_list, which lists the sources this connection can read.',
@@ -760,7 +779,7 @@ export function assertSourceInCallerWriteScope(ctx: OperationContext, id: string
  * takes); the preview of the owner and the trusted local caller read every holder.
  */
 export function readHolders(ctx: OperationContext): string[] | undefined {
-  if (ctx.remote === false && (!appliesHiddenCitationPolicy(ctx) || currentCallerAccess().owner)) return ctx.takesHoldersAllowList;
+  if (!appliesHiddenCitationPolicy(ctx) || (previewing(ctx) && currentCallerAccess().owner)) return ctx.takesHoldersAllowList;
   return ctx.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']);
 }
 
@@ -771,7 +790,7 @@ export async function readPolicyOpts(
 ): Promise<PageReadPolicy> {
   return {
     ...scope,
-    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    excludePrivate: await readerExcludePrivate(ctx),
     requireSafeChunks: appliesHiddenCitationPolicy(ctx),
     takesHoldersAllowList: readHolders(ctx),
   };
@@ -853,15 +872,16 @@ export function resolveRequestedScope(
 ): { sourceId?: string; sourceIds?: string[] } {
   const wantsAll = allSourcesParam || sourceIdParam === ALL_SOURCES;
   if (wantsAll) {
-    return ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    return !appliesHiddenCitationPolicy(ctx) ? {} : readerSourceScope(ctx);
   }
   if (sourceIdParam !== undefined) {
     if (ctx.auth?.archivedSources?.includes(sourceIdParam)) throw archivedSourceError(ctx, sourceIdParam);
     const scope = sourceScopeOpts(ctx);
-    const granted = scope.sourceIds !== undefined
-      ? scope.sourceIds.includes(sourceIdParam)
-      : scope.sourceId === sourceIdParam;
-    if (ctx.remote !== false && !granted && !explicitReads?.includes(sourceIdParam)) {
+    const reads = appliesHiddenCitationPolicy(ctx) ? readerSourceScope(ctx) : scope;
+    const granted = reads.sourceIds !== undefined
+      ? reads.sourceIds.includes(sourceIdParam)
+      : reads.sourceId === sourceIdParam;
+    if (appliesHiddenCitationPolicy(ctx) && !granted && !explicitReads?.includes(sourceIdParam)) {
       throw opError(
         'permission_denied',
         'Requested source is outside your granted sources',
@@ -1046,7 +1066,7 @@ export function readerSourceIds(ctx: OperationContext): string[] | null {
 
 /** The member's floor under a local --as preview; null for the trusted CLI and a remote caller, which keep their own rule. */
 export function previewSourceIds(ctx: OperationContext): string[] | null {
-  return ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true ? readerSourceIds(ctx) : null;
+  return previewing(ctx) ? readerSourceIds(ctx) : null;
 }
 
 /**
@@ -1074,7 +1094,7 @@ export async function assertExplicitSourceLive(
   // A remote caller on a served client of a multi-user Rust brain reads its one row: the brain server refuses it the
   // brain-wide routing rows the request snapshot holds (every source's path and config, owner-ipc/routes.ts), and
   // readSourceRow is a remote read it serves.
-  const fromRequest = ctx.remote !== false && servedMultiuserClient(ctx.engine) ? undefined : await requestSourceLive(ctx.engine, sourceIdParam);
+  const fromRequest = appliesHiddenCitationPolicy(ctx) && servedMultiuserClient(ctx.engine) ? undefined : await requestSourceLive(ctx.engine, sourceIdParam);
   if (fromRequest === true) return;
   if (fromRequest === undefined) {
     const row = await ctx.engine.readSourceRow(sourceIdParam);
@@ -1141,12 +1161,12 @@ export async function requireWritablePage(
   });
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
-  const hidden = (!!writable || allowCreate) && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const hidden = (!!writable || allowCreate) && await targetHiddenFromReader(ctx, writeSource, slug, ctx.viaSubagent === true);
   const outsideDelegatedVisibility = () => opError('permission_denied', `${operation}: this page is outside your write visibility.`,
     'The page is private and this delegated write cannot see it; choose a different slug, or report the refusal to the user.');
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
-      && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
+      && await readerExcludePrivate(ctx)) {
       throw outsideDelegatedVisibility();
     }
     return;
@@ -1156,8 +1176,8 @@ export async function requireWritablePage(
   // read answers no page for it): it gets the delegated refusal it gets when its read finds the page, never a create.
   // A page its member access hides still answers as missing below.
   if (ctx.viaSubagent === true && !writable && !hidden) {
-    const accessHidden = !allowCreate && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, true);
-    if (!accessHidden && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug)) throw outsideDelegatedVisibility();
+    const accessHidden = !allowCreate && await targetHiddenFromReader(ctx, writeSource, slug, true);
+    if (!accessHidden && await targetHiddenFromReader(ctx, writeSource, slug)) throw outsideDelegatedVisibility();
   }
   if (allowCreate) return;
 
@@ -1167,7 +1187,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
+    if (visible && !await targetHiddenFromReader(ctx, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,
@@ -1241,7 +1261,7 @@ export function resolveCodeIntelScope(
   }
   // Empty scope: span everything only for trusted local callers; a remote caller
   // that reached here has no source in scope and must NOT get cross-source results.
-  if (ctx.remote === false) return { allSources: true, sourceId: undefined };
+  if (!appliesHiddenCitationPolicy(ctx)) return { allSources: true, sourceId: undefined };
   throw opError(
     'permission_denied',
     'No source in scope for this request.',

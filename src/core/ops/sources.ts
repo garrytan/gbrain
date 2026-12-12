@@ -10,9 +10,8 @@ import type { Operation, OperationContext } from './contract.ts';
 import { authTransport, opError } from './contract.ts';
 import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, federatedSearchScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, readerSourceScope } from './context.ts';
 import { resolveAuthCapabilities, resolveGrantDiagnosis } from '../harness/capabilities.ts';
-import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 // --- v0.28: whoami + sources management ---
 
@@ -255,8 +254,7 @@ const sources_list: Operation = {
     // matches no real source id, so it yields an empty listing rather than
     // the whole registry). Trusted local CLI keeps the full operator view; a
     // local `--as <member>` preview lists what that member's key lists.
-    const asPreview = ctx.remote === false && appliesHiddenCitationPolicy(ctx);
-    const scope = ctx.remote === false ? (asPreview ? federatedSearchScope(ctx) : {}) : sourceScopeOpts(ctx);
+    const scope = readerSourceScope(ctx);
     const allowedSourceIds =
       scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
     return {
