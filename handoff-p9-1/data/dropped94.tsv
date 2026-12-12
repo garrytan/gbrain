@@ -1,0 +1,50 @@
+test/engine-parity/collate-slug-sources.test.ts	waits on part 8 landing the base file (848ca507b7 WIP); donor adds 9.x cases on top
+test/engine-parity/hot-memory-meta.test.ts	waits on part 8 landing the base file
+test/engine-parity/refusal-swallow-sites.test.ts	waits on part 8 landing the base file
+test/helpers/cli-spawn.test.ts (PATH case)	waits on the cli-spawn PATH filter + envWithoutDatabaseUrl helper from 848ca507b7, not on master
+test/shared-exposure-routes.test.ts (envWithoutDatabaseUrl)	waits on the same helper
+test/file-upload-fail-closed.test.ts (5-statement pin)	master wins: master files-ops keeps ON CONFLICT inline
+changelog.d/rust-engine-capped-count-exact.md + behavior-changes.d/search_coverage_exact_capped_count.md	waits on part 8 (v352 migration and retrieval-coverage capped counts are in part 8 cuts)
+changelog.d/rust-engine-lane6-output-gaps.md + behavior-changes.d/derived_alias_frontmatter_row_lane6.md	waits on part 8 (rename-alias-rows, aliases store member, chunk-reads are part 8 cuts)
+behavior-changes.d/engine_swap_write_count_marked.md	dropped with the donor write bar (3d8366da20)
+test/e2e/legacy-v353-seed-export.test.ts	waits on part 8 (v353 fingerprint migration + collation types)
+test/rust-doctor-people-loss.test.ts	waits on part 8 doctor/budget.ts capabilityRefusal/capabilityUnknownCheck
+test/rust-owned-content-counts.test.ts	waits on part 8 listRetryTrackedEffects member
+test/rust-owner-ipc-composed-confirmations.test.ts	waits on part 8 store-members/git-gap-census.ts and advanceSourcePurgeEpoch/markTransactionReadOnly/listQuestionCandidatePages
+test/helpers/enforced-output-guard-fault-preload.ts	no user on this base (its donor users wait on part 8)
+test/rust-init-db-only.serial.test.ts	part 8: needs the database-only --rust init in src/commands/init.ts (part 8 owns init.ts; on the part 8 backup base, not yet in vorflux/part8 277a485413)
+test/engine-parity/bench-save-repro.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ ...out, managedPersistence: String(refusal?.detail ?? '').includes('capability=managed_persistence') ); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/caller-typed-reads.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect(await engine.listFactProvenance('default', [beta, elsewhere, alpha, beta, elsewhere + 1000])).toEqual([); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/core-page-member-reads.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ closed: await pending('core/about'), other: await pending('core/other') }).toEqual({ closed: 0, other); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/effect-claim-upkeep.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNot); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/forget-fence-path.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNot); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/fts-german.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNot); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/reason-tombstones.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNot); waits on part 8 base or src members reverted in reverted94.txt
+test/engine-parity/rechunk-chunk-ids.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: error: [rust] put_page: {); waits on part 8 base or src members reverted in reverted94.txt
+test/enrich/evidence-refusal-no-raw-sql.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect(r.pages_failed ?? 0).toBeGreaterThan(0);); waits on part 8 base or src members reverted in reverted94.txt
+test/held-move-plan-typed-deadline.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: await expect(moveRuledSharedHeld(engine, 'default')).rejects.toBeInstanceOf(Stop);); waits on part 8 base or src members reverted in reverted94.txt
+test/preparation-config-view.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect(await view.readStoredConfigValue('test.view_present')).toBe('captured');); waits on part 8 base or src members reverted in reverted94.txt
+test/rust-brain-migrate-commands.serial.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect({ step: 'apply-migrations', exitCode: applied.exitCode, v335: outcome(applied).v335, stoppedAtV0160: /M); waits on part 8 base or src members reverted in reverted94.txt
+test/rust-engine-lock-owner.serial.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: expect(role.role).toBe('owner');); waits on part 8 base or src members reverted in reverted94.txt
+test/rust-permanent-losses.test.ts	new in 9.4; red on Rust arm at 0cd6877850 (sw2: error: ENOENT: no such file or directory, open '/code/garrytan/gbrain-part9/test/engine-parity/collate-doctor.); waits on part 8 base or src members reverted in reverted94.txt
+test/advisor-cli.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/advisor-core.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/agent-journey-tier2.serial.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/ai/unparseable-success-response-9466.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/brain-audience-people.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/community-wave-2026-11-30-core.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/config-set.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/cycle-synthesize-slug-collection.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/doctor-status-set.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/hybrid-arm-rethrow.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/init-env-detection.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/pathological/s-70-classifier-origin.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/postgres-engine-gauge-golden.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/reason-trailers-gbra217.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/rust-engine-differential.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/rust-engine-withdrawn-lead.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/rust-owner-ipc-confirming-reads.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/schema-pack/suggest.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/scripts/sql-move-check.test.ts	9.4 edit reverted to d940e72a35; both versions red; the d940 version is red the same way (4 fails, code-traversal-cache origin) on part 8 277a485413, so inherited from part 8
+test/shadow-evidence-child.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt
+test/tty-agent-suppression.test.ts	9.4 edit reverted to d940e72a35 (old version green on Rust arm, sw3); the 9.4 edit waits on part 8 base or src members reverted in reverted94.txt

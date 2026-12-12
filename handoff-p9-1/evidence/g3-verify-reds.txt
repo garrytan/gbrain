@@ -1,0 +1,56 @@
+Failed: check:test-isolation check:newlines check:engine-sql-brands
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:test-isolation (rc=1) ---
+$ bash scripts/check-test-isolation.sh
+ERROR: test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
+       rule R1: process.env mutation; use withEnv() or rename to *.serial.test.ts
+         292:  process.env.GBRAIN_MAX_CHUNK_TOKENS = '64';
+         293:  const preview = await embedStaleFacts(e, { sourceId: 'default' }).finally(() => { if (before === undefined) delete process.env.GBRAIN_MAX_CHUNK_TOKENS; else process.env.GBRAIN_MAX_CHUNK_TOKENS = before; });
+
+check-test-isolation: FAIL (1 violation(s))
+
+Fix:
+  - For env mutations, use withEnv() from test/helpers/with-env.ts
+  - For mock.module(), rename to *.serial.test.ts (quarantine)
+  - For PGLiteEngine, follow the canonical pattern in
+    test/helpers/reset-pglite.ts JSDoc and CLAUDE.md.
+  - For configureGateway(), call resetGateway() in afterAll; it
+    puts back the preload's baseline gateway for the next file.
+  - For currentExitCode(), reset the verdict in beforeEach (or right
+    before the run it checks) with _resetCliExitVerdictForTests().
+  - For __unconfigureGatewayForTests(), call resetGateway() in
+    afterEach or afterAll; it puts back the preload's baseline gateway.
+  - For a scratch directory, use mkdtempSync(join(tmpdir(), '...')).
+  - For a process-global hook (R9), call its named undo from afterEach
+    or afterAll.
+
+Or, if this is a baseline file from before the lint shipped,
+add it to scripts/check-test-isolation.allowlist (with a TODO
+comment naming the sweep PR that will remove it).
+error: script "check:test-isolation" exited with code 1
+
+--- check:newlines (rc=1) ---
+$ bash scripts/check-trailing-newline.sh
+ERROR: the following files are missing a trailing newline:
+  test/fixtures/part7b-71b-closure-master-sql.json
+
+Fix: append a newline. e.g. `printf '\n' >> <file>` or your editor's
+'final newline' setting (most editors do this automatically).
+error: script "check:newlines" exited with code 1
+
+--- check:engine-sql-brands (rc=1) ---
+$ bun scripts/check-engine-sql-brands.ts
+FAIL: src/core/engine-sql/part7b-71a-facade.ts:17 double cast 'as unknown as { preparationRead?: (run: (exec: SqlExecutor) => Promise<T>) => Promise<T> }' onto an executor type
+      Fix: build the executor with pgliteExecutor() / postgresExecutor() and brand it with scopedRead() / unscopedExecutor()
+FAIL: src/core/engine-sql/part7b-74-a2-facade.ts:24 double cast 'as unknown as { preparationRead?: (fn: (exec: SqlExecutor) => Promise<T>) => Promise<T>; _pageTransaction?: unknown }' onto an executor type
+      Fix: build the executor with pgliteExecutor() / postgresExecutor() and brand it with scopedRead() / unscopedExecutor()
+Why:  ScopedRead / LegacyUnscopedRead record how master scoped each read (RLS, #1794); a forged or widely imported brand silently changes scoping (EO4).
+See:  docs/ci-guards.md#engine-sql-brands
+check-engine-sql-brands: 2 violation(s)
+error: script "check:engine-sql-brands" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=57s | pass=108 fail=3 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-r7RNr3 (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
