@@ -329,7 +329,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered', 'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'storedTimelineRowsByPageIds'],
   ontology: ['mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts'],
   raw_files: ['putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles'],
-  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'findLiveTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
     'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake', 'getScorecard', 'getCalibrationCurve',
     'addSynthesisEvidence', 'listActiveTakesForPages', 'matchTakeRows', 'deleteTakeRows',
     // 8.6: the grade cache, a calibration wave's undo, the nudge log, the take proposal queue and the takes reads of the generation adapters

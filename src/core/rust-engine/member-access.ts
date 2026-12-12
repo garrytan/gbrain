@@ -406,7 +406,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
-  'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
+  'findTakeId', 'findLiveTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

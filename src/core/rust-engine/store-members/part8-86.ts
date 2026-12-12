@@ -54,6 +54,12 @@ export const findTakeId: StoreMember<[pageId: number, rowNum: number], number | 
   return id === null || id === undefined ? null : Number(id);
 };
 
+export const findLiveTakeId: StoreMember<[sourceId: string, slug: string, rowNum: number], number | null> = async (brain, sourceId, slug, rowNum) => {
+  ints('findLiveTakeId', [rowNum]);
+  const id = await storeCall({ member: 'findLiveTakeId' }, () => brain.findLiveTakeId(sourceId, slug, rowNum)) as number | null;
+  return id === null || id === undefined ? null : Number(id);
+};
+
 export const readLivePageIdBySlug: StoreMember<[slug: string, sourceId: string], number | null> = async (brain, slug, sourceId) => {
   const id = await storeCall({ member: 'readLivePageIdBySlug', slug, sourceId }, () => brain.readLivePageIdBySlug(slug, sourceId)) as number | null;
   return id === null || id === undefined ? null : Number(id);

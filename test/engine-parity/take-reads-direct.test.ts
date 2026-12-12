@@ -84,6 +84,28 @@ parityTest('a take is found by its page and row number, and a live page by its s
   return { found: takeIds.map((id, i) => id === ids[i]), none, live: live.map(id => id === page.id ? 'page' : id), deleted };
 });
 
+parityTest('a live page and its take at a row number are found in one read of a slug and a source', {
+  methods: ['putPage', 'addTakesBatch', 'listTakes', 'softDeletePage', 'findLiveTakeId'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'other');
+  const { ids } = await pageWithTakes(engine, 'lookups/live-takes', [take(0, 1, 'one'), take(0, 3, 'three')]);
+  await pageWithTakes(engine, 'lookups/live-takes', [take(0, 2, 'other source')], 'other');
+  const found = [await engine.findLiveTakeId('default', 'lookups/live-takes', 1), await engine.findLiveTakeId('default', 'lookups/live-takes', 3)];
+  const none = [
+    await engine.findLiveTakeId('default', 'lookups/live-takes', 2),
+    await engine.findLiveTakeId('other', 'lookups/live-takes', 1),
+    await engine.findLiveTakeId('default', 'lookups/missing', 1),
+  ];
+  const otherSource = await engine.findLiveTakeId('other', 'lookups/live-takes', 2);
+  await engine.softDeletePage('lookups/live-takes');
+  const deleted = await engine.findLiveTakeId('default', 'lookups/live-takes', 1);
+  expect(found).toEqual(ids);
+  expect(none).toEqual([null, null, null]);
+  expect(otherSource).not.toBeNull();
+  expect(deleted).toBeNull();
+  return { found: found.map((id, i) => id === ids[i]), none, otherSource: otherSource !== null, deleted };
+});
+
 parityTest('a take before-state is the stored row, by id or by row number, with the rows an incoming write replaces', {
   methods: ['putPage', 'addTakesBatch', 'listTakes', 'readTakePreimages', 'listTakePreimages'],
 }, async engine => {
@@ -165,5 +187,5 @@ parityTest('the count of takes an MCP caller resolved follows the source and hol
 test('the Rust arm compares every take read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-reads-direct.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
 });

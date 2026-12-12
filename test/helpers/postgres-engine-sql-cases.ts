@@ -1167,6 +1167,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'directRawSql': OOS.helper,
   'engineSqlRead': OOS.helper,
   'failEffectRow': OOS.effectWorker,
+  'findLiveTakeId': OOS.extractTakes,
   'findTakeId': OOS.extractTakes,
   'getLatestCalibrationProfile': OOS.calibrationProfiles,
   'getTrustProposal': OOS.trustProposals,
