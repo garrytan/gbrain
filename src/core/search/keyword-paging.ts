@@ -54,8 +54,11 @@ export const KEYWORD_COUNT_GRACE_MS = 250;
 /** Params a keyword `next` carries over unchanged. */
 const CARRIED_PARAMS = ['limit', 'types', 'source_id', 'snippet_chars', 'return_unit', 'return_window', 'token_budget', 'fields', 'include_meta'] as const;
 
-/** `names`: the entity names a first page ORed into the query, so later pages still mark rows found only under another name. */
-interface KeywordCursor extends KeywordPageAfter { shown: number; names?: string[] }
+/**
+ * `names`: the entity names a first page ORed into the query, so later pages still mark rows found only under another name.
+ * `skip`: visible rows of the requested offset the read bound ended before skipping; the continuation skips them first.
+ */
+interface KeywordCursor extends KeywordPageAfter { shown: number; names?: string[]; skip?: number }
 
 export interface SearchPaging { match: SearchMatch; offset: number; cursor: KeywordCursor | null }
 
@@ -64,17 +67,18 @@ function fingerprint(p: Record<string, unknown>): string {
   return createHash('sha256').update(JSON.stringify([p.query, p.types ?? null, p.source_id ?? null])).digest('base64url').slice(0, 12);
 }
 
-function encodeCursor(after: KeywordPageAfter, shown: number, p: Record<string, unknown>, names: string[] | null): string {
-  return Buffer.from(JSON.stringify({ v: 1, s: after.score, p: after.page_id, n: shown, f: fingerprint(p), ...(names ? { m: names } : {}) })).toString('base64url');
+function encodeCursor(after: KeywordPageAfter, shown: number, p: Record<string, unknown>, names: string[] | null, skip = 0): string {
+  return Buffer.from(JSON.stringify({ v: 1, s: after.score, p: after.page_id, n: shown, f: fingerprint(p), ...(names ? { m: names } : {}), ...(skip > 0 ? { k: skip } : {}) })).toString('base64url');
 }
 
 function decodeCursor(raw: string, p: Record<string, unknown>): KeywordCursor | 'mismatch' | null {
   try {
-    const c = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { v?: unknown; s?: unknown; p?: unknown; n?: unknown; f?: unknown; m?: unknown };
+    const c = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { v?: unknown; s?: unknown; p?: unknown; n?: unknown; f?: unknown; m?: unknown; k?: unknown };
     if (c.v !== 1 || typeof c.s !== 'number' || !Number.isFinite(c.s) || !Number.isInteger(c.p) || !Number.isInteger(c.n) || (c.n as number) < 0) return null;
+    if (c.k !== undefined && (!Number.isInteger(c.k) || (c.k as number) < 1 || (c.k as number) > SEARCH_OFFSET_CAP)) return null;
     if (c.f !== fingerprint(p)) return 'mismatch';
     const names = Array.isArray(c.m) && c.m.length > 1 && c.m.length <= 16 && c.m.every(n => typeof n === 'string') ? c.m as string[] : undefined;
-    return { score: c.s, page_id: c.p as number, shown: c.n as number, ...(names ? { names } : {}) };
+    return { score: c.s, page_id: c.p as number, shown: c.n as number, ...(names ? { names } : {}), ...(c.k !== undefined ? { skip: c.k as number } : {}) };
   } catch {
     return null;
   }
@@ -239,7 +243,7 @@ export function keywordCountMeta(count: KeywordCount, shownThrough: number, enti
 }
 
 /** The read stopped at its bound with matches left unread: continue after `after`, the last row read; `passed` visible rows lie before it. */
-interface ReadBound { after: KeywordPageAfter; passed: number }
+interface ReadBound { after: KeywordPageAfter; passed: number; skip: number }
 
 /**
  * The rows `visible` keeps, read past the ones it drops until limit + 1 remain or the matches end, so
@@ -248,7 +252,7 @@ interface ReadBound { after: KeywordPageAfter; passed: number }
  */
 async function readVisibleRows(engine: BrainEngine, queryText: string, opts: SearchOpts, paging: SearchPaging, limit: number,
   visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<{ rows: SearchResult[]; bound?: ReadBound }> {
-  const skip = paging.cursor ? 0 : paging.offset, want = skip + limit + 1, out: SearchResult[] = [];
+  const skip = paging.cursor ? paging.cursor.skip ?? 0 : paging.offset, want = skip + limit + 1, out: SearchResult[] = [];
   let after: KeywordPageAfter | undefined = paging.cursor ?? undefined;
   for (let read = 0; out.length < want;) {
     const batch = await engine.searchKeywordPages(queryText, opts, { limit: want, ...(after ? { after } : { offset: 0 }) });
@@ -257,7 +261,7 @@ async function readVisibleRows(engine: BrainEngine, queryText: string, opts: Sea
     const last = batch[batch.length - 1];
     if (batch.length < want || !last) break;
     after = { score: last.score, page_id: last.page_id };
-    if (read >= KEYWORD_COUNT_CAP && out.length < want) return { rows: out.slice(skip), bound: { after, passed: Math.min(skip, out.length) } };
+    if (read >= KEYWORD_COUNT_CAP && out.length < want) return { rows: out.slice(skip), bound: { after, passed: Math.min(skip, out.length), skip: Math.max(0, skip - out.length) } };
   }
   return { rows: out.slice(skip) };
 }
@@ -287,16 +291,17 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
     });
   const [read, count] = await Promise.all([rowsRead, visible ? null : countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
   const probe = read.rows, rows = probe.slice(0, limit);
-  const start = paging.cursor ? paging.cursor.shown : paging.offset;
+  const start = paging.cursor ? paging.cursor.shown + (paging.cursor.skip ?? 0) : paging.offset;
   const truncated = probe.length > limit || read.bound !== undefined;
   const last = rows[rows.length - 1];
   let next: Record<string, unknown> | undefined;
   if (truncated && (last || read.bound)) {
     next = { query: queryText, match: 'keyword' };
     for (const key of CARRIED_PARAMS) if (p[key] !== undefined) next[key] = p[key];
-    // Past the limit the cursor stands on the last row shown; at the read bound it stands on the last row read, so the next page reads on from there.
+    // Past the limit the cursor stands on the last row shown; at the read bound it stands on the last row read, so the next page reads on from there,
+    // after skipping the rest of the offset the bound ended inside.
     next.cursor = read.bound
-      ? encodeCursor(read.bound.after, (paging.cursor ? start : read.bound.passed) + rows.length, p, names)
+      ? encodeCursor(read.bound.after, (paging.cursor ? paging.cursor.shown : 0) + read.bound.passed + rows.length, p, names, read.bound.skip)
       : encodeCursor({ score: last!.score, page_id: last!.page_id }, start + rows.length, p, names);
   }
   const counted = !count || 'unavailable' in count ? null : count;
