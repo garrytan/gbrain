@@ -1452,7 +1452,7 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
     pageFix(row.source_id, row.slug));
   // GST-2891: an enforced member's edit (keep_hidden_rows) read the page as a remote caller does, so its diff shows that view.
   const remoteView = replyReadsAsMember(row) || row.intent?.keep_hidden_rows === true;
-  const omitRows = row.intent?.keep_hidden_rows !== true && (previewReadsHeldRows(row) || await storedWriterReadsHeld(engine, row.authority)) ? undefined
+  const omitRows = row.intent?.keep_hidden_rows !== true && (isPreviewReply(row) ? previewReadsHeldRows(row) : await storedWriterReadsHeld(engine, row.authority)) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
   const hiddenSources = remoteView ? await hiddenSourceSlugs(engine, row.source_id, Object.values(fenceBody(snapshot.page)), at => replyCannotRead(engine, row, at)) : undefined;
   const target = parseEditTarget(row.intent);

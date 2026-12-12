@@ -48,7 +48,7 @@ import {
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import { replyReadsAsMember } from './page-reply-policy.ts';
+import { isPreviewReply, previewReadsHeldRows, replyReadsAsMember } from './page-reply-policy.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
 /** Highest non-overlapping match count one edit item's expect_matches may require. */
@@ -1361,7 +1361,8 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
   const target = parseEditTarget(row.intent);
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
-  const readsHeld = await storedWriterReadsHeld(engine, row.authority);
+  // A preview reads held rows as the member it previews does (only an owner preview reads them); any other writer by its stored authority.
+  const readsHeld = isPreviewReply(row) ? previewReadsHeldRows(row) : await storedWriterReadsHeld(engine, row.authority);
   return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
