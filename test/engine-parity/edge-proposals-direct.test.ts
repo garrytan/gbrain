@@ -183,8 +183,9 @@ describe('engine parity: edge proposals', () => {
     expect(await engine.readEdgeProposalHash(id)).toEqual({ evidence_hash: hash });
     expect(await engine.edgeClosureLanded(alice, acme, 'works_at', '2024-05-01')).toBe(false);
     // Apply writes the closure line through the page-mutation pipeline. On the Rust arm that write stops on a typed refusal
-    // (the pipeline's request-identity read, persistence/journal.ts, is raw SQL and the store has no typed member for it yet),
-    // so the case ends there on Rust and runs to its end on the SQL arms. Auto-link is off, so the line is not derived yet
+    // (the pipeline's request-identity read is the typed readTopologyChange member now, but its source-admission read,
+    // persistence/page-mutations.ts, is still raw SQL on every engine), so the case ends there on Rust and runs to its end on
+    // the SQL arms. Auto-link is off, so the line is not derived yet
     // and the proposal stays open.
     const refused = await applyEdgeProposal(engine, id);
     expect(refused.status).toBe('refused');

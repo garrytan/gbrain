@@ -252,11 +252,9 @@ export async function getWriteRequest(engine: SqlEngine, principal: Principal, r
   return row ?? null;
 }
 /** Resolve other operation domains before repeating target/provider preparation. */
-export async function assertPageRequestIdentity(engine: SqlEngine, principal: Principal, requestId: string): Promise<void> {
+export async function assertPageRequestIdentity(engine: Pick<BrainEngine, 'readTopologyChange'>, principal: Principal, requestId: string): Promise<void> {
   if (principal.kind !== 'local_cli') return;
-  const [topology] = await engine.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid',
-    [principal.id, requireUuid(requestId)]);
-  if (topology) throw lifecycleIdConflict(requestId);
+  if (await engine.readTopologyChange(principal.id, requireUuid(requestId))) throw lifecycleIdConflict(requestId);
 }
 export async function getWriteRequestById(engine: Pick<BrainEngine, 'readWriteRequestById'>, id: string, signal?: AbortSignal): Promise<WriteRequest | null> {
   return engine.readWriteRequestById(id, { signal });
