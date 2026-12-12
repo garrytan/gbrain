@@ -680,6 +680,15 @@ export async function resolveExtractAtomsModel(engine: BrainEngine): Promise<str
  * discoverTranscripts + discoverExtractablePages (both lazy-imported
  * to avoid circular module loads and to keep PGLite-only tests fast).
  */
+async function guardedAtomBatchChat(
+  engine: BrainEngine, sourceId: string,
+  run: () => ReturnType<typeof atomBatchChat>,
+): Promise<Awaited<ReturnType<typeof atomBatchChat>> | 'bg_withheld'> {
+  const verdict = await checkBackgroundChatSource(engine, sourceId);
+  if (!verdict.permitted) return 'bg_withheld';
+  return withBackgroundChatPreflight(engine, [{ sourceId, expectedIncarnation: verdict.incarnation }], run);
+}
+
 export async function runPhaseExtractAtoms(
   engine: BrainEngine,
   opts: ExtractAtomsOpts = {},
@@ -1120,16 +1129,10 @@ export async function runPhaseExtractAtoms(
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
       if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
-      const itemVerdict = await checkBackgroundChatSource(engine, sourceId);
-      if (!itemVerdict.permitted) { stoppedEarly = true; break; }
-      const itemSourceRef = { sourceId, expectedIncarnation: itemVerdict.incarnation };
-      const result = await withBackgroundChatPreflight(engine, [itemSourceRef], () => atomBatchChat(engine, sourceId, batchRun, item, {
-        model: extractModel,
-        ...atomsPrompt(dateGrounding, originLabel, promptContent),
-        maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
-        abortSignal: opts.signal,
+      const result = await guardedAtomBatchChat(engine, sourceId, () => atomBatchChat(engine, sourceId, batchRun, item, {
+        model: extractModel, ...atomsPrompt(dateGrounding, originLabel, promptContent), maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA, abortSignal: opts.signal,
       }, visibility === 'private', chat));
-      if (!result) continue; // #9820: queued for a batch (not stamped), or no stored answer in a replay-only run
+      if (result === 'bg_withheld') { stoppedEarly = true; break; } else if (!result) continue; // #9820: queued for a batch (not stamped), or no stored answer in a replay-only run
       // Post-await yield: closes the "long LLM call past TTL" hazard
       // codex flagged. The 30s throttle inside maybeYield bounds the
       // actual refresh rate so this is cheap when calls are fast.

@@ -44,6 +44,8 @@ export {
 };
 import { canonicalLookup } from '../model-pricing.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
@@ -199,7 +201,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
-    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) slugs.add(r.slug);
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], expansion: false, decide: { off: true }, crossModal: 'text' }))) slugs.add(r.slug);
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
   }
@@ -395,6 +397,14 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!pin) throw new Error(`pinned question ${sourceId}:${slug} not found`);
   if (pin.state === 'archived') return { status: 'skipped', reason: 'archived' };
   if (pin.state === 'inactive') return { status: 'blocked', blocked_reason: 'awaiting_consent', detail: `pin is inactive (${pin.inactive_reason ?? 'awaiting_consent'})` };
+  let cycleSourceRef: BackgroundChatSourceRef | null = null;
+  if (opts.trigger === 'cycle') {
+    const bgVerdict = await checkBackgroundChatSource(engine, pin.source_id);
+    if (!bgVerdict.permitted) {
+      return { status: 'skipped', reason: isExplicitBackgroundChatOptOut(bgVerdict.reason) ? 'source_background_chat_off' : bgVerdict.reason };
+    }
+    cycleSourceRef = { sourceId: pin.source_id, expectedIncarnation: bgVerdict.incarnation };
+  }
   const preFull = isFullRefresh(pin, false, opts.full === true)
     || (await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false })).needsFull;
   const preMode: RefreshMode = preFull ? 'full' : 'incremental';
@@ -419,13 +429,17 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!leased) return { status: 'in_progress' };
   let spend = 0;
   let stage: 'retrieve' | 'model' | 'parse' | 'publish' = 'retrieve';
+  let initialMeterCharge = 0;
+  let retryMeterCharge = 0;
   try {
     const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number; at: Date | string }>(
       `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`, [pin.source_id]);
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
-    const items = await retrieveEvidence(engine, leased);
+    const items = await (cycleSourceRef
+      ? withBackgroundChatPreflight(engine, [cycleSourceRef], () => retrieveEvidence(engine, leased))
+      : retrieveEvidence(engine, leased));
     await opts.hooks?.afterRetrieve?.();
     const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
@@ -447,12 +461,16 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
         await releaseLease(engine, pin.id, token, { error: 'budget_exhausted', spendUsd: 0 });
         return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
       }
+      initialMeterCharge = check.estimatedCostUsd;
     }
     opts.signal?.throwIfAborted();
     stage = 'model';
     const chat = opts.chat ?? gatewayQuestionChat;
+    const runChat = <T>(fn: () => Promise<T>): Promise<T> => cycleSourceRef
+      ? withBackgroundChatPreflight(engine, [cycleSourceRef, ...items.map(i => i.source_id).filter(s => s !== pin.source_id)], fn)
+      : fn();
     const request = { model, system: SYSTEM_PROMPT, user: buildPrompt(leased, items, owner, full ? null : previous), maxTokens, signal: opts.signal };
-    let response = await chat(request);
+    let response = await runChat(() => chat(request));
     spend = costUsd(response.model || model, response.usage);
     if (response.truncated) throw new AnswerTooLong(`the answer did not fit the ${maxTokens}-token output cap (${MAX_OUTPUT_TOKENS_KEY})`);
     stage = 'parse';
@@ -461,10 +479,14 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
       parsed = parseModelAnswer(response.text, items);
     } catch (e) {
       if (!(e instanceof Error && e.message === 'model_output_not_json')) throw e;
-      if (opts.meter && !opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}:retry` }).allowed) throw e;
+      if (opts.meter) {
+        const retryCheck = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}:retry` });
+        if (!retryCheck.allowed) throw e;
+        retryMeterCharge = retryCheck.estimatedCostUsd;
+      }
       opts.signal?.throwIfAborted();
       stage = 'model';
-      response = await chat({ ...request, user: `${request.user}\n\n${JSON_RETRY_NOTE}` });
+      response = await runChat(() => chat({ ...request, user: `${request.user}\n\n${JSON_RETRY_NOTE}` }));
       spend += costUsd(response.model || model, response.usage);
       if (response.truncated) throw new AnswerTooLong(`the answer did not fit the ${maxTokens}-token output cap (${MAX_OUTPUT_TOKENS_KEY})`);
       stage = 'parse';
@@ -517,6 +539,12 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     return { status: 'published', mode: full ? 'full' : 'incremental', cost_usd: spend, sentences: ownerSentences.length + modelSentences.length,
       dropped_uncited: parsed.dropped, gaps: parsed.gaps };
   } catch (e) {
+    if (isAIInvocationPolicyError(e)) {
+      if (retryMeterCharge > 0) opts.meter?.refundCall(retryMeterCharge, `standing_questions:${pinId(pin)}:retry`, 'source_background_chat_off');
+      else if (initialMeterCharge > 0) opts.meter?.refundCall(initialMeterCharge, `standing_questions:${pinId(pin)}`, 'source_background_chat_off');
+      await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
+      return { status: 'skipped', reason: 'source_background_chat_off' };
+    }
     if (opts.signal?.aborted) {
       await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });
       return { status: 'timeout', cost_usd: spend };

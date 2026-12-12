@@ -13,6 +13,7 @@ import { CHRONICLE_ACTIVATED_AT_KEY, autoChronicleSetting, chronicleSettings, ty
 import { CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow, type ChronicleTrigger } from './contract.ts';
 import { isChronicleEligible, isChronicleShaped } from './eligibility.ts';
 import { chronicleBackstopReceipt, type ChronicleBackstopReceipt, type ChronicleReasonCode, type ChronicleReasonContext } from './reasons.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
 
 /** Publications that import page content and therefore carry a decision (C1). */
 const DECIDING_OPERATIONS = new Set(['put_page', 'capture', 'edit_page', 'append_page', 'restore_page', 'revert_version']);
@@ -94,16 +95,22 @@ export async function chronicleDailyRemaining(engine: BrainEngine, limit: number
  * hosts cannot both take the last slot. false = the limit is used up.
  */
 export async function reserveChronicleSlot(engine: BrainEngine, limit: number,
-  key: { sourceId: string; pageId: number; contentHash: string }): Promise<boolean> {
+  key: { sourceId: string; pageId: number; contentHash: string }): Promise<number | null> {
   return engine.transaction(async (tx) => {
     await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('gbrain:chronicle:daily_reservation'))");
     const [row] = await tx.executeRaw<{ n: number | string }>(
       "SELECT count(*) AS n FROM chronicle_judge_reservations WHERE reserved_at > now() - interval '24 hours'");
-    if (Number(row?.n ?? 0) >= limit) return false;
-    await tx.executeRaw('INSERT INTO chronicle_judge_reservations (source_id, page_id, content_hash) VALUES ($1, $2, $3)',
+    if (Number(row?.n ?? 0) >= limit) return null;
+    const [inserted] = await tx.executeRaw<{ id: number | string }>(
+      'INSERT INTO chronicle_judge_reservations (source_id, page_id, content_hash) VALUES ($1, $2, $3) RETURNING id',
       [key.sourceId, key.pageId, key.contentHash]);
-    return true;
+    return inserted ? Number(inserted.id) : null;
   });
+}
+
+/** Release one exact automatic judge reservation (used when send-time preflight refuses before dispatch). */
+export async function releaseChronicleSlot(engine: BrainEngine, reservationId: number): Promise<void> {
+  await engine.executeRaw('DELETE FROM chronicle_judge_reservations WHERE id = $1', [reservationId]);
 }
 
 /** Reservations older than the window serve nothing; keep two days for doctor. */
@@ -201,8 +208,11 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, frontmatter: page.frontmatter,
     effective_date: page.effective_date, effective_date_source: page.effective_date_source, body_storage: page.body_storage, body_bytes: page.body_bytes,
     compiled_truth: (await tx.executeRaw<{ truth_lead: string | null }>('SELECT truth_lead FROM pages WHERE id=$1', [page.id]))[0]?.truth_lead } : page;
-  const decision = decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,
-    enabled: setting === 'on', invalidSetting: setting === 'invalid', settings, now });
+  const bgVerdict = await checkBackgroundChatSource(tx, base.sourceId);
+  const decision: ChronicleDecision = !bgVerdict.permitted && isExplicitBackgroundChatOptOut(bgVerdict.reason)
+    ? { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null }
+    : decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,
+      enabled: setting === 'on', invalidSetting: setting === 'invalid', settings, now });
   const receiptCtx: ChronicleReasonContext = { sourceId: base.sourceId, since: now.toISOString().slice(0, 10),
     dailyLimit: settings.dailyLimit, recentDays: settings.recentDays };
   if (decision.state === 'skipped') await recordSkip(tx, { ...base, noExtract }, String(decision.reason));

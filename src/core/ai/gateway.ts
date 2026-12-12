@@ -73,8 +73,7 @@ import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-no
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
-import { loadConfig } from '../config.ts';
-import type { GBrainConfig } from '../config.ts';
+import { loadConfig, type GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
@@ -3452,11 +3451,9 @@ async function classifyGatewayGuardrail(input: {
   content: string;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
-  if (!hasGuardrails()) return;
-  const content = input.content.trim();
+  const content = hasGuardrails() ? input.content.trim() : '';
   if (!content) return;
-  await runAIInvocationPreflight({ operation: 'guardrail.classify', kind: 'chat',
-    model: typeof input.metadata?.model === 'string' ? input.metadata.model : 'guardrail' });
+  await runAIInvocationPreflight({ operation: 'guardrail.classify', kind: 'chat', model: typeof input.metadata?.model === 'string' ? input.metadata.model : 'guardrail' });
   try {
     await runGuardrails({ hook: input.hook, content, metadata: input.metadata });
   } catch {

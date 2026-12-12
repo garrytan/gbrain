@@ -104,6 +104,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { checkSynthesizeBackgroundChat, rethrowIfBackgroundChatRefused, withSynthesizePreflight } from './synthesize-background-chat.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -439,6 +440,8 @@ async function runPhaseSynthesizeInner(
   const { brainDir } = opts;
   try {
     throwIfAborted(opts.signal, '[dream] synthesize');
+    const bg = await checkSynthesizeBackgroundChat(engine, opts.sourceId ?? 'default');
+    if (!bg.permitted) return bg.skipResult;
     const since = (await engine.getConfig('dream.synthesize.since'))?.trim();
     const sinceMs = since === undefined ? undefined : parseTranscriptDate(since);
     if (sinceMs === null) {
@@ -541,7 +544,7 @@ async function runPhaseSynthesizeInner(
     const { completed, retainedSkips, successfulV2Keys, synthesisIdentity } = await partitionCompletedSynthesis(engine, transcripts, opts.sourceId ?? 'default', maintenance, opts.dryRun);
     const synthesisState = { candidates: transcripts.length - completed.size, already_synthesized: completed.size };
     if (synthesisState.candidates === 0 && !maintenance && !opts.dryRun) return noNewTranscripts(engine, transcripts, { retainedSkips, successfulV2Keys, synthesisIdentity });
-    const pass = await runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
+    const pass = await withSynthesizePreflight(engine, bg.ref, async () => runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
       maxTokens: config.triage.maxTokens,
@@ -550,7 +553,7 @@ async function runPhaseSynthesizeInner(
       maxMs: config.triage.maxMs, now: opts.triageNow,
       signal: opts.signal,
       rescue: rescueConfigOf(config.triage), decide: await resolveTriageDecide(engine),
-    }, opts.yieldDuringPhase);
+    }, opts.yieldDuringPhase));
     pass.reports.push(...transcripts.filter(t => completed.has(t.filePath)).map(t => ({ filePath: t.filePath,
       worth: true, score: null, content_type: null, cached: true, reasons: ['retained_completed_output'] })));
     const verdicts = pass.reports;
@@ -927,7 +930,7 @@ async function runPhaseSynthesizeInner(
           require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.
-          ...(opts.sourceId ? { source_id: opts.sourceId } : {}),
+          ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(bg.ref.expectedIncarnation ? { source_incarnation: bg.ref.expectedIncarnation, prompt_sources: [bg.ref] } : { prompt_sources: [bg.ref] }),
         };
         // Keep producer identity stable when the corpus root moves. Source and
         // complete filename remain explicit so equal bytes in different source
@@ -1163,10 +1166,10 @@ async function runPhaseSynthesizeInner(
     } else if (config.quoteVerify && writtenRefs.length > 0) {
       const transcriptsForVerify = new Map<string, TranscriptForVerify>(worthProcessing.map(t => [t.filePath, { content: t.content }]));
       try {
-        quoteVerifyStats = await verifyAndRepairDreamPages(engine, writtenRefs, transcriptsForVerify,
-          { since: verifySince, sinceByTranscript, checkedAt: summaryDate, signal: opts.signal, grounding, meetingTranscriptsDir: config.meetingTranscriptsDir });
+        quoteVerifyStats = await withSynthesizePreflight(engine, bg.ref, () => verifyAndRepairDreamPages(engine, writtenRefs, transcriptsForVerify,
+          { since: verifySince, sinceByTranscript, checkedAt: summaryDate, signal: opts.signal, grounding, meetingTranscriptsDir: config.meetingTranscriptsDir }));
       } catch (e) {
-        throwIfAborted(opts.signal, '[dream] quote verify');
+        throwIfAborted(opts.signal, '[dream] quote verify'); rethrowIfBackgroundChatRefused(e);
         process.stderr.write(`[dream] quote verify pass failed open: ${e instanceof Error ? e.message : String(e)}\n`);
       }
     }

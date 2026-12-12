@@ -14,6 +14,7 @@ import { rowMaxAttempts } from './campaign.ts';
 import { defaultJudge, type ChronicleJudge } from './extract-events.ts';
 import { readChronicleRow, upsertChronicleRow } from './ledger.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
 
 export interface ChronicleJobResult {
   slug: string;
@@ -32,6 +33,15 @@ export async function runChronicleJob(engine: BrainEngine, opts: {
   judge?: ChronicleJudge; signal?: AbortSignal;
 }): Promise<ChronicleJobResult> {
   const { slug, sourceId } = opts;
+  const bgVerdict = await checkBackgroundChatSource(engine, sourceId);
+  if (!bgVerdict.permitted) {
+    return {
+      slug,
+      status: 'skipped',
+      reason: isExplicitBackgroundChatOptOut(bgVerdict.reason) ? 'source_background_chat_off' : bgVerdict.reason,
+      retry: !isExplicitBackgroundChatOptOut(bgVerdict.reason),
+    };
+  }
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return { slug, status: 'skipped', reason: 'page_missing' };
   const contentHash = String(snapshot.page.content_hash ?? '');

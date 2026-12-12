@@ -29,6 +29,8 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { evaluateBackgroundChatConfig, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 
 export const PEOPLE_LABELS_ENABLED_KEY = 'cycle.synthesize_people.enabled';
 export const PEOPLE_LABELS_MAX_USD_KEY = 'cycle.synthesize_people.max_daily_cost_usd';
@@ -45,7 +47,7 @@ const MAX_OUTPUT_TOKENS = 200;
 const PER_SOURCE = 50;
 
 export interface PeopleLabelConsent { provider: string; model: string; sources: Array<{ id: string; incarnation: string }>; at: string }
-interface SourceRow { id: string; incarnation: string; archived: boolean | null; guest: boolean }
+interface SourceRow { id: string; incarnation: string; archived: boolean | null; config: unknown; guest: boolean }
 
 const SYSTEM = `You label a name that keeps coming up in one person's chat notes. Read the name and the notes about it and answer
 one JSON object, nothing else: {"label": one of "person", "public_figure", "service_contact", "assistant", "not_a_person",
@@ -60,14 +62,16 @@ export async function peopleLabelModel(engine: BrainEngine): Promise<{ model: st
 }
 
 async function sourceRows(engine: BrainEngine): Promise<SourceRow[]> {
-  return engine.executeRaw<SourceRow>(`SELECT id, incarnation::text AS incarnation, archived,
+  return engine.executeRaw<SourceRow>(`SELECT id, incarnation::text AS incarnation, archived, config,
     COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`);
 }
 
 /** What enabling the check sends where, and the consent it records: every live, non-guest source as it is now. */
 export async function peopleLabelDisclosure(engine: BrainEngine): Promise<{ consent: PeopleLabelConsent; text: string }> {
   const { model, provider } = await peopleLabelModel(engine);
-  const sources = (await sourceRows(engine)).filter(s => !s.archived && !s.guest).map(s => ({ id: s.id, incarnation: s.incarnation }));
+  const sources = (await sourceRows(engine))
+    .filter(s => !s.archived && !s.guest && evaluateBackgroundChatConfig(s.config).ok)
+    .map(s => ({ id: s.id, incarnation: s.incarnation }));
   const consent = { provider, model, sources, at: new Date().toISOString() };
   return { consent, text: `The people model check sends each candidate's name and up to ${MAX_FACTS} of its facts, private ones included, to ${provider} (model ${model}), `
     + `for sources: ${sources.map(s => s.id).join(', ') || 'none'}. Spend is capped at $${DEFAULT_MAX_USD.toFixed(2)} a day unless ${PEOPLE_LABELS_MAX_USD_KEY} is set. `
@@ -97,11 +101,14 @@ async function stillConsented(engine: BrainEngine, consent: PeopleLabelConsent, 
     && (await peopleLabelModel(engine)).model === model;
 }
 
-/** The consented sources still eligible now: present, same incarnation, not archived, not a guest source. */
+/** The consented sources still eligible now: present, same incarnation, not archived, not a guest source, background_chat on. */
 async function eligibleSources(engine: BrainEngine, consent: PeopleLabelConsent): Promise<string[]> {
   if (!(await isFactsExtractionEnabled(engine))) return [];
   const live = new Map((await sourceRows(engine)).map(s => [s.id, s]));
-  return consent.sources.filter(c => { const s = live.get(c.id); return !!s && !s.archived && !s.guest && s.incarnation === c.incarnation; }).map(c => c.id);
+  return consent.sources.filter(c => {
+    const s = live.get(c.id);
+    return !!s && !s.archived && !s.guest && s.incarnation === c.incarnation && evaluateBackgroundChatConfig(s.config).ok;
+  }).map(c => c.id);
 }
 
 /** The label and aliases in a model answer, or null when it is not the asked-for JSON. */
@@ -146,7 +153,9 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
       if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
       const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
       if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
-      const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
+      const expectedIncarnation = consent.sources.find(s => s.id === sourceId)?.incarnation;
+      const outcome = await labelOne(engine, { sourceId, expectedIncarnation }, ledger, { ...c, facts: live }, model, cap, overrides);
+      if (outcome.kind === 'withheld') break;
       if (outcome.kind === 'stop') { stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
       if (outcome.kind === 'unparsed') { counts.unparsed++; continue; }
@@ -172,18 +181,26 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     details: { ...counts, spent_usd: Number(counts.spent_usd.toFixed(4)), cap_usd: cap, model, ...(stop ? { stopped: stop } : {}) } };
 }
 
-type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: number } | { kind: 'unparsed'; spent: number } | { kind: 'stop'; reason: string };
+type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: number } | { kind: 'unparsed'; spent: number } | { kind: 'stop'; reason: string } | { kind: 'withheld' };
 
-async function labelOne(ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number, overrides?: PricingOverrides): Promise<LabelOutcome> {
+async function labelOne(engine: BrainEngine, sourceRef: { sourceId: string; expectedIncarnation?: string }, ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number, overrides?: PricingOverrides): Promise<LabelOutcome> {
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
   const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user', overrides });
   if (!quote.ok) return { kind: 'stop', reason: 'no_pricing' };
-  const metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
-    const result = await chat({ model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
-      thinking: 'off', purpose: 'people_labels' });
-    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
-  });
+  let metered: Awaited<ReturnType<typeof meteredCall<Awaited<ReturnType<typeof chat>>>>>;
+  try {
+    metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
+      const result = await withBackgroundChatPreflight(engine, [sourceRef], () => chat({
+        model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
+        thinking: 'off', purpose: 'people_labels',
+      }));
+      return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
+    });
+  } catch (err) {
+    if (isAIInvocationPolicyError(err)) return { kind: 'withheld' };
+    throw err;
+  }
   if (!metered.ok) return { kind: 'stop', reason: metered.reason };
   const spent = metered.settle.settled ? metered.settle.actualUsd : quote.quote.usd;
   const parsed = parseLabelAnswer(metered.value.text);

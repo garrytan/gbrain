@@ -27,6 +27,8 @@ import type { ProgressReporter } from '../progress.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { providerHaltReason, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { chat as gatewayChat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { canonicalLookup, type ModelPricing } from '../model-pricing.ts';
 import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
@@ -181,11 +183,25 @@ function resolveConceptCreated(prior: { frontmatter?: Record<string, unknown>; c
   return prior?.created_at instanceof Date ? prior.created_at.toISOString() : synthesizedAt;
 }
 
+async function checkConceptsBackgroundChat(engine: BrainEngine, sourceId: string): Promise<
+  { permitted: true; ref: { sourceId: string; expectedIncarnation?: string | null } }
+  | { permitted: false; skipResult: PhaseResult }
+> {
+  const v = await checkBackgroundChatSource(engine, sourceId);
+  if (v.permitted) return { permitted: true, ref: { sourceId, expectedIncarnation: v.incarnation } };
+  const reason = isExplicitBackgroundChatOptOut(v.reason) ? 'source_background_chat_off' : v.reason;
+  return { permitted: false, skipResult: { phase: 'synthesize_concepts', status: 'skipped', duration_ms: 0,
+    summary: `synthesize_concepts: skipped — source ${sourceId} has background_chat withheld (${v.reason})`, details: { reason, source_id: sourceId } } };
+}
+
 export async function runPhaseSynthesizeConcepts(
   engine: BrainEngine,
   opts: SynthesizeConceptsOpts = {},
 ): Promise<PhaseResult> {
   const chat = opts._chat ?? gatewayChat;
+  const bg = await checkConceptsBackgroundChat(engine, opts.sourceId ?? 'default');
+  if (!bg.permitted) return bg.skipResult;
+  const bgSourceRef = bg.ref;
 
   // 1. Get atom pages (test seam OR DB query)
   let atoms = opts._atoms ?? [];
@@ -455,25 +471,10 @@ export async function runPhaseSynthesizeConcepts(
         continue;
       } else {
         try {
-          const result = await chat({
-            model: synthModel,
-            system: SYNTH_PROMPT,
-            messages: [
-              {
-                role: 'user',
-                content:
-                  `Concept slug: ${group.conceptSlug}\n` +
-                  `${group.atomTitles.length} atoms reference this concept.\n\n` +
-                  `Sample atom titles:\n${group.atomTitles.slice(0, 10).map((t) => `  - ${t}`).join('\n')}\n\n` +
-                  `Sample atom bodies:\n${narrativeBodies
-                    .slice(0, 5)
-                    .map((b, i) => `${i + 1}. ${b.slice(0, 500)}`)
-                    .join('\n\n')}`,
-              },
-            ],
-            maxTokens: synthMaxOutputTokens,
-            abortSignal: opts.signal,
-          });
+          const result = await withBackgroundChatPreflight(engine, [bgSourceRef], () => chat({
+            model: synthModel, system: SYNTH_PROMPT, maxTokens: synthMaxOutputTokens, abortSignal: opts.signal,
+            messages: [{ role: 'user', content: `Concept slug: ${group.conceptSlug}\n${group.atomTitles.length} atoms reference this concept.\n\nSample atom titles:\n${group.atomTitles.slice(0, 10).map((t) => `  - ${t}`).join('\n')}\n\nSample atom bodies:\n${narrativeBodies.slice(0, 5).map((b, i) => `${i + 1}. ${b.slice(0, 500)}`).join('\n\n')}` }],
+          }));
           // Post-await yield (T3): the LLM call is the main TTL hazard
           // codex flagged. Throttle inside maybeYield bounds the actual
           // refresh rate.
@@ -499,6 +500,7 @@ export async function runPhaseSynthesizeConcepts(
           }
         } catch (err) {
           await stopIfAborted();
+          if (isAIInvocationPolicyError(err)) { keptExistingNarrative.push(conceptSlug); continue; }
           const msg = err instanceof Error ? err.message : String(err);
           // #3044 adoption: a whole-run LLM outage must not overwrite
           // existing concept pages with error_fallback stub narratives.

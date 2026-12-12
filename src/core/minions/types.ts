@@ -709,6 +709,12 @@ export interface SubagentHandlerData {
    * can never disable or loosen operator thresholds.
    */
   doom_loop?: Partial<DoomLoopConfigSnapshot>;
+  /** Pinned source incarnation when queued by a background cycle phase. */
+  source_incarnation?: string;
+  /** Pinned source provenance for materialized prompt inputs (patterns, synthesize). */
+  prompt_sources?: Array<{ sourceId: string; expectedIncarnation?: string | null }>;
+  /** Set only by trusted interactive submitters (gbrain agent run, book-mirror, explicit submit_agent). */
+  explicit_interactive?: boolean;
 }
 
 /**
@@ -793,6 +799,7 @@ export type SubagentStopReason =
   | 'max_tokens'  // final turn hit the output-token cap — result text is TRUNCATED (#2778)
   | 'refusal'     // detected via stop_reason + content shape
   | 'doom_loop'   // stopped after repeated identical tool outcomes (GST-5462)
+  | 'source_background_chat_off' // stopped cleanly because a touched source has background_chat withheld
   | 'error';      // unrecoverable (empty response retry exhausted, etc.)
 
 /**
@@ -814,6 +821,8 @@ export interface SubagentResult {
   turns_count: number;
   /** Why the loop stopped. */
   stop_reason: SubagentStopReason;
+  /** Skip reason when terminated cleanly by background_chat policy before/during execution. */
+  skipped?: string;
   /** Rollup of tokens across all turns. */
   tokens: {
     in: number;
