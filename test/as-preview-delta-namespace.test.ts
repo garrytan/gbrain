@@ -12,6 +12,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { testBackends } from './helpers/test-backends.ts';
 import { openMemberBrain, type MemberBrain } from './helpers/as-member-brain.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { asCliCall, asText } from './helpers/as-cli.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 
 const PAGE = 'notes/zqdeltans-example';
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,10 +58,39 @@ for (const kind of testBackends()) {
       expect(await rows()).toEqual(['as-member-brain-token', 'local']);
       await brain.as('delta', { session_id: session });
       const after = await rows();
-      // The preview's namespace is neither the operator's 'local' nor the member's key: it is a third row.
+      // The preview's namespace is neither the operator's 'local' nor the member's key: it is a third row, keyed by the previewed member.
       expect(after).toHaveLength(3);
       expect(after).toContain('local');
       expect(after).toContain('as-member-brain-token');
+      const previewRows = after.filter(id => id !== 'local' && id !== 'as-member-brain-token');
+      expect(previewRows).toHaveLength(1);
+      expect(previewRows[0]).toMatch(/^as:bob-example(#id:[0-9a-f]{16})?$/);
+    }, 120_000);
+
+    test('two previewed members keep separate cursors: the second member\'s first wake is its own, not a continuation of the first member\'s', async () => {
+      const second = 'carol-example';
+      const session = `zq-session-two-${kind}`;
+      const later = 'notes/zqdeltans-two-example';
+      await withEnv({ GBRAIN_HOME: brain.home }, () => addMember(brain.engine, second));
+      const preview = (member: string) => withEnv({ GBRAIN_HOME: brain.home }, async () => {
+        __resetPrivateVisibilityCacheForTests();
+        return asText(await asCliCall(brain.engine, member, 'delta', { session_id: session }));
+      });
+      expect(firstWake(await preview('bob-example'))).toBe(true);
+      await delay(20);
+      await brain.engine.putPage(later, { type: 'note', title: 'Zqdeltans Two Example', compiled_truth: 'A note written after the first member woke.', timeline: '' });
+      await delay(20);
+      // The second member starts its own cursor now. A cursor shared with the first member would report the page written since its wake.
+      const other = await preview(second);
+      expect({ shows: other.includes(later), first: firstWake(other) }).toEqual({ shows: false, first: true });
+      // The first member's cursor is untouched by the second member's wake: it still reports the page.
+      const again = await preview('bob-example');
+      expect({ shows: again.includes(later), first: firstWake(again) }).toEqual({ shows: true, first: false });
+      const rows = (await brain.engine.executeRaw<{ client_id: string }>(
+        `SELECT client_id FROM session_context_state WHERE session_id = $1 ORDER BY client_id`, [session])).map(r => r.client_id);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatch(/^as:bob-example(#id:[0-9a-f]{16})?$/);
+      expect(rows[1]).toMatch(/^as:carol-example(#id:[0-9a-f]{16})?$/);
     }, 120_000);
   });
 }
