@@ -60,8 +60,12 @@ conviction so high-stakes misses cost more).
 
 ### gbrain-engineer
 Bridge-only pack. Declares `learning` page type + reuses base `code`.
-No new cycle phases — the daemon-side `gstack-learnings` IngestionSource watches `~/.gstack/projects/{repo}/learnings.jsonl` and emits
-each JSONL line as a `learning` page when this pack is active. Three
+No new cycle phases. A `gstack-learnings` IngestionSource
+(`src/core/ingestion/sources/gstack-learnings.ts`) can turn each line of
+`~/.gstack/projects/{repo}/learnings.jsonl` into a `learning` page event, but
+stock GBrain does not run it yet: the ingestion daemon and skillpack-source
+loader are library/test-only primitives with no production runner
+([data ingestion](../guides/data-ingestion.md), #8812). Three
 calibration domains: `architecture_calls` (scalar_brier),
 `effort_estimates` (weighted_brier), `risk_assessment` (scalar_brier).
 
@@ -120,9 +124,10 @@ investment in acme-example" can land in BOTH `deal_success` AND
   atom-pipeline-coordinator + atom-backfill-coordinator + concept-
   synthesis crons can retire. One `gbrain dream` cron
   covers everything.
-- **gstack learnings reach gbrain.** Engineer-pack-active brains
-  surface every gstack-logged learning as a queryable page within
-  seconds of being written.
+- **A `learning` page type for gstack learnings.** Engineer-pack-active
+  brains have a typed home for gstack-logged learnings; the bundled
+  `gstack-learnings` source that would import them is not wired into a
+  production runner yet (#8812).
 - **Multi-lens calibration.** Activate gbrain-everything and see how
   often you're wrong on deals AND market calls AND architecture
   AND effort estimates in one `gbrain calibration --json` call.
