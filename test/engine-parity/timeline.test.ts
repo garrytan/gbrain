@@ -91,6 +91,50 @@ describe('engine parity: timeline entries', () => {
   );
 
   parityTest(
+    'addTimelineEntry reads a date text as the ::date cast reads it: only ASCII whitespace is trimmed or separates the fields',
+    { methods: ['addTimelineEntry', 'getTimeline', 'putPage'] },
+    async (engine) => {
+      await putPlain(engine, 'people/dates');
+      // Each text is a distinct summary, so every accepted text writes one row. Only texts the
+      // Postgres engine sends to the server unchanged are compared here: postgres.js serializes a
+      // `${text}::date` parameter through JS `new Date()`, which takes U+00A0, U+3000, a zone past
+      // 15:59 and trailing words that the cast refuses, and refuses zone seconds the cast takes (a
+      // residual of its own, named in the round notes). The Rust unit test in timeline.rs pins
+      // those texts against the cast itself.
+      const texts = [
+        ' 2026-07-01 ',
+        '\t2026-07-02\n',
+        '\v2026-07-03\f',
+        '\r2026-07-04',
+        '2026-07-05\t12:00',
+        '2026-07-06 12:00  +05:30',
+        '2026-07-07 12:00\t+05:30',
+        '2026-07-08 12:00:00.5   -0330',
+        '2026-07-09 12:00 \v Z ',
+        '2026-07-11\u0085',
+        '\u00852026-07-12',
+        '2026-07-13t12:00',
+        '2026-07-14 12:00 +5',
+        '2026-07-15 12:00 -9:30',
+      ];
+      const outcomes: Record<string, string> = {};
+      for (const [i, text] of texts.entries()) {
+        try {
+          await engine.addTimelineEntry('people/dates', { date: text, summary: `text ${i}` });
+          outcomes[JSON.stringify(text)] = 'written';
+        } catch {
+          outcomes[JSON.stringify(text)] = 'refused';
+        }
+      }
+      const day = (d: unknown) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
+      const entries = (await engine.getTimeline('people/dates')).map((e) => ({ date: day(e.date), summary: e.summary }));
+      expect(outcomes[JSON.stringify('2026-07-11\u0085')]).toBe('refused');
+      expect(outcomes[JSON.stringify('2026-07-06 12:00  +05:30')]).toBe('written');
+      return { outcomes, entries };
+    },
+  );
+
+  parityTest(
     'getTimeline orders newest first and applies limit and the after/before window',
     { methods: ['getTimeline', 'addTimelineEntry', 'putPage'] },
     async (engine) => {

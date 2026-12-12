@@ -840,6 +840,74 @@ mod tests {
         }
     }
 
+    /// The cast trims and splits on ASCII whitespace only (space, tab, newline, vertical tab, form
+    /// feed, carriage return), and any run of it may stand between the fields. A non-ASCII space
+    /// (U+00A0, U+0085, U+3000, U+FEFF) is not whitespace to the cast, so the text is refused. It
+    /// also reads a lower-case `t` before the time, a one-digit zone hour and zone seconds.
+    #[test]
+    fn parse_date_trims_and_splits_on_ascii_whitespace_only_as_the_cast_does() {
+        for text in [
+            " 2026-07-01 ",
+            "\t2026-07-01\n",
+            "\u{0b}2026-07-01\u{0c}",
+            "\r2026-07-01",
+            "2026-07-01\t12:00",
+            "2026-07-01\n12:00",
+            "2026-07-01 12:00  +05:30",
+            "2026-07-01 12:00\t+05:30",
+            "2026-07-01 12:00:00.5   -0330",
+            "2026-07-01 12:00 \u{0b} Z ",
+            "2026-07-01t12:00",
+            "2026-07-01 12:00 +5",
+            "2026-07-01 12:00+5",
+            "2026-07-01 12:00 -9:30",
+            "2026-07-01 12:00 +05:30:15",
+            "2026-07-01 12:00 +5:30:15",
+            "2026-07-01 12:00  +15:59:59",
+            "2026-07-01T12:00:00 -05",
+        ] {
+            assert_eq!(parse_date(text).unwrap(), "2026-07-01", "{text:?}");
+        }
+        for text in [
+            "\u{a0}2026-07-01",
+            "2026-07-01\u{85}",
+            "2026-07-01\u{3000}",
+            "\u{feff}2026-07-01",
+            "2026-07-01 12:00\u{a0}+05:30",
+            "2026-07-01\u{a0}12:00",
+            "2026-07-01 12:00  +16:00",
+            "2026-07-01 12:00  +05:30 junk",
+            "2026-07-01x12:00",
+            "2026-07-01 12:00 +05:30:60",
+            "2026-07-01 12:00 +16",
+            "2026-07-01 12:00 +15:60",
+            "2026-07-01 12:00 +05:30:15.5",
+        ] {
+            let error = parse_date(text).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{text:?}");
+        }
+    }
+
+    /// Zone shapes Postgres reads that this engine does not read yet, so it refuses them
+    /// (stricter, never a different day): a one-digit minute or second (`+5:3`, `+05:30:5`), a
+    /// trailing colon (`+05:30:`), a three-digit offset (`+123`), a space after the sign
+    /// (`+ 05:30`) and a named zone (`UTC`, `EST`, `America/New_York`).
+    #[test]
+    fn parse_date_refuses_the_zone_shapes_it_does_not_read_yet() {
+        for text in [
+            "2026-07-01 12:00 +5:3",
+            "2026-07-01 12:00 +05:30:5",
+            "2026-07-01 12:00 +05:30:",
+            "2026-07-01 12:00 +123",
+            "2026-07-01 12:00 + 05:30",
+            "2026-07-01 12:00 UTC",
+            "2026-07-01 12:00 America/New_York",
+        ] {
+            let error = parse_date(text).unwrap_err();
+            assert_eq!(error.code, INVALID_ARGUMENT, "{text:?}");
+        }
+    }
+
     fn entry(id: u64, page_id: u64, date: &str, summary: &str, at: i64) -> TimelineRecord {
         TimelineRecord {
             id,
