@@ -226,7 +226,7 @@ export async function runJobsStats({ args, engine, queue }: JobsCommandContext):
       // with zero completes = real blocker (matches doctor's subagent_health).
       // A failed count falls to the outer best-effort catch rather than a
       // made-up 0, which would print a false "cap may be too tight" hint.
-      const completed = await engine.countRecentCompletedJobs('subagent', 3600);
+      const completed = await engine.countRecentCompletedJobs(3600);
       const tag = completed > 0
         ? `(${completed} subagent job${completed === 1 ? '' : 's'} completed, throughput healthy)`
         : `(no subagent jobs completed — cap may be too tight; \`export GBRAIN_ANTHROPIC_MAX_INFLIGHT=64\`)`;

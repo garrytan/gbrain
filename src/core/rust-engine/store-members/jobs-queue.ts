@@ -128,9 +128,9 @@ export const readWaitingScopeState: StoreMember<[spec: { name: string; queue: st
 export const countLeasePressure: StoreMember<[filter?: LeasePressureFilter], number> = (brain, filter = {}) =>
   call('countLeasePressure', () => brain.countLeasePressure({ windowMs: filter.windowMs, jobId: filter.jobId, leaseKey: filter.leaseKey }));
 
-/** `countRecentCompletedJobs`: completed rows of the name finished inside the window. */
-export const countRecentCompletedJobs: StoreMember<[name: string, withinSeconds: number], number> = (brain, name, withinSeconds) =>
-  call('countRecentCompletedJobs', () => brain.countRecentCompletedJobs(name, withinSeconds));
+/** `countRecentCompletedJobs`: completed `subagent` rows finished inside the window (the store takes the name). */
+export const countRecentCompletedJobs: StoreMember<[withinSeconds: number], number> = (brain, withinSeconds) =>
+  call('countRecentCompletedJobs', () => brain.countRecentCompletedJobs('subagent', withinSeconds));
 
 /** `listRecentFailedJobErrors`: dead and failed rows updated inside the window, by id. */
 export const listRecentFailedJobErrors: StoreMember<[withinSeconds: number], FailedJobError[]> = (brain, withinSeconds) =>

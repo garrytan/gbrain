@@ -46,8 +46,8 @@ export interface JobsMembers {
   readWaitingScopeState(spec: { name: string; queue: string; jobId: number }): Promise<WaitingScopeState>;
   /** The lease-pressure bounces that match every given field (none given counts them all). */
   countLeasePressure(filter?: LeasePressureFilter): Promise<number>;
-  /** Jobs named `name` that completed within the last `withinSeconds`. */
-  countRecentCompletedJobs(name: string, withinSeconds: number): Promise<number>;
+  /** Subagent jobs that completed within the last `withinSeconds`. */
+  countRecentCompletedJobs(withinSeconds: number): Promise<number>;
   /** The id and error text of every dead or failed job updated within the last `withinSeconds`, by id. */
   listRecentFailedJobErrors(withinSeconds: number): Promise<FailedJobError[]>;
   // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.

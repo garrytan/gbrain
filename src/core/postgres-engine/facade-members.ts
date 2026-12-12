@@ -624,7 +624,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     countTtlCancelledByName(reasonLike: string, withinSeconds: number) { return jobsQueue.countTtlCancelledByName(this, reasonLike, withinSeconds); }
     readWaitingScopeState(spec: { name: string; queue: string; jobId: number }) { return jobsQueue.readWaitingScopeState(this, spec); }
     countLeasePressure(filter?: jobsQueue.LeasePressureFilter) { return jobsQueue.countLeasePressure(this, filter); }
-    countRecentCompletedJobs(name: string, withinSeconds: number) { return jobsQueue.countRecentCompletedJobs(this, name, withinSeconds); }
+    countRecentCompletedJobs(withinSeconds: number) { return jobsQueue.countRecentCompletedJobs(this, withinSeconds); }
     listRecentFailedJobErrors(withinSeconds: number) { return jobsQueue.listRecentFailedJobErrors(this, withinSeconds); }
     getJob(id: number) { return jobsAdmission.getJob(this, id); }
     claimNextJob(spec: jobsAdmission.ClaimJobSpec) { return jobsAdmission.claimNextJob(this, spec); }

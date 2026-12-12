@@ -211,7 +211,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-health.ts", "cef996824591ff1640b320957632ccba8d3a0ad6d2c0b5fa861359cf3696374a"],
 
-  ["store-members/jobs-queue.ts", "05f08bdc40b55ca3b09e3afffc0f53a4ba4d3e2482ed8a371c252eff0dc4b50f"],
+  ["store-members/jobs-queue.ts", "7e0623b01e4c67365e6fdaccea348a852ef47c7e305c26c3685429e300465c0b"],
 
   ["store-members/jobs.ts", "e5c4684c79bcf39ecb755ef0ec3e92898be6f80a6b30cab8a5eb932913426cf9"],
 

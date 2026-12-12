@@ -282,7 +282,8 @@ function limitText(limit: number) {
 }
 
 /**
- * The reads behind `describeJobs`, each part skipped when its input list is empty; every row ordered. Each statement
+ * The reads behind `describeJobs`, each part skipped when its input list is empty. Every part but `foreign_tokens` is
+ * ordered; the caller keys foreign tokens by job id, so that read keeps the main branch's unordered text. Each statement
  * numbers its parameters as the main branch did: its lists first, then the owner, bound once for every alias.
  */
 export async function readJobInsight(tx: Raw, spec: JobInsightSpec): Promise<JobInsightRows> {
@@ -360,7 +361,7 @@ export async function readJobInsight(tx: Raw, spec: JobInsightSpec): Promise<Job
        SELECT w.root AS parent_job_id, sum(c.tokens_input) AS i, sum(c.tokens_output) AS o, sum(c.tokens_cache_read) AS c
          FROM walk w JOIN minion_jobs c ON c.parent_job_id = w.id
         WHERE c.status = 'completed' AND NOT ${ownedBy(o, 'c')}
-        GROUP BY 1 ORDER BY 1`, p);
+        GROUP BY 1`, p);
     out.foreign_tokens = rows.map(r => ({ parent_job_id: Number(r.parent_job_id), i: num(r.i), o: num(r.o), c: num(r.c) }));
   }
   return out;
@@ -597,12 +598,15 @@ export async function countLeasePressure(tx: Raw, filter: LeasePressureFilter = 
   return num(row?.count);
 }
 
-/** Jobs named `name` that completed within the last `withinSeconds`. */
-export async function countRecentCompletedJobs(tx: Raw, name: string, withinSeconds: number): Promise<number> {
-  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::text AS count FROM minion_jobs
+/**
+ * Subagent jobs that completed within the last `withinSeconds` (the lease-pressure hint of `jobs stats`). The job name
+ * is the constant `'subagent'`, written into the text as the main branch wrote it, so nothing is bound.
+ */
+export async function countRecentCompletedJobs(tx: Raw, withinSeconds: number): Promise<number> {
+  const { text } = renderFragment(sqlFragment`SELECT count(*)::text AS count FROM minion_jobs
               WHERE finished_at > now() - ${intervalLiteral(withinSeconds, 'seconds')}
-                AND status = 'completed' AND name = ${name}`);
-  const [row] = await tx.executeRaw<{ count: number | string }>(text, params);
+                AND status = 'completed' AND name = 'subagent'`);
+  const [row] = await tx.executeRaw<{ count: number | string }>(text);
   return num(row?.count);
 }
 

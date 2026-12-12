@@ -38,30 +38,38 @@ function jobRow(fields: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
- * The differences the lane keeps on purpose, applied to the main-branch text. Each one orders rows the main branch left
- * to the engine, so PGLite, Postgres and the Rust store return the same order (byte-identical output), or keeps a
- * caller value bound.
+ * The differences the lane keeps on purpose, applied to the main-branch text. Each ORDER BY orders rows the main
+ * branch left to the engine; the 3-engine tie case named beside it in test/engine-parity/jobs-queue.test.ts goes red
+ * when that ORDER BY is removed, so PGLite, Postgres and the Rust store return the same order.
  */
 const KEPT = {
-  /** The claim gate lists unreviewed jobs by id (c400a059e8): every engine names the same first rows. */
+  /** Ties: 'listUnreviewedJobs and readJobInsight keep id order after an update rewrites the earlier rows'. */
   unreviewedById: (t: string) => `${t}\n      ORDER BY id`,
   /** Jobs created at the same instant list newest id first (ead51a5ecc). */
   listTieById: (t: string) => t.replace('ORDER BY created_at DESC', 'ORDER BY created_at DESC, id DESC'),
-  /** describeJobs reads every row in a fixed order ("every row ordered", e08df64ca0). */
+  /**
+   * Ties: 'listUnreviewedJobs and readJobInsight keep id order after an update rewrites the earlier rows' (meta and
+   * ahead) and 'readJobInsight reads the submitter, queue position, slot holders, live children and live leases of the
+   * described jobs' (meta).
+   */
   insightById: (t: string) => `${t} ORDER BY j.id`,
+  /** Ties: 'readJobInsight lists live leases by id bytewise, whatever order they were taken in'. */
   insightLocksById: (t: string) => `${t} ORDER BY l.id COLLATE "C"`,
-  insightGroupOrdered: (t: string) => t.replace(/GROUP BY 1$/, 'GROUP BY 1 ORDER BY 1'),
+  /** Ties: 'readJobSpendTree lists the spend of several described jobs by job id, descendants before the job itself'. */
   spendGroupOrdered: (t: string) => t.replace(/GROUP BY 1, 2$/, 'GROUP BY 1, 2 ORDER BY 1, 2'),
-  /** getStats reads by status and name bytewise (f53f8dee9f): by_status key order and name ties match on every engine. */
+  /**
+   * Ties: 'getStats keeps by_status, and by_type names of equal total, in bytewise order on every engine' (status,
+   * types on equal totals, drained names, waiting depth) and 'readJobStats counts jobs by status, name intake, name
+   * outflow, waiting depth, stalled leases and one queue wedge' (status, types).
+   */
   statusBytewise: (t: string) => `${t} ORDER BY status COLLATE "C"`,
   typesBytewise: (t: string) => t.replace(/ORDER BY total DESC$/, 'ORDER BY name COLLATE "C"'),
   namesBytewise: (t: string) => t.replace(/GROUP BY name$/, 'GROUP BY name ORDER BY name COLLATE "C"'),
+  /** Ties: 'readQueueFamilyStats folds the private queues into one family, bytewise by family, with the window intake'. */
   familiesBytewise: (t: string) => t.replace(/GROUP BY 1 ORDER BY 1$/, `GROUP BY 1 ORDER BY (CASE WHEN queue LIKE 'dream-inline-%' THEN 'dream-inline' ELSE queue END) COLLATE "C"`),
   /** jobs stats side reads (3d56e0e9cd): name ties bytewise, failed rows by id. */
   ttlTieByName: (t: string) => t.replace(/ORDER BY count\(\*\) DESC$/, 'ORDER BY count(*) DESC, name COLLATE "C"'),
   failedById: (t: string) => `${t} ORDER BY id`,
-  /** countRecentCompletedJobs takes the job name: a caller value is bound, never spliced into the text. */
-  completedNameBound: (s: Sent, name: string): Sent => ({ text: s.text.replace(`name = 'subagent'`, 'name = $1'), params: [name] }),
 };
 
 const owner = main.sampleOwner();
@@ -170,7 +178,7 @@ describe('the job insight reads', () => {
         holders!,
         children!,
         { ...locks!, text: KEPT.insightLocksById(locks!.text) },
-        ...(foreign ? [{ ...foreign, text: KEPT.insightGroupOrdered(foreign.text) }] : []),
+        ...(foreign ? [foreign] : []),
         { ...spend!, text: KEPT.spendGroupOrdered(spend!.text) },
       ];
       expect(calls).toEqual(expected);
@@ -210,7 +218,7 @@ describe('the jobs stats reads', () => {
     await queue.countTtlCancelledByName(exec, `${TTL_REASON_PREFIX}%`, 24 * 3600);
     await queue.readWaitingScopeState(exec, { name: 'work', queue: 'default', jobId: 7 });
     await queue.countLeasePressure(exec, { windowMs: 3600_000 });
-    await queue.countRecentCompletedJobs(exec, 'subagent', 3600);
+    await queue.countRecentCompletedJobs(exec, 3600);
     await queue.listRecentFailedJobErrors(exec, 24 * 3600);
     const ttl = main.mainTtlCancelledByName(TTL_REASON_PREFIX);
     const failed = main.mainRecentFailedJobErrors();
@@ -218,7 +226,7 @@ describe('the jobs stats reads', () => {
       { ...ttl, text: KEPT.ttlTieByName(ttl.text) },
       main.mainWaitingScopeState('work', 'default', 7),
       main.mainLeasePressure(),
-      KEPT.completedNameBound(main.mainRecentCompletedSubagents(), 'subagent'),
+      main.mainRecentCompletedSubagents(),
       { ...failed, text: KEPT.failedById(failed.text) },
     ]);
   });
@@ -226,7 +234,7 @@ describe('the jobs stats reads', () => {
   test('a window that is not a whole number of hours is written in seconds (or milliseconds); a non-numeric one is refused', async () => {
     const { exec, calls } = recorder();
     await queue.listRecentFailedJobErrors(exec, 90);
-    await queue.countRecentCompletedJobs(exec, 'subagent', 1.5);
+    await queue.countRecentCompletedJobs(exec, 1.5);
     await queue.countLeasePressure(exec, { windowMs: 250 });
     expect(calls.map(c => c.text.match(/interval '[^']*'/)?.[0])).toEqual(["interval '90 seconds'", "interval '1.5 seconds'", "interval '250 milliseconds'"]);
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e21, 1e-7]) {

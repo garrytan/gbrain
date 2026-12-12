@@ -720,6 +720,93 @@ describe('engine parity: minion queue members', () => {
       };
     });
 
+  // Order ties: each case below stores rows so that the order a database would return them in by itself (table order
+  // after an update rewrote a row, hash order, or the database collation) differs from the order the member promises.
+  parityTest('listUnreviewedJobs and readJobInsight keep id order after an update rewrites the earlier rows',
+    { methods: ['admitJob', 'pauseJob', 'resumeJob', 'listUnreviewedJobs', 'readJobInsight'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const ids: number[] = [];
+      for (let i = 0; i < 4; i++) ids.push(await add(engine, 'work', { submission_authority: OTHER_AUTHORITY }));
+      // Pausing and resuming rewrites the row, so the first and third jobs now sit after the others in the table.
+      for (const id of [ids[0]!, ids[2]!]) {
+        expect((await engine.pauseJob(id))?.status).toBe('paused');
+        expect((await engine.resumeJob(id))?.status).toBe('waiting');
+      }
+      const base = ids[0]!;
+      const rel = (rows: Array<{ id: number }>) => rows.map(r => Number(r.id) - base);
+      const unreviewed = rel(await engine.listUnreviewedJobs());
+      const read = await engine.readJobInsight({
+        jobIds: [...ids].reverse(), waitingIds: [...ids].reverse(), waitingQueues: [], parentIds: [], lockIds: [], holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner: null,
+      });
+      const out = { unreviewed, meta: rel(read.meta), ahead: read.ahead.map(r => [Number(r.id) - base, r.ahead]) };
+      expect(out).toEqual({ unreviewed: [0, 1, 2, 3], meta: [0, 1, 2, 3], ahead: [[0, 0], [1, 1], [2, 2], [3, 3]] });
+      return out;
+    });
+
+  parityTest('readJobInsight lists live leases by id bytewise, whatever order they were taken in',
+    { methods: ['acquireCycleLock', 'readJobInsight'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const taken = ['gbrain-sync:zeta', 'gbrain-sync:Alpha', 'gbrain-sync:beta', 'gbrain-sync:Gamma'];
+      for (const [i, id] of taken.entries()) {
+        await engine.acquireCycleLock(id, { holderPid: 4000 + i, holderHost: 'host-a', acquisitionToken: `00000000-0000-4000-8000-00000000010${i}`, ttlMinutes: 30, stealGraceSeconds: 0 });
+      }
+      const read = await engine.readJobInsight({ jobIds: [], waitingIds: [], waitingQueues: [], parentIds: [], lockIds: [...taken].reverse(), holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner: null });
+      const locks = read.locks.map(l => [l.id, l.holder_pid]);
+      expect(locks).toEqual([['gbrain-sync:Alpha', 4001], ['gbrain-sync:Gamma', 4003], ['gbrain-sync:beta', 4002], ['gbrain-sync:zeta', 4000]]);
+      return locks;
+    });
+
+  // The caller keys foreign tokens by job id (job-insight.ts), so their row order is not read; the case sorts it.
+  parityTest('readJobInsight sums the foreign tokens of several described jobs, one row per job',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'readJobInsight'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const ownerA = { principal: { kind: 'oauth_client', id: 'client-a' }, clientId: 'client-a', actor: NO_JOB_ACTOR };
+      const roots: number[] = [];
+      for (let i = 0; i < 6; i++) roots.push(await add(engine, `root-${i}`, { data: { __owner_client_id: 'client-a' } }));
+      // Each root gets a completed child another principal owns, added and finished last root first.
+      for (const [i, root] of [...roots.entries()].reverse()) {
+        const kid = await add(engine, `theirs-${i}`, { data: { __owner_client_id: 'client-b' }, parent_job_id: root });
+        expect(Number((await engine.claimNextJob(claimSpec(`w:${i}`, { names: [`theirs-${i}`] })))?.id)).toBe(kid);
+        await engine.completeJob(kid, `w:${i}`);
+      }
+      const read = await engine.readJobInsight({ jobIds: roots, waitingIds: [], waitingQueues: [], parentIds: [], lockIds: [], holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner: ownerA });
+      const foreign = read.foreign_tokens.map(r => Number(r.parent_job_id) - roots[0]!).sort((x, y) => x - y);
+      expect(foreign).toEqual([0, 1, 2, 3, 4, 5]);
+      return foreign;
+    });
+
+  parityTest('readJobSpendTree lists the spend of several described jobs by job id, descendants before the job itself',
+    { methods: ['admitJob', 'readJobSpendTree'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const roots: number[] = [];
+      const kids: number[] = [];
+      for (let i = 0; i < 5; i++) roots.push(await add(engine, `root-${i}`));
+      for (const root of roots) kids.push(await add(engine, 'kid', { parent_job_id: root }));
+      // Spend reservations have no typed writer: the SQL arms INSERT them, the Rust arm uses the store's own
+      // insertSpendReservation and settleSpendReservation (harness-only). Seeded last job first.
+      let n = 0;
+      const reserve = async (jobId: number, settledCents: number | null) => {
+        const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+        const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+        if (backend === 'rust') {
+          const brain = (raw as unknown as RustEngine).openStore('getJob').brain;
+          await brain.insertSpendReservation({ reservation_id: id, client_id: 'client-a', job_id: jobId, estimated_cents: 5, model: 'm', provider: 'p', expires_at: expiresAt, estimate_known: true });
+          if (settledCents !== null) await brain.settleSpendReservation(id, settledCents);
+          return;
+        }
+        await raw.executeRaw(
+          `INSERT INTO mcp_spend_reservations (reservation_id, client_id, job_id, estimated_cents, actual_cents, model, provider, status, expires_at)
+           VALUES ($1, 'client-a', $2, 5, $3, 'm', 'p', $4, $5)`, [id, jobId, settledCents, settledCents === null ? 'pending' : 'settled', expiresAt]);
+      };
+      for (let i = roots.length - 1; i >= 0; i--) {
+        await reserve(kids[i]!, i % 2 === 0 ? 3 : null);
+        await reserve(roots[i]!, 7);
+      }
+      const tree = (await engine.readJobSpendTree({ jobIds: roots, owner: null })).map(r => ({ ...r, root: r.root - roots[0]! }));
+      expect(tree.map(r => [r.root, r.self])).toEqual(roots.flatMap((_, i) => [[i, false], [i, true]]));
+      return tree;
+    });
+
   /** A queue with every state `jobs stats` counts: waiting, live and expired leases, completed, failed, cancelled, private queues. */
   async function statsFixture(engine: BrainEngine) {
     await add(engine, 'work');
@@ -777,6 +864,41 @@ describe('engine parity: minion queue members', () => {
       const all = await engine.readQueueFamilyStats(new Date(0));
       expect(all.map(r => r.queue)).toEqual(['Zeta', 'default', 'dream-inline', 'other']);
       return { all, future: await engine.readQueueFamilyStats(new Date(Date.now() + 86_400_000)) };
+    });
+
+  parityTest('getStats keeps by_status, and by_type names of equal total, in bytewise order on every engine',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'readJobStats', 'readQueueFamilyStats'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      // Before the window: names that only wait (depth only) and names that only finish inside it (outflow only).
+      for (const name of ['golf', 'Foxtrot', 'echo', 'Delta']) await add(engine, name);
+      const finishing: Array<[number, string]> = [];
+      for (const name of ['uniform', 'Tango', 'sierra', 'Romeo']) {
+        const id = await add(engine, name);
+        expect(Number((await engine.claimNextJob(claimSpec(`w:${name}`, { names: [name] })))?.id)).toBe(id);
+        finishing.push([id, name]);
+      }
+      await Bun.sleep(20);
+      const since = new Date();
+      await Bun.sleep(20);
+      for (const [id, name] of finishing) expect((await engine.completeJob(id, `w:${name}`))?.status).toBe('completed');
+      // Inside the window: one name with two jobs, then four names of one job each (a tie on total).
+      for (const name of ['november', 'Mike', 'lima', 'Kilo', 'Oscar', 'Oscar']) await add(engine, name);
+      const stats = await new MinionQueue(engine).getStats({ since });
+      const read = await engine.readJobStats(since, 'default');
+      const out = {
+        by_status: Object.keys(stats.by_status),
+        by_type: stats.by_type.map(t => [t.name, t.total]),
+        types: read.types.map(t => t.name), drained: read.drained.map(t => t.name), depth: read.depth.map(t => t.name),
+      };
+      expect(out).toEqual({
+        by_status: ['completed', 'waiting'],
+        by_type: [['Oscar', 2], ['Kilo', 1], ['Mike', 1], ['lima', 1], ['november', 1],
+          ['Romeo', 0], ['Tango', 0], ['sierra', 0], ['uniform', 0], ['Delta', 0], ['Foxtrot', 0], ['echo', 0], ['golf', 0]],
+        types: ['Kilo', 'Mike', 'Oscar', 'lima', 'november'],
+        drained: ['Romeo', 'Tango', 'sierra', 'uniform'],
+        depth: ['Delta', 'Foxtrot', 'Kilo', 'Mike', 'Oscar', 'echo', 'golf', 'lima', 'november'],
+      });
+      return out;
     });
 
   // The `jobs stats` side reads.
@@ -853,7 +975,7 @@ describe('engine parity: minion queue members', () => {
       return counts;
     });
 
-  parityTest('countRecentCompletedJobs counts the jobs of one name that completed in the window',
+  parityTest('countRecentCompletedJobs counts the subagent jobs that completed in the window, and no other name',
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'countRecentCompletedJobs'] }, async (raw, backend) => {
       const engine = strict(raw, backend);
       const finish = async (name: string, how: 'completed' | 'failed') => {
@@ -869,12 +991,10 @@ describe('engine parity: minion queue members', () => {
       await add(engine, 'subagent');
       await Bun.sleep(5);
       const counts = {
-        subagent: await engine.countRecentCompletedJobs('subagent', 3600),
-        other: await engine.countRecentCompletedJobs('other', 3600),
-        none: await engine.countRecentCompletedJobs('nobody', 3600),
-        empty: await engine.countRecentCompletedJobs('subagent', 0),
+        hour: await engine.countRecentCompletedJobs(3600),
+        empty: await engine.countRecentCompletedJobs(0),
       };
-      expect(counts).toEqual({ subagent: 2, other: 1, none: 0, empty: 0 });
+      expect(counts).toEqual({ hour: 2, empty: 0 });
       return counts;
     });
 
