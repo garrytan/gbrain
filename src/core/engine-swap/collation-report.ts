@@ -100,7 +100,8 @@ export function collationReport(engine: BrainEngine['kind'], collation: SourceCo
   if (bytes === true) {
     return { reason: 'collation_order_differs', applies: false, source, why: `the source collation (${source.collation ?? source.locale}) sorts text in byte order, as the Rust engine does`, sites: none, lines: [] };
   }
-  const named = source.provider ? `${source.collation ?? '?'}${source.locale ? `, ICU or builtin locale ${source.locale}` : ''} (provider ${source.provider})` : null;
+  const named = source.provider || source.collation
+    ? `${source.collation ?? '?'}${source.locale ? `, ICU or builtin locale ${source.locale}` : ''}${source.provider ? ` (provider ${source.provider})` : ''}` : null;
   const why = bytes === null
     ? 'the source collation is not known (the fingerprint probe has not recorded it), so every list below may change'
     : `the source collation ${named} does not sort text in byte order; the Rust engine does`;

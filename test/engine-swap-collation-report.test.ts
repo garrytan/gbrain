@@ -35,6 +35,19 @@ describe('the collation_order_differs report', () => {
     }
   });
 
+  test('a collation named without a provider is named in the explanation, never printed as null', () => {
+    for (const [p, name] of [[probe('en_US.UTF-8', null), 'en_US.UTF-8'], [probe('en_US.UTF-8', null, 'en-US'), 'en_US.UTF-8, ICU or builtin locale en-US']] as const) {
+      const r = collationReport('postgres', p);
+      expect(r.applies).toBe(true);
+      expect(r.why).toBe(`the source collation ${name} does not sort text in byte order; the Rust engine does`);
+      expect(r.lines[0]).toBe(`Named loss collation_order_differs: ${r.why}. These lists answer differently after the swap (report only, never a refusal):`);
+      expect(JSON.stringify(r)).not.toContain('null null');
+      expect(r.lines.join('\n')).not.toMatch(/collation null|\(provider /);
+    }
+    // With a provider the explanation is unchanged.
+    expect(collationReport('postgres', probe('en_US.UTF-8', 'c')).why).toBe('the source collation en_US.UTF-8 (provider c) does not sort text in byte order; the Rust engine does');
+  });
+
   test('a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report', () => {
     for (const p of [probe('C', 'c'), probe('POSIX', 'c'), probe('C', 'b', 'C'), probe('C.UTF-8', 'b', 'C.UTF-8')]) {
       expect({ p, applies: collationReport('postgres', p).applies }).toEqual({ p, applies: false });
