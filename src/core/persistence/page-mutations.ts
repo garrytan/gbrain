@@ -281,6 +281,7 @@ export async function submitPageMutation(ctx: OperationContext,
     && (input.managedFileImport === true || Object.hasOwn(params, 'fence_repair') || typeof params.kind === 'string');
   const finishSettled = async (settledRow: WriteRequest, replayed = false): Promise<Record<string, unknown>> => {
     const searchable = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow), false));
+    emitFenceNotice(ctx, searchable, settledRow.slug);
     if (!input.includeDanglingLinks) return searchable;
     return withLiveDanglingLinks(ctx, settledRow, searchable, { internal: isInternalPut, replayed });
   };
@@ -322,7 +323,6 @@ export async function submitPageMutation(ctx: OperationContext,
   }
   const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
   const response = await finishSettled(settled, replayedAtAdmit);
-  emitFenceNotice(ctx, response, row.slug);
   if (!isInternalPut) {
     await extractIncrementalF6ForMutation(ctx, settled, {
       wireWaitMs,

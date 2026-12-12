@@ -212,6 +212,7 @@ for (const backend of testBackends()) {
           }, mcpOpts));
           expect(replay.isError).toBe(false);
           expect(replay.body.content_warning).toEqual(warnRes.body.content_warning);
+          expect(replay.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
           const polled = parseMcp(await dispatchToolCall(engine, 'get_write_request', {
             request_id: warnReqId,
@@ -350,11 +351,13 @@ for (const backend of testBackends()) {
           });
           expect(edited.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
+          const warnBatchContent = mdPage('Batch Warn', proseBytes(56_000));
           const batch = parseMcp(await dispatchToolCall(engine, 'put_pages', {
             request_id: randomUUID(),
             pages: [
               { slug: 'notes/batch-clean-example', content: mdPage('Batch Clean', 'Compact note.') },
-              { slug: 'notes/batch-warn-example', content: mdPage('Batch Warn', proseBytes(56_000)) },
+              { slug: 'notes/batch-warn-example', content: warnBatchContent },
+              { slug: 'notes/batch-warn-example', content: warnBatchContent },
               { slug: 'notes/batch-markup-example', content: mdPage('Batch Markup', markupHeavyBytes(56_000)) },
             ],
           }, mcpOpts));

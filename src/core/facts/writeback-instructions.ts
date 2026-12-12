@@ -47,9 +47,9 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     ? 'Save the durable, notable ones: preferences, corrections, decisions, commitments, relationships, and project-state changes.'
     : 'Save every direct factual statement the user makes — still excluding operational chatter, assistant-generated content, secrets or credentials, and quoted third-party material.';
   const multiFact = opts.extractFactsAvailable === true
-    ? 'For a raw turn carrying several facts, submit the turn text once through extract_facts instead of many remember calls.'
+    ? 'For a raw turn carrying several new facts, submit the turn text once through extract_facts instead of many remember calls (use remember with replaces for updates to existing facts).'
     : opts.extractFactsAvailable === 'unknown'
-      ? 'For a raw turn carrying several facts, submit the turn text once through extract_facts when that tool is in your tool list; otherwise distill them yourself and call remember once per claim.'
+      ? 'For a raw turn carrying several new facts, submit the turn text once through extract_facts when that tool is in your tool list (use remember with replaces for updates to existing facts); otherwise distill them yourself and call remember once per claim.'
       : 'When a turn carries several facts, distill them yourself and call remember once per claim.';
   // Surface-honest like the multi-fact line: only warn about extract_facts'
   // missing ttl parameter when the tool may actually be advertised.

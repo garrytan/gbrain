@@ -37,6 +37,7 @@ describe('GST-6467 Part C: remember & writeback guidance', () => {
         expect(text).toContain('save ONLY the new current claim');
         expect(text).toContain('never embed the superseded old value');
         expect(text).toContain('replaces');
+        expect(text).toContain('use remember with replaces for updates to existing facts');
       }
     }
     expect(buildMcpInstructions()).toBe(GBRAIN_MCP_INSTRUCTIONS);

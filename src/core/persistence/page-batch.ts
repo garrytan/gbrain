@@ -203,7 +203,7 @@ function batchReceipt(ctx: OperationContext, batchId: string, sourceId: string, 
   if (hidden.length) ctx.emitNotice?.(pageQuarantinedNotice(hidden.length === 1 ? String(hidden[0]!.slug) : `${hidden.length} pages (${hidden.slice(0, 3).map(page => page.slug).join(', ')}${hidden.length > 3 ? ', ...' : ''})`,
     hidden[0]!.quarantined as { reason: string; detail: string }, 'write'));
   const warned = pages.flatMap(page => {
-    const warning = !page.quarantined ? parseContentWarning(page.content_warning) : null;
+    const warning = !page.quarantined && page.repeat_of === undefined ? parseContentWarning(page.content_warning) : null;
     return warning ? [{ slug: String(page.slug), warning }] : [];
   });
   if (warned.length) ctx.emitNotice?.(batchContentWarningNotice(warned));

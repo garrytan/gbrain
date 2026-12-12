@@ -37,9 +37,12 @@ test('a marker in either section or a defective stored section leaves the caller
   const slug = 'notes/fence-integrity';
   const incoming = { body: 'New prose.', tail: '' };
   const valid = { body: fence(first), tail: '' };
-  for (const tail of [emptyFenceBlock('facts'), '<!--- gbrain:facts:begin -->', '<!-- gbrain:facts:typo -->']) {
+  for (const tail of [emptyFenceBlock('facts'), '<!--- gbrain:facts:begin -->', '<!--- gbrain:facts:end -->']) {
     expect(preserveOmittedFactsFence({ ...incoming, tail }, valid, slug)).toEqual({ ...incoming, tail, preserved: false });
   }
+  const typoComment = preserveOmittedFactsFence({ ...incoming, tail: '<!-- gbrain:facts:typo -->' }, valid, slug);
+  expect(typoComment.preserved).toBe(true);
+  expect(typoComment.body).toContain(first);
   for (const stored of [
     { body: `${fence(first)}\n\n${fence(second)}`, tail: '' },
     { ...valid, tail: '<!--- gbrain:facts:begin -->' },
@@ -217,6 +220,51 @@ for (const backend of testBackends()) {
       const error = await refusal(put(slug, edited.replace('0.8', '0.6'), true));
       expect(error.code).toBe('revision_conflict');
       expect(JSON.stringify(error.toJSON())).not.toContain(secret);
+      await verify(slug, [first, secret]);
+    });
+
+    test('retired empty fence rejects stale forced repopulation and matches private-only fence (no privacy oracle)', async () => {
+      const retiredSlug = 'notes/retired-empty-oracle';
+      await seed(retiredSlug, fence(first));
+      const stale = await get(retiredSlug);
+      await call('put_page', {
+        slug: retiredSlug,
+        content: `${prose(retiredSlug, 'Retired.')}\n\n${emptyFenceBlock('facts')}`,
+        expected_revision: (await snapshot(retiredSlug)).revision,
+      });
+      await verify(retiredSlug, []);
+
+      // Stale forced repopulation after retirement refuses cleanly with terminal revision_conflict.
+      const staleErr = await refusal(call('put_page', { slug: retiredSlug, content: String(stale.content), force: true }));
+      expect(staleErr.code).toBe('revision_conflict');
+      await verify(retiredSlug, []);
+
+      // Privacy oracle check: genuinely empty fence vs private-only fence behave identically on forced writes.
+      const privSlug = 'notes/private-only-oracle';
+      await seed(privSlug, fence(secret));
+      const privView = await get(privSlug);
+      expect(String(privView.content)).not.toContain(secret);
+
+      for (const slug of [retiredSlug, privSlug]) {
+        const addErr = await refusal(call('put_page', { slug, content: `${prose(slug, 'Forced add.')}\n\n${fence(second)}`, force: true }));
+        expect(addErr.code).toBe('revision_conflict');
+        expect(addErr.message).not.toContain(secret);
+        const echo = await call('put_page', { slug, content: `${prose(slug, 'Forced empty echo.')}\n\n${emptyFenceBlock('facts')}`, force: true });
+        expect(echo.status).toBe('created_or_updated');
+      }
+      await verify(retiredSlug, []);
+      await verify(privSlug, [secret]);
+    });
+
+    test('noncanonical comment marker on a mixed-visibility page still preserves both world and private rows', async () => {
+      const slug = 'notes/mixed-typo-comment';
+      await seed(slug, fence(first, secret));
+      const rev = (await snapshot(slug)).revision;
+      await call('put_page', {
+        slug,
+        content: `${prose(slug, 'Updated with note.')}\n\n<!-- gbrain:facts:typo -->\n`,
+        expected_revision: rev,
+      });
       await verify(slug, [first, secret]);
     });
 
