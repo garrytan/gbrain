@@ -19,8 +19,8 @@ export const v234: Migration = {
   sql: PERSISTENCE_GIT_DURABILITY_COLUMN_SQL,
   sqlFor: { postgres: `SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '2s';\n      ${PERSISTENCE_GIT_DURABILITY_COLUMN_SQL}` },
   verify: async (engine) => {
-    const rows = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM information_schema.columns
-      WHERE table_name='persistence_host_bindings' AND column_name='git_durability'`);
+    const rows = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_attribute
+      WHERE attrelid = to_regclass('persistence_host_bindings') AND attname = 'git_durability' AND NOT attisdropped`);
     return Number(rows[0]?.n ?? 0) === 1;
   },
 };
