@@ -312,12 +312,14 @@ describe('engine parity: edge inputs', () => {
     async (engine, backend) => {
       await publishSegmentedPage(engine, 'notes/edge-refused-segmented', [segmentText(`# Big ${GRINNING_FACE}\n\nfirst segment \u00e9 \u20ac\n`)]);
       const written = await settle(() => engine.putPage('notes/edge-refused-segmented', page('Kept', { compiled_truth: '' })));
+      expect({ backend, refused: typeof written === 'string' }).toEqual({ backend, refused: true });
       expect({ backend, code: recordedCode(written) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
       // The page is still there after the refusal. Its body is segmented, so a read of compiled_truth refuses on every arm: compare the title.
       const read = await engine.getPage('notes/edge-refused-segmented');
       // A shell no body has been published to has no stored size: the message gives 0 bytes.
       await engine.createSegmentedPageShell('notes/edge-refused-shell', pageMeta('Shell'), { sourceId: 'default' });
       const overShell = await settle(() => engine.putPage('notes/edge-refused-shell', page('Kept', { compiled_truth: '' })));
+      expect({ backend, refused: typeof overShell === 'string' }).toEqual({ backend, refused: true });
       expect({ backend, code: recordedCode(overShell) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
       return { written: typeof written === 'string' ? written : 'ok', overShell: typeof overShell === 'string' ? overShell : 'ok', read: read && { title: units(read.title), storage: read.body_storage } };
     },
@@ -389,6 +391,10 @@ describe('engine parity: edge inputs', () => {
       const written = await settle(() => engine.putPage('notes/edge-numbers', page('Numbers', { frontmatter })));
       const read = await engine.getPage('notes/edge-numbers');
       const fm = read?.frontmatter as Record<string, any> | undefined;
+      // Stored, not refused (the same refusal on every arm would otherwise pass), and a negative zero stays one.
+      expect(typeof written).not.toBe('string');
+      expect(read).not.toBeNull();
+      expect(Object.is(fm?.neg_zero, 0) || Object.is(fm?.neg_zero, -0)).toBe(true);
       return {
         written: typeof written === 'string' ? written : 'ok',
         found: read !== null,
@@ -448,6 +454,10 @@ describe('engine parity: edge inputs', () => {
       await engine.putPage('people/edge-nan', page('Nan Person', { type: 'person' }));
       const refused = await settle(() => engine.insertFact({ fact: 'confidence NaN', source: 'parity', entity_slug: 'people/edge-nan', confidence: NaN }, { source_id: 'default' }));
       const rows = await engine.listFactsByEntity('default', 'people/edge-nan', { activeOnly: false });
+      // A refusal (a string, naming the CHECK constraint) with nothing stored, on every arm, not only equal across arms.
+      expect(typeof refused).toBe('string');
+      expect(String(refused)).toMatch(/23514|check constraint/i);
+      expect(rows.length).toBe(0);
       return {
         refused,
         stored: rows.length,
@@ -555,6 +565,8 @@ describe('engine parity: edge inputs', () => {
         const written = await settle(() => engine.putPage('notes/edge-big', page('Big', { compiled_truth: body })));
         const read = await engine.getPage('notes/edge-big');
         const stored = read && read.body_storage !== 'segmented' ? read.compiled_truth : null;
+        // An inline body is read back as written, so an identical truncation on every arm cannot pass.
+        if (stored !== null) expect(stored === body).toBe(true);
         return {
           written: typeof written === 'string' ? written : 'ok',
           storage: read?.body_storage ?? 'inline',
