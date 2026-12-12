@@ -139,6 +139,20 @@ for (const arm of arms) {
     }, 180_000);
 
     // MIG-10: JSON member names that are also Object.prototype names are ordinary own data and must survive comparison and replay.
+    scenario('a page failback rewrites keeps the old primary body as a page version, as the plan promises', undefined, async w => {
+      await writeAfterSwap(w.rust);
+      expect(await w.primary.getVersions('people/alice-example')).toEqual([]);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await w.primary.getPage('people/alice-example'))!.compiled_truth).toBe('Alice now runs acme-example.');
+      // One version, holding the body the old primary had before the copy overwrote it.
+      const versions = await w.primary.getVersions('people/alice-example');
+      expect(versions.map(v => v.compiled_truth)).toEqual(['Alice runs widget-co.']);
+      // A page created on Rust has no earlier primary body to keep; a page removed on Rust is deleted outright.
+      expect(await w.primary.getVersions('companies/acme-example')).toEqual([]);
+    }, 180_000);
+
     scenario('raw JSON with a __proto__ member is compared, copied back and verified as own data', undefined, async w => {
       const special = JSON.parse('{"__proto__":"example","n":1,"nested":{"__proto__":{"deep":true},"constructor":"c","toString":"t"}}');
       await w.rust.putRawData('people/alice-example', 'test-feed', special);
