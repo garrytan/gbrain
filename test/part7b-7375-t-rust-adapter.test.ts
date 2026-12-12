@@ -17,19 +17,21 @@ function fakeBrain(answers: Record<string, unknown> = {}): { brain: StoreBrain; 
   } }) as unknown as StoreBrain;
   return { brain, calls };
 }
-const refusal = (run: () => unknown) => expect(Promise.resolve().then(run)).rejects.toMatchObject({ code: 'engine_capability_missing' });
 
 const INT4 = 2147483648;
-test('an id or row number past 32 bits, or not an integer, is refused before the store is reached', async () => {
+/** What a call raises, as its code and message (the store is never reached). */
+const failure = async (run: () => unknown) => { try { await run(); return 'answered'; } catch (error) { return `${(error as { code?: string }).code}: ${(error as Error).message}`; } };
+const OUT_OF_RANGE = `22003: value "${INT4}" is out of range for type integer`;
+test('an id or row number past 32 bits, or not an integer, fails as the SQL cast does before the store is reached', async () => {
   const { brain, calls } = fakeBrain();
-  await refusal(() => adapters.listTakePointers(brain, INT4));
-  await refusal(() => adapters.listTakePointers(brain, 1.5));
-  await refusal(() => adapters.listTakeSupersedeReceipts(brain, 'default', Number.NaN, 'notes/a'));
-  await refusal(() => adapters.readTakeRowTier(brain, 1, INT4));
-  await refusal(() => adapters.readTakeRowTier(brain, -INT4 - 1, 1));
-  await refusal(() => adapters.readArchivedVersionBody(brain, INT4, 'receipt'));
-  await refusal(() => adapters.readVersionContent(brain, 1, INT4));
-  await refusal(() => adapters.listAcceptedTakeRemovals(brain, ['default'], 1.5));
+  expect(await failure(() => adapters.listTakePointers(brain, INT4))).toBe(OUT_OF_RANGE);
+  expect(await failure(() => adapters.listTakePointers(brain, 1.5))).toBe('22P02: invalid input syntax for type integer: "1.5"');
+  expect(await failure(() => adapters.listTakeSupersedeReceipts(brain, 'default', Number.NaN, 'notes/a'))).toBe('22P02: invalid input syntax for type integer: "NaN"');
+  expect(await failure(() => adapters.readTakeRowTier(brain, 1, INT4))).toBe(OUT_OF_RANGE);
+  expect(await failure(() => adapters.readTakeRowTier(brain, -INT4 - 1, 1))).toBe(`22003: value "${-INT4 - 1}" is out of range for type integer`);
+  expect(await failure(() => adapters.readArchivedVersionBody(brain, INT4, 'receipt'))).toBe(OUT_OF_RANGE);
+  expect(await failure(() => adapters.readVersionContent(brain, 1, INT4))).toBe(OUT_OF_RANGE);
+  expect(await failure(() => adapters.listAcceptedTakeRemovals(brain, ['default'], 1.5))).toBe('22P02: invalid input syntax for type bigint: "1.5"');
   expect(calls).toEqual([]);
 });
 
@@ -37,6 +39,7 @@ test('valid arguments reach the store with the payload its napi method takes', a
   const { brain, calls } = fakeBrain({ listAcceptedTakeRemovals: [], listTakePointers: [], listTakeSupersedeReceipts: [], listTakeSupersessionCandidates: [],
     readTakeRowTier: null, readArchivedVersionBody: null, readVersionContent: null, getConfig: 'locked' });
   await adapters.listAcceptedTakeRemovals(brain, ['a', 'b'], null);
+  await adapters.listAcceptedTakeRemovals(brain, ['a'], 2 ** 32); // a valid bigint reaches the store as the number it is
   await adapters.listTakePointers(brain, 3);
   await adapters.listTakeSupersedeReceipts(brain, 'default', 3, 'notes/a');
   await adapters.listTakeSupersessionCandidates(brain, ['a']);
@@ -46,6 +49,7 @@ test('valid arguments reach the store with the payload its napi method takes', a
   expect(await adapters.readConfigForUpdate(brain, 'key')).toBe('locked');
   expect(calls).toEqual([
     { method: 'listAcceptedTakeRemovals', args: [{ sourceIds: ['a', 'b'], proposalId: null }] },
+    { method: 'listAcceptedTakeRemovals', args: [{ sourceIds: ['a'], proposalId: 2 ** 32 }] },
     { method: 'listTakePointers', args: [3] },
     { method: 'listTakeSupersedeReceipts', args: ['default', 3, 'notes/a'] },
     { method: 'listTakeSupersessionCandidates', args: [['a']] },

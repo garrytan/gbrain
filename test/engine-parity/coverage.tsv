@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
+# typed stop: readPurgeReplaySchema, a store name that resolves to a relation the store does not model (a system catalog relation, a three-part name, a relation only one SQL engine has): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
 # covered: 1219/1458
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
@@ -287,9 +287,9 @@ countActiveConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
 countConversationFactsOutsideWindows	part7b_71a_conversation	yes	1	no	yes	yes	serves
 countConversationPagesToExtract	part7b_71a_conversation	yes	2	no	yes	yes	serves
 countConversationWindowFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
-countEmbeddedFactsAmong	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countEmbeddedFactsAmong	part7b_71a_conversation	yes	2	no	yes	yes	serves
 countPageConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
-findOntologyTwin	part7b_71a_conversation	yes	1	no	yes	yes	serves
+findOntologyTwin	part7b_71a_conversation	yes	2	no	yes	yes	serves
 findSameClaimFenceRow	part7b_71a_conversation	yes	1	no	yes	yes	serves
 findSpentConversationRequest	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listClearedRelinkedFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
@@ -307,10 +307,10 @@ readRelinkSource	part7b_71a_conversation	yes	1	no	yes	yes	serves
 readStoredConversationEntry	part7b_71a_conversation	yes	1	no	yes	yes	serves
 readNewestConversationFactId	part7b_71a_conversation	yes	1	no	yes	yes	serves
 readReextractOutcomeRow	part7b_71a_conversation	yes	1	no	yes	yes	serves
-readFactContext	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readFactContext	part7b_71a_conversation	yes	2	no	yes	yes	serves
 factRelinkAttemptsTableExists	part7b_71a_conversation	yes	3	no	yes	yes	serves
-upsertFactRelinkAttempt	part7b_71a_conversation	yes	2	no	yes	yes	serves
-listFactRelinkOutcomes	part7b_71a_conversation	yes	1	no	yes	yes	serves
+upsertFactRelinkAttempt	part7b_71a_conversation	yes	3	no	yes	yes	serves
+listFactRelinkOutcomes	part7b_71a_conversation	yes	2	no	yes	yes	serves
 deleteFactRelinkMemos	part7b_71a_conversation	yes	1	no	yes	yes	serves
 listOversizedStaleFacts	part7b_71b_embed	yes	2	no	yes	yes	serves
 lockFactEmbeddingConfig	part7b_71b_embed	yes	3	no	yes	yes	serves
@@ -322,11 +322,11 @@ listSlugHolderSourceIds	part7b_71b_closure	yes	1	no	yes	yes	serves
 listFreshExtractionOutcomes	part7b_71b	yes	2	no	yes	yes	serves
 listFenceRowGroups	part7b_71b	yes	1	no	yes	yes	serves
 countLegacyFactsPending	part7b_71b	yes	1	no	yes	yes	serves
-findBulkFactDays	part7b_71b	yes	1	no	yes	yes	serves
-readFenceRowOccupant	part7b_71b	yes	3	no	yes	yes	serves
+findBulkFactDays	part7b_71b	yes	4	no	yes	yes	serves
+readFenceRowOccupant	part7b_71b	yes	4	no	yes	yes	serves
 readFenceRowNumHint	part7b_71b	yes	3	no	yes	yes	serves
 listFenceRowSupersession	part7b_71b	yes	3	no	yes	yes	serves
-listHeldWideningFactIds	part7b_71b	yes	1	no	yes	yes	serves
+listHeldWideningFactIds	part7b_71b	yes	2	no	yes	yes	serves
 listExpirableFactIdsOfDeletedPage	part7b_71b	yes	1	no	yes	yes	serves
 readDeletedPageBody	part7b_71b	yes	1	no	yes	yes	serves
 listOntologyObservationSlugs	part7b_71b	yes	1	no	yes	yes	serves
@@ -347,10 +347,10 @@ listUnarchivedSourceRows	part7b_71b	yes	1	no	yes	yes	serves
 listAllUnarchivedSourceIds	part7b_71b	yes	1	no	yes	yes	serves
 readLiveFactEntityPage	part7b_71b	yes	1	no	yes	yes	serves
 listContestedProposalPairs	part7b_71b	yes	1	no	yes	yes	serves
-listFactSourcePages	part7b_71b	yes	1	no	yes	yes	serves
+listFactSourcePages	part7b_71b	yes	2	no	yes	yes	serves
 listTypedClaimFactsAtPages	part7b_71b	yes	1	no	yes	yes	serves
-listFactHoldingRefs	part7b_71b	yes	2	no	yes	yes	serves
-readFactWrittenDates	part7b_71b	yes	1	no	yes	yes	serves
+listFactHoldingRefs	part7b_71b	yes	3	no	yes	yes	serves
+readFactWrittenDates	part7b_71b	yes	2	no	yes	yes	serves
 listReadablePageSlugs	part7b_71b	yes	1	no	yes	yes	serves
 countRelinkCandidates	part7b_72	yes	1	no	yes	yes	serves
 countSegmentedFencePages	part7b_72	yes	1	no	yes	yes	serves
@@ -417,7 +417,7 @@ disablePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	serves
 restorePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	serves
 listProvenAttributionBatch	part7b_7375_repair	yes	3	no	yes	yes	serves
 fillProvenAttribution	part7b_7375_repair	yes	3	no	yes	yes	serves
-readReplayedPage	part7b_7375_repair	yes	2	no	yes	yes	serves
+readReplayedPage	part7b_7375_repair	yes	3	no	yes	yes	serves
 setWriteSources	part7b_7375_repair	yes	1	no	yes	yes	serves
 listFactsByFingerprint	part7b_7375_repair	yes	1	no	yes	yes	serves
 listTakesByFingerprint	part7b_7375_repair	yes	1	no	yes	yes	serves
@@ -431,11 +431,11 @@ listTakePurgeTombstones	part7b_7375_repair	yes	1	no	yes	yes	serves
 listPagePurgeTombstones	part7b_7375_repair	yes	1	no	yes	yes	serves
 listAllSourceIncarnations	part7b_7375_repair	yes	1	no	yes	yes	serves
 listWithdrawalSlugs	part7b_7375_purge	yes	1	no	yes	yes	serves
-countPurgedPageFacts	part7b_7375_purge	yes	1	no	yes	yes	serves
-listPurgedPageFactCandidates	part7b_7375_purge	yes	1	no	yes	yes	serves
+countPurgedPageFacts	part7b_7375_purge	yes	2	no	yes	yes	serves
+listPurgedPageFactCandidates	part7b_7375_purge	yes	2	no	yes	yes	serves
 listVersionsByChangeReason	part7b_7375_purge	yes	1	no	yes	yes	serves
-readPurgeReplaySchema	part7b_7375_purge	yes	5	no	yes	yes	serves
-listActivePositionedFactIds	part7b_7375_purge	yes	1	no	yes	yes	serves
+readPurgeReplaySchema	part7b_7375_purge	yes	9	no	yes	yes	serves
+listActivePositionedFactIds	part7b_7375_purge	yes	2	no	yes	yes	serves
 listExpiredArchivedSources	part7b_7375_purge	yes	1	no	yes	yes	serves
 listUnverifiedArchivedSourceIds	part7b_7375_purge	yes	1	no	yes	yes	serves
 listSourceOAuthClients	part7b_7375_purge	yes	1	no	yes	yes	serves
@@ -459,13 +459,13 @@ listConnectorFencePages	part7b_7375_fence_scans	yes	1	no	yes	yes	serves
 listDateBulletPages	part7b_7375_fence_scans	yes	1	no	yes	yes	serves
 listMaterializedMarkerPages	part7b_7375_fence_scans	yes	1	no	yes	yes	serves
 listTimelineMarkupRows	part7b_7375_fence_scans	yes	1	no	yes	yes	serves
-listAcceptedTakeRemovals	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-listTakePointers	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-listTakeSupersedeReceipts	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
+listAcceptedTakeRemovals	part7b_7375_takes_versions	yes	3	no	yes	yes	serves
+listTakePointers	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
+listTakeSupersedeReceipts	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
 listTakeSupersessionCandidates	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-readTakeRowTier	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-readArchivedVersionBody	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-readVersionContent	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
+readTakeRowTier	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
+readArchivedVersionBody	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
+readVersionContent	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
 readConfigForUpdate	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readContentReceiptBinding	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 listSessionFactsForClassification	part7b_74_a1	yes	1	no	yes	yes	serves
@@ -515,19 +515,19 @@ listFactRowsByIds	part7b_74_c2	yes	7	no	yes	yes	serves
 listSegmentedPageSlugs	part7b_74_d	yes	1	no	yes	yes	serves
 listLivePageIdsBySlugs	part7b_74_d	yes	1	no	yes	yes	serves
 listLiveSlugSources	part7b_74_d	yes	1	no	yes	yes	serves
-listRetainedVersionBodies	part7b_74_d	yes	2	no	yes	yes	serves
+listRetainedVersionBodies	part7b_74_d	yes	4	no	yes	yes	serves
 readPageSourcePath	part7b_74_d	yes	1	no	yes	yes	serves
-readPageInlineBody	part7b_74_d	yes	1	no	yes	yes	serves
+readPageInlineBody	part7b_74_d	yes	2	no	yes	yes	serves
 restoreUnwithdrawnFact	part7b_74_d	yes	4	no	yes	yes	serves
-deleteOrphanedFenceHoldRow	part7b_74_d	yes	1	no	yes	yes	serves
-readTakeClaim	part7b_76_journal	yes	1	no	yes	yes	serves
-upsertTakeHorizon	part7b_76_journal	yes	2	no	yes	yes	serves
-deleteTakeHorizon	part7b_76_journal	yes	1	no	yes	yes	serves
-listTakeHorizons	part7b_76_journal	yes	2	no	yes	yes	serves
+deleteOrphanedFenceHoldRow	part7b_74_d	yes	2	no	yes	yes	serves
+readTakeClaim	part7b_76_journal	yes	3	no	yes	yes	serves
+upsertTakeHorizon	part7b_76_journal	yes	4	no	yes	yes	serves
+deleteTakeHorizon	part7b_76_journal	yes	3	no	yes	yes	serves
+listTakeHorizons	part7b_76_journal	yes	4	no	yes	yes	serves
 listHorizonScanRows	part7b_76_journal	yes	1	no	yes	yes	serves
 readForecastPredictions	part7b_76_journal	yes	2	no	yes	yes	serves
 readPredictionLedgerEvents	part7b_76_journal	yes	1	no	yes	yes	serves
-readLatestTakeGrades	part7b_76_journal	yes	1	no	yes	yes	serves
+readLatestTakeGrades	part7b_76_journal	yes	3	no	yes	yes	serves
 readDreamDeferralReceipt	part7b_76_journal	yes	1	no	yes	yes	serves
 listLaterPersistenceRequests	part7b_76_journal	yes	1	no	yes	yes	serves
 listCommittedOutputRequests	part7b_76_journal	yes	1	no	yes	yes	serves
@@ -1212,7 +1212,7 @@ getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	385	yes	yes	yes	serves
+putPage	pages	yes	386	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves

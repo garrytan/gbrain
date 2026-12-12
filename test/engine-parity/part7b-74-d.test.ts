@@ -108,7 +108,13 @@ parityTest('listRetainedVersionBodies lists a page\'s inline version bodies newe
     expect(await e.listRetainedVersionBodies(Number(first.id), 0)).toEqual([]);
     expect(view(await e.listRetainedVersionBodies(Number(other.id), 50))).toEqual(['unknown:other body']);
     expect(await e.listRetainedVersionBodies(999_999, 50)).toEqual([]);
-    return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)) };
+    // A limit past every number a store holds reads the same rows as 50 does: past 2^31, 2^32 - 1, 2^32, 2^53, 2^53 + 2 and 2^62.
+    const huge: Record<string, string[]> = {};
+    for (const limit of [2147483648, 4294967295, 4294967296, 2 ** 53, 2 ** 53 + 2, 2 ** 62]) {
+      huge[String(limit)] = view(await e.listRetainedVersionBodies(Number(first.id), limit));
+      expect(huge[String(limit)], String(limit)).toEqual(view(all));
+    }
+    return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)), huge };
   }));
 
 /** The SQLSTATE a rejected call carries, or null when it answered; a panic-derived `internal_error` is a failure, not an answer. */

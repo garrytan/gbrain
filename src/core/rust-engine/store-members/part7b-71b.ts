@@ -6,14 +6,13 @@ import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
 import { checkPgIntegers } from './pg-integer.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b71bMembers> = Part7b71bMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
 const guarded = <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
 const call = <T>(member: string, sourceId: string | undefined, fn: () => Promise<T>): Promise<T> => guarded(() => storeCall({ member, sourceId }, fn));
-const safeIds = (member: string, ids: readonly number[]) => { if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not an integer'); };
 const dated = (rows: Row[], cols: readonly string[]) => rows.map(row => withDates(row, cols)) as never;
 const FENCE_DATES = ['valid_from', 'valid_until'] as const;
 
@@ -21,14 +20,14 @@ export const listFreshExtractionOutcomes: Member<'listFreshExtractionOutcomes'> 
   call('listFreshExtractionOutcomes', sourceId, () => brain.listFreshExtractionOutcomes({ sourceId, slugs, sources, preferredSource }));
 export const listFenceRowGroups: Member<'listFenceRowGroups'> = brain => call('listFenceRowGroups', undefined, () => brain.listFenceRowGroups());
 export const countLegacyFactsPending: Member<'countLegacyFactsPending'> = (brain, sourceId) => call('countLegacyFactsPending', sourceId, () => brain.countLegacyFactsPending(sourceId));
-/** The store reads integer count thresholds (the SQL casts `$2::int`) and a finite share. */
+/** The count thresholds are checked as the `::int` casts of the SQL read them. The share is a `float8`: a NaN or an infinity goes to the store as the text node-postgres binds for it, since JSON holds neither. */
+const float8 = (value: number): number | string => (Number.isFinite(value) ? value : String(value));
 export const findBulkFactDays: Member<'findBulkFactDays'> = (brain, sourceIds, rule) => {
-  if (!Number.isInteger(rule.min_facts) || !Number.isInteger(rule.min_entities)) refuseMember('findBulkFactDays', 'a count threshold that is not an integer');
-  if (!Number.isFinite(rule.min_share)) refuseMember('findBulkFactDays', 'a share threshold that is not finite');
-  return call('findBulkFactDays', undefined, () => brain.findBulkFactDays({ sourceIds: sourceIds ?? null, rule: { minFacts: rule.min_facts, minShare: rule.min_share, minEntities: rule.min_entities } }));
+  checkPgIntegers('int4', rule.min_facts, rule.min_entities);
+  return call('findBulkFactDays', undefined, () => brain.findBulkFactDays({ sourceIds: sourceIds ?? null, rule: { minFacts: rule.min_facts, minShare: float8(rule.min_share), minEntities: rule.min_entities } }));
 };
 export const readFenceRowOccupant: Member<'readFenceRowOccupant'> = async (brain, sourceId, slug, rowNum) => {
-  if (!Number.isSafeInteger(rowNum)) refuseMember('readFenceRowOccupant', 'a row number that is not an integer');
+  checkPgIntegers('int4', rowNum);
   const id = await call('readFenceRowOccupant', sourceId, () => brain.readFenceRowOccupant({ sourceId, slug, rowNum }));
   return id == null ? null : Number(id);
 };
@@ -37,7 +36,7 @@ export const readFenceRowNumHint: Member<'readFenceRowNumHint'> = async (brain, 
 export const listFenceRowSupersession: Member<'listFenceRowSupersession'> = async (brain, sourceId, slug) =>
   dated(await call('listFenceRowSupersession', sourceId, () => brain.listFenceRowSupersession({ sourceId, slug })), ['expired_at']);
 export const listHeldWideningFactIds: Member<'listHeldWideningFactIds'> = (brain, sourceId, ids) => {
-  safeIds('listHeldWideningFactIds', ids);
+  checkPgIntegers('int8', ...ids);
   return call('listHeldWideningFactIds', sourceId, () => brain.listHeldWideningFactIds({ sourceId, ids: ids.map(Number) }));
 };
 export const listExpirableFactIdsOfDeletedPage: Member<'listExpirableFactIdsOfDeletedPage'> = (brain, sourceId, slug, pageId) =>
@@ -92,19 +91,19 @@ export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = 
 };
 export const listFactSourcePages: Member<'listFactSourcePages'> = async (brain, ids) => {
   if (!ids.length) return [];
-  safeIds('listFactSourcePages', ids);
+  checkPgIntegers('int8', ...ids);
   return call('listFactSourcePages', undefined, () => brain.listFactSourcePages([...ids]));
 };
 export const listTypedClaimFactsAtPages: Member<'listTypedClaimFactsAtPages'> = async (brain, pageSlugs, entitySlugs) =>
   dated(await call('listTypedClaimFactsAtPages', undefined, () => brain.listTypedClaimFactsAtPages([...pageSlugs], [...entitySlugs])), ['valid_from']);
 export const listFactHoldingRefs: Member<'listFactHoldingRefs'> = async (brain, ids) => {
   if (!ids.length) return [];
-  safeIds('listFactHoldingRefs', ids);
+  checkPgIntegers('int8', ...ids);
   return call('listFactHoldingRefs', undefined, () => brain.listFactHoldingRefs([...ids]));
 };
 export const readFactWrittenDates: Member<'readFactWrittenDates'> = async (brain, ids) => {
   if (!ids.length) return [];
-  safeIds('readFactWrittenDates', ids);
+  checkPgIntegers('int8', ...ids);
   return call('readFactWrittenDates', undefined, () => brain.readFactWrittenDates([...ids]));
 };
 /** `pageReadFilter(.., live = true)`: the page privacy policy, the trust floor and flag suppression; the scope's sources are not read. */

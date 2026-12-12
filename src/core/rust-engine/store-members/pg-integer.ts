@@ -25,3 +25,9 @@ export function checkPgInteger(type: PgIntegerType, value: number): void {
 export function checkPgIntegers(type: PgIntegerType, ...values: readonly number[]): void {
   for (const value of values) checkPgInteger(type, value);
 }
+
+/** A `LIMIT` operand: a `bigint` that must not be negative (22P02 / 22003 as above; a negative one is 2201W `LIMIT must not be negative`). */
+export function checkPgLimit(value: number): void {
+  checkPgInteger('int8', value);
+  if (value < 0) throw Object.assign(new Error('LIMIT must not be negative'), { code: '2201W' });
+}

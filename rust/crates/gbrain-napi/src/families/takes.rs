@@ -28,6 +28,15 @@ pub(crate) fn whole(v: f64, what: &str) -> Result<i64, gbrain_store::error::Stor
     }
 }
 
+/// A take id, bound as a Postgres bigint the way node-postgres sends a number (`gbrain_store::pg_input::js_bigint`): any whole
+/// number the bigint range holds, so an id past 2^53 reads as the SQL engines read it. A fraction, NaN or an infinity refuses with
+/// `invalid_argument` instead of being truncated or saturated by `as i64`.
+pub(crate) fn bigint(v: f64, what: &str) -> Result<i64, gbrain_store::error::StoreError> {
+    gbrain_store::pg_input::js_bigint(v).ok_or_else(|| {
+        gbrain_store::error::StoreError::invalid(format!("{what} must be a whole number: {v}"))
+    })
+}
+
 #[napi]
 impl Brain {
     /// `addTakesBatch(rows)`: resolves the number of rows given.
