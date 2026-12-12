@@ -18,7 +18,8 @@ name: Rust engine
 #              against the built addon (the store tests and
 #              the Rust arm of the engine parity suite), then the CLI parity test
 #              (test/rust-cli-parity.serial.test.ts: each read command on a Rust brain is equal to PGLite,
-#              refused with a typed refusal, or has no Rust engine; only a diverged command fails), checks
+#              refused with a typed refusal on the written lists, or has no Rust engine; a diverged command, a refusal
+#              that is not on a list, and a list entry that no command raises any more fail), checks
 #              that the built addon, installed as a release asset, loads with no override, then uploads the
 #              .node file. Releases build and publish the addon in release.yml, not here.
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/
@@ -121,6 +122,9 @@ on:
       - '**/test/rust-unit-arms.txt'
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
+      - 'test/rust-cli-parity-compare.ts'
+      - 'test/rust-cli-parity-option-refusals.ts'
+      - 'test/rust-cli-parity-unsupported-refusals.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
@@ -182,6 +186,9 @@ on:
       - '**/test/rust-unit-arms.txt'
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
+      - 'test/rust-cli-parity-compare.ts'
+      - 'test/rust-cli-parity-option-refusals.ts'
+      - 'test/rust-cli-parity-unsupported-refusals.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'internal/docs/designs/RUST_ENGINE_INTERFACES.md'
       - 'test/fixtures/shadow-seed-without-format-record/**'
