@@ -1170,8 +1170,8 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
 
 - **Method credit** (`test/engine-parity/harness.ts`, `test/engine-parity/method-proof.ts`). A served member earns credit
   only when a case calls it and the Rust answer is compared and equals the reference answer, or, in a case with a row in
-  `test/rust-expected-divergence/`, equals it after that row's normaliser. A served member that a case calls and that
-  ends on a typed capability refusal counts as `refused`, unless another case credits it. A served member that a case declares in `methods`
+  `test/rust-expected-divergence/`, equals it after that row's normaliser. A served member that a case calls, when the case
+  ends on a typed capability refusal, counts as `refused`, unless another case credits it. A served member that a case declares in `methods`
   and that is neither credited nor refused is `unproven`. When every registered case of a file reaches the Rust arm (a run
   filtered to some cases skips this), the file logs a `[rust arm proof]` line and fails if any served member is
   `unproven`. A member the store does not serve needs no proof. `test/rust-expected-divergence/search.tsv` holds no rows
