@@ -4,7 +4,7 @@
  * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, pgvectorAtLeast, pgvectorBelow, type ParityArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // A member the store serves, and one it does not (its capability is what a refusal must name). The refused member is
@@ -113,5 +113,40 @@ describe('the Rust arm check', () => {
 
   test('every row of test/rust-expected-divergence/ names a normaliser that exists', () => {
     for (const r of readDivergences()) expect(Object.keys(DIVERGENCE_NORMALIZERS)).toContain(r.normalizer);
+  });
+});
+
+describe('a parity case that needs a newer pgvector', () => {
+  test('the version comparison reads the dotted numbers, not the text', () => {
+    expect(pgvectorBelow('0.7.4', '0.8')).toBe(true);
+    expect(pgvectorBelow('0.8.0', '0.8')).toBe(false);
+    expect(pgvectorBelow('0.8.2', '0.8')).toBe(false);
+    expect(pgvectorBelow('0.10.0', '0.8')).toBe(false);
+    expect(pgvectorBelow('1.0.0', '0.8')).toBe(false);
+    expect(pgvectorBelow('0.7', '0.7.1')).toBe(true);
+  });
+
+  const arm = (backend: 'pglite' | 'postgres', versions: Array<{ extversion: string }>) => {
+    const queries: string[] = [];
+    const engine = { executeRaw: async (sql: string) => { queries.push(sql); return versions; } };
+    return { arm: { backend, engine } as unknown as ParityArm, queries };
+  };
+
+  test('only the Postgres arm below the version is skipped, with a reason that names both versions', async () => {
+    const skip = pgvectorAtLeast('0.8');
+    const old = arm('postgres', [{ extversion: '0.7.4' }]);
+    const reason = await skip(old.arm);
+    expect(reason).toContain('0.7.4');
+    expect(reason).toContain('0.8');
+    expect(old.queries.join(' ')).toContain("extname = 'vector'");
+    expect(await skip(arm('postgres', [{ extversion: '0.8.2' }]).arm)).toBeNull();
+    // PGLite ships its own pgvector, so it is never asked.
+    const lite = arm('pglite', [{ extversion: '0.1.0' }]);
+    expect(await skip(lite.arm)).toBeNull();
+    expect(lite.queries).toEqual([]);
+  });
+
+  test('a Postgres without the extension is not skipped, so the case fails loudly instead of passing silently', async () => {
+    expect(await pgvectorAtLeast('0.8')(arm('postgres', []).arm)).toBeNull();
   });
 });
