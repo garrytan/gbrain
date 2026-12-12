@@ -1435,9 +1435,14 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   tally.diverged++;
 }
 
-/** A terminal outcome that is the write_pending result itself: an error with that code, or the scenario's own assertion rendering it (`code: "write_pending"`). A message that only mentions the word is not one. */
+/**
+ * A terminal outcome that is the write_pending result itself: an error with that code, or the scenario's own assertion
+ * rendering it (`code: "write_pending"`). A message that only mentions the word is not one, and the message is read only
+ * when the error carries no structured code: an error with another code is that failure, whatever its message renders.
+ */
 function endedWritePending(error: unknown): boolean {
-  if ((error as { code?: unknown } | null)?.code === 'write_pending') return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code !== undefined && code !== null) return code === 'write_pending';
   return /\bcode"?:\s*["']write_pending["']/.test(String((error as Error | null)?.message ?? ''));
 }
 
