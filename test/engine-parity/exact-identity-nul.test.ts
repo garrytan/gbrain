@@ -6,8 +6,9 @@
  *    `invalid byte sequence for encoding "UTF8": 0x00`, with no member name in front. Each probe list (titleRaw, titleKeys,
  *    basenames, aliasKeys, emails, phones) and the source ids are bound, so each one refuses the same way. With `emailsOnly`
  *    the statement leaves out the title and phone arms, so a NUL in titleRaw or a phone is never bound and the read answers [].
+ *    The source ids are bound only inside a probe arm, so with no arm a NUL in a source id is never bound either.
  *  - Regression: the Rust store rejects the NUL before it builds the read, with its own code and a member-prefixed message,
- *    and it checks titleRaw and phones even when `emailsOnly` leaves them out of the statement.
+ *    and it checks titleRaw, phones and the source ids even when the statement leaves them out.
  *  - Why existing coverage misses it: rank-identity-members.test.ts compares only the message text after
  *    `invalid byte sequence`, never the code or the whole message, and has no `emailsOnly` case.
  *  - Seam: none; typed methods only. Each case compares the whole settled outcome (value, or code and message).
@@ -65,6 +66,16 @@ describe('engine parity: a NUL byte in an exact identity probe', () => {
       phones: await read(engine, { phones: ['415\u0000555'] }, { emailsOnly: true }),
     };
     expect(view).toEqual({ titleRaw: { value: [] }, phones: { value: [] } });
+    return view;
+  });
+
+  parityTest('with no probe arm a NUL in a source id is never bound, and the read answers []', { methods: ['putPage', 'listExactIdentityCandidates'] }, async (engine) => {
+    await seed(engine);
+    const view = {
+      noProbes: await read(engine, {}, { sourceIds: ['def\u0000ault'] }),
+      emailsOnlyTitle: await read(engine, { titleRaw: 'Alice' }, { sourceIds: ['def\u0000ault'], emailsOnly: true }),
+    };
+    expect(view).toEqual({ noProbes: { value: [] }, emailsOnlyTitle: { value: [] } });
     return view;
   });
 });
