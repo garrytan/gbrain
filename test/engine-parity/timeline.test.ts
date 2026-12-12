@@ -271,6 +271,40 @@ describe('engine parity: timeline entries', () => {
     ]),
   );
 
+  // Gemini round 8 G4: getTimeline casts its after and before bounds with `::date` too, so a NUL byte in either is text
+  // Postgres cannot hold (22021) ahead of the date it would be; the Rust store checked only the slug for a NUL and answered
+  // the date-syntax message (22007). The Postgres arm's driver does not send such a text to the cast (see castDates), so
+  // its answer is not pinned; PGLite (the real parser) and the Rust store are held to 22021 here.
+  parityTest(
+    'getTimeline refuses an after or before bound with a NUL byte as text Postgres cannot hold, ahead of the date it would be',
+    { methods: ['addTimelineEntry', 'getTimeline', 'putPage'] },
+    async (engine, backend) => {
+      await putPlain(engine, 'people/nul-bounds');
+      await engine.addTimelineEntry('people/nul-bounds', { date: '2026-07-01', summary: 'first' });
+      await engine.addTimelineEntry('people/nul-bounds', { date: '2026-07-09', summary: 'second' });
+      const bounds: Array<{ after?: string; before?: string }> = [
+        { after: '2026-07-01\0' },
+        { before: '2026-07-10\0' },
+        { after: '\x002026-07-03' },
+        { before: 'not a date\0' },
+        { after: '2026-02-30\0' },
+        { after: '2026-07-02', before: '2026-07-10\0' },
+      ];
+      for (const bound of bounds) {
+        const outcome = await engine.getTimeline('people/nul-bounds', bound).then(() => 'read', (error: unknown) => {
+          if (!isInputRefusal(error)) throw error;
+          const e = error as { code?: string; message: string };
+          if (backend === 'pglite') expect({ bound, code: e.code }).toEqual({ bound, code: '22021' });
+          if (backend === 'rust') expect({ bound, message: e.message, nul: KIND_MESSAGE['22021'].test(e.message) }).toMatchObject({ bound, nul: true });
+          return 'refused';
+        });
+        if (backend !== 'postgres') expect({ bound, outcome }).toEqual({ bound, outcome: 'refused' });
+      }
+      // A bound with no NUL still reads the window.
+      return (await engine.getTimeline('people/nul-bounds', { after: '2026-07-02', before: '2026-07-10' })).map((e) => e.summary);
+    },
+  );
+
   parityTest(
     'addTimelineEntry reads a month or day of one digit as the ::date cast does, and keeps every other refusal of a padded date',
     { methods: ['addTimelineEntry', 'readNewestTimelineEntryId', 'getTimeline', 'putPage'] },
