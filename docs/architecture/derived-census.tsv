@@ -5,6 +5,7 @@ src/commands/sync/deletes.ts	1	canonical	sync deletes a page whose canonical fil
 src/core/company-brain/profile.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR
 src/core/connectors/api-source.ts	1	canonical	connector delete applies an upstream deletion of a connected item (apple-contacts: soft delete, restorable)
 src/core/cycle/phantom-redirect.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR
+src/core/engine-sql/failback-copy.ts	1	engine	failback copies the deleted_at the Rust engine recorded onto the old primary's page row, so a page Rust soft-deleted stays a restorable soft delete; it does not retire a derived page
 src/core/engine-sql/pages.ts	5	engine	the shared soft-delete SQL both engines delegate to
 src/core/engine-sql/segmented-writes.ts	1	engine	pure move: restorePageDeletedAt restores the captured deletion timestamp during segmented materialization recovery; it does not retire a derived page
 src/core/engine.ts	3	engine	BrainEngine interface declarations of softDeletePage/softDeletePages
