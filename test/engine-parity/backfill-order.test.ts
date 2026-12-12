@@ -31,7 +31,7 @@ describe('backfillSearchVectors inside a transaction with a nested transaction o
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const nested = tx.transaction(async () => { await gate; throw new Error('drop the nested transaction'); }).catch(() => undefined);
       await pause();
-      const pass = tx.backfillSearchVectors('pages', { lang: 'english', checkpoint: 'audit', range: 10 });
+      const pass = tx.backfillSearchVectors('pages', { lang: 'english', checkpoint: 'audit' });
       await pause();
       release();
       await nested;

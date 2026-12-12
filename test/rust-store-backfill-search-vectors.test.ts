@@ -7,8 +7,13 @@
  * and the engines are compared in test/engine-parity/search-vector-backfill.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { backfillSearchVectors } from '../src/core/rust-engine/store-members/link-temporal.ts';
+import { backfillSearchVectors as backfillMember } from '../src/core/rust-engine/store-members/link-temporal.ts';
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
+import type { RustEngine } from '../src/core/rust-engine.ts';
+
+// The member reads a sealed snapshot through its engine only for batch pages; these stub batches carry none.
+const NO_ENGINE = {} as RustEngine;
+const backfillSearchVectors = (...args: Parameters<typeof backfillMember>) => backfillMember.call(NO_ENGINE, ...args);
 
 const CAP = 5_000;
 
