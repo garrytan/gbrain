@@ -120,7 +120,7 @@ const get_page: Operation = {
     const sourceOpts = federatedSearchScope(ctx, sourceIdParam);
     await assertExplicitSourceLive(ctx, sourceIdParam);
     const fuzzyScope = sourceOpts;
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     const resolved = anchorInfo.kind === 'none' ? null : await resolveSlugLineAnchor(ctx, p, rawSlug, anchorInfo, { includeDeleted, excludePrivate, sourceIdParam, sourceOpts });
     const slug = resolved ? resolved.slug : rawSlug;
     const req = (resolved?.bodyRequest ?? plainReq)!;
@@ -156,7 +156,7 @@ const get_page: Operation = {
       let elsewhereSource: string | undefined;
       // #4516: source scoping is by-design isolation, but the miss diagnostic
       // should say WHERE the slug actually lives. Trusted local callers only
-      // (`ctx.remote === false`) — for a remote caller the probe would be a
+      // (the trusted local CLI) — for a remote caller the probe would be a
       // cross-source existence oracle outside its grant. Only when the lookup
       // was actually scoped (an unscoped read already spanned every source). GST-3747: never under --as, which answers as the member.
       if (ctx.remote === false && !ctx.applyRemoteReadPolicy && (sourceOpts.sourceId !== undefined || sourceOpts.sourceIds !== undefined)) {
@@ -267,14 +267,14 @@ const fetch_page: Operation = {
       if (error instanceof OperationError && error.code === 'permission_denied') throw missing();
       throw error;
     }
-    if (ctx.remote !== false && sourceOpts.sourceIds === undefined && sourceOpts.sourceId === undefined) throw missing();
+    if (appliesHiddenCitationPolicy(ctx) && sourceOpts.sourceIds === undefined && sourceOpts.sourceId === undefined) throw missing();
     if (identity) {
-      if (ctx.remote !== false && (sourceOpts.sourceIds !== undefined
+      if (appliesHiddenCitationPolicy(ctx) && (sourceOpts.sourceIds !== undefined
         ? !sourceOpts.sourceIds.includes(identity.sourceId)
         : sourceOpts.sourceId !== undefined && sourceOpts.sourceId !== identity.sourceId)) throw missing();
       sourceOpts = { sourceId: identity.sourceId };
     }
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     let snapshot: PageSnapshot | null;
     try {
       snapshot = await ctx.engine.readPageSnapshot(slug, {
@@ -572,14 +572,14 @@ const list_pages: Operation = {
     // Composes with the #4400 per-call source_id and the v0.34.1 grant scope
     // above — an ADDITIONAL predicate threaded into PageFilters, never a
     // replacement for the source filter. Trusted local enumeration unchanged.
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     // The 100-row cap exists to protect remote MCP/OAuth transports from
-    // unbounded result dumps. Local CLI callers (ctx.remote === false — the
+    // unbounded result dumps. Local CLI callers (the trusted local transport — the
     // same trust boundary that already bypasses scope enforcement, see the
     // Operation.scope doc above) own the machine, and a full enumeration is a
     // legitimate local operation, so an explicit limit above 100 is honored.
     // Anything that is not strictly `false` stays remote/untrusted (defense
-    // in depth, matching the ctx.remote contract).
+    // in depth, matching the transport flag's contract).
     const requestedLimit = p.limit as number | undefined;
     const isLocal = ctx.remote === false;
     const limit = isLocal
