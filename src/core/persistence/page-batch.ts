@@ -18,6 +18,7 @@ import { pageQuarantinedNotice } from '../quarantine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { admitChangeReason } from './change-reason.ts';
 import { admitWriteGroupInTransaction, type WriteAdmission } from './journal.ts';
 import { retryWriteAdmission, waitOutRefreshFence, withRefreshFenceBudget } from './admission-retry.ts';
@@ -271,6 +272,8 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
+      // An engine that does not serve a member stops the batch: the refusal is not this page's fault.
+      rethrowCapabilityRefusal(error);
       prepared[index] = error;
     }
   };
