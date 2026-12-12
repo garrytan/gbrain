@@ -68,7 +68,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
     throw opError('invalid_params', `${op}: ${String(p.slug)} has recorded history in several sources (${rows.map(r => r.source_id).join(', ')}).`, 'Pass source_id to name one.');
   }
   if (scope.sourceIds?.length === 1) return scope.sourceIds[0]!;
-  if (ctx.remote !== false || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
+  if (appliesHiddenCitationPolicy(ctx) || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
   return 'default';
 }
 

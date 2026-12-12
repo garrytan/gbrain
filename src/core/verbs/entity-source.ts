@@ -22,6 +22,8 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError, verbError } from '../ops/contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam } from '../ops/context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { boundMemberId, hiddenPersonalSources } from '../access/member-sources.ts';
+import { appliesHiddenCitationPolicy, callerIdentity, callerIsOwner } from '../search/private-visibility.ts';
 
 export interface EntitySources {
   /** Sources probed per name: home first, then the rest sorted by id. */
@@ -57,6 +59,20 @@ export async function explicitEntitySource(ctx: OperationContext, raw: unknown, 
   }
 }
 
+/**
+ * What an `__all__` lookup walks: every live source for the trusted local caller; for a --as preview, the sources the
+ * member reads (all of them for the owner, else every one but another member's personal source). A preview that names
+ * no member keeps the sentinel, which matches no source, as a remote `__all__` does.
+ */
+async function allLiveSources(ctx: OperationContext, kept: string[]): Promise<string[]> {
+  const live = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"')).map(r => r.id);
+  if (!appliesHiddenCitationPolicy(ctx) || callerIsOwner()) return live;
+  const member = boundMemberId(callerIdentity());
+  if (member === null) return kept;
+  const hidden = await hiddenPersonalSources(ctx.engine, live, member, false);
+  return live.filter(s => !hidden.has(s));
+}
+
 export async function entitySources(ctx: OperationContext, p: { source_id?: unknown; prefer_source_id?: unknown }, opName: string): Promise<EntitySources> {
   if (p.source_id !== undefined && p.source_id !== null) {
     const sourceId = await explicitEntitySource(ctx, p.source_id, opName);
@@ -70,8 +86,8 @@ export async function entitySources(ctx: OperationContext, p: { source_id?: unkn
   }
   const scope = federatedSearchScope(ctx, undefined);
   let readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : [ctx.sourceId ?? 'default']);
-  if (ctx.remote === false && readable.length === 1 && readable[0] === ALL_SOURCES) {
-    readable = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"')).map(r => r.id);
+  if ((!appliesHiddenCitationPolicy(ctx) || ctx.applyRemoteReadPolicy === true) && readable.length === 1 && readable[0] === ALL_SOURCES) {
+    readable = await allLiveSources(ctx, readable);
   }
   const binding = ctx.auth?.allowedSources === undefined ? ctx.explicitReadBinding : undefined;
   if (binding && readable.length === 1 && readable[0] === binding.sourceId) readable = binding.sourceIds;
