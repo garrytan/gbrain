@@ -26,7 +26,8 @@
 //   node rust/scripts/check-text-rule-ratchet.mjs --self-test  run the built-in good and bad cases
 // The root can also come from GBRAIN_GUARD_ROOT or --root <dir>.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,13 +43,41 @@ const HEADER = [
   'path\trule\tmax\tnote',
 ];
 
+/** True when `text` (the span between a call's parentheses) holds anything but whitespace and comments. */
+function hasArgument(text) {
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i++;
+    } else if (text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i);
+      if (end < 0) return false;
+      i = end;
+    } else if (text.startsWith('/*', i)) {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text.startsWith('/*', i)) { depth++; i += 2; }
+        else if (text.startsWith('*/', i)) { depth--; i += 2; }
+        else i++;
+      }
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Counts the `.name()` method calls in `code` (comments and string literals already blanked). A dot that follows
- * another dot is a range (`0..name()`), not a method call. A match whose original text holds a quote had a literal
- * argument (`.name("x")`), so it is not the argument-less `str` method. */
+ * another dot is a range (`0..name()`), not a method call. A literal between the parentheses blanks to spaces, so the
+ * original text decides: `.name("x")` has an argument and is not the argument-less `str` method, while a comment
+ * between the parentheses (even one that holds a quote) is not an argument. */
 function countMethod(src, code, name) {
   let n = 0;
   for (const m of code.matchAll(new RegExp(`(?<!\\.)\\.\\s*${name}\\s*\\(\\s*\\)`, 'g'))) {
-    if (!/["']/.test(src.slice(m.index, m.index + m[0].length))) n++;
+    const open = m.index + m[0].indexOf('(');
+    const close = m.index + m[0].length - 1;
+    if (!hasArgument(src.slice(open + 1, close))) n++;
   }
   return n;
 }
@@ -105,6 +134,8 @@ export function readTable(path) {
   const rows = new Map();
   if (isLink(path)) throw new Error(`${TABLE_REL} is a symbolic link; the ratchet only reads and writes a real file`);
   if (!existsSync(path)) return rows;
+  // Only a regular file is read: a pipe or a directory at the table path would block or fail in a confusing way.
+  if (!lstatSync(path).isFile()) throw new Error(`${TABLE_REL} is not a regular file`);
   for (const [i, line] of readFileSync(path, 'utf8').split('\n').entries()) {
     if (!line.trim() || line.startsWith('#') || line.startsWith('path\t')) continue;
     // Every field after the third is the note, tabs included, so a rewrite keeps it whole.
@@ -132,14 +163,20 @@ export function compare(counts, table) {
   return { over, under };
 }
 
+/** Refuses a ceiling table whose directory is reached through a link (a write there would land elsewhere). */
+function checkTableDir(root) {
+  if (realpathSync(dirname(join(root, TABLE_REL))) !== join(realpathSync(root), dirname(TABLE_REL))) {
+    throw new Error(`${dirname(TABLE_REL)} is not a real directory under the root; the ratchet will not read or write the table through a link`);
+  }
+}
+
 /** `--write`: lowers each ceiling to its count and drops rows that reach zero. It never raises or adds a row.
  * It keeps rows whose note starts with `in-flight` (ceilings held for code that has not landed yet) and rows whose
  * file is not present in the tree. */
 function writeTable(root, counts, table) {
   const path = join(root, TABLE_REL);
   if (isLink(path)) throw new Error(`${TABLE_REL} is a symbolic link; the ratchet only reads and writes a real file`);
-  // A linked directory on the way to the table would send the write somewhere else.
-  if (realpathSync(dirname(path)) !== join(realpathSync(root), dirname(TABLE_REL))) throw new Error(`${dirname(TABLE_REL)} is not a real directory under the root; the ratchet will not write through a link`);
+  checkTableDir(root);
   const rows = [];
   for (const [key, { max, note }] of [...table].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // A row whose file is not in this tree (a sparse checkout, or a file another branch adds) is kept as it is:
@@ -149,11 +186,22 @@ function writeTable(root, counts, table) {
     if (keep > 0) rows.push(`${key}\t${keep}\t${note}`);
   }
   // Write a new file beside the table and rename it over the table: a full disk or an interrupted run leaves the old table whole.
-  const tmp = `${path}.${process.pid}.tmp`;
+  // The new file has a name only this run uses, keeps the table's access mode, and is flushed before it replaces the table.
+  const mode = existsSync(path) ? lstatSync(path).mode & 0o777 : 0o644;
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', mode);
   try {
-    writeFileSync(tmp, [...HEADER, ...rows].join('\n') + '\n', { flag: 'wx' });
+    fchmodSync(fd, mode);
+    writeSync(fd, [...HEADER, ...rows].join('\n') + '\n');
+    fsyncSync(fd);
+    // The name must still lead to the file just written (the directory was not swapped for a link meanwhile).
+    const named = lstatSync(tmp);
+    const made = fstatSync(fd);
+    if (named.ino !== made.ino || named.dev !== made.dev) throw new Error(`${dirname(TABLE_REL)} changed while the table was written`);
+    closeSync(fd);
     renameSync(tmp, path);
   } catch (e) {
+    try { closeSync(fd); } catch { /* already closed */ }
     rmSync(tmp, { force: true });
     throw e;
   }
@@ -194,6 +242,7 @@ export function selfTest() {
     ['a float print is not counted', 'fn f(x: f64) -> String { x.to_string() }', {}],
     ['a range before a call is not a method call', 'fn f() { for _ in 0..trim() {} let _ = 1..to_lowercase(); }', {}],
     ['a call with a literal argument is not the str method', 'fn f(w: W) { w.trim("pre"); w.to_lowercase(\'x\'); }', {}],
+    ['a comment between the parentheses is not an argument', 'fn f(s: &str) { s.trim(/* don\'t normalize */); s.to_lowercase(/* "Unicode" */); s.trim( // "x"\n ); }', { 'str-trim': 2, 'to-lowercase': 1 }],
   ];
   let failed = 0;
   const report = (ok, name, detail = '') => {
@@ -269,7 +318,7 @@ export function selfTest() {
     // A note keeps every field after the third; a ceiling past the safe integers and a duplicate row are named by line only.
     writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t9\tparity\tissue 123\n`);
     quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
-    report(readTable(tablePath).get(`${SRC_REL}/real.rs\tstr-trim`)?.note === 'parity\tissue 123' && !existsSync(`${tablePath}.${process.pid}.tmp`),
+    report(readTable(tablePath).get(`${SRC_REL}/real.rs\tstr-trim`)?.note === 'parity\tissue 123' && readdirSync(dirname(tablePath)).every((f) => !f.endsWith('.tmp')),
       '--write keeps a whole note and leaves no temporary file');
     writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t1000000000000000000000\t\n`);
     msg = '';
@@ -287,6 +336,25 @@ export function selfTest() {
       msg = e.message;
     }
     report(/:5: duplicate row \(first on line 4\)/.test(msg) && !msg.includes('SECRET-TEXT'), 'a duplicate row is named by line numbers only');
+
+    // --write keeps the table's access mode and leaves no temporary file; a directory at the table path is refused.
+    if (process.platform !== 'win32') {
+      writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t1\t\n`);
+      chmodSync(tablePath, 0o600);
+      quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
+      report((lstatSync(tablePath).mode & 0o777) === 0o600 && readdirSync(dirname(tablePath)).every((f) => !f.endsWith('.tmp')), '--write keeps the table access mode and leaves no temporary file');
+    }
+    rmSync(tablePath);
+    mkdirSync(tablePath);
+    msg = '';
+    try {
+      readTable(tablePath);
+    } catch (e) {
+      msg = e.message;
+    }
+    rmSync(tablePath, { recursive: true });
+    report(/not a regular file/.test(msg), 'a directory at the table path is refused');
+    writeFileSync(tablePath, `${HEADER.join('\n')}\n`);
 
     // Links: a linked module and a linked table are refused.
     writeFileSync(tablePath, `${HEADER.join('\n')}\n`);
@@ -359,6 +427,7 @@ function run() {
     return 0;
   }
   if (argv.includes('--write')) {
+    checkTableDir(root);
     writeTable(root, measure(root), readTable(join(root, TABLE_REL)));
     return report(root);
   }
