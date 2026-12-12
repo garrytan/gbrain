@@ -41,8 +41,10 @@ fn names_proto(value: &Value) -> bool {
 impl ToNapiValue for Encoded {
     unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
         if names_proto(&val.0) {
+            // SAFETY: `env` is the live environment napi-rs passed to this call.
             unsafe { own_value(env, &val.0, MAX_DEPTH) }
         } else {
+            // SAFETY: as above; this is napi-rs's own conversion of the same value.
             unsafe { Value::to_napi_value(env, val.0) }
         }
     }
@@ -55,8 +57,11 @@ unsafe fn own_value(
     depth: u32,
 ) -> napi::Result<sys::napi_value> {
     match value {
+        // SAFETY: each arm passes on the caller's live `env`, which this function's contract requires.
         Value::Array(items) => unsafe { own_array(env, items, depth) },
+        // SAFETY: as above.
         Value::Object(map) => unsafe { own_object(env, map, depth) },
+        // SAFETY: as above.
         scalar => unsafe { <&Value as ToNapiValue>::to_napi_value(env, scalar) },
     }
 }
@@ -87,12 +92,15 @@ unsafe fn own_array(
     let depth = depth.checked_sub(1).ok_or_else(too_deep)?;
     let mut array = std::ptr::null_mut();
     check(
+        // SAFETY: `env` is live and `array` is a valid local out pointer.
         unsafe { sys::napi_create_array_with_length(env, items.len(), &mut array) },
         "creating an array",
     )?;
     for (index, item) in items.iter().enumerate() {
+        // SAFETY: `env` is the caller's live environment.
         let element = unsafe { own_value(env, item, depth)? };
         check(
+            // SAFETY: `array` and `element` are live handles created in this scope with `env`.
             unsafe { sys::napi_set_element(env, array, index as u32, element) },
             "setting an array element",
         )?;
@@ -108,13 +116,17 @@ unsafe fn own_object(
     let depth = depth.checked_sub(1).ok_or_else(too_deep)?;
     let mut object = std::ptr::null_mut();
     check(
+        // SAFETY: `env` is live and `object` is a valid local out pointer.
         unsafe { sys::napi_create_object(env, &mut object) },
         "creating an object",
     )?;
     for (key, item) in map {
+        // SAFETY: `env` is the caller's live environment.
         let value = unsafe { own_value(env, item, depth)? };
         let mut name = std::ptr::null_mut();
         check(
+            // SAFETY: `key` is valid UTF-8 of exactly `key.len()` bytes that outlives the call, and
+            // `name` is a valid local out pointer.
             unsafe {
                 sys::napi_create_string_utf8(
                     env,
@@ -138,6 +150,8 @@ unsafe fn own_object(
             data: std::ptr::null_mut(),
         };
         check(
+            // SAFETY: `object` is the live object created above, and `property` is one initialized
+            // descriptor whose `name` and `value` are live handles.
             unsafe { sys::napi_define_properties(env, object, 1, &property) },
             "defining a property",
         )?;
