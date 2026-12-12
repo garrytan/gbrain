@@ -169,7 +169,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   }
   const census = emptyCensus(sourceId, root, checkout?.head ?? null);
   const live = await engine.countGitGapLivePages(sourceId, { includeRederiveHidden: true });
-  census.live_pages = Number(live.n);
+  census.live_pages = Number(live.n) + Number(live.hidden);
   census.rederive_hidden = Number(live.hidden);
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
