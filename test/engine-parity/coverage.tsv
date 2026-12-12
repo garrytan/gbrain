@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1329/1530
+# covered: 1331/1532
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -197,7 +197,7 @@
 # receipt_diagnostics_direct: 3/3
 # checkpoint_validation_direct: 3/3
 # generation_reads_direct: 4/4
-# generation_ledger_members: 17/17
+# generation_ledger_members: 18/18
 # source_creation_holds_direct: 4/4
 # owner_scans_direct: 3/3
 # belief_suppressions_direct: 3/3
@@ -256,7 +256,7 @@
 # timeline: 19/19
 # ontology: 4/4
 # raw_files: 6/6
-# takes: 52/52
+# takes: 53/53
 # dream: 3/3
 # contradictions: 5/7
 # facts: 14/14
@@ -925,6 +925,7 @@ clearTieHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
 listHeldGenerationRows	generation_reads_direct	yes	5	no	yes	yes	serves
 activateGenerationRows	generation_ledger_members	yes	5	no	yes	yes	serves
 heldGenerationRowsForInput	generation_ledger_members	yes	1	no	yes	yes	serves
+listHeldGenerationInputRows	generation_ledger_members	yes	1	no	yes	yes	serves
 readHeldGenerationContext	generation_ledger_members	yes	3	no	yes	yes	serves
 liveGenerationForOperation	generation_ledger_members	yes	1	no	yes	yes	serves
 countGenerationAttempt	generation_ledger_members	yes	1	no	yes	yes	serves
@@ -1121,7 +1122,7 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
-recordHeldGenerationRow	persistence_journal	yes	6	no	yes	yes	serves
+recordHeldGenerationRow	persistence_journal	yes	7	no	yes	yes	serves
 writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
@@ -1248,7 +1249,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	79	no	yes	yes	serves
+transaction	lifecycle	yes	80	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1256,13 +1257,13 @@ getPage	pages	yes	106	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	420	yes	yes	yes	serves
+putPage	pages	yes	423	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	118	yes	yes	yes	serves
+softDeletePage	pages	yes	119	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1435,9 +1436,9 @@ upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
 listFiles	raw_files	yes	8	no	yes	yes	refuses:raw_sql
-addTakesBatch	takes	yes	57	yes	yes	yes	serves
+addTakesBatch	takes	yes	59	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
-listTakes	takes	yes	37	no	yes	yes	serves
+listTakes	takes	yes	39	no	yes	yes	serves
 searchTakes	takes	yes	5	no	yes	yes	serves
 searchTakesVector	takes	yes	6	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -1457,6 +1458,7 @@ listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
 readTakeRowTrust	takes	yes	3	no	yes	yes	serves
 findTakeId	takes	yes	1	no	yes	yes	serves
+findLiveTakeId	takes	yes	1	no	yes	yes	serves
 listLatestTakeGrades	takes	yes	1	no	yes	yes	serves
 readTakeGrade	takes	yes	1	no	yes	yes	serves
 insertTakeGrade	takes	yes	2	no	yes	yes	serves
@@ -1478,15 +1480,15 @@ rejectTakeProposal	takes	yes	3	no	yes	yes	serves
 supersedeStaleTakeProposals	takes	yes	1	no	yes	yes	serves
 takeProposalCached	takes	yes	2	no	yes	yes	serves
 listRejectedTakeProposalClaims	takes	yes	3	no	yes	yes	serves
-insertTakeProposal	takes	yes	11	no	yes	yes	serves
+insertTakeProposal	takes	yes	12	no	yes	yes	serves
 listTakeProposalTombstones	takes	yes	2	no	yes	yes	serves
-deleteTakeProposalTombstones	takes	yes	4	no	yes	yes	serves
-listProposeTakesCandidatePages	takes	yes	2	no	yes	yes	serves
+deleteTakeProposalTombstones	takes	yes	5	no	yes	yes	serves
+listProposeTakesCandidatePages	takes	yes	3	no	yes	yes	serves
 writeOpCheckpointDoc	takes	yes	3	no	yes	yes	serves
 listWriteRequestsByRequestId	takes	yes	3	no	yes	yes	serves
 countMcpResolvedTakes	takes	yes	1	no	yes	yes	serves
-readTakePreimages	takes	yes	1	no	yes	yes	serves
-listTakePreimages	takes	yes	1	no	yes	yes	serves
+readTakePreimages	takes	yes	2	no	yes	yes	serves
+listTakePreimages	takes	yes	2	no	yes	yes	serves
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
 sweepDreamVerdicts	dream	yes	1	no	yes	yes	serves
@@ -1547,7 +1549,7 @@ replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	12	no	yes	yes	serves
+getConfig	config	yes	13	no	yes	yes	serves
 setConfig	config	yes	33	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
