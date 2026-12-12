@@ -1739,11 +1739,13 @@ export class PGLiteEngine implements BrainEngine {
    * fallback stays keyword-arm-only.
    */
   /** Cat 40 Hard F2 strict keyword count and keyword-mode pages; SQL in engine-sql/keyword-pages.ts. */
+  // Count and window reads read every match, so they refresh never-analyzed planner statistics first, as searchKeyword does.
   async countKeywordPages(query: string, opts?: SearchOpts & { timeoutMs?: number }): Promise<number> {
-    return keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, {});
+    return plannerRead(this, this._pageTransaction, () => keywordPagesImpl.countKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, {}));
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
-    return keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, {});
+    const read = () => keywordPagesImpl.searchKeywordPages(async (read) => read(scopedRead(this.engineSql)), query, opts, page, {});
+    return page.witness || page.matchTexts || page.readable ? read() : plannerRead(this, this._pageTransaction, read);
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {

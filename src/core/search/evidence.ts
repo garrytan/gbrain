@@ -8,6 +8,8 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { ManifestRow } from '../page-body/types.ts';
 import type { ConfirmedSegmentCites } from './segmented-evidence.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
+import { pageSnapshotKey } from '../page-snapshot-batch.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -165,6 +167,11 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
   type PageState = { canon: string[]; hasHidden: boolean } | { clean: true } | { closed: true };
   const states = new Map<number, PageState>();
+  // One statement per run of inline pages instead of one per page: a keyword page enumerates every match, so a
+  // per-page read made a remote keyword call cost one statement per matching page (readPageSnapshotsBatch returns
+  // what readPageSnapshot(slug, { sourceId }) returns for each ref, and re-reads any ref its statement did not return).
+  const inline = ids.flatMap(id => { const ref = refs.get(id); return ref && ref.body_storage !== 'segmented' ? [{ slug: ref.slug, sourceId: ref.source_id }] : []; });
+  const snapshots = await readSnapshots(ctx.engine, inline);
   for (const id of ids) {
     const ref = refs.get(id);
     if (!ref) continue;
@@ -172,7 +179,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
       states.set(id, await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, confirmedCites));
       continue;
     }
-    const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
+    const snap = snapshots.get(pageSnapshotKey(ref.source_id, ref.slug));
     if (!snap?.page) continue;
     const canon = await visibleCanon(ctx, ref.source_id, snap.page.compiled_truth ?? '', snap.page.timeline ?? '');
     states.set(id, { canon, hasHidden: canon[0] !== (snap.page.compiled_truth ?? '') || canon[1] !== (snap.page.timeline ?? '') });
@@ -213,6 +220,32 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const shown = visible === inner ? row : invalidateDeliveredMeta(row, shownText);
     if (!keyword) { out.push(shown); continue; }
     if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(shown);
+  }
+  return out;
+}
+
+/** Refs per readPageSnapshotsBatch statement (readSnapshots). */
+const SNAPSHOT_RUN = 256;
+
+/**
+ * `readPageSnapshot(slug, { sourceId })` for every ref, keyed by pageSnapshotKey, in runs of SNAPSHOT_RUN refs (fewer when the
+ * batch read's byte cap cuts a run). An engine without the batch member (a test double) is read page by page, as before.
+ */
+async function readSnapshots(engine: OperationContext['engine'], refs: Array<{ slug: string; sourceId: string }>): Promise<Map<string, PageSnapshot>> {
+  const out = new Map<string, PageSnapshot>();
+  if (typeof engine.readPageSnapshotsBatch !== 'function') {
+    for (const ref of refs) {
+      const snap = await engine.readPageSnapshot(ref.slug, { sourceId: ref.sourceId });
+      if (snap) out.set(pageSnapshotKey(ref.sourceId, ref.slug), snap);
+    }
+    return out;
+  }
+  for (let rest = refs; rest.length > 0;) {
+    // The batch statement relates each ref to every other one of its source, so runs stay short.
+    const run = rest.slice(0, SNAPSHOT_RUN);
+    const batch = await engine.readPageSnapshotsBatch(run);
+    for (const [key, snap] of batch.snapshots) out.set(key, snap);
+    rest = rest.slice(Math.max(1, Math.min(batch.covered, run.length)));
   }
   return out;
 }

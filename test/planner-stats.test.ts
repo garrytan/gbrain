@@ -135,6 +135,15 @@ describe('transactional accounting (O-ENG-12)', () => {
     expect((await maybeRefreshPlannerStats(engine, 'idle')).skipped).toBe('throttled');
     expect((await maybeRefreshPlannerStats(engine, 'import', { throttle: false })).analyzed.map(a => a.table)).toEqual(['facts']);
   });
+
+  test('a read that starts while a check still reads its config waits for that check instead of planning on stale statistics', async () => {
+    await insertFacts(700);
+    const first = maybeRefreshPlannerStats(engine, 'idle');
+    const second = await maybeRefreshPlannerStats(engine, 'idle');
+    expect(second.skipped).toBe('in_flight');
+    expect(await table('facts')).toMatchObject({ pending: 0, has_stats: true });
+    expect((await first).analyzed.map(a => a.table)).toEqual(['facts']);
+  });
 });
 
 describe('first relevant read (O-ENG-12, decision 5)', () => {

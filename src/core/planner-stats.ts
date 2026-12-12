@@ -331,8 +331,10 @@ export async function maybeRefreshPlannerStats(engine: BrainEngine, reason: Plan
   }
   if (opts.throttle !== false && Date.now() - state.lastCheck < PLANNER_STATS_THROTTLE_MS) return { ...result, skipped: 'throttled' };
   state.lastCheck = Date.now();
-  if (!await plannerAutoAnalyzeEnabled(engine)) return { ...result, skipped: 'disabled' };
+  // In flight from the throttle stamp on: a read that starts while this one awaits its config waits for the refresh
+  // instead of planning on the statistics it is about to replace.
   const run = (async (): Promise<PlannerRefreshResult> => {
+    if (!await plannerAutoAnalyzeEnabled(engine)) return { ...result, skipped: 'disabled' };
     const tables = await readPlannerStatsState(engine);
     if (!tables) return { ...result, skipped: 'unavailable' };
     const gaps = reason === 'first_read' ? [] : await readExpressionIndexesWithoutStats(engine);
