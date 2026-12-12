@@ -951,7 +951,7 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
           GBRAIN_EMBEDDING_IMAGE_OCR_MODEL: undefined,
           GBRAIN_NON_INTERACTIVE: '1',
           OPENAI_API_KEY: undefined,
-          VOYAGE_API_KEY: 'pa-voyage-test',
+          VOYAGE_API_KEY: 'test-voyage-key',
           ANTHROPIC_API_KEY: 'sk-ant-test',
         },
         async () => {
@@ -959,7 +959,7 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
             embedding_model: 'ollama:nomic-embed-text',
             embedding_dimensions: 768,
             embedding_multimodal_model: 'voyage:voyage-multimodal-3.5',
-            env: { VOYAGE_API_KEY: 'pa-voyage-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+            env: { VOYAGE_API_KEY: 'test-voyage-key', ANTHROPIC_API_KEY: 'sk-ant-test' },
           });
           const selectedMap = new WeakMap<any, any>();
           selectedMap.set(engine, {
@@ -1016,7 +1016,7 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
               embedding_model: 'openai:text-embedding-3-small',
               embedding_dimensions: 1536,
               embedding_multimodal_model: 'voyage:voyage-multimodal-3.5',
-              env: { OPENAI_API_KEY: 'sk-openai-test', VOYAGE_API_KEY: 'pa-voyage-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+              env: { OPENAI_API_KEY: 'sk-openai-test', VOYAGE_API_KEY: 'test-voyage-key', ANTHROPIC_API_KEY: 'sk-ant-test' },
             });
             const paidOut: string[] = [];
             const origOut = process.stdout.write.bind(process.stdout);
