@@ -21,23 +21,28 @@
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
  * Rust arm stops comparing a case.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import { LIVE_SYNC_JOB_SQL, MOVEMENT_HEAD_SQL, MOVEMENT_HOLD_SQL, MOVEMENT_WATERMARK_SQL } from '../../src/core/engine-sql/applied-watermark-reads.ts';
-import { SOURCE_BINDINGS_MOVEMENT_SQL } from '../../src/core/engine-sql/doctor-persistence.ts';
+import { HOST_CHECKOUT_BINDINGS_SQL, listHostCheckoutBindings, SOURCE_BINDINGS_MOVEMENT_SQL } from '../../src/core/engine-sql/doctor-persistence.ts';
+import { setEngineHostId } from '../../src/core/persistence/identity.ts';
 import { liveSyncJob, readSourceMovement } from '../../src/core/persistence/sync-movement.ts';
 import { readLivePassRows } from '../../src/core/persistence/sync-pass-row.ts';
-import { readPassReadings } from '../../src/core/persistence/sync-pass-readers.ts';
+import { readCheckoutHeads, readPassReadings } from '../../src/core/persistence/sync-pass-readers.ts';
 import { readLiveSyncPassRows } from '../../src/core/engine-sql/sync-hold-store.ts';
 import { listManagedSyncBacklogHeaders } from '../../src/core/engine-sql/doctor-checkpoints.ts';
 import { readManagedSyncBacklog } from '../../src/core/persistence/sync-drain.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
-import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
+import { seedHostBinding, seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -50,6 +55,20 @@ const COMMITTED = 'c1000000-0000-4000-8000-00000000b0c1';
 const QUEUED = 'c1000000-0000-4000-8000-00000000b0c2';
 const RUNNING = 'c1000000-0000-4000-8000-00000000b0c3';
 const PLAIN = 'c1000000-0000-4000-8000-00000000b0c4';
+const HOST_HERE = 'c1000000-0000-4000-8000-00000000b0e1';
+const HOST_ELSEWHERE = 'c1000000-0000-4000-8000-00000000b0e2';
+
+/** One fixture tree for every arm: a Git checkout with one commit (at `repo` inside the worktree path) and a plain directory. */
+const FIXTURE = mkdtempSync(join(tmpdir(), 'c1-journal-movement-'));
+const WORKTREE_PATH = join(FIXTURE, 'worktree');
+const PLAIN_PATH = join(FIXTURE, 'plain');
+mkdirSync(join(WORKTREE_PATH, 'repo'), { recursive: true });
+mkdirSync(PLAIN_PATH);
+const gitIn = (...args: string[]) => execFileSync('git', ['-C', join(WORKTREE_PATH, 'repo'), '-c', 'user.email=t@example.com', '-c', 'user.name=T', ...args], { encoding: 'utf8' }).trim();
+gitIn('init', '-q');
+gitIn('commit', '-q', '--allow-empty', '-m', 'seed');
+const CHECKOUT_HEAD = gitIn('rev-parse', 'HEAD');
+afterAll(() => rmSync(FIXTURE, { recursive: true, force: true }));
 
 /** Admits one waiting Minions job; returns its id. */
 const admitJob = (engine: BrainEngine, name: string, data: Record<string, unknown>) => engine.admitJob({
@@ -281,6 +300,48 @@ describe('engine parity: C1 journal source movement', () => {
     return answers;
   });
 
+  parityTest('the checkout bindings are each bound source\'s worktree path on the host, and its HEAD is read there', {
+    methods: ['listHostCheckoutBindings'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    // alpha: bound, checked out here (a Git checkout); beta: bound, checked out only on another host;
+    // gamma: no binding; delta: bound, checked out here in a directory Git cannot read.
+    const alpha = await seedSource(engine, backend, 'c1ch-alpha');
+    const beta = await seedSource(engine, backend, 'c1ch-beta');
+    await seedSource(engine, backend, 'c1ch-gamma');
+    const delta = await seedSource(engine, backend, 'c1ch-delta');
+    const [wa, wb, wd] = [await seedWorktree(engine, HOST_HERE), await seedWorktree(engine, HOST_ELSEWHERE), await seedWorktree(engine, HOST_HERE)];
+    await seedSourceBinding(engine, 'c1ch-alpha', alpha, wa, 'repo');
+    await seedSourceBinding(engine, 'c1ch-beta', beta, wb, 'repo');
+    await seedSourceBinding(engine, 'c1ch-delta', delta, wd, '');
+    await seedHostBinding(engine, wa, HOST_HERE, WORKTREE_PATH);
+    await seedHostBinding(engine, wb, HOST_ELSEWHERE, WORKTREE_PATH);
+    await seedHostBinding(engine, wd, HOST_HERE, PLAIN_PATH);
+    const ids = ['c1ch-alpha', 'c1ch-beta', 'c1ch-gamma', 'c1ch-delta'];
+    // The SQL engines return the rows in no set order (the caller keys them by source), so the case sorts them.
+    const sorted = (rows: Array<{ source_id: string; local_path: string; relative_path: string }>) => rows
+      .map(r => ({ source_id: r.source_id, local_path: r.local_path, relative_path: r.relative_path })).sort((a, b) => a.source_id.localeCompare(b.source_id));
+    // The caller reads the host id from the engine; a view carries this case's host so the engine itself is not changed.
+    const view = { listHostCheckoutBindings: engine.listHostCheckoutBindings.bind(engine), readLiveSyncPassRows: engine.readLiveSyncPassRows.bind(engine) };
+    setEngineHostId(view, HOST_HERE);
+    const answers = {
+      here: sorted(await strictly(() => engine.listHostCheckoutBindings(ids, HOST_HERE))),
+      elsewhere: sorted(await strictly(() => engine.listHostCheckoutBindings([...ids, 'c1ch-beta'], HOST_ELSEWHERE))),
+      none: await strictly(() => engine.listHostCheckoutBindings(['c1ch-gamma'], HOST_HERE)),
+      heads: Object.fromEntries([...(await strictly(() => readCheckoutHeads(view, ids)))].map(([id, head]) => [id, head === CHECKOUT_HEAD ? 'checkout_head' : head])),
+    };
+    expect(answers).toEqual({
+      here: [
+        { source_id: 'c1ch-alpha', local_path: WORKTREE_PATH, relative_path: 'repo' },
+        { source_id: 'c1ch-delta', local_path: PLAIN_PATH, relative_path: '' },
+      ],
+      elsewhere: [{ source_id: 'c1ch-beta', local_path: WORKTREE_PATH, relative_path: 'repo' }],
+      none: [],
+      heads: { 'c1ch-alpha': 'checkout_head', 'c1ch-beta': null, 'c1ch-gamma': null, 'c1ch-delta': null },
+    });
+    return answers;
+  });
+
   parityTest('the live sync job is the active sync job with a live lock that names the source, or drains its checkout', {
     methods: ['readLiveSyncJobId'],
     timeout: 60000,
@@ -352,6 +413,16 @@ test('the backlog header read is the statement readManagedSyncBacklog ran', asyn
         AND s.incarnation::text = COALESCE(completed_keys->0->>'incarnation', s.incarnation::text))`, params: undefined }]);
 });
 
+// The checkout binding read moved behind the engine member listHostCheckoutBindings; its text and binds must stay the ones readCheckoutHeads sent.
+test('the checkout binding read is the statement readCheckoutHeads ran', async () => {
+  const calls: Array<{ sql: string; params: unknown }> = [];
+  await listHostCheckoutBindings((async (sql: string, params?: unknown[]) => { calls.push({ sql, params }); return []; }) as never, ['a', 'b'], HOST_HERE);
+  expect(HOST_CHECKOUT_BINDINGS_SQL).toBe(`SELECT b.source_id, h.local_path, b.relative_path
+    FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
+    WHERE b.source_id=ANY($1::text[])`);
+  expect(calls).toEqual([{ sql: HOST_CHECKOUT_BINDINGS_SQL, params: [['a', 'b'], HOST_HERE] }]);
+});
+
 // The live sync job read moved behind the engine member; its text must stay the statement liveSyncJob ran.
 test('the live sync job read is the statement liveSyncJob ran', () => {
   expect(LIVE_SYNC_JOB_SQL).toBe(`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
@@ -363,5 +434,5 @@ test('the live sync job read is the statement liveSyncJob ran', () => {
 test('the Rust arm compares every C1 journal movement case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-movement.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
 });

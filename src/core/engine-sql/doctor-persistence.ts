@@ -29,7 +29,7 @@ export const DOCTOR_PERSISTENCE_MEMBERS: readonly string[] = [
   'listGitPushHoldRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'readStaleEmbeddingCounts', 'listStaleEmbeddingEffects',
   'listOrphanBindingRows', 'readPersistenceBrainIdText', 'listWorktreeIds', 'listManagedRoots', 'listUnboundSourcePages',
   'listRecentWriterVersions', 'listRecentPurgeRequests', 'listStuckWorktreeRefreshes',
-  'listSourceBindingsForMovement', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
+  'listSourceBindingsForMovement', 'listHostCheckoutBindings', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
   'listCallerRefusalRows', 'countCompactedCallerRefusals', 'listLocalEditAdoptions', 'listDerivationPurgeSweeps',
   'readRequestIndexStates',
 ];
@@ -383,6 +383,17 @@ export const SOURCE_BINDINGS_MOVEMENT_SQL = `SELECT b.source_id, b.worktree_id::
 /** Every active source's binding with its worktree owner (of `sourceIds` when given). */
 export async function listSourceBindingsForMovement(raw: EngineRawRead, sourceIds: string[] | null): Promise<MovementBindingRow[]> {
   return raw<MovementBindingRow>(SOURCE_BINDINGS_MOVEMENT_SQL, [sourceIds]);
+}
+
+// ---- sync-pass-readers.ts ---------------------------------------------------------------------------------------------------------
+
+export interface HostCheckoutBindingRow { source_id: string; local_path: string; relative_path: string }
+export const HOST_CHECKOUT_BINDINGS_SQL = `SELECT b.source_id, h.local_path, b.relative_path
+    FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
+    WHERE b.source_id=ANY($1::text[])`;
+/** Where each of the sources is checked out on host `hostId`: its worktree's path on that host and its path inside it (no row: none). */
+export async function listHostCheckoutBindings(raw: EngineRawRead, sourceIds: readonly string[], hostId: string): Promise<HostCheckoutBindingRow[]> {
+  return raw<HostCheckoutBindingRow>(HOST_CHECKOUT_BINDINGS_SQL, [[...sourceIds], hostId]);
 }
 
 export interface RunningClaimOwnerRow { source_id: string; owner: unknown; lapsed: boolean | null }

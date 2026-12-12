@@ -4527,6 +4527,7 @@
         "listHeldFenceCells": "none",
         "listHeldGenerationRows": "none",
         "listHeldRows": "none",
+        "listHostCheckoutBindings": "none",
         "listHostConsumerRows": "none",
         "listIdentityDecisions": "none",
         "listImportOriginDirs": "none",

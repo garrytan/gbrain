@@ -18,12 +18,10 @@ import { passHealth, readLivePassRows, type PassHealth, type PassRow } from './s
 export interface PassReading { source_id: string; row: PassRow; head: string | null; health: PassHealth }
 
 /** HEAD of each source's checkout on this host, or null when this host has none or Git cannot read it. */
-export async function readCheckoutHeads(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: readonly string[]): Promise<Map<string, string | null>> {
+export async function readCheckoutHeads(engine: Pick<BrainEngine, 'listHostCheckoutBindings'>, sourceIds: readonly string[]): Promise<Map<string, string | null>> {
   const heads = new Map<string, string | null>(sourceIds.map(id => [id, null]));
   if (!sourceIds.length) return heads;
-  const rows = await engine.executeRaw<{ source_id: string; local_path: string; relative_path: string }>(`SELECT b.source_id, h.local_path, b.relative_path
-    FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
-    WHERE b.source_id=ANY($1::text[])`, [[...sourceIds], hostIdFor(engine)]);
+  const rows = await engine.listHostCheckoutBindings(sourceIds, hostIdFor(engine));
   for (const row of rows) {
     const out = hardenedGitSync(resolve(row.local_path, row.relative_path), ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { timeoutMs: 10_000, maxBytes: 4096 });
     heads.set(row.source_id, out.ok ? out.stdout.toString('utf8').trim() || null : null);
@@ -35,7 +33,7 @@ export async function readCheckoutHeads(engine: Pick<BrainEngine, 'executeRaw'>,
  * The pass rows of the sources' live incarnations with their health. `stalledMs`: an open pass whose row has not moved
  * for that long reads `open_stalled` (Infinity: never). `head: false` skips the HEAD read (no `nothing_pending` test).
  */
-export async function readPassReadings(engine: Pick<BrainEngine, 'executeRaw' | 'readLiveSyncPassRows'>, opts: { sourceIds?: readonly string[]; now?: number; stalledMs?: number; head?: boolean } = {}): Promise<PassReading[]> {
+export async function readPassReadings(engine: Pick<BrainEngine, 'listHostCheckoutBindings' | 'readLiveSyncPassRows'>, opts: { sourceIds?: readonly string[]; now?: number; stalledMs?: number; head?: boolean } = {}): Promise<PassReading[]> {
   const rows = await readLivePassRows(engine, opts.sourceIds);
   if (!rows.size) return [];
   const heads = opts.head === false ? new Map<string, string | null>() : await readCheckoutHeads(engine, [...rows.keys()]);

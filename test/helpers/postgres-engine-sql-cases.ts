@@ -239,6 +239,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listNotifierHostSourceRows': OOS.c1_journal,
   'listReservationsAfter': OOS.c1_journal,
   'listManagedSyncBacklogHeaders': OOS.c1_journal,
+  'listHostCheckoutBindings': OOS.c1_journal,
   'listSourceBindingsForMovement': OOS.c1_journal,
   'readHeldCoverageRows': OOS.c1_journal,
   'readLiveSyncJobId': OOS.c1_journal,
