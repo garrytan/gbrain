@@ -31,6 +31,7 @@ pub mod fjall_kv;
 pub mod format;
 pub mod git_gap_census;
 pub mod journal;
+pub(crate) mod js_number;
 pub(crate) mod jsonb;
 pub(crate) mod jsonb_exact;
 pub(crate) mod keyed_index;

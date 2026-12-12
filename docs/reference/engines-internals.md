@@ -1251,6 +1251,9 @@ way PGLite does, refuses `engine_capability_missing` and writes nothing. These a
   text); the member passes a non-empty answer through;
 - a `getChunks` or `getChunkPage` over more than one distinct `sourceIds` entry;
 - a vector search with `where`, a date bound, `minTrust` or `suppressFlagged` (`rust/docs/store/vectors.md`);
+- a source-scoped vector search whose offset plus candidate window `max(limit * 5, 100)` passes 42,949,672, unless
+  `vectorLegacyGuard` is set or the column has no HNSW index (the SQL engines answer it differently by the scope's
+  share of pages; `rust/docs/store/vectors.md`, "Differences from PGLite");
 - an input of a raw-data, page-operation, salience, facts, ontology, chronicle or code-edge read the store cannot
   reproduce, including a privacy policy wider than the store's (each `rust/docs/store/*.md` page lists them);
 - a keyword or title search with a CJK query, a text search configuration other than `english`, a truthy

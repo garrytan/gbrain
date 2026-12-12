@@ -387,6 +387,257 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector refuses an offset its statement cannot represent, with the message the SQL engines raise',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // The statement is `LIMIT offset + max(limit * 5, 100) OFFSET offset`. An unscoped, unfiltered search takes the
+      // index-walk form, which also sets `hnsw.max_scan_tuples` to max(2000, 2 * that window) as an int4; a search
+      // narrowed by a page type uses bigint parameters. A value neither can hold is refused, never saturated into an
+      // empty page. The refusal is the same on an empty and on a populated store, so the case runs on both.
+      const OFFSETS: Array<[string, number]> = [
+        ['zero', 0], ['one', 1], ['1073741723', 1073741723], ['1073741724', 1073741724], ['2^31-1', 2 ** 31 - 1], ['2^31', 2 ** 31],
+        ['2^53', 2 ** 53], ['2^63-1', 2 ** 63 - 1], ['2^63', 2 ** 63], ['1e19', 1e19], ['1e21', 1e21],
+        ['epsilon', Number.EPSILON], ['1.5', 1.5], ['2813227656015.5312', 2813227656015.5312],
+        ['-1', -1], ['Infinity', Infinity], ['-Infinity', -Infinity],
+      ];
+      const query = basisEmbedding(7);
+      const outcome = async (opts: Record<string, unknown>) => {
+        const out: Record<string, string> = {};
+        for (const [name, offset] of OFFSETS) {
+          try {
+            const rows = await engine.searchVector(query, { limit: 20, offset, ...opts });
+            out[name] = `ok ${rows.map((r) => r.slug).join(',')}`;
+          } catch (e) {
+            out[name] = `refused ${(e as Error).message}`;
+          }
+        }
+        return out;
+      };
+      const probe = async () => ({ walk: await outcome({}), narrowed: await outcome({ type: 'note' }), emptyWhere: await outcome({ where: {} }) });
+      const empty = await probe();
+      await seedPage(engine, {
+        slug: 'notes/probe',
+        input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+        chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+      });
+      const populated = await probe();
+      // The refusals do not depend on what is stored.
+      for (const [name, text] of Object.entries(populated.walk)) {
+        if (text.startsWith('refused')) expect(empty.walk[name]).toBe(text);
+      }
+      for (const [name, text] of Object.entries(populated.narrowed)) {
+        if (text.startsWith('refused')) expect(empty.narrowed[name]).toBe(text);
+      }
+      // A window past int4 is refused by the walk statement but a bigint statement holds it.
+      expect(populated.walk['2^31']).toStartWith('refused');
+      expect(populated.walk['1e21']).toStartWith('refused');
+      expect(populated.narrowed['2^31']).toBe('ok ');
+      expect(populated.narrowed['2^63']).toStartWith('refused');
+      // The SQL builder reads any `where` as a narrowing, an empty object included, so it takes the bigint statement.
+      expect(populated.emptyWhere).toEqual(populated.narrowed);
+      return { empty, populated };
+    },
+  );
+
+  parityTest(
+    'searchVector takes its offset statement from the column, not from the length of the query vector',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A query wider than an HNSW index holds still takes the index-walk statement for the default column, so a
+      // fraction is refused as an integer, not as a bigint.
+      const error = await engine.searchVector(new Float32Array(2001).fill(1), { limit: 20, offset: 1.5 }).then(() => null, (e: unknown) => e);
+      expect((error as Error).message).toBe('invalid input syntax for type integer: "101.5"');
+      return (error as Error).message;
+    },
+  );
+
+  // A source-scoped search runs the index walk or a plain pool statement, chosen by the scope's share of the stored pages
+  // (planner statistics and an asynchronous count the SQL engines keep), so its statement depends on state the Rust store
+  // does not estimate. Up to SCOPED_WINDOW_LIMIT (2^31 / 50) for the offset plus the candidate window
+  // `max(limit * 5, 100)`, the walk setting `(offset + window) * 50` fits an int4 at the largest overfetch, so every
+  // statement holds the offset and all engines agree. Past it the SQL engines refuse in some states and answer [] in
+  // others; the Rust engine refuses all of them with a named capability refusal.
+  const SCOPED_WINDOW_LIMIT = 42_949_672;
+  // The largest offset that fits at each limit tried: limit 20 has a window of 100, limit 100 a window of 500.
+  const SCOPED_FIT: Array<[number, number]> = [[20, SCOPED_WINDOW_LIMIT - 100], [100, SCOPED_WINDOW_LIMIT - 500]];
+  const seedScopes = async (engine: BrainEngine, backend: string): Promise<void> => {
+    await seedPage(engine, {
+      slug: 'notes/probe', input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+      chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+    });
+    for (const id of ['big', 'tiny', 'mid']) await createSource(engine, backend as never, id);
+    const fill = async (source: string, count: number, basis: number) => {
+      for (let i = 0; i < count; i++) {
+        await seedPage(engine, {
+          slug: `notes/${source}-${i}`, input: { type: 'note', title: `${source} ${i}`, compiled_truth: 'probe.', timeline: '' },
+          chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(basis + (i % 3)) })],
+        }, { sourceId: source });
+      }
+    };
+    await fill('big', 30, 0); await fill('tiny', 1, 4); await fill('mid', 12, 2);
+  };
+  const SCOPES: Array<[string, string[]]> = [['all pages', ['big', 'mid', 'tiny', 'default']], ['large', ['big']], ['mid', ['mid']], ['tiny', ['tiny']]];
+
+  parityTest(
+    'searchVector with a source scope answers the same on every engine up to the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const [limit, fit] of SCOPED_FIT) {
+          for (const offset of [0, 1, 5, 1_000_000, 42_000_000, fit]) {
+            for (const opts of [{}, { type: 'note' }]) {
+              try {
+                const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `ok ${rows.map((r) => r.slug).join(',')}`;
+              } catch (e) {
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `refused ${(e as Error).message}`;
+              }
+            }
+          }
+        }
+      }
+      expect(out['all pages 20 0 {}']).toStartWith('ok notes/');
+      expect(Object.values(out).filter((v) => v.startsWith('refused'))).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope and the legacy guard holds an offset past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // The legacy guard turns the index walk off, so its statement binds bigint parameters and every engine answers an
+      // empty page. (A type filter or a `where` does not: a scoped search with one still walks for some scopes, and
+      // PGLite refuses it past the limit like an unfiltered one.)
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const opts of [{ vectorLegacyGuard: true }]) {
+          for (const [limit, offset] of [[20, 42_949_573], [100, 42_949_173], [20, 2 ** 31]] as Array<[number, number]>) {
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `ok ${rows.length} rows`;
+            } catch (e) {
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `refused ${(e as Error).message}`;
+            }
+          }
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector on a column with no HNSW index holds an offset past int4 and past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A column of more than 2000 dimensions gets no HNSW index, so the SQL builder takes the joined statement, which binds
+      // bigint parameters: every engine answers an empty page on an empty brain, scoped or not.
+      const embeddingColumn = { name: 'embedding', type: 'vector' as const, dimensions: 2001, embeddingModel: '' };
+      const out: Record<string, string> = {};
+      for (const opts of [{ limit: 20, offset: 2 ** 31 }, { limit: 20, offset: 42_949_573, sourceIds: ['default'] }, { limit: 20, offset: 2 ** 31, sourceIds: ['default'] }]) {
+        try {
+          const rows = await engine.searchVector(basisEmbedding(7), { ...opts, embeddingColumn });
+          out[JSON.stringify(opts)] = `ok ${rows.length} rows`;
+        } catch (e) {
+          out[JSON.stringify(opts)] = `refused ${(e as Error).message}`;
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope refuses an offset plus window the SQL statements may not hold, naming the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      // The first offset past each limit's fit, then offsets far past it.
+      const OFFSETS: Array<[number, number]> = [
+        ...SCOPED_FIT.map(([limit, fit]): [number, number] => [limit, fit + 1]),
+        ...[1.5e9, 2 ** 31, 2 ** 53, 1e21, Infinity].map((offset): [number, number] => [20, offset]),
+      ];
+      if (backend === 'rust') {
+        let last: unknown;
+        for (const [, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            // A type filter or a `where` (even an empty one) still walks for some scopes, so it is refused the same way.
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('42,949,672');
+              last = error;
+            }
+          }
+        }
+        // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
+        throw last;
+      }
+      // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The outcome
+      // is a hnsw.max_scan_tuples refusal (22023), an int4/bigint range refusal (22003), a bigint syntax refusal for a
+      // value such as 1e+21 (22P02, when the scope scan or the joined statement runs), or an empty page; it varies with
+      // the scope's share, the statistics and the call, so it is recorded as evidence, not compared across engines.
+      const evidence: string[] = [];
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            let outcome: string;
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds });
+              outcome = `ok ${rows.length} rows`;
+              expect(rows).toEqual([]);
+            } catch (e) {
+              const err = e as { code?: string; message: string };
+              outcome = `refused ${err.code ?? ''} ${err.message}`;
+              expect(['22023', '22003', '22P02']).toContain(err.code as string);
+            }
+            evidence.push(`${backend} | ${scopeName} | ${round} | limit ${limit} offset ${offset}: ${outcome}`);
+          }
+        }
+      }
+      console.log(`SCOPED_OFFSET_EVIDENCE\n${evidence.join('\n')}`);
+      return 'recorded';
+    },
+  );
+
+  parityTest(
+    'searchVector spells an out-of-range query value the way JavaScript prints it',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // `embedding` is typed Float32Array, whose values are float4 already: an oversized one is an Infinity and every engine
+      // says `infinite value not allowed in vector`. A plain number[] (a caller that skips the type) reaches pgvector with the
+      // number's JavaScript text, and pgvector refuses a value past float4 by that text, e.g. `"1e+39" is out of range`.
+      const VALUES: Array<[string, number]> = [
+        ['1e39', 1e39], ['-1e39', -1e39], ['3.5e38', 3.5e38], ['3.4028236e38', 3.4028236e38], ['1e300', 1e300], ['1.5e-7 is in range', 1.5e-7],
+      ];
+      const out: Record<string, string> = {};
+      for (const [name, value] of VALUES) {
+        for (const kind of ['plain', 'float32'] as const) {
+          const query: unknown = kind === 'plain' ? Array.from(basisEmbedding(7)) : basisEmbedding(7);
+          (query as number[])[1] = value;
+          try {
+            const rows = await engine.searchVector(query as Float32Array, { limit: 5 });
+            out[`${kind} ${name}`] = `ok ${rows.length}`;
+          } catch (e) {
+            out[`${kind} ${name}`] = `refused ${(e as Error).message}`;
+          }
+        }
+      }
+      expect(out['plain 1e39']).toBe('refused "1e+39" is out of range for type vector');
+      expect(out['plain 3.5e38']).toBe('refused "3.5e+38" is out of range for type vector');
+      expect(out['float32 1e39']).toBe('refused infinite value not allowed in vector');
+      expect(out['plain 1.5e-7 is in range']).toBe('ok 0');
+      return out;
+    },
+  );
+
+  parityTest(
     'getEmbeddingsByChunkIds returns stored vectors keyed by chunk id',
     { methods: ['putPage', 'getChunks', 'getEmbeddingsByChunkIds'] },
     async (engine) => {

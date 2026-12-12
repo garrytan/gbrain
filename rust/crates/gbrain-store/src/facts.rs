@@ -154,6 +154,7 @@ use crate::config::read_config;
 use crate::dream::int4;
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
+use crate::js_number::js_number;
 use crate::keyword::{
     FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches, ts_rank_cd,
     with_query_stack,
@@ -1156,15 +1157,6 @@ pub(crate) fn like(text: &str, pattern: &str, fold: bool) -> Result<bool> {
 /// A `REAL` read back: the shortest decimal that names the stored `f32`, as an `f64`.
 pub(crate) fn real(value: f32) -> f64 {
     format!("{value}").parse().unwrap_or(f64::from(value))
-}
-
-/// A JavaScript number as `String(n)` prints it, for the warning texts.
-fn js_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        format!("{}", n as i128)
-    } else {
-        format!("{n}")
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

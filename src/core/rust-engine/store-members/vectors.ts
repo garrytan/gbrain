@@ -12,6 +12,7 @@ import { clampSearchLimit } from '../../engine.ts';
 import type { TakeHit } from '../../engine.ts';
 import type { ReadEligibility } from '../../eligibility/policy.ts';
 import { normalizeEngineColumn } from '../../search/embedding-column.ts';
+import { hnswIndexExpected } from '../../vector-index.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
@@ -24,16 +25,18 @@ import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.t
 const VECTOR_FILTERS = [
   'limit', 'offset', 'type', 'types', 'exclude_slugs', 'exclude_slug_prefixes', 'include_slug_prefixes', 'detail',
   'language', 'symbolKind', 'sourceId', 'sourceIds', 'source_boosts', 'embeddingColumn', 'requireSafeChunks', 'excludePrivate',
+  'vectorLegacyGuard',
 ] as const;
 
 /**
- * Keys the vector statement never reads, or reads only to steer its HNSW candidate pool (`vectorLegacyGuard`,
- * `hnswIterativeScan`, `onVectorPoolMeta`), which an exact scan does not have. A date bound's `*Inclusive` flag does
- * nothing without the bound. `where`, `afterDate`, `beforeDate`, `minTrust` and `suppressFlagged` are absent: the store
+ * Keys the vector statement never reads, or reads only to steer its HNSW candidate pool (`hnswIterativeScan`,
+ * `onVectorPoolMeta`), which an exact scan does not have. `vectorLegacyGuard` is applied, not ignored: it picks the
+ * statement form, and with it the refusals an offset gets (an exact scan ranks the same either way). A date bound's
+ * `*Inclusive` flag does nothing without the bound. `where`, `afterDate`, `beforeDate`, `minTrust` and `suppressFlagged` are absent: the store
  * applies none of them, so a set one refuses. `excludePrivate` is served as the page policy (private-provenance.ts).
  */
 const VECTOR_IGNORED = [
-  'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
+  'onVectorPoolMeta', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase',
   'afterDateInclusive', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget',
   'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
@@ -45,8 +48,18 @@ const VECTOR_IGNORED = [
 const TAKES_IGNORED = [
   'minTrust', 'suppressFlagged', 'requireSafeChunks', 'offset', 'type', 'types', 'where', 'exclude_slugs',
   'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'embeddingColumn', 'afterDate', 'beforeDate', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
+  'embeddingColumn', 'afterDate', 'beforeDate', 'vectorLegacyGuard', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
 ] as const;
+
+/**
+ * The largest offset plus candidate window a source-scoped search is answered at: 2^31 / 50. The SQL engines walk the
+ * index for a scoped search too, and set `hnsw.max_scan_tuples` to `(offset + max(limit * 5, 100)) * overfetch` as an
+ * int4, with an overfetch of up to 50 for a small scope. Whether a given scoped search walks, and its overfetch, depend
+ * on the scope's share of the stored pages (planner statistics and an asynchronous count), which the store does not
+ * estimate. So past this sum the SQL engines refuse in some states and answer an empty page in others; this engine
+ * refuses in all of them rather than pick one. Up to it every statement holds the offset and all engines agree.
+ */
+const SCOPED_WINDOW_LIMIT = 42_949_672;
 
 /** The SQL module's source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */
 function sourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown[] | null {
@@ -72,11 +85,14 @@ function sourceFactors(boosts: Record<string, number>, detail: unknown): Array<[
     .sort((a, b) => b[0].length - a[0].length);
 }
 
-/** The model the statement's guard binds: the column's embedding model, or none (`embeddingModel || null`). */
-function guardModel(column: SearchOpts['embeddingColumn']): string | null {
+/**
+ * The model the statement's guard binds (the column's embedding model, or none: `embeddingModel || null`), and whether
+ * the SQL builder expects an HNSW index on the column (`hnswIndexExpected`), which decides the offset statement.
+ */
+function guardColumn(column: SearchOpts['embeddingColumn']): { model: string | null; indexed: boolean } {
   const resolved = normalizeEngineColumn(column);
   if (resolved.name !== 'embedding') refuseMember('searchVector', `embedding column ${resolved.name}`);
-  return resolved.embeddingModel || null;
+  return { model: resolved.embeddingModel || null, indexed: hnswIndexExpected(resolved.type, resolved.dimensions) };
 }
 
 /** An empty `where` adds no clause; any other refuses (the store applies no frontmatter predicates). */
@@ -88,7 +104,7 @@ function refuseUnapplied(opts: SearchOpts): SearchOpts {
 
 export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOpts], SearchResult[]> = async (brain, embedding, opts = {}) => {
   const o = takeOptions('searchVector', refuseUnapplied(opts), VECTOR_FILTERS, VECTOR_IGNORED) as SearchOpts;
-  const model = guardModel(o.embeddingColumn);
+  const { model, indexed } = guardColumn(o.embeddingColumn);
   // The store keeps one vector column, `embedding`; a brain whose config routes vectors to another column is refused
   // as the embedding members refuse it, not answered from the wrong space.
   for (const key of ['search_embedding_column', 'embedding_columns']) {
@@ -114,12 +130,23 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     detail: o.detail === 'low' ? 'low' : null,
     language: o.language || null,
     symbolKind: o.symbolKind || null,
+    where_given: !!opts.where,
+    unindexed_column: !indexed,
     source_ids: sourceScope(o),
     model,
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
     require_safe_chunks: requiresSafeChunks(o),
     exclude_private: policy ?? null,
+    vector_legacy_guard: o.vectorLegacyGuard === true,
   };
+  // A scoped search past the limit is refused by name, never answered with an empty page the SQL engines may not give.
+  // Only the index walk sets the int4 scan limit. The legacy guard and a column with no HNSW index turn it off, so
+  // those statements bind bigint parameters and hold the offset on every engine. A type filter or a `where` does not: a
+  // scoped search with one still walks for some scopes.
+  const walkable = !(o.vectorLegacyGuard || !indexed);
+  if (walkable && options.source_ids && Number(o.offset || 0) + Math.max(limit * 5, 100) > SCOPED_WINDOW_LIMIT) {
+    refuseMember('searchVector', `source-scoped offset plus candidate window above ${SCOPED_WINDOW_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
+  }
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
   // PGLite's undated hit carries both date keys as null; a zero vector's score is NaN, which JSON carries as null.
