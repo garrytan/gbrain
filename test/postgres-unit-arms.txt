@@ -217,6 +217,7 @@ test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/edge-inputs.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
