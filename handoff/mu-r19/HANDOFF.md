@@ -24,7 +24,7 @@ fence replies), image inputs, takes, chronicle, links, the private gate, househo
 `as:<member>` cursor), lean metadata, output redaction, learned decisions, memory settings, run_doctor, extract_facts
 origin, the context_pack core block, held paths, list_pages tags, and about 20 small ops. A member-bound stdio server
 and a remote caller with no source grant no longer pack another member's personal-source core page. Trusted local
-callers, the remote owner and fully entitled callers read as before. The four behaviour changes are listed in
+callers, the remote owner and fully entitled callers read as before. The behaviour changes are listed in
 `inventory-r19.md` "Behaviour changes to note" (A1 `--all-sources` narrowing, open_loops `all_sources`, E2 delta
 cursor, D1 `sync_brain` refused under `--as`). Round 5 robustness fixes (Astra M04-M19) make bad input and failed
 transactions answer with typed errors instead of panics, silent cuts or live transactions.

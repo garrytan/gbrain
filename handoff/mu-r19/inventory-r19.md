@@ -134,6 +134,9 @@ the caller's sources; no row reaches the caller. No `ctx.remote` read was added.
   to default plus federated sources. This matches the owner's remote key with no source grant. Local, remote-key and
   member output is unchanged.
 - A1: `open_loops` with `all_sources` no longer refuses a preview.
+- A1: a `--as <member>` preview no longer shows guest marks from a source that only the member's granted key reads;
+  it shows what a key bound to that member with no source grant shows (test guest-notes-stamp-access (d), 839b10b463,
+  9feab09a97).
 - E2: `delta` under `--as` keeps its own cursor (`as:<member>`), apart from the operator's local cursor.
 - D1: `sync_brain` under `--as` is refused with the member key's `unknown_tool` reply.
 
