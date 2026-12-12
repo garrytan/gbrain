@@ -207,6 +207,8 @@ for (const kind of testBackends()) {
         get(t, k) {
           if (k === 'executeRaw') return async (sql: string, params?: unknown[]) => { if (match(sql)) throw new Error('simulated read failure'); return t.executeRaw(sql, params as never); };
           if (k === 'getHealth' && match('getHealth')) return async () => { throw new Error('simulated read failure'); };
+          // The archive ledger is read through typed config reads (listConfigKeys, getConfigValues), not executeRaw.
+          if ((k === 'listConfigKeys' || k === 'getConfigValues') && match('config')) return async () => { throw new Error('simulated read failure'); };
           const v = (t as unknown as Record<PropertyKey, unknown>)[k];
           return typeof v === 'function' ? v.bind(t) : v;
         },

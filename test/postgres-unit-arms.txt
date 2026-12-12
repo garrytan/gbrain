@@ -242,6 +242,7 @@ test/engine-parity/fact-preimages-direct.test.ts
 test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/fact-relevance-direct.test.ts
 test/engine-parity/fact-subject-reads-direct.test.ts
+test/engine-parity/fact-withdrawal-subject.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
 test/engine-parity/facts-quoted-page-matches.test.ts
 test/engine-parity/facts.test.ts
@@ -361,6 +362,7 @@ test/engine-parity/part7b-74-c1.test.ts
 test/engine-parity/part7b-74-c2.test.ts
 test/engine-parity/part7b-76.test.ts
 test/engine-parity/part8-83-served.test.ts
+test/engine-parity/part8-84-served.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts

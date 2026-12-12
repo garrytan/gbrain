@@ -91,6 +91,13 @@ export const FAMILIES: Record<string, readonly string[]> = {
   segmented_body_p8_83: ['readRetiredChunkVectors'],
   takes_p8_83: ['countTakes'],
   write_misc_p8_83: ['countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages', 'countGitGapUnreadFacts', 'listGitGapNewestPages', 'markTransactionReadOnly', 'readGitGapPageBatch', 'readGitGapSourceRow', 'readGitGapSourceRows', 'writeOpCheckpointRecord'],
+  // part8-84
+  chunks_p8_84: ['listSymbolChunkIds', 'listWalkChunkRows'],
+  facts_p8_84: ['hasFactWithdrawalForSubject'],
+  health_p8_84: ['countChunksBySource', 'countLivePagesBySource', 'readEmbedBacklogRows'],
+  minion_queue_p8_84: ['countJobsByStatus', 'readEmbedBackfillBySource', 'readLastSyncJob', 'readSourceJobCounts'],
+  pages_p8_84: ['detachPageOrigin', 'listLiveOriginPages', 'listLiveSlugOrigins', 'listPathTwinSlugs', 'listRepairScanPages', 'readFirstLiveSlugAtPath', 'readRenameIdentityRows'],
+  persistence_journal_p8_84: ['readFirstDue'],
   // part7b-76
   part7b_76_journal: ['readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon'],
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
