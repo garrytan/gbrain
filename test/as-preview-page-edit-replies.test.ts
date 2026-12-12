@@ -129,5 +129,15 @@ for (const kind of testBackends()) {
       expect(seen.remote).toContain('tail_changed');
       expect({ remote: digest(seen.remote), as: digest(seen.as), local: digest(seen.local) }).toEqual({ remote: false, as: false, local: true });
     }, 120_000);
+
+    test('edit_page of a segmented page: the reply carries no stored byte offsets for --as, as for the member\'s key', async () => {
+      for (const who of ['remote', 'as', 'local']) await seed(`notes/zqsegopen-${who}`, note('Open segmented ledger', `zqsegplain marker line.\n\n${conversationBody(1_200_000, { seed: 22 })}\n`));
+      const edit = async (who: string) => ({ slug: `notes/zqsegopen-${who}`, request_id: randomUUID(), expected_revision: await revision(`notes/zqsegopen-${who}`),
+        edits: [{ old_text: 'zqsegplain marker', new_text: `zqsegdone ${who}` }] });
+      const seen = { remote: await remote('edit_page', await edit('remote')), as: await as('edit_page', await edit('as')), local: await local('edit_page', await edit('local')) };
+      for (const who of ['remote', 'as', 'local'] as const) expect(seen[who]).toContain(`zqsegdone ${who}`);
+      const offsets = (t: string) => t.includes('diff_scope');
+      expect({ remote: offsets(seen.remote), as: offsets(seen.as), local: offsets(seen.local) }).toEqual({ remote: false, as: false, local: true });
+    }, 300_000);
   });
 }
