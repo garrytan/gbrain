@@ -23,6 +23,7 @@ import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
 import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
+import { appliesHiddenCitationPolicy } from './search/private-visibility.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
 function withPolicyGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
@@ -159,9 +160,10 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
   if (op.mutating !== true && !RECEIPT_READS.has(op.name)) return handler;
   return async (ctx, params) => {
     const result = await handler(ctx, params);
-    if (ctx.remote === false || typeof ctx.engine?.executeRaw !== 'function') return result;
+    // A --as preview reads the reply as its member does (remote stays false for its write trust).
+    if (!appliesHiddenCitationPolicy(ctx) || typeof ctx.engine?.executeRaw !== 'function') return result;
     const grant = op.mutating === true ? ctx.auth?.privateFacts?.sources : undefined;
-    return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, ctx.remote, result, grant);
+    return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, true, result, grant);
   };
 }
 
