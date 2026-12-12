@@ -471,7 +471,7 @@ impl Store {
         let read = self.read()?;
         let blank = |v: &Option<String>| {
             v.as_deref()
-                .is_none_or(|t| t.trim_matches(crate::facts::privacy::EDGE_SPACE).is_empty())
+                .is_none_or(|t| crate::text_rules::js_trim(t).is_empty())
         };
         let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
         for page in crate::pages::all_pages(&*read)? {

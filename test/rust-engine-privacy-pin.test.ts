@@ -34,6 +34,9 @@ import {
 const RUST_FILE = 'rust/crates/gbrain-store/src/facts/privacy.rs';
 // test-reads-source-ok[structural]: the Rust policy is hand-written beside the SQL rendering, so its constants are read from the source they must equal.
 const RUST = readFileSync(join(import.meta.dir, '..', RUST_FILE), 'utf8');
+const TEXT_RULES_FILE = 'rust/crates/gbrain-store/src/text_rules.rs';
+// test-reads-source-ok[structural]: `is_edge_space` is the Rust side of EDGE_WHITESPACE, hand-written beside it, so the set is read from the source it must equal.
+const TEXT_RULES_RUST = readFileSync(join(import.meta.dir, '..', TEXT_RULES_FILE), 'utf8');
 // The owner-only rule itself (flag, kinds, the fact and page tests) lives in owner_only.rs, which privacy.rs calls.
 const OWNER_ONLY_RUST_FILE = 'rust/crates/gbrain-store/src/owner_only.rs';
 // test-reads-source-ok[structural]: the Rust owner-only rule is hand-written beside the SQL rendering, so its constants are read from the source they must equal.
@@ -120,12 +123,17 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
   });
 
   test('the edge whitespace is the same set on both sides', () => {
-    const block = RUST.match(/const EDGE_SPACE:[^=]*=\s*&\[([\s\S]*?)\];/);
-    expect(block, `privacy.rs has no EDGE_SPACE list. ${HOW}`).not.toBeNull();
-    const escapes: Record<string, number> = { t: 9, n: 10, r: 13 };
-    const rust = [...block![1]!.matchAll(/'(\\u\{([0-9A-Fa-f]+)\}|\\([tnr])|.)'/g)].map(m => (m[2] ? parseInt(m[2], 16) : m[3] ? escapes[m[3]]! : m[1]!.codePointAt(0)!));
+    const block = TEXT_RULES_RUST.match(/pub\(crate\) fn is_edge_space\(c: char\) -> bool \{\s*matches!\(\s*c,([\s\S]*?)\n    \)/);
+    expect(block, `text_rules.rs has no is_edge_space. ${HOW}`).not.toBeNull();
+    const point = (lit: string) => (lit.startsWith('\\u{') ? parseInt(lit.slice(3, -1), 16) : lit.codePointAt(0)!);
+    const rust: number[] = [];
+    for (const m of block![1]!.matchAll(/'(\\u\{[0-9A-Fa-f]+\}|.)'(?:\s*\.\.=\s*'(\\u\{[0-9A-Fa-f]+\}|.)')?/g)) {
+      const lo = point(m[1]!);
+      const hi = m[2] ? point(m[2]) : lo;
+      for (let cp = lo; cp <= hi; cp++) rust.push(cp);
+    }
     const ts = [...EDGE_WHITESPACE].map(c => c.codePointAt(0)!);
-    expect(rust.sort((a, b) => a - b), `EDGE_WHITESPACE differs from ${RUST_FILE}. ${HOW}`).toEqual(ts.sort((a, b) => a - b));
+    expect(rust.sort((a, b) => a - b), `EDGE_WHITESPACE differs from ${TEXT_RULES_FILE}. ${HOW}`).toEqual(ts.sort((a, b) => a - b));
   });
 
   test('the owner-only source flag and kinds are the ones privacy.rs reads', () => {

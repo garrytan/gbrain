@@ -176,8 +176,8 @@ Rust guesses and gaps (1x parity):
 - A NUL byte in any text argument refuses with `invalid_argument`, as Postgres refuses one in `text`.
 - A negative `limit` refuses with `invalid_argument`; Postgres raises `LIMIT must not be negative`.
 - The shared `WithdrawalMatcher` supplies the facts family's current and v1 hashes from the persisted seed context.
-  Its native fold's `pg_lower_char` follows the code points probed on PGLite (`LOWER_KEEP`); a Postgres built with a
-  different Unicode table can differ.
+  Its native fold's `pg_lower_char` (`text_rules.rs`) follows the code points probed on PGLite (`NOT_LOWERCASED`); a
+  Postgres built with a different Unicode table can differ.
 
 `listPendingContradictions` (the `trust review` read of a pending `decide_proposals` pair of two active facts) is the
 decide-proposals family's `list_pending_contradictions` (eval-capture, `eval_capture/decide_proposals.rs`): the pending

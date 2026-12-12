@@ -14,7 +14,9 @@ fn case_entry(c: char) -> Option<(char, char)> {
     Some((char::from_u32(lower)?, char::from_u32(upper)?))
 }
 
-/// `lower(chr(c))`: one character, from PGLite's table.
+/// `lower(chr(c))`: one character, from PGLite's table. Production lowers through
+/// `crate::text_rules::pg_lower_char`; a test holds the two equal on every code point.
+#[cfg(test)]
 pub(crate) fn lower_char(c: char) -> char {
     case_entry(c).map_or(c, |e| e.0)
 }
@@ -25,24 +27,14 @@ pub(crate) fn upper_char(c: char) -> char {
     case_entry(c).map_or(c, |e| e.1)
 }
 
-/// `lower(text)`: every character mapped on its own (the libc provider has no multi-character mappings).
-pub(crate) fn pg_lower(text: &str) -> String {
-    text.chars().map(lower_char).collect()
-}
+pub(crate) use crate::text_rules::pg_lower;
 
 /// `btrim(text)`: strips the space character (U+0020) only, never other whitespace.
 pub(crate) fn btrim(text: &str) -> &str {
     text.trim_matches(' ')
 }
 
-/// The `[[:space:]]` class: 9-13, 32, 133, 8192-8198, 8200-8202, 8232, 8233, 8287 and 12288.
-/// Unlike JavaScript's `\s` it holds U+0085 and not U+00A0, U+1680, U+2007, U+202F or U+FEFF.
-pub(crate) fn is_pg_space(c: char) -> bool {
-    matches!(
-        c as u32,
-        9..=13 | 32 | 133 | 8192..=8198 | 8200..=8202 | 8232 | 8233 | 8287 | 12288
-    )
-}
+pub(crate) use crate::text_rules::is_pg_space;
 
 /// Does text character `t` match pattern character `p`? Case-sensitive: equality. Case-insensitive
 /// (`~*`): `t` is `lower(p)` or `upper(p)`. The text is not folded, and a title-case pattern
@@ -184,6 +176,20 @@ mod tests {
         assert_eq!(lower_char('\u{24B6}'), '\u{24B6}');
         assert_eq!(upper_char('\u{1F80}'), '\u{1F88}');
         assert_eq!(lower_char('\u{212A}'), 'k');
+    }
+
+    /// The table-driven `lower_char` and the shared `pg_lower_char` (Rust's mapping minus the
+    /// `NOT_LOWERCASED` ranges) are two derivations of one PGLite rule: they agree everywhere.
+    #[test]
+    fn the_case_table_agrees_with_the_shared_lower_on_every_code_point() {
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            assert_eq!(
+                lower_char(c),
+                crate::text_rules::pg_lower_char(c),
+                "{:X}",
+                c as u32
+            );
+        }
     }
 
     #[test]

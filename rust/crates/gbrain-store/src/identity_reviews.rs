@@ -26,6 +26,7 @@ use crate::identity_auto::{
     AutoPlan, KeyTokens, Members, generation, link_planned, page_matches_tokens, unlink_broken,
     unlink_covered,
 };
+use crate::jsonb::key_cmp;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
@@ -202,11 +203,6 @@ fn membership(read: &dyn KvRead, page: &PageRecord) -> Result<Option<IdentityRec
     Ok(record(read, page.id)?.filter(|r| r.source_id == page.source_id))
 }
 
-/// jsonb's key order: shorter keys first, then byte order.
-fn jsonb_key_order(a: &String, b: &String) -> std::cmp::Ordering {
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
 impl Store {
     /// `listEntityKeyRows(opts)`: live, unretired pages of the types in sources that are not
     /// archived, with only the named frontmatter keys the page carries (a JSON null value counts),
@@ -251,7 +247,7 @@ impl Store {
         }
         let types: HashSet<&str> = opts.types.iter().map(String::as_str).collect();
         let mut wanted: Vec<String> = opts.keys.clone();
-        wanted.sort_by(jsonb_key_order);
+        wanted.sort_by(|a, b| key_cmp(a, b));
         wanted.dedup();
         let after = opts
             .after
@@ -687,7 +683,7 @@ mod tests {
     #[test]
     fn jsonb_orders_shorter_keys_first() {
         let mut keys = vec!["emails".to_string(), "email".to_string(), "b".to_string()];
-        keys.sort_by(jsonb_key_order);
+        keys.sort_by(|a, b| key_cmp(a, b));
         assert_eq!(keys, ["b", "email", "emails"]);
     }
 }

@@ -2,6 +2,7 @@
 use super::link_temporal::*;
 use crate::facts::PrivacyPolicy;
 use crate::kv::KvWrite;
+use crate::text_rules::utf16_cmp;
 use crate::{Result, StoreError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -168,9 +169,6 @@ fn stints(events: &[Event], present: i64, state: bool) -> Vec<Stint> {
         merged.push(s);
     }
     merged
-}
-fn utf16_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
 }
 fn hash(a: &[&AssertionRow], t: &[&TransitionRow]) -> String {
     let mut parts: Vec<String> = a

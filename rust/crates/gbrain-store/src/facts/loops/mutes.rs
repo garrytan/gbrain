@@ -20,11 +20,11 @@
 use super::{LoopRecord, MUTE_RECHECK, MUTED, all_rows, row_key};
 use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
-use crate::facts::pg_lower_char;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::next_id;
 use crate::sources::require_source;
+use crate::text_rules::pg_lower_char;
 use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -152,6 +152,7 @@ pub mod synopsis_tier;
 pub mod tail_reads;
 pub mod takes;
 pub mod telemetry;
+mod text_rules;
 pub mod timeline_queries;
 pub mod transactions;
 pub mod trust;

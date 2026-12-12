@@ -260,26 +260,10 @@ pub(crate) fn effect_totals(read: &dyn KvRead, request_id: &str) -> Result<(i64,
     ))
 }
 
-/// The whitespace `btrim` strips in the gate (ASCII space and controls, and the Unicode spaces the
-/// statement lists when the server encoding is UTF8).
-fn gate_space(c: char) -> bool {
-    matches!(
-        c,
-        ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
-
 /// Whether a config value turns a switch off: trimmed, ASCII letters lowered, one of
 /// `false`, `0`, `no`, `off`.
 fn switched_off(value: &str) -> bool {
-    let lowered = value.trim_matches(gate_space).to_ascii_lowercase();
+    let lowered = crate::text_rules::js_trim(value).to_ascii_lowercase();
     matches!(lowered.as_str(), "false" | "0" | "no" | "off")
 }
 

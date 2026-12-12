@@ -162,6 +162,7 @@ use crate::kv::{KvRead, KvWrite, for_each_prefix_paged, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{next_id, read_page};
 use crate::sources::read_source;
+use crate::text_rules::{js_number_plain, pg_lower_char};
 use crate::timeline_queries::timestamptz_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::{OriginStamp, StampRow, TrustPolicy, TrustTable, TrustTier, WriteTrust, stamp};
@@ -1029,68 +1030,6 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 // ---------------------------------------------------------------------------------------------
 // Postgres text functions the members use.
 
-/// Code points Postgres `lower()` leaves alone that Rust's `char::to_lowercase` maps (the two
-/// Unicode tables differ). Probed on PGLite.
-const LOWER_KEEP: [(u32, u32); 41] = [
-    (0x1C89, 0x1C89),
-    (0x24B6, 0x24CF),
-    (0x2C2F, 0x2C2F),
-    (0xA7C0, 0xA7C0),
-    (0xA7C7, 0xA7C7),
-    (0xA7C9, 0xA7C9),
-    (0xA7CB, 0xA7CC),
-    (0xA7CE, 0xA7CE),
-    (0xA7D0, 0xA7D0),
-    (0xA7D2, 0xA7D2),
-    (0xA7D4, 0xA7D4),
-    (0xA7D6, 0xA7D6),
-    (0xA7D8, 0xA7D8),
-    (0xA7DA, 0xA7DA),
-    (0xA7DC, 0xA7DD),
-    (0xA7E2, 0xA7E2),
-    (0xA7F5, 0xA7F5),
-    (0xAB6C, 0xAB6D),
-    (0x10570, 0x1057A),
-    (0x1057C, 0x1058A),
-    (0x1058C, 0x10592),
-    (0x10594, 0x10595),
-    (0x10D50, 0x10D65),
-    (0x16EA0, 0x16EB8),
-    (0x1DF40, 0x1DF40),
-    (0x1DF48, 0x1DF48),
-    (0x1DF4A, 0x1DF4A),
-    (0x1DF4D, 0x1DF4D),
-    (0x1DF51, 0x1DF51),
-    (0x1DF68, 0x1DF68),
-    (0x1DF6A, 0x1DF6A),
-    (0x1DF6C, 0x1DF6C),
-    (0x1DF6E, 0x1DF6E),
-    (0x1DF72, 0x1DF72),
-    (0x1DF74, 0x1DF74),
-    (0x1DF76, 0x1DF76),
-    (0x1DF78, 0x1DF78),
-    (0x1DF7A, 0x1DF7A),
-    (0x1DF7C, 0x1DF7C),
-    (0x1DF7E, 0x1DF7E),
-    (0xFEFF, 0xFEFF),
-];
-
-/// Postgres `lower()` of one code point: one code point out, the first of the full mapping
-/// ('İ' gives 'i').
-pub(crate) fn pg_lower_char(c: char) -> char {
-    let cp = c as u32;
-    if LOWER_KEEP.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp)) {
-        return c;
-    }
-    c.to_lowercase().next().unwrap_or(c)
-}
-
-/// `[[:space:]]` in a Postgres regular expression.
-#[cfg(test)]
-fn pg_space(c: char) -> bool {
-    matches!(c as u32, 9..=13 | 32 | 133 | 8192..=8198 | 8200..=8202 | 8232 | 8233 | 8287 | 12288)
-}
-
 /// `text LIKE pattern` (or `ILIKE` when `fold`) with `\` as the escape character. A pattern that
 /// ends with the escape character refuses, as Postgres does.
 pub(crate) fn like(text: &str, pattern: &str, fold: bool) -> Result<bool> {
@@ -1158,15 +1097,6 @@ pub(crate) fn like(text: &str, pattern: &str, fold: bool) -> Result<bool> {
 /// A `REAL` read back: the shortest decimal that names the stored `f32`, as an `f64`.
 pub(crate) fn real(value: f32) -> f64 {
     format!("{value}").parse().unwrap_or(f64::from(value))
-}
-
-/// A JavaScript number as `String(n)` prints it, for the warning texts.
-fn js_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e21 {
-        format!("{}", n as i128)
-    } else {
-        format!("{n}")
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2656,8 +2586,8 @@ fn link_supersessions(
         }
         let prefix = format!(
             "{name} row {}: \"superseded by #{}\"",
-            js_number(own),
-            js_number(target_row)
+            js_number_plain(own),
+            js_number_plain(target_row)
         );
         let warning = if target_row == own {
             Some(format!(
@@ -2722,13 +2652,6 @@ mod tests {
     use super::*;
     use crate::kv::KvRead;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn lower_and_the_space_class_match_pglite_on_every_code_point() {
-        use crate::fingerprint_fixture::{lower_mismatches, space_mismatches};
-        assert_eq!(lower_mismatches(pg_lower_char), Vec::<String>::new());
-        assert_eq!(space_mismatches(pg_space), Vec::<String>::new());
-    }
 
     #[test]
     fn a_day_text_is_utc_midnight_and_an_iso_time_is_kept() {

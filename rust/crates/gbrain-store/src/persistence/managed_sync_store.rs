@@ -37,20 +37,10 @@ use serde_json::{Map, Value, json};
 /// `state IN ('queued','running','recovering')`.
 const OPEN: [&str; 3] = ["queued", "running", "recovering"];
 
-/// The unbound-source predicate's edge whitespace (`edge-whitespace.ts`): ASCII space and controls, and the Unicode
-/// spaces the importer trims.
-fn edge_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{20}' | '\u{09}'..='\u{0d}' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
-    )
-}
-
 fn blank(value: &Option<String>) -> bool {
     value
         .as_deref()
-        .is_none_or(|v| v.trim_matches(edge_space).is_empty())
+        .is_none_or(|v| crate::text_rules::js_trim(v).is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------

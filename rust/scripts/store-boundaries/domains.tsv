@@ -27,6 +27,7 @@ relations	core
 snapshot	core
 swap_fence	core
 test_support	core
+text_rules	core
 transactions	core
 verify	core
 write_watch	core

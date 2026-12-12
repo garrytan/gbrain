@@ -12,8 +12,8 @@
 use super::housekeeping::HousekeepingRow;
 use crate::env::Env;
 use crate::error::Result;
+use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, KvWrite};
-use crate::raw_files::jsonb_order;
 use crate::{Store, get_json, keys, put_json};
 use serde_json::Value;
 

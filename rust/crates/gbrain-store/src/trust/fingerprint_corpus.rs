@@ -18,8 +18,8 @@
 //! test/fact-fingerprint-corpus.test.ts recomputes it on PGLite in every test run.
 
 use super::fingerprint::native::{fact_fingerprint, fact_fingerprint_v1, fact_normalize};
-use super::fingerprint::{pg_lower_char, pg_space};
 use crate::fingerprint_fixture::{fixture, lower_mismatches, space_mismatches};
+use crate::text_rules::{is_pg_space, pg_lower_char};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -37,15 +37,11 @@ fn sha256_hex(text: &str) -> String {
 #[test]
 fn every_code_point_lowers_like_pglite() {
     assert_eq!(lower_mismatches(pg_lower_char), Vec::<String>::new());
-    assert_eq!(
-        lower_mismatches(crate::facts::pg_lower_char),
-        Vec::<String>::new()
-    );
 }
 
 #[test]
 fn every_code_point_is_or_is_not_space_like_pglite() {
-    assert_eq!(space_mismatches(pg_space), Vec::<String>::new());
+    assert_eq!(space_mismatches(is_pg_space), Vec::<String>::new());
 }
 
 #[test]

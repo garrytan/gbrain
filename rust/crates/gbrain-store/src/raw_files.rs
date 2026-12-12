@@ -212,11 +212,6 @@ fn jsonb(op: &str, column: &str, text: &str) -> Result<Value> {
     Ok(crate::jsonb::order(value))
 }
 
-/// A JSON value as Postgres's jsonb keeps it ([`crate::jsonb::order`]).
-pub(crate) fn jsonb_order(value: Value) -> Value {
-    crate::jsonb::order(value)
-}
-
 fn not_null(table: &str, column: &str) -> StoreError {
     StoreError::new(
         CONSTRAINT_VIOLATION,

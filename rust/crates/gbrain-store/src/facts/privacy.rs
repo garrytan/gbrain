@@ -58,6 +58,7 @@ use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::owner_only::{OwnerOnlyForm, OwnerOnlySources};
 use crate::pages::{PageRecord, read_page, read_page_by_id};
+use crate::text_rules::js_trim;
 use crate::timeline_queries::jsonb_field_text;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -285,13 +286,6 @@ const PRIVACY_ALIASES: [(&str, &[&str]); 2] = [
         "confidentiality",
         &["confidential", "secret", "private", "restricted"],
     ),
-];
-
-/// `edgeTrimSql`: the ASCII blanks, plus the Unicode spaces a UTF-8 database adds.
-pub(crate) const EDGE_SPACE: &[char] = &[
-    ' ', '\t', '\n', '\u{0B}', '\u{0C}', '\r', '\u{A0}', '\u{1680}', '\u{2000}', '\u{2001}',
-    '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}',
-    '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{FEFF}',
 ];
 
 /// Whether the policy hides `row`: the fact is owner-only, its provenance page
@@ -1434,7 +1428,7 @@ pub(crate) fn snapshot_fields_allow(
 pub(crate) fn alias_private(frontmatter: &Map<String, Value>) -> bool {
     PRIVACY_ALIASES.iter().any(|(key, values)| {
         text(frontmatter, key).is_some_and(|v| {
-            let v = v.trim_matches(EDGE_SPACE).to_ascii_lowercase();
+            let v = js_trim(&v).to_ascii_lowercase();
             values.contains(&v.as_str())
         })
     })

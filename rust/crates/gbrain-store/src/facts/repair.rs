@@ -33,6 +33,7 @@ use crate::error::Result;
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page};
+use crate::text_rules::{is_pg_space, js_trim};
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawn_claim_with_matcher;
@@ -119,27 +120,6 @@ pub(crate) fn context_head(context: &str) -> &str {
 /// The literal prefix of `f.source LIKE 'cli:extract-conversation-facts%'`.
 const EXTRACTOR_PREFIX: &str = "cli:extract-conversation-facts";
 
-/// `[[:space:]]` as PGLite reads it: `iswspace` of its C library (musl) under `C.UTF-8`. Postgres
-/// on glibc also counts U+1680 (OGHAM SPACE MARK); the parity cases use none of the two
-/// characters on which the two disagree.
-pub(super) fn posix_space(c: char) -> bool {
-    matches!(
-        c,
-        ' ' | '\t'
-            | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
-            | '\u{85}'
-            | '\u{2000}'..='\u{2006}'
-            | '\u{2008}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{205f}'
-            | '\u{3000}'
-    )
-}
-
 /// `text ~* '(^|\n)\*\*(labels)[[:space:]]*:\*\*'`: a line opens with `**`, one of the labels
 /// (ASCII case folding: `~*` matches an ASCII letter of the pattern only in its two ASCII cases),
 /// any run of `[[:space:]]`, then `:**`.
@@ -153,7 +133,7 @@ pub(super) fn has_label_line(text: &str, labels: &[String]) -> bool {
             rest.get(..label.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(label))
                 && rest[label.len()..]
-                    .trim_start_matches(posix_space)
+                    .trim_start_matches(is_pg_space)
                     .starts_with(":**")
         })
     })
@@ -533,7 +513,7 @@ impl Store {
 
     /// `countPurgedPageFacts` (engine-sql/facts-repair.ts): for each gone-page fact, at most `limit`, whether a
     /// purge record names its page. A gone-page fact is active, filed on no page, from a page-extraction source,
-    /// with a context head that is not empty, holds no `[[:space:]]` ([`posix_space`]) and names no page row
+    /// with a context head that is not empty, holds no `[[:space:]]` ([`is_pg_space`]) and names no page row
     /// (live or soft-deleted) of its source. It counts when its head holds a `/` or a tombstone of its source
     /// names the head at or after the fact's `created_at`, and no withdrawal, successor, referrer or loop holds it.
     /// Sources go in byte order, facts in id order (the SQL has no ORDER BY; the member only caps the list).
@@ -563,7 +543,7 @@ impl Store {
                 let Some(head) = f.context.as_deref().map(context_head) else {
                     continue;
                 };
-                if head.is_empty() || head.chars().any(posix_space) {
+                if head.is_empty() || head.chars().any(is_pg_space) {
                     continue;
                 }
                 let has_row = match page_row.get(head) {
@@ -633,7 +613,7 @@ impl Store {
                 let Some(head) = f.context.as_deref().map(context_head) else {
                     continue;
                 };
-                if head.is_empty() || head.chars().any(posix_space) {
+                if head.is_empty() || head.chars().any(is_pg_space) {
                     continue;
                 }
                 let has_row = match page_row.get(head) {
@@ -728,18 +708,11 @@ const PRIVACY_ALIASES: [(&str, &[&str]); 2] = [
     ),
 ];
 
-/// `edgeTrimSql`: the ASCII blanks, plus the Unicode spaces a UTF-8 database adds.
-const EDGE_SPACE: &[char] = &[
-    ' ', '\t', '\n', '\u{0B}', '\u{0C}', '\r', '\u{A0}', '\u{1680}', '\u{2000}', '\u{2001}',
-    '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}',
-    '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{FEFF}',
-];
-
 /// `privacyAliasSql`: an alias value, trimmed of edge spaces and ASCII lower-cased, is private.
 fn alias_private(frontmatter: &Map<String, Value>) -> bool {
     PRIVACY_ALIASES.iter().any(|(key, values)| {
         text(frontmatter, key).is_some_and(|v| {
-            let v = v.trim_matches(EDGE_SPACE).to_ascii_lowercase();
+            let v = js_trim(&v).to_ascii_lowercase();
             values.contains(&v.as_str())
         })
     })
@@ -787,12 +760,6 @@ pub(crate) fn folder_restricted(read: &dyn KvRead, page: &PageRecord) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_space_class_matches_pglite_on_every_code_point() {
-        let mismatches = crate::fingerprint_fixture::space_mismatches(posix_space);
-        assert_eq!(mismatches, Vec::<String>::new());
-    }
 
     #[test]
     fn the_context_head_is_the_text_before_the_first_separator() {

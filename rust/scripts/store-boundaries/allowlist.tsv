@@ -50,7 +50,6 @@ keyed_index	links
 journal	chunks
 keyed_index	chunks
 keyed_index	embeddings
-keyed_index	keyword
 page_index	keyword
 verify	keyword
 
@@ -177,7 +176,6 @@ salience	takes
 schema_detect	facts
 sources	facts
 sources	timeline_queries
-write_guards	facts
 write_misc	facts
 
 # pages -> sync
@@ -198,7 +196,6 @@ page_ops	cli_reads
 page_ops	eval_capture
 page_ops	persistence
 page_ops	volunteer_events
-purge_version_bodies	cli_reads
 sources	cli_reads
 sources	eval_capture
 sources	jobs
@@ -427,7 +424,6 @@ vectors	timeline
 chunks	import_members
 
 # search -> ops
-keyword	cli_reads
 
 # facts -> pages
 chronicle_ledger	page_body
@@ -670,7 +666,6 @@ persistence	label_door
 persistence	page_body
 persistence	page_ops
 persistence	pages
-persistence	raw_files
 persistence	sources
 repair_attribution	pages
 repair_fence_scans	page_body

@@ -21,7 +21,7 @@ use crate::access_members::{all_group_members, any_member, read_member};
 use crate::config::read_config;
 use crate::env::transaction_clock;
 use crate::error::INVALID_STATE;
-use crate::facts::privacy::EDGE_SPACE;
+use crate::text_rules::js_trim;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -58,7 +58,7 @@ fn load_token(read: &dyn KvRead, id: &str) -> Result<Option<TokenRecord>> {
 
 /// `edgeTrimSql('value')`: the config value with the JavaScript `trim` whitespace stripped at both edges.
 fn edge_trim(text: &str) -> &str {
-    text.trim_matches(EDGE_SPACE)
+    js_trim(text)
 }
 
 /// `now()` of the write transaction.

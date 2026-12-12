@@ -9,7 +9,7 @@
 //! 1. The word is lowercased with `str_tolower` (one `towlower` call per character, no final-sigma or
 //!    other context rules). The parity database (PGLite) is UTF-8 with the `C` collation and the
 //!    `C.UTF-8` ctype, and its libc lowercases non-ASCII letters (`CAFÉ` becomes `café`, `İ` becomes
-//!    `i`). Its tables are older than Rust's, so [`NOT_LOWERCASED`] lists the code points Rust
+//!    `i`). Its tables are older than Rust's, so `NOT_LOWERCASED` (text_rules.rs) lists the code points Rust
 //!    lowercases but that libc leaves alone.
 //! 2. A word longer than 1000 bytes (measured before lowercasing) is returned lowercased and not
 //!    stemmed, and the stopword check does not run for it.
@@ -24,6 +24,8 @@
 //!
 //! Nothing in this crate calls these functions yet, so the items carry `allow(dead_code)`.
 #![allow(dead_code)]
+
+pub(crate) use crate::text_rules::pg_lower;
 
 /// `english.stop` from PostgreSQL 18 (`src/backend/snowball/stopwords/english.stop`).
 const ENGLISH_STOPWORDS: [&str; 127] = [
@@ -156,51 +158,6 @@ const ENGLISH_STOPWORDS: [&str; 127] = [
     "now",
 ];
 
-/// Code points that Rust's `char::to_lowercase` maps but the libc in the parity database does not
-/// (newer Unicode additions and the circled capital letters). Inclusive ranges, sorted.
-const NOT_LOWERCASED: &[(u32, u32)] = &[
-    (0x1C89, 0x1C89),
-    (0x24B6, 0x24CF),
-    (0x2C2F, 0x2C2F),
-    (0xA7C0, 0xA7C0),
-    (0xA7C7, 0xA7C7),
-    (0xA7C9, 0xA7C9),
-    (0xA7CB, 0xA7CC),
-    (0xA7CE, 0xA7CE),
-    (0xA7D0, 0xA7D0),
-    (0xA7D2, 0xA7D2),
-    (0xA7D4, 0xA7D4),
-    (0xA7D6, 0xA7D6),
-    (0xA7D8, 0xA7D8),
-    (0xA7DA, 0xA7DA),
-    (0xA7DC, 0xA7DD),
-    (0xA7E2, 0xA7E2),
-    (0xA7F5, 0xA7F5),
-    (0xAB6C, 0xAB6D),
-    (0x10570, 0x1057A),
-    (0x1057C, 0x1058A),
-    (0x1058C, 0x10592),
-    (0x10594, 0x10595),
-    (0x10D50, 0x10D65),
-    (0x16EA0, 0x16EB8),
-    (0x1DF40, 0x1DF40),
-    (0x1DF48, 0x1DF48),
-    (0x1DF4A, 0x1DF4A),
-    (0x1DF4D, 0x1DF4D),
-    (0x1DF51, 0x1DF51),
-    (0x1DF68, 0x1DF68),
-    (0x1DF6A, 0x1DF6A),
-    (0x1DF6C, 0x1DF6C),
-    (0x1DF6E, 0x1DF6E),
-    (0x1DF72, 0x1DF72),
-    (0x1DF74, 0x1DF74),
-    (0x1DF76, 0x1DF76),
-    (0x1DF78, 0x1DF78),
-    (0x1DF7A, 0x1DF7A),
-    (0x1DF7C, 0x1DF7C),
-    (0x1DF7E, 0x1DF7E),
-];
-
 /// Strings longer than this many bytes skip the stemmer and the stopword check.
 const MAX_STEM_INPUT_BYTES: usize = 1000;
 
@@ -228,37 +185,6 @@ pub(crate) fn english_stem(word: &str) -> Option<String> {
 /// lowercased (the list holds lowercase words and PostgreSQL compares the lowercased input).
 pub(crate) fn is_english_stopword(lowercased: &str) -> bool {
     ENGLISH_STOPWORDS.contains(&lowercased)
-}
-
-/// `str_tolower` for a UTF-8 database with the C.UTF-8 ctype: `towlower` per character.
-pub(crate) fn pg_lower(word: &str) -> String {
-    if word.is_ascii() {
-        return word.to_ascii_lowercase();
-    }
-    word.chars().map(pg_lower_char).collect()
-}
-
-fn pg_lower_char(c: char) -> char {
-    if c.is_ascii() {
-        return c.to_ascii_lowercase();
-    }
-    let cp = c as u32;
-    if NOT_LOWERCASED
-        .binary_search_by(|&(lo, hi)| {
-            if hi < cp {
-                std::cmp::Ordering::Less
-            } else if lo > cp {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-    {
-        return c;
-    }
-    // `İ` lowercases to `i` plus a combining dot in Unicode; libc `towlower` gives plain `i`.
-    c.to_lowercase().next().unwrap_or(c)
 }
 
 /// One entry of a Snowball `among` table.
