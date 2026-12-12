@@ -21,10 +21,6 @@
 //! The stemmer below is a line-by-line port of the generated C, including its byte-level handling of
 //! UTF-8 (`get_utf8`, `skip_utf8`, the `*_grouping_U` helpers) and its binary search over the
 //! `among` tables (`find_among`, `find_among_b`).
-//!
-//! Nothing in this crate calls these functions yet, so the items carry `allow(dead_code)`.
-// diff-guard-ok: this allow already existed; the change only adds its reason string.
-#![allow(dead_code, reason = "nothing in this crate calls these functions yet")]
 
 /// `english.stop` from PostgreSQL 18 (`src/backend/snowball/stopwords/english.stop`).
 const ENGLISH_STOPWORDS: [&str; 127] = [
