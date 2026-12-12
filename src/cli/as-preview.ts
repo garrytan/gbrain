@@ -51,12 +51,15 @@ function namedSourceIds(params: Record<string, unknown>): string[] {
   return out;
 }
 
-/** The preview the CLI opens for `op` (src/cli/main.ts): owner lineage on reads only (GST-2490). */
+/**
+ * The preview the CLI opens for `op` (src/cli/main.ts): owner lineage on reads only (GST-2490), and the member's source
+ * floor on every op dispatch floors (`mutating === false || scope === 'read'`, src/mcp/dispatch.ts).
+ */
 export function openAsPreviewFor(engine: BrainEngine, member: string | undefined, command: string, op: { mutating?: boolean; scope?: string }): Promise<AsPreview> {
-  return openAsPreview(engine, member, command, op.mutating === false);
+  return openAsPreview(engine, member, command, op.mutating === false, op.mutating === false || op.scope === 'read');
 }
 
-export async function openAsPreview(engine: BrainEngine, member: string | undefined, command: string, readOnly = false): Promise<AsPreview> {
+export async function openAsPreview(engine: BrainEngine, member: string | undefined, command: string, readOnly = false, floorReads = readOnly): Promise<AsPreview> {
   if (member === undefined) return PASSTHROUGH;
   let identity: string[];
   let owner: boolean;
@@ -94,7 +97,7 @@ export async function openAsPreview(engine: BrainEngine, member: string | undefi
     run: fn => withCallerAccess(access, fn),
     context: (ctx, params = {}) => {
       let scoped = ctx;
-      if (hidden.size && readOnly) {
+      if (hidden.size && floorReads) {
         const named = namedSourceIds(params);
         const anchor = ctx.localFederatedSourceIds?.length && params.source === undefined ? [] : [ctx.sourceId ?? ''];
         const denied = [...anchor, ...named].find(s => hidden.has(s));
