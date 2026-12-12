@@ -24,25 +24,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { Capability } from '../../src/core/engine-capabilities.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
+import { awaitPendingLastRetrievedWrites } from '../../src/core/last-retrieved.ts';
 import { basisEmbedding, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
-
-/**
- * The member MCP stdio `query` still stops on when the engine is the Rust one: it stamps each result row's trust tier
- * through readPageTrustRows, which has no Rust store member yet. Every refusal before it fails the case.
- */
-const QUERY_STOP = 'readPageTrustRows';
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -156,19 +149,71 @@ parityTest('a no-grant stdio caller\'s vector search answers as on PGLite', { me
   return rowsOf(rows);
 });
 
-parityTest('MCP stdio query answers a no-grant stdio caller (Rust: up to the listed stop)', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'searchKeyword'] }, async (engine, backend) => {
-  return inHome(async () => {
-    await seedNotes(engine);
-    const result = await dispatchToolCall(engine, 'query', { query: 'sprockets', expand: false }, stdioOpts(backend) as never);
-    const text = JSON.stringify(result);
-    if (text.includes('engine_capability_missing')) {
-      const listed = `does not support ${QUERY_STOP} yet (it needs the ${RUST_ENGINE_MEMBERS[QUERY_STOP]} capability)`;
-      // The listed stop stays a typed refusal (the Rust arm counts it as the case's stop); any other refusal fails.
-      if (backend === 'rust' && text.includes(listed)) throw capabilityMissing(RUST_ENGINE_MEMBERS[QUERY_STOP] as Capability, QUERY_STOP);
-      throw new Error(`query refused a no-grant stdio caller: ${text}`);
-    }
-    expect(text).toContain('notes/widgets');
-    expect(text).not.toContain(PRIVATE);
-    return comparable(result);
+/** The MCP reads that stamp `last_retrieved_at` on the pages they return (src/core/last-retrieved.ts). */
+const MCP_READS = [
+  ['query', { query: 'sprockets', expand: false }],
+  ['search', { query: 'sprockets' }],
+  ['search', { query: 'sprockets', match: 'keyword' }],
+] as const;
+
+/** The two pages every MCP read above returns. */
+const RETURNED = ['notes/gears', 'notes/widgets'];
+
+/** Whether each returned page has a `last_retrieved_at`, read back through the engine. */
+async function retrieved(engine: BrainEngine): Promise<Record<string, boolean>> {
+  const rows = await engine.listPrefixSampledPages({ prefixes: RETURNED, sourceId: 'default' });
+  return Object.fromEntries(rows.map(r => [r.slug, r.last_retrieved_at !== null]));
+}
+
+/** The engine, recording each `bumpPageRetrievals` call and each typed refusal a member raised (caught ones too). */
+function watched(engine: BrainEngine, bumps: number[][], refusals: string[]): BrainEngine {
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      return (...args: unknown[]) => {
+        if (prop === 'bumpPageRetrievals') bumps.push([...(args[0] as number[])]);
+        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (!(result instanceof Promise)) return result;
+        return result.catch((error: unknown) => {
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(`${prop}: ${(error as Error).message}`);
+          throw error;
+        });
+      };
+    },
   });
-});
+}
+
+for (const [tool, args] of MCP_READS) {
+  parityTest(`MCP stdio ${tool} ${JSON.stringify(args)} answers a no-grant stdio caller; on Rust it refuses before it reads or writes`, {
+    methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'listPrefixSampledPages'], requires: 'raw_sql',
+  }, async (engine, backend) => {
+    return inHome(async () => {
+      await seedNotes(engine);
+      const before = await retrieved(engine);
+      expect(before).toEqual({ 'notes/gears': false, 'notes/widgets': false });
+      const bumps: number[][] = [];
+      const refusals: string[] = [];
+      const result = await dispatchToolCall(watched(engine, bumps, refusals), tool, args as never, stdioOpts(backend) as never);
+      await awaitPendingLastRetrievedWrites();
+      const after = await retrieved(engine);
+      const text = JSON.stringify(result);
+      // No member refusal may be swallowed on the way (the alias hop's catch once hid the resolveAliases refusal).
+      expect(refusals).toEqual([]);
+      if (backend === 'rust') {
+        // The Rust engine has no raw SQL, which the answer's coverage reads need: the call refuses before any read or
+        // write, so no page's last_retrieved_at moves.
+        expect(text).toContain(`does not support ${tool} yet (it needs the raw_sql capability), so nothing ran.`);
+        expect(bumps).toEqual([]);
+        expect(after).toEqual(before);
+        throw capabilityMissing('raw_sql', tool);
+      }
+      expect(text).not.toContain('engine_capability_missing');
+      expect(text).toContain('notes/widgets');
+      expect(text).not.toContain(PRIVATE);
+      expect(bumps.length).toBeGreaterThan(0);
+      expect(after).toEqual({ 'notes/gears': true, 'notes/widgets': true });
+      return comparable(result);
+    });
+  });
+}
