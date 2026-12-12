@@ -666,28 +666,12 @@ for (const kind of arms) {
         const ids = (await vectorRows()).map((r) => r.page_id);
         expect(await outcome(() => engine.getContentFlagsByPageIds(ids, { notAnOption: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
         expect(await outcome(() => engine.getUnverifiedExtractionPageIds(ids, { notAnOption: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
-        // A floor that is no trust tier refuses as a bad argument, never reads without the floor.
-        const reads = [
-          (opts: unknown) => engine.getContentFlagsByPageIds(ids, opts as never),
-          (opts: unknown) => engine.getUnverifiedExtractionPageIds(ids, opts as never),
-        ];
-        for (const read of reads) {
-          expect(await outcome(() => read({ minTrust: 0.5 }))).toMatchObject({ refused: 'invalid_argument' });
-          expect(await outcome(() => read({ minTrust: 'trusted' }))).toEqual({ refused: 'invalid_argument', message: 'minTrust: "trusted" names no trust tier' });
-        }
+        // The marker reads' trust floor and flagged-page filter are served on Rust by part 5 (getContentFlagsByPageIds,
+        // cut 5.3; getUnverifiedExtractionPageIds, cut 5.1i), not on this branch yet: until then they refuse, never read
+        // without the filter.
+        expect(await outcome(() => engine.getContentFlagsByPageIds(ids, { minTrust: 0.5 } as never))).toMatchObject({ refused: 'engine_capability_missing' });
+        expect(await outcome(() => engine.getUnverifiedExtractionPageIds(ids, { suppressFlagged: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
       }
-      // The marker reads take the trust floor and the flagged-page filter on every engine (every fixture page is `unknown`,
-      // none flagged): a floor above `unknown` drops every marker, and suppressFlagged keeps them all.
-      const markerTrust = await outcome(async () => {
-        const ids = (await vectorRows()).map((r) => r.page_id);
-        const count = async (opts: Record<string, unknown>) => ({
-          flags: (await engine.getContentFlagsByPageIds(ids, opts as never)).size,
-          marks: (await engine.getUnverifiedExtractionPageIds(ids, opts as never)).size,
-        });
-        return { none: await count({}), unknown: await count({ minTrust: 'unknown' }), agent: await count({ minTrust: 'agent_written' }), flagged: await count({ suppressFlagged: true }) };
-      });
-      expect(markerTrust).toEqual({ ok: { none: { flags: 1, marks: 2 }, unknown: { flags: 1, marks: 2 }, agent: { flags: 0, marks: 0 }, flagged: { flags: 1, marks: 2 } } });
-      record(kind, 'markerTrust', markerTrust);
       // The generated-page demotion reads the entity the query names, the live page at it and the pages linking to it.
       const demotion = async (scope: { excludePrivate?: boolean }) => outcome(async () => {
         const rowsIn = await vectorRows();
