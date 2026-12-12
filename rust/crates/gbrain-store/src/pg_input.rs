@@ -35,7 +35,7 @@ pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
 
 /// The white space Postgres skips around a date or time field (`isspace` in the C locale: bytes 9 to 13 and 32). U+0085
 /// and the other Unicode spaces are not.
-fn is_c_space(c: char) -> bool {
+pub(crate) fn is_c_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 

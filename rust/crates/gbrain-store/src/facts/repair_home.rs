@@ -25,10 +25,11 @@ use crate::cli_reads::pg_text::timestamptz_text;
 use crate::env::iso;
 use crate::error::{
     INTERVAL_FIELD_OVERFLOW, INTERVAL_OUT_OF_RANGE, INVALID_DATETIME_FORMAT, Result, StoreError,
-    TIMESTAMP_OUT_OF_RANGE,
+    TIMESTAMP_OUT_OF_RANGE, UNMODELED_INPUT,
 };
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::pg_input::is_c_space;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -46,40 +47,35 @@ pub(crate) fn seconds_of(micros: i64) -> String {
 
 /// `now() - (days || ' days')::interval` as Postgres (PGLite's 17 for the messages) reads it, in Unix microseconds.
 ///
-/// `days` is the text JavaScript's `String(number)` gives. For those spellings the interval cast takes an optional `-`, the whole days (an `int4`) and an optional `.digits` fraction; any other
-/// text fails with 22007 and a whole part outside `int4` with 22015, both naming the text. The fraction is
+/// `days` is the text JavaScript's `String(number)` gives, or whatever a caller passes: `read_day_count` says which texts the
+/// interval cast reads as plain days. The cast then takes the whole days (an `int4`) and an optional fraction; a whole part
+/// outside `int4` fails with 22015, naming the text. The fraction is
 /// `strtod(".digits")` (negated after a `-`) times a day, truncated, then rounded off at more than half a
 /// microsecond, ties toward zero (`AdjustFractMicroseconds`). The subtraction negates the day count (the most
 /// negative one overflows: "interval out of range"), moves by whole days, then by the microseconds; a step that
 /// leaves the timestamp range fails with "timestamp out of range" (all 22008).
 pub(crate) fn held_cutoff(now_us: i64, days: &str) -> Result<i128> {
     let shown = format!("\"{days} days\"");
-    let (negative, body) = match days.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, days),
-    };
-    let (whole, fraction) = match body.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (body, None),
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
-        return Err(StoreError::new(
-            INVALID_DATETIME_FORMAT,
-            format!("invalid input syntax for type interval: {shown}"),
-        ));
-    }
+    let DayCount {
+        negative,
+        whole,
+        fraction,
+    } = read_day_count(days)?;
     let overflow = || {
         StoreError::new(
             INTERVAL_FIELD_OVERFLOW,
             format!("interval field value out of range: {shown}"),
         )
     };
-    let magnitude: i64 = whole.parse().map_err(|_| overflow())?;
+    let magnitude: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| overflow())?
+    };
     let day =
         i32::try_from(if negative { -magnitude } else { magnitude }).map_err(|_| overflow())?;
     let mut usec: i64 = 0;
-    if let Some(fraction) = fraction {
+    if !fraction.is_empty() {
         let mut frac: f64 = format!("0.{fraction}").parse().map_err(|_| overflow())?;
         if negative {
             frac = -frac;
@@ -109,6 +105,94 @@ pub(crate) fn held_cutoff(now_us: i64, days: &str) -> Result<i128> {
     };
     let by_days = in_range(i128::from(now_us) + i128::from(negated) * DAY_US)?;
     in_range(by_days - i128::from(usec))
+}
+
+/// The day count in the text the SQL concatenates with `' days'`.
+struct DayCount<'a> {
+    negative: bool,
+    /// The digits before the point; empty for `.5` and `.`.
+    whole: &'a str,
+    /// The digits after the point; empty when there is no point or nothing after it.
+    fraction: &'a str,
+}
+
+/// What `(days || ' days')::interval` reads as a plain day count, probed on Postgres 16 and PGLite over every text of up to
+/// five characters from `0 1 . + - : e` and space. White space round the number is skipped (C white space only, a non-ASCII
+/// character fails the cast); a sign may stand apart from its digits (`- 3`); the number is digits, digits and a point, or
+/// digits, a point and digits, and a point first (`.5`, `.`) only without a sign. The fields must fit the 256 bytes
+/// Postgres keeps: the number, a NUL, then `days` and its NUL. Two numbers (`3 4`), an exponent (`1e+21`), a word and
+/// a sign or a point out of place fail with 22007. A text that may hold a unit (`1 hour 2`), a clock time (`1:2`) or a
+/// year-month (`1-1`) is a valid interval the store does not read: `unmodeled_input`, never a guess.
+fn read_day_count(days: &str) -> Result<DayCount<'_>> {
+    let refuse = || {
+        StoreError::new(
+            INVALID_DATETIME_FORMAT,
+            format!("invalid input syntax for type interval: \"{days} days\""),
+        )
+    };
+    if !days.is_ascii() {
+        return Err(refuse());
+    }
+    let text = days.trim_matches(is_c_space);
+    let (negative, signed, body) = match text.as_bytes().first() {
+        Some(b'-') => (true, true, text[1..].trim_start_matches(is_c_space)),
+        Some(b'+') => (false, true, text[1..].trim_start_matches(is_c_space)),
+        _ => (false, false, text),
+    };
+    let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let point_first_ok = !signed && body.contains('.');
+    if digits(whole) && digits(fraction) && (!whole.is_empty() || point_first_ok) {
+        let field = usize::from(signed) + body.len();
+        if field + 1 + "days".len() + 1 > 256 {
+            return Err(refuse());
+        }
+        return Ok(DayCount {
+            negative,
+            whole,
+            fraction,
+        });
+    }
+    if signed && body.starts_with(['+', '-']) {
+        // A second sign is never read, whatever follows (3,048 of 3,048 such texts in the probe).
+        return Err(refuse());
+    }
+    let plain = |c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-') || is_c_space(c);
+    if text.chars().all(plain) {
+        // A `-` past the sign is the year-month form (`1-1`) or a second number with a sign.
+        return Err(if text[1.min(text.len())..].contains('-') {
+            unmodeled_days(days)
+        } else {
+            refuse()
+        });
+    }
+    let has_number = text
+        .bytes()
+        .any(|b| b.is_ascii_digit() || b == b'.' || b == b':');
+    Err(if !has_number || is_js_exponent(text) {
+        refuse()
+    } else {
+        unmodeled_days(days)
+    })
+}
+
+/// `1e+21`, `-1.5e-7`: the spellings JavaScript gives a number it writes with an exponent.
+fn is_js_exponent(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
+    let exponent = exponent.strip_prefix(['+', '-']);
+    digits(whole) && digits(fraction) && exponent.is_some_and(digits)
+}
+
+fn unmodeled_days(days: &str) -> StoreError {
+    StoreError::new(
+        UNMODELED_INPUT,
+        format!("{days:?} is an interval text the Rust store does not read the way Postgres does"),
+    )
 }
 
 /// `listFactsHomeCandidates(sourceId)` and `listOrphanedFenceRows(sourceId)`.
@@ -352,5 +436,79 @@ mod tests {
             refusal("-2147483648"),
             (INTERVAL_OUT_OF_RANGE, "interval out of range".into())
         );
+    }
+
+    #[test]
+    fn a_sign_spaces_a_bare_fraction_and_a_trailing_point_are_read_as_the_cast_reads_them() {
+        let now = i128::from(NOW);
+        // Each spelling probed on Postgres 16: it casts them all to days.
+        assert_eq!(cutoff("+30"), now - 30 * DAY_US);
+        assert_eq!(cutoff("+0.5"), now - 12 * HOUR);
+        assert_eq!(cutoff(" 30 "), now - 30 * DAY_US);
+        assert_eq!(cutoff("\t30\n"), now - 30 * DAY_US);
+        assert_eq!(cutoff("\x0b30\x0c\r"), now - 30 * DAY_US);
+        assert_eq!(cutoff(".5"), now - 12 * HOUR);
+        assert_eq!(cutoff("30."), now - 30 * DAY_US);
+        assert_eq!(cutoff("-30."), now + 30 * DAY_US);
+        assert_eq!(cutoff("- 3"), now + 3 * DAY_US);
+        assert_eq!(cutoff("+ 30"), now - 30 * DAY_US);
+        assert_eq!(cutoff("."), now);
+        assert_eq!(cutoff("0.0"), now);
+    }
+
+    #[test]
+    fn a_text_that_is_no_day_count_fails_with_the_cast_error() {
+        // Probed on Postgres 16 and PGLite: a point after a sign needs a digit before it, two numbers need a unit, and only
+        // C white space and ASCII are skipped or read.
+        for days in [
+            "+.5", "-.5", "+.", "3 4", "1 2 3", "1.5 2", "++3", "-+3", "+-3", "--3", "- -3", "+",
+            "-", "", " ", "hour", "ago", "30\u{a0}", "\u{a0}30", "3\u{e9}0", "1e+21", "1.5e-7",
+            "Infinity",
+        ] {
+            assert_eq!(
+                refusal(days),
+                (
+                    INVALID_DATETIME_FORMAT,
+                    format!("invalid input syntax for type interval: \"{days} days\"")
+                ),
+                "{days:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_longer_than_the_cast_buffer_is_refused_where_it_ends_and_read_below_it() {
+        // Postgres keeps 256 bytes for the fields: the number, a NUL, then `days` and its NUL.
+        let at = |lead: &str, zeros: usize| format!("{lead}{}", "0".repeat(zeros));
+        assert_eq!(cutoff(&at("", 250)), i128::from(NOW));
+        assert_eq!(cutoff(&at("0.", 248)), i128::from(NOW));
+        assert_eq!(cutoff(&at("-0.", 247)), i128::from(NOW));
+        assert_eq!(cutoff(&at("+ 0.", 247)), i128::from(NOW));
+        for text in [at("", 251), at("0.", 249), at("-0.", 248), at("+ 0.", 248)] {
+            assert_eq!(
+                refusal(&text).0,
+                INVALID_DATETIME_FORMAT,
+                "{} bytes",
+                text.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_that_may_hold_units_or_clock_times_is_refused_by_name_not_guessed() {
+        // Postgres reads these (probed: `1 hour 2` is 2 days 01:00:00, `1-1` is 1 year 1 mon, `1:2` is 01:02:00).
+        for days in [
+            "1 hour 2",
+            "1 hour",
+            "3 d",
+            "1:2",
+            "1-1",
+            "0-",
+            "1 -2",
+            ".:",
+            "1 2 hours",
+        ] {
+            assert_eq!(refusal(days).0, UNMODELED_INPUT, "{days:?}");
+        }
     }
 }
