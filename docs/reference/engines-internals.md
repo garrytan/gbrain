@@ -1164,6 +1164,30 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   plain `ArrayBuffer`, so a `SharedArrayBuffer` view is refused with `InvalidArg` however JavaScript globals or
   prototypes have been changed (`rust/README.md`).
 
+### Rust parity gates
+
+What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, "Rust parity arm (opt-in)".
+
+- **Method credit** (`test/engine-parity/harness.ts`, `test/engine-parity/method-proof.ts`). A served member earns credit
+  only when a case calls it and the Rust answer is compared and equals the reference answer. A served member that a case
+  calls and that ends on a typed capability refusal counts as `refused`. A served member that a case declares in `methods`
+  and that is neither credited nor refused is `unproven`. When every registered case of a file reaches the Rust arm (a run
+  filtered to some cases skips this), the file logs a `[rust arm proof]` line and fails if any served member is
+  `unproven`. A member the store does not serve needs no proof. `test/rust-expected-divergence/search.tsv` holds no rows
+  today.
+- **CLI parity** (`test/rust-cli-parity.serial.test.ts`, `test/rust-cli-parity-compare.ts`). Both brains are filled from
+  `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, its reads are compared with a third
+  PGLite brain that holds only the setup writes the Rust brain completed.
+- **`equal`** means the same exit code and the same stdout bytes. A failed command must also print the same stderr (the
+  first-open schema notice is ignored). Volatile values, such as temporary paths and clock values, are normalised in
+  place. Only the keys in `DECAYED_KEYS` (salience `score`; whoknows `score`, `expertise`, `recency_decay`,
+  `recency_factor`) may differ, by one part per million, relative.
+- **`refused`** passes only for a typed `engine_capability_missing` refusal that names a member on the documented
+  unsupported list, or whose command, member and option are listed in `test/rust-cli-parity-option-refusals.ts`. A
+  refusal that names no member, or that is not allowed, fails, and so does a listed entry that no command raised any
+  more. A `no-engine` answer after setup chose the Rust engine fails. `diverged` (another answer or an untyped error)
+  fails.
+
 ### What a Rust brain serves now
 
 `connect()` opens the brain directory through the addon's store (`rust/README.md`, "The brain store") and
