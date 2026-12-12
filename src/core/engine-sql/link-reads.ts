@@ -56,14 +56,15 @@ export interface TitledPage { id: number; slug: string; title: string; type: str
  * by bytes, which agrees unless more than 50 titles match and the two orders keep different ones.
  */
 export async function listPagesTitledIn(exec: LegacyUnscopedRead, queryLower: string, scope: PageReadScope): Promise<TitledPage[]> {
+  // The query binds first ($1), so pageReadFilter numbers the scope's values after it.
   const params: unknown[] = [queryLower];
   const filter = pageReadFilter('p', scope, params, true);
   // The title match runs first over bare rows; the read filter (page visibility subqueries) then sees only the matches.
-  const found = await exec.executeRaw<TitledPage>(
-    `WITH titled AS MATERIALIZED (SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0)
+  const statement = renderFragment(sqlFragment`WITH titled AS MATERIALIZED (SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos(${queryLower}, lower(title)) > 0)
      SELECT p.id, p.slug, p.title, p.type, p.source_id FROM pages p
-     WHERE p.id IN (SELECT id FROM titled) AND ${filter}
-     ORDER BY p.source_id, p.slug LIMIT 50`, params);
+     WHERE p.id IN (SELECT id FROM titled) AND ${trustedSql(filter)}
+     ORDER BY p.source_id, p.slug LIMIT 50`);
+  const found = await exec.executeRaw<TitledPage>(statement.text, params);
   return found.map(r => ({ ...r, id: Number(r.id) }));
 }
 

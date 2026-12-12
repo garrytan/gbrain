@@ -4577,6 +4577,7 @@
         "listPages": "direct",
         "listPagesByOriginPath": "none",
         "listPagesForPurgeRewrite": "none",
+        "listPagesTitledIn": "none",
         "listPendingCoreEditNotices": "none",
         "listPendingPeoplePromotions": "none",
         "listPoolEntityPairs": "none",
