@@ -5,9 +5,12 @@
  * and timeline lines) is written into two brains through the real CLI entry (`src/cli.ts`, one child process per
  * command): `import --no-embed`, then `extract all --source db`. One brain's config says `engine: 'pglite'`, the
  * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
- * brains, and the parsed JSON is compared after what no two runs can share is normalised: time stamps, UUIDs, row ids
- * timings, clock-derived values and each brain's temp path (the rules of test/rust-engine-differential.test.ts),
- * and fractions agree to one part in a million (clock-decayed scores move between runs milliseconds apart).
+ * brains, and the two answers are compared byte for byte: the exit code and the stdout text, key order, number
+ * spelling, whitespace and final newline included. Only what no two runs can share is replaced in place: time stamps,
+ * UUIDs, row ids, timings, clock-derived values and each brain's temp path (the rules of
+ * test/rust-engine-differential.test.ts). The scores that decay with the clock (salience `score`; whoknows `score`,
+ * `expertise`, `recency_decay`, `recency_factor`) may differ by one part in a million; no other number may differ.
+ * The comparison is in test/rust-cli-parity-compare.ts. On a successful command stderr is not compared.
  *
  * When a setup write is refused on the Rust brain (the typed refusal), the Rust brain does not hold the fixture, and
  * comparing its reads with the full PGLite brain would only report the missing pages. A third brain, the mirror,
@@ -16,14 +19,15 @@
  * The full PGLite brain still runs every command, so the fixture and the command list stay checked.
  *
  * Each command ends in one of three states:
- *  - `equal`: the Rust brain printed the same JSON as the reference brain, value for value.
+ *  - `equal`: the Rust brain printed the same bytes as the reference brain (after the replacements above).
  *  - `refused`: the command failed with the typed `engine_capability_missing` refusal; the table names the member.
- *  - `diverged`: anything else (other JSON, an untyped error, output that is not JSON). The test fails on it: a
+ *  - `diverged`: anything else (other output, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
  *
- * A build whose CLI cannot select the Rust engine at all (it reports `Unknown engine type: "rust"`) has no Rust arm:
- * every command is listed as `no-engine` and only the PGLite half runs, so the fixture and the command list stay
- * checked. The table goes to stdout at the end of the file.
+ * A refusal that names no member fails the test. A build whose CLI cannot select the Rust engine (it reports
+ * `Unknown engine type: "rust"`) fails the "selects the Rust engine" test, and a command that reports a missing engine
+ * after setup selected Rust fails too: neither is a pass. Only a run with no addon at all skips this block. The table
+ * goes to stdout at the end of the file.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: the agent-facing contract of the read commands, end to end (flag parsing, operation dispatch, engine

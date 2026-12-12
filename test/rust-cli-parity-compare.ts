@@ -140,10 +140,22 @@ export interface RustRunVerdict {
 /** What `refusedMember` reports for a capability refusal that names no member. */
 export const UNNAMED_MEMBER = 'unknown member';
 
-/** What to do with one Rust run of a setup write or a command, before its output is compared. */
-export function classifyRustRun(rust: Run, _options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean }): RustRunVerdict {
-  if (engineMissing(rust)) return { state: 'no-engine', member: null, failure: null };
+/**
+ * What to do with one Rust run of a setup write or a command, before its output is compared.
+ *
+ * Nothing that did not answer passes quietly:
+ *  - after setup selected the Rust engine, a command that reports there is no Rust engine fails;
+ *  - a typed capability refusal must name its member.
+ */
+export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean }): RustRunVerdict {
+  if (engineMissing(rust)) {
+    return {
+      state: 'no-engine', member: null,
+      failure: options.setupSelectedRust ? 'the CLI reported "Unknown engine type: rust" although setup selected the Rust engine' : null,
+    };
+  }
   const member = refusedMember(rust);
   if (member === null) return { state: 'ran', member: null, failure: null };
+  if (member === UNNAMED_MEMBER) return { state: 'refused', member, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
   return { state: 'refused', member, failure: null };
 }

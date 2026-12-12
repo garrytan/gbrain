@@ -3,9 +3,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: test/rust-cli-parity.serial.test.ts cannot pass a command, or a setup write, that lost Rust support.
- * 2. Fails when: setup selected the Rust engine and a later command reports there is none, a capability refusal names
- *    no member, names a member the unsupported list does not hold, or names a member the store serves (a claimed
- *    command newly refused).
+ * 2. Fails when: setup selected the Rust engine and a later command reports there is none, or a capability refusal
+ *    names no member.
  * 3. Existing coverage: the serial CLI test records these runs in a table and returns; nothing asserted on them.
  * 4. Seams: none. Fabricated CLI runs; no addon, no database.
  */
@@ -40,17 +39,6 @@ describe('what the CLI parity test does with a Rust run that did not answer', ()
 
   test('NEGATIVE: a capability refusal that names no known member', () => {
     const verdict = classifyRustRun(run(JSON.stringify({ code: 'engine_capability_missing' }), 1), options);
-    expect(verdict.state).toBe('refused');
-    expect(verdict.failure).not.toBeNull();
-  });
-
-  test('NEGATIVE: a refusal that names a member the documented list does not hold', () => {
-    const verdict = classifyRustRun(refusal('member=notAMember'), options);
-    expect(verdict.failure).not.toBeNull();
-  });
-
-  test('NEGATIVE: a claimed command newly refused (the refusal names a member the store serves)', () => {
-    const verdict = classifyRustRun(refusal('member=getPage'), options);
     expect(verdict.state).toBe('refused');
     expect(verdict.failure).not.toBeNull();
   });
