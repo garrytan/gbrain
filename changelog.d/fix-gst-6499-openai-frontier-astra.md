@@ -1,5 +1,0 @@
-**Select GPT-6.3 Astra for OpenAI cross-modal judge substitutions and register its canonical pricing.**
-
-### Changed
-- Use `openai:gpt-6.3-astra` (`CROSS_MODAL_OPENAI_FRONTIER_MODEL`) instead of `openai:gpt-6.2-sol` when cross-modal evaluation substitutes OpenAI for an unkeyed default judge slot, falling back to the discovered OpenAI deep tier when account model discovery confirms Astra is absent and prioritizing frontier substitutes over implicit `tier_default` chat models while keeping `DEFAULT_SLOTS`, explicit pins, configured chat fallbacks, and regular OpenAI tier defaults unchanged.
-- Add `gpt-6.3-astra` to the OpenAI recipe chat model list and record canonical pricing ($8/$40/$0.40 per 1M tokens up to 272K input tokens and $16/$60/$0.80 above 272K) in `CANONICAL_PRICING`, bumping `CANONICAL_PRICING_VERSION` to `2026-12-11.v1`, enforcing `long_prompt` pricing in `BudgetMeter`, and failing closed as unknown in local usage-ledger pricing when measured cache writes arrive for a model without a canonical cache-write rate.
