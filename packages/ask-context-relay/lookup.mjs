@@ -150,6 +150,7 @@ export function createAskContextLookup(opts) {
         const wire = serializeWireEnvelope(ask, opts.maxWireChars);
         if (!wire.ok) return finish({ status: 'unavailable' });
         if (!active()) return pending;
+        let needsReconcile = false;
         try {
           const sent = await relay.send(wire.text, signal, deadline);
           if (!active()) return pending;
@@ -157,12 +158,12 @@ export function createAskContextLookup(opts) {
             return finish({ status: 'unavailable' });
           }
           if (sent && (sent.ok === false || sent.delivered_whole === false)) {
-            const snapshot = await relay.history(signal, deadline);
-            if (!active()) return pending;
-            const reconciled = reduceAnswerMessages(snapshot, match);
-            if (reconciled) return finish(reconciled);
+            needsReconcile = true;
           }
         } catch {
+          needsReconcile = true;
+        }
+        if (needsReconcile) {
           if (!active()) return pending;
           const snapshot = await relay.history(signal, deadline);
           if (!active()) return pending;

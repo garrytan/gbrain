@@ -26,7 +26,7 @@ function tokens(text) {
   return (text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter(term => !stopWords.has(term));
 }
 
-/** @typedef {{ excerpt: LookupSuccess, terms: Set<string> }} Candidate */
+/** @typedef {{ excerpt: LookupSuccess, contentKey: string, terms: Set<string> }} Candidate */
 
 /** @param {ApprovedIndex} index @param {LookupTarget} target */
 function verifiedCandidates(index, target) {
@@ -35,10 +35,11 @@ function verifiedCandidates(index, target) {
   for (const entry of index) {
     const excerpt = verifyExcerptEntry(entry, target);
     if (!excerpt) continue;
+    const contentKey = JSON.stringify([excerpt.text, excerpt.revision]);
     const key = JSON.stringify([excerpt.source, excerpt.text, excerpt.revision]);
     let candidate = unique.get(key);
     if (!candidate) {
-      candidate = { excerpt, terms: new Set([...tokens(excerpt.text), ...tokens(excerpt.source)]) };
+      candidate = { excerpt, contentKey, terms: new Set([...tokens(excerpt.text), ...tokens(excerpt.source)]) };
       unique.set(key, candidate);
     }
     if (Array.isArray(entry.keywords)) {
@@ -59,18 +60,29 @@ export function lookupFromApprovedIndex(index, req, opts) {
   const query = [...question, ...reason];
   if (!query.length) return { status: 'unavailable' };
   const candidates = verifiedCandidates(index, { job: req.job, targetRevision: req.revision });
+  /** @type {Map<string, Set<string>>} */
+  const contentDocs = new Map();
+  for (const candidate of candidates) {
+    let docTerms = contentDocs.get(candidate.contentKey);
+    if (!docTerms) {
+      docTerms = new Set();
+      contentDocs.set(candidate.contentKey, docTerms);
+    }
+    for (const term of candidate.terms) docTerms.add(term);
+  }
+  const docTermSets = [...contentDocs.values()];
   const totalWeight = (question.size ? 1 : 0) + (reason.size ? 0.5 : 0);
   const weights = query.map(term => {
     const inQuestion = question.has(term);
     const weight = inQuestion ? 1 : 0.5;
     const coverage = weight / (inQuestion ? question.size : reason.size);
-    const count = candidates.reduce((n, c) => n + Number(c.terms.has(term)), 0);
-    const idf = 1 + Math.log((1 + candidates.length) / (1 + count));
+    const count = docTermSets.reduce((n, doc) => n + Number(doc.has(term)), 0);
+    const idf = 1 + Math.log((1 + docTermSets.length) / (1 + count));
     return { term, coverage, score: weight * idf };
   });
   /** @type {Map<string, { excerpt: LookupSuccess, score: number }>} */
   const byContent = new Map();
-  for (const { excerpt, terms } of candidates) {
+  for (const { excerpt, contentKey, terms } of candidates) {
     let matched = 0, coveredWeight = 0, score = 0;
     for (const weight of weights) {
       if (!terms.has(weight.term)) continue;
@@ -79,7 +91,6 @@ export function lookupFromApprovedIndex(index, req, opts) {
       score += weight.score;
     }
     if (matched >= Math.min(2, query.length) && coveredWeight / totalWeight >= 0.4) {
-      const contentKey = JSON.stringify([excerpt.text, excerpt.revision]);
       const prev = byContent.get(contentKey);
       if (!prev || score > prev.score || (score === prev.score && excerpt.source < prev.excerpt.source)) {
         byContent.set(contentKey, { excerpt, score });
@@ -167,6 +178,23 @@ function answerFor(opts, { req, conflict }) {
   return lookupFromApprovedIndex(opts.approvedIndex, req);
 }
 
+/** @param {Promise<void>} prev @param {AbortSignal | undefined} signal */
+async function waitTurn(prev, signal) {
+  if (!signal) {
+    await prev;
+    return true;
+  }
+  if (signal.aborted) return false;
+  const aborted = Promise.withResolvers();
+  const onAbort = () => aborted.resolve(false);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([prev.then(() => !signal.aborted), aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /** @param {AskContextResponderOptions} opts @returns {ReturnType<import('./index.mjs').createAskContextResponder>} */
 export function createAskContextResponder(opts) {
   const relay = relayForPair(opts, opts.hostPeer);
@@ -175,74 +203,86 @@ export function createAskContextResponder(opts) {
   if (typeof opts.selfPeer !== 'string' || !opts.selfPeer || opts.selfPeer === opts.hostPeer) {
     throw new TypeError('Expected a distinct responder peer');
   }
-  /** @type {Set<string>} */
-  const inFlight = new Set();
+  /** @type {Promise<void>} */
+  let activePoll = Promise.resolve();
   return {
     async pollOnce({ signal } = {}) {
       const stats = { seen: 0, answered: 0, skipped: 0, conflicts: 0, errors: 0 };
       if (signal?.aborted) return stats;
-      let messages;
+      const prev = activePoll;
+      const { promise: done, resolve: release } = Promise.withResolvers();
+      activePoll = prev.then(() => done);
       try {
-        messages = await relay.history(signal);
-      } catch {
-        stats.errors++;
-        return stats;
-      }
-      if (signal?.aborted) return stats;
-      const work = collectAsks(messages, opts, relay.now(), stats);
-      let attempts = 0;
-      for (const item of work) {
-        if (attempts >= limit || signal?.aborted) break;
-        const { req, ask } = item;
-        if (relay.now() >= req.expires) continue;
-        const flightKey = JSON.stringify([item.key, ask.askDigest]);
-        if (inFlight.has(flightKey)) continue;
-        inFlight.add(flightKey);
+        const ready = await waitTurn(prev, signal);
+        if (!ready || signal?.aborted) return stats;
+        let messages;
         try {
-          const outcome = answerFor(opts, item);
-          let wire = serializeWireEnvelope(buildAnswerEnvelope(ask, outcome), opts.maxWireChars);
-          let isExcerpt = 'text' in outcome;
-          if (!wire.ok) {
-            wire = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
-            isExcerpt = false;
+          messages = await relay.history(signal);
+        } catch {
+          stats.errors++;
+          return stats;
+        }
+        if (signal?.aborted) return stats;
+        const work = collectAsks(messages, opts, relay.now(), stats);
+        let attempts = 0;
+        for (const item of work) {
+          if (attempts >= limit || signal?.aborted) break;
+          const { req, ask } = item;
+          if (relay.now() >= req.expires) continue;
+          try {
+            const outcome = answerFor(opts, item);
+            let wire = serializeWireEnvelope(buildAnswerEnvelope(ask, outcome), opts.maxWireChars);
+            let isExcerpt = 'text' in outcome;
             if (!wire.ok) {
-              stats.errors++;
-              continue;
+              wire = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
+              isExcerpt = false;
+              if (!wire.ok) {
+                stats.errors++;
+                continue;
+              }
             }
-          }
-          if (signal?.aborted || relay.now() >= req.expires) continue;
-          attempts++;
-          if (item.conflict) stats.conflicts++;
-          const sent = await relay.send(wire.text, signal, req.expires);
-          if (signal?.aborted || relay.now() >= req.expires) continue;
-          if (sent?.credentials_masked === true && isExcerpt) {
-            const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
-            if (!fallback.ok) {
-              stats.errors++;
-              continue;
-            }
-            const fallbackSent = await relay.send(fallback.text, signal, req.expires);
             if (signal?.aborted || relay.now() >= req.expires) continue;
-            if (isSendRejected(fallbackSent)) {
+            attempts++;
+            if (item.conflict) stats.conflicts++;
+            const sent = await relay.send(wire.text, signal, req.expires);
+            if (signal?.aborted || relay.now() >= req.expires) continue;
+            const needsFallback = isExcerpt && Boolean(sent && (
+              sent.credentials_masked === true || sent.withheld === true || sent.delivered_whole === false
+            ));
+            if (needsFallback) {
+              if (attempts >= limit) {
+                stats.errors++;
+                continue;
+              }
+              const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
+              if (!fallback.ok) {
+                stats.errors++;
+                continue;
+              }
+              attempts++;
+              const fallbackSent = await relay.send(fallback.text, signal, req.expires);
+              if (signal?.aborted || relay.now() >= req.expires) continue;
+              if (isSendRejected(fallbackSent)) {
+                stats.errors++;
+                continue;
+              }
+              stats.answered++;
+              continue;
+            }
+            if (isSendRejected(sent)) {
               stats.errors++;
               continue;
             }
             stats.answered++;
-            continue;
-          }
-          if (isSendRejected(sent)) {
+          } catch {
             stats.errors++;
-            continue;
           }
-          stats.answered++;
-        } catch {
-          stats.errors++;
-        } finally {
-          inFlight.delete(flightKey);
         }
+        stats.skipped = stats.seen - stats.answered - stats.errors;
+        return stats;
+      } finally {
+        release(undefined);
       }
-      stats.skipped = stats.seen - stats.answered - stats.errors;
-      return stats;
     },
   };
 }

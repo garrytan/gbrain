@@ -329,7 +329,7 @@ describe('ask-context-relay offline verification suite', () => {
         }
         const parsed = JSON.parse(nodeRun.stdout.trim());
         expect(parsed.ok).toBe(true);
-        expect(Number(String(parsed.node).replace(/^v/, '').split('.')[0])).toBeGreaterThanOrEqual(22);
+        expect(Number(String(parsed.node).replace(/^v/, '').split('.')[0])).toBeGreaterThanOrEqual(24);
         expect(parsed.exportsCount).toBeGreaterThanOrEqual(20);
 
         // 4. Strict JS/JSDoc typecheck over packages/ask-context-relay/*.mjs + index.d.mts
@@ -1932,20 +1932,28 @@ describe('ask-context-relay offline verification suite', () => {
         }
       }
 
-      // 7) Overlapping pollOnce() calls on one responder instance send each answer once (in-flight dedup)
+      // 7) Overlapping pollOnce() calls on a 2-ask batch [A, B] serialize and never duplicate B ([A, B], not [A, B, B])
       {
         const nowMs = CONTRACT_FIXTURE.nowMs;
-        const ask = buildAskEnvelope({ ...baseReq, requestId: 'req-overlap-poll', expires: nowMs + 60_000 });
-        const gate = makeControlledPromise<RelaySendResult>();
-        let sendCalls = 0;
+        const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-overlap-A', expires: nowMs + 60_000 });
+        const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-overlap-B', expires: nowMs + 60_001 });
+        const history: RelayHistoryMessage[] = [
+          { id: 'a1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+          { id: 'a2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+        ];
+        const gateA = makeControlledPromise<RelaySendResult>();
+        const sentIds: string[] = [];
         const responder = createAskContextResponder({
           transport: {
             async relayHistory() {
-              return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+              return { messages: [...history] };
             },
-            relaySend() {
-              sendCalls++;
-              return gate.promise;
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              sentIds.push(parsed.requestId);
+              if (sentIds.length === 1) await gateA.promise;
+              history.push({ id: 'm-' + sentIds.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true, id: 'm-' + sentIds.length };
             },
           },
           hostPeer,
@@ -1953,14 +1961,105 @@ describe('ask-context-relay offline verification suite', () => {
           approvedIndex: CONTRACT_FIXTURE.approvedIndex,
           now: () => nowMs,
         });
-        const pA = responder.pollOnce();
-        const pB = responder.pollOnce();
+        const p1 = responder.pollOnce();
+        const p2 = responder.pollOnce();
         await Promise.resolve();
         await Promise.resolve();
-        gate.resolve({ ok: true, id: 'm-1' });
-        const [sA, sB] = await Promise.all([pA, pB]);
-        expect(sendCalls).toBe(1);
-        expect(sA.answered + sB.answered).toBe(1);
+        gateA.resolve({ ok: true, id: 'm-1' });
+        const [s1, s2] = await Promise.all([p1, p2]);
+        expect(sentIds).toEqual([askA.requestId, askB.requestId]);
+        expect(s1.answered + s2.answered).toBe(2);
+      }
+
+      // 7b) Duplicate copies of an excerpt under extra sources do not depress IDF and flip a correct winner
+      {
+        const flText = 'Return policy is 60 days for all standard orders.';
+        const akText = 'Return window is 90 days for remote orders.';
+        const flHash = sha256Hex(flText);
+        const akHash = sha256Hex(akText);
+        const idx: ExcerptEntry[] = [
+          { job: 'job-dup-idf', targetRevision: 'rev-1', revision: flHash, scope: 'public', source: 'florida/policy.md', text: flText },
+          { job: 'job-dup-idf', targetRevision: 'rev-1', revision: akHash, scope: 'public', source: 'alaska/window.md', text: akText },
+          ...Array.from({ length: 9 }, (_, i) => ({
+            job: 'job-dup-idf',
+            targetRevision: 'rev-1',
+            revision: flHash,
+            scope: 'public' as const,
+            source: `florida/copy${i}.md`,
+            text: flText,
+          })),
+        ];
+        const req: LookupRequest = {
+          job: 'job-dup-idf',
+          worker: 'w1',
+          revision: 'rev-1',
+          requestId: 'req-dup-idf',
+          question: 'What is the Florida return policy window?',
+          reason: 'Florida return policy.',
+          expires: CONTRACT_FIXTURE.expiresMs,
+        };
+        const res = lookupFromApprovedIndex(idx, req);
+        expect(isLookupSuccess(res)).toBe(true);
+        if (isLookupSuccess(res)) {
+          expect(res.text).toBe(flText);
+        }
+      }
+
+      // 7c) Withheld excerpt sends compact unavailable fallback (within maxResponsesPerPoll cap) so worker resolves instead of looping
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const ask = buildAskEnvelope({ ...baseReq, requestId: 'req-withheld-fallback', expires: nowMs + 60_000 });
+        const history: RelayHistoryMessage[] = [
+          { id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null },
+        ];
+        const sentStatuses: string[] = [];
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              sentStatuses.push(parsed.status);
+              if (parsed.status === 'answered') return { ok: true, withheld: true };
+              history.push({ id: 'm-fb', from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true, id: 'm-fb' };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          maxResponsesPerPoll: 2,
+          now: () => nowMs,
+        });
+        const p1 = await responder.pollOnce();
+        expect(p1.answered).toBe(1);
+        expect(sentStatuses).toEqual(['answered', 'unavailable']);
+        const p2 = await responder.pollOnce();
+        expect(p2.answered).toBe(0);
+        expect(sentStatuses.length).toBe(2);
+
+        // And with maxResponsesPerPoll: 1, total transport sends never exceed 1
+        const cappedSent: string[] = [];
+        const cappedResponder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+            },
+            async relaySend({ text }) {
+              cappedSent.push(JSON.parse(text).status);
+              return { ok: true, credentials_masked: true };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          maxResponsesPerPoll: 1,
+          now: () => nowMs,
+        });
+        const cappedStats = await cappedResponder.pollOnce();
+        expect(cappedSent).toEqual(['answered']);
+        expect(cappedStats.errors).toBe(1);
       }
 
       // 8) Throwing isOutOfScope policy predicate on lookup fails closed as unavailable
