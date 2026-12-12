@@ -577,8 +577,9 @@ fn normal_slug(slug: &str) -> String {
     unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
+/// `isBlankBody`: JavaScript's trim, not `str::trim` (which keeps U+FEFF and strips U+0085).
 fn blank(text: &str) -> bool {
-    text.trim().is_empty()
+    crate::js_text::is_js_blank(text)
 }
 
 /// `sanitizeText`: a NUL byte cannot be stored in text.

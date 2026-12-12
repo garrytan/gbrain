@@ -23,6 +23,7 @@ use crate::config::read_config;
 use crate::embeddings::{StoredVector, any_take_vector, scan_chunk_vectors};
 use crate::error::StoreError;
 use crate::facts::source_rows;
+use crate::js_text::js_trim;
 use crate::kv::KvRead;
 use crate::sources::all_sources;
 use crate::{Result, Store};
@@ -93,9 +94,9 @@ impl Store {
             return Ok(Value::Null);
         };
         let model = match first {
-            Some(v) if !v.model.trim().is_empty() => Some(v.model.trim().to_string()),
+            Some(v) if !js_trim(&v.model).is_empty() => Some(js_trim(&v.model).to_string()),
             _ => read_config(&*read, "embedding_model")?
-                .map(|m| m.trim().to_string())
+                .map(|m| js_trim(&m).to_string())
                 .filter(|m| !m.is_empty()),
         };
         Ok(json!({ "model": model, "dimensions": dimensions }))

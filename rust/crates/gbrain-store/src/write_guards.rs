@@ -469,10 +469,7 @@ impl Store {
     /// the `sync.repo_path` setting). By source id in byte order, as `ORDER BY p.source_id COLLATE "C"`.
     pub fn list_unbound_source_pages(&self) -> Result<Vec<UnboundSourcePageRow>> {
         let read = self.read()?;
-        let blank = |v: &Option<String>| {
-            v.as_deref()
-                .is_none_or(|t| t.trim_matches(crate::facts::privacy::EDGE_SPACE).is_empty())
-        };
+        let blank = |v: &Option<String>| v.as_deref().is_none_or(crate::js_text::is_js_blank);
         let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
         for page in crate::pages::all_pages(&*read)? {
             if page.deleted_at_us.is_none()

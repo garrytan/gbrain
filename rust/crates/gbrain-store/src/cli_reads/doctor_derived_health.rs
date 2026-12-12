@@ -28,7 +28,7 @@ use crate::chunks::{keyed_chunks, read_chunks, segmented};
 use crate::config::read_config;
 use crate::env::{iso, parse_iso};
 use crate::error::Result;
-use crate::facts::privacy::{EDGE_SPACE, alias_private, snapshot_fields_allow};
+use crate::facts::privacy::{alias_private, snapshot_fields_allow};
 use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::page_body::health::{has_published_pem, segmented_body};
@@ -107,7 +107,7 @@ const LABEL_GROUPS: usize = 50;
 
 /// `btrim(x, <edge spaces>)`.
 fn edge_trim(text: &str) -> &str {
-    text.trim_matches(EDGE_SPACE)
+    crate::js_text::js_trim(text)
 }
 
 /// `frontmatter ->> key` of a nested object value.

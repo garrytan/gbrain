@@ -42,6 +42,7 @@ use crate::error::{
 };
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
+use crate::js_text::js_trim_lowercase;
 use crate::keys;
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::{LinkBatchInput, LinkRecord, delete_link, in_links, out_links, put_link};
@@ -645,32 +646,6 @@ fn row_identity(row: &LinkBatchInput) -> Identity {
         row.link_source.clone().unwrap_or_else(|| "markdown".into()),
         row.origin_slug.clone(),
     )
-}
-
-/// JavaScript `String.prototype.trim`: WhiteSpace plus LineTerminator. This keeps U+FEFF out of
-/// the result and leaves U+0085 in, which is the opposite of `str::trim`.
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\u{0009}'..='\u{000D}'
-                | '\u{0020}'
-                | '\u{00A0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-        )
-    })
-}
-
-/// `value.trim().toLowerCase()` as JavaScript computes it.
-fn js_trim_lowercase(s: &str) -> String {
-    js_trim(s).to_lowercase()
 }
 
 /// Exact parity with `isAttendanceOriginPage` in `src/core/attendance-extraction.ts`.
@@ -1959,27 +1934,6 @@ mod tests {
         let mut frontmatter = serde_json::Map::new();
         frontmatter.insert("subtype".into(), Value::String(subtype.into()));
         is_attendance_origin_page(page_type, "sources/x", &frontmatter)
-    }
-
-    #[test]
-    fn js_trim_removes_exactly_the_javascript_whitespace_set() {
-        for c in [
-            '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}',
-            '\u{1680}', '\u{2000}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}',
-            '\u{3000}', '\u{FEFF}',
-        ] {
-            assert_eq!(
-                js_trim(&format!("{c}x{c}")),
-                "x",
-                "U+{:04X} is trimmed",
-                c as u32
-            );
-        }
-        // U+0085 and U+180E are not JavaScript whitespace, U+200B is a zero-width space.
-        for c in ['\u{0085}', '\u{180E}', '\u{200B}'] {
-            let kept = format!("{c}x{c}");
-            assert_eq!(js_trim(&kept), kept, "U+{:04X} is kept", c as u32);
-        }
     }
 
     #[test]

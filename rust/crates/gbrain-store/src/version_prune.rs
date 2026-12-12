@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use crate::config::read_config;
 use crate::env::Env;
 use crate::error::Result;
+use crate::js_text::js_trim;
 use crate::keys;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PruneByIdSpec, VersionRecord, read_page_by_id, versions_of, write_page};
@@ -296,7 +297,7 @@ fn config_positive_int(read: &dyn KvRead, key: &str, fallback: i64) -> Result<i6
     let Some(raw) = read_config(read, key)? else {
         return Ok(fallback);
     };
-    let text = raw.trim();
+    let text = js_trim(&raw);
     if text.is_empty() {
         return Ok(fallback);
     }

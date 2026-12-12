@@ -35,6 +35,7 @@ use super::walk::{Admit, ChunkSource, PageOrder, walk_chunks, walk_text_chunks};
 use crate::Store;
 use crate::chunks::ChunkRecord;
 use crate::error::{Result, StoreError};
+use crate::js_text::is_js_blank;
 use crate::pages::PageRecord;
 use crate::timeline::latest_entry_micros;
 use serde_json::Value;
@@ -67,7 +68,7 @@ impl Store {
         with_stale: bool,
         mut visit: impl FnMut(PageRecord, Best) -> bool + Send,
     ) -> Result<()> {
-        if query.trim().is_empty() {
+        if is_js_blank(query) {
             return Ok(());
         }
         if let Some(terms) = &options.cjk_terms {
