@@ -98,7 +98,7 @@ writeSourceUpstreamObservation: 'sources',
   stampVersionChangeReason: 'page_versions',
   pruneHoldingPageVersions: 'page_versions',
   pruneInlineVersionsById: 'page_versions',
-  readStoredConfigValue: 'pages', // held: no Rust store member yet; served later as 'config'
+  readStoredConfigValue: 'config',
   readSegmentedEmbedPage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
   hasUnsealedPages: 'chunks',

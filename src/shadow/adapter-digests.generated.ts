@@ -9,7 +9,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/access.ts", "232eabde6b9c7d9f91343f1354fee9f8933764318c5e912cea3889109489436c"],
 
-  ["members/content.ts", "9ce5e56a102c7c0fbe6028d4a07949a0eb015a1e8fb6b0f79680707ab1bbebba"],
+  ["members/content.ts", "e90742ffc1a7be8c64f0e6067ca696fd7514a1cf1648bdeec9ad48105c598863"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -21,7 +21,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/jobs.ts", "0fa98ed3830bdb8277bdbb21ac6923814404554703fce220157e23381a21117c"],
 
-  ["members/ledgers.ts", "f2fa9d6fc43f1c69196623f4e8fb2e269f7f9f088fbec5b4f32512d2488260bf"],
+  ["members/ledgers.ts", "d9b9b86896e6c99521902cf50208534a0e53c1a115d6f2e149c5cd9476f97bba"],
 
   ["members/pages.ts", "221f0a596b8f08a5b226d56d00aa5ec22e0af8e9bcd12ee5cd950c2fb02a6c7a"],
 
@@ -67,6 +67,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
 
+  ["store-members/calibration-profiles.ts", "27e08e0f5b8ca19449e6616281e9ec7289c1946948388a70b37e8362e7b5307f"],
+
   ["store-members/catalog-hold-triple.ts", "25a9e54300d1a155408b20e2247ec977f65caecc4875ce9bd8c6212642bf8fb8"],
 
   ["store-members/checkpoint-validation.ts", "5cf97ed6142438012408f45319c1b1f32bf000b47d282dbc2e12372a3f5cc083"],
@@ -97,7 +99,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/common.ts", "b0a378706bb82bc8809c201bf1e689664d652299baf6d53252a081e8d942a301"],
 
-  ["store-members/config.ts", "c3372f2a139d828d93b0f97172ab935d38b9be2d22536040ef3a10faa646841f"],
+  ["store-members/config.ts", "94db280e74fed8f6ef4b0c8e130da807c4e52f3781ddf0e36aad5d44634241c9"],
 
   ["store-members/constraint-errors.ts", "1ac7c882defb0917d09ef843d96101640d97295b4364c39a0c7332a581498e86"],
 
@@ -193,7 +195,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "39bacfb20a775be8ca797f36b0dd8be63481cfafa0959e847849f7fa69638cb1"],
+  ["store-members/index.ts", "e22f4e2a852bb4c000b11b72d84e328483a6666566a5eb7216419770ff03ff1a"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 

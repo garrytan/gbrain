@@ -5,10 +5,11 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 The `calibration_profiles` table: one row per generated calibration profile of a holder in a source. The
 `calibration_profile` cycle phase writes it, `gbrain calibration` and the MCP `get_calibration_profile` op read the
 newest row, the brainstorm and doctor checks read its bias tags and freshness, and `undo-wave` deletes a wave's rows.
-This landing adds the native store and its N-API binding only. The shared SQL module
-(`src/core/engine-sql/calibration-profiles.ts`) and the TypeScript members that would route a Rust brain here arrive in a
-later landing, so nothing in TypeScript calls these members yet and no cross-engine parity file exists. Once wired, the
-store serves the same five members as PGLite and Postgres. Timestamps cross the binding as ISO strings; the TypeScript members turn them into `Date`s. All five
+The TypeScript members in `src/core/rust-engine/store-members/calibration-profiles.ts` serve `getLatestCalibrationProfile`
+(`gbrain calibration`, the brainstorm orchestrator) and `purgeCalibrationProfilesByWave` (`undo-wave`) on a Rust brain;
+`insertCalibrationProfile`, `isCalibrationProfileUnchanged` and `readVoiceGateHealth` have no TypeScript caller on this tree
+and are not wired yet (`insertCalibrationProfile` stays held). The SQL members take no `holders` list, so the adapter passes `holder` alone,
+as they do. Parity: `test/engine-parity/calibration-profiles-direct.test.ts` seeds the Rust arm through the store. Timestamps cross the binding as ISO strings; the TypeScript members turn them into `Date`s. All five
 members are in the `eval_capture` capability.
 
 Keys (under `Z`, the eval-capture tag, in `eval_capture/calibration_profiles.rs`):

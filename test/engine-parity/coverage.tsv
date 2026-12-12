@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1369/1563
+# covered: 1370/1563
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -271,7 +271,7 @@
 # versions: 4/4
 # stats_ingest: 6/6
 # sync_aliases: 10/10
-# config: 6/7
+# config: 7/7
 # withdrawal_pages: 0/2
 # withdrawal_fence: 0/1
 # import_guards: 9/12
@@ -1132,9 +1132,9 @@ readFenceOverlayRows	cli_reads_ops	no	0	no	-	-	-
 listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
 readLinkContextMatches	link_reads	no	0	no	-	-	-
 readLinkContextOriginPages	link_reads	no	0	no	-	-	-
-getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
+getLatestCalibrationProfile	calibration_profiles	yes	6	no	yes	yes	serves
 insertCalibrationProfile	calibration_profiles	yes	4	no	yes	yes	refuses:pages
-purgeCalibrationProfilesByWave	calibration_profiles	yes	2	no	yes	yes	refuses:pages
+purgeCalibrationProfilesByWave	calibration_profiles	yes	3	no	yes	yes	serves
 insertFactWithdrawal	trust	yes	9	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	yes	1	no	yes	yes	refuses:pages
@@ -1583,12 +1583,12 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	12	no	yes	yes	serves
-setConfig	config	yes	34	no	yes	yes	serves
-unsetConfig	config	yes	2	no	yes	yes	serves
+setConfig	config	yes	35	no	yes	yes	serves
+unsetConfig	config	yes	3	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
 getConfigValues	config	yes	4	no	yes	yes	serves
-readStoredConfigValue	config	no	0	no	-	-	-
+readStoredConfigValue	config	yes	1	no	yes	yes	serves
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
 hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-
