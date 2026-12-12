@@ -34,6 +34,7 @@ import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
 import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
+import { isRemoteCaller } from '../remote-caller.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 
@@ -421,6 +422,15 @@ export function currentCallerAccess(): CallerAccess {
  */
 export function appliesHiddenCitationPolicy(ctx: { remote?: boolean; applyRemoteReadPolicy?: boolean }): boolean {
   return ctx.remote !== false || ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true;
+}
+
+/**
+ * Whether a read below the operation layer serves a remote reader: under the remote-caller mark (remote-caller.ts), or a
+ * local `--as <member>` preview, whose mark stays off (the mark also routes writes, and the preview keeps local write
+ * trust) while its caller access applies the remote read policy. For reads only; write routing keeps isRemoteCaller().
+ */
+export function readsAsRemoteCaller(): boolean {
+  return isRemoteCaller() || currentCallerAccess().applyRemoteReadPolicy === true;
 }
 
 /** Runs `fn` under `access` merged over the current record; an invalid identity or source id empties that set (fail closed). */

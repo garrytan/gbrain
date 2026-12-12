@@ -17,10 +17,9 @@ import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { retirementPrivacySql, type ResolverPrivacy } from './entity-reads.ts';
 import {
-  privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment,
+  privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment, readsAsRemoteCaller,
 } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { isRemoteCaller } from '../remote-caller.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { temporalLinkJoinSql, temporalLinkTypes, TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
 import {
@@ -336,7 +335,7 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
         AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
         AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
              OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))`;
-  if (isRemoteCaller()) {
+  if (readsAsRemoteCaller()) { // a --as preview reads as its member
     const callerPolicy = opts.excludePrivate
       ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
     return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type,
