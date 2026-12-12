@@ -10,7 +10,7 @@
 use crate::env::iso;
 use crate::error::Result;
 use crate::pages::{VersionRecord, read_page_by_id};
-use crate::trust::TrustTier;
+use super::TrustTier;
 use crate::{Store, get_json, keys};
 use serde_json::{Value, json};
 
@@ -75,7 +75,7 @@ impl Store {
     /// table, or its page is gone.
     pub fn read_proposal_target_revision(&self, proposal_id: i64) -> Result<Option<String>> {
         let read = self.read()?;
-        let Some((table, target)) = crate::trust::proposals::target_of(&*read, proposal_id)? else {
+        let Some((table, target)) = super::proposals::target_of(&*read, proposal_id)? else {
             return Ok(None);
         };
         if table != "pages" {

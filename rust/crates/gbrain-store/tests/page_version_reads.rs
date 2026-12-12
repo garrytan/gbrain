@@ -1,4 +1,4 @@
-//! `readPageVersion` and `readProposalTargetRevision` (`page_version_reads.rs`): the rows of
+//! `readPageVersion` and `readProposalTargetRevision` (`trust/page_version_reads.rs`): the rows of
 //! `SELECT * FROM page_versions WHERE id = $1 AND page_id = $2` and of the proposal-to-page join
 //! `closeProposal` reads (master 509054b0be, src/core/trust/page-handlers.ts).
 
