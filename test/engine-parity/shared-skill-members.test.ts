@@ -97,7 +97,7 @@ const PACK_REVISION = 'e0000000-0000-4000-8000-0000000000c4';
 const REQUEST = 'e0000000-0000-4000-8000-0000000000c2';
 const BODY = '---\nname: notes\ndescription: Take notes.\n---\nTake notes.\n';
 
-function metadata(isPrivate: boolean) {
+function metadata(isPrivate: unknown) {
   return { description: 'Take notes.', triggers: [], requirements: [], private: isPrivate, audience: ['readers'], writes_pages: false, mutating: false,
     file_policy: [{ file_class: 'prose', audience: ['readers'] }], tools_declared: false };
 }
@@ -112,7 +112,7 @@ function skillFiles() {
  * role (no arm here activates shared publication, whose guard trigger refuses the writes); the Rust arm writes them to
  * the native store.
  */
-async function seedSkill(engine: BrainEngine, backend: ParityBackend, name: string, revision: string, isPrivate: boolean): Promise<string> {
+async function seedSkill(engine: BrainEngine, backend: ParityBackend, name: string, revision: string, isPrivate: unknown): Promise<string> {
   const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
   if (backend === 'rust') {
     const brain = (engine as unknown as RustEngine).openStore('seedSkill').brain;
@@ -369,6 +369,22 @@ describe('engine parity: shared-skill membership', () => {
     return result;
   });
 
+  // Astra 6.3 P8-G5-12. The SQL reads the whole row: twelve columns, among them the request id, the creation time and the stored size.
+  parityTest('the stored revision is the whole row the SQL reads', {
+    methods: ['readSharedSkillRevision', 'readSourceMembership'],
+  }, async (engine, backend) => {
+    await installSingletons(engine, backend);
+    const incarnation = await seedSkill(engine, backend, 'notes', REVISION, false);
+    const stored: any = await engine.readSharedSkillRevision({ sourceId: 'default', incarnation, packId: 'pack', name: 'notes', revision: REVISION });
+    const result = { ...stored, source_incarnation: stored.source_incarnation === incarnation, created_at: stored.created_at instanceof Date, stored_bytes: Number(stored.stored_bytes) };
+    expect(Object.keys(stored).sort()).toEqual(['created_at', 'deleted', 'files', 'metadata', 'name', 'pack_id', 'policy_epoch', 'request_id', 'revision', 'source_id',
+      'source_incarnation', 'stored_bytes']);
+    expect(result.request_id).toBe(REQUEST);
+    expect(result.created_at).toBe(true);
+    expect(result.stored_bytes).toBeGreaterThan(0);
+    return result;
+  });
+
   parityTest('an archived source hides its heads from the catalog', {
     methods: ['listSharedSkillCatalogHeads', 'readSourceMembership'],
   }, async (engine, backend) => {
@@ -379,6 +395,74 @@ describe('engine parity: shared-skill membership', () => {
     const after = (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false })).length;
     expect({ before, after }).toEqual({ before: 1, after: 0 });
     return { before, after };
+  });
+
+  // Astra 6.3 P8-G5-11. The SQL hides a head with COALESCE((metadata->>'private')::boolean, false): text and numbers read as
+  // Postgres reads a boolean, a missing or null value is false, and any other text is 22P02 whatever the LIMIT.
+  parityTest('hidePrivate casts metadata.private as Postgres casts text to boolean', {
+    methods: ['listSharedSkillCatalogHeads', 'readSourceMembership'],
+  }, async (engine, backend) => {
+    await installSingletons(engine, backend);
+    const values: Array<[string, unknown, boolean]> = [
+      ['json-true', true, true], ['text-true', 'true', true], ['text-spaced', ' TRUE ', true], ['text-prefix', 'tr', true], ['text-y', 'y', true],
+      ['text-on', 'on', true], ['text-one', '1', true], ['num-one', 1, true],
+      ['json-false', false, false], ['text-false', 'false', false], ['text-of', 'of', false], ['text-n', 'n', false], ['num-zero', 0, false],
+      ['null', null, false], ['missing', undefined, false],
+    ];
+    for (const [i, [name, value]] of values.entries()) await seedSkill(engine, backend, name, `e0000000-0000-4000-8000-${(0x200 + i).toString(16).padStart(12, '0')}`, value);
+    const names = async (hidePrivate: boolean, limit = 101) => (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate, limit })).map((h: any) => h.name);
+    const visible = await names(true);
+    const result = { all: (await names(false)).length, visible, limited: await names(true, 3) };
+    expect(visible).toEqual(values.filter(([, , hidden]) => !hidden).map(([name]) => name).sort());
+    expect(result.limited).toEqual(visible.slice(0, 3));
+    return result;
+  });
+
+  for (const [label, value] of [['text', 'maybe'], ['empty text', ''], ['number 2', 2], ['object', { a: 1 }]] as Array<[string, unknown]>) {
+    parityTest(`hidePrivate refuses a private ${label} with 22P02, even past the limit`, {
+      methods: ['listSharedSkillCatalogHeads', 'readSourceMembership'],
+    }, async (engine, backend) => {
+      await installSingletons(engine, backend);
+      await seedSkill(engine, backend, 'a-ok', 'e0000000-0000-4000-8000-000000000301', false);
+      await seedSkill(engine, backend, 'z-bad', 'e0000000-0000-4000-8000-000000000302', value);
+      let hidden: unknown;
+      try { hidden = (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: true, limit: 1 })).map((h: any) => h.name); }
+      catch (error) { hidden = { code: (error as { code?: string }).code ?? null, boolean: /invalid input syntax for type boolean/.test((error as Error).message) }; }
+      const result = { hidden, all: (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false })).map((h: any) => h.name) };
+      expect(result).toEqual({ hidden: { code: '22P02', boolean: true }, all: ['a-ok', 'z-bad'] });
+      return result;
+    });
+  }
+
+  // Astra 6.3 P8-G5-13. LIMIT $3 with a negative count is 2201W in Postgres, and the whole issue rolls back.
+  parityTest('a negative retainedBatches refuses with 2201W and rolls the issue back', {
+    methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch', 'readSharedSkillMember', 'transaction'],
+  }, async (engine) => {
+    await enroll(engine, A, 'writer-a');
+    const one = await engine.issueSharedSkillDeliveryBatch(issueSpec({}));
+    let outcome: unknown = 'issued';
+    try { await engine.transaction(tx => tx.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 1, viewToken: 'v2', retainedBatches: -1 }))); }
+    catch (error) { outcome = { code: (error as { code?: string }).code ?? null, message: (error as Error).message.split('\n')[0] }; }
+    const member = await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
+    const result = { outcome, firstReadable: (await engine.readSharedSkillDeliveryBatch(one.batch.token, A, 1)) !== undefined, issued: Number(member?.issued_sequence), desired: member?.desired_view };
+    expect(result).toEqual({ outcome: { code: '2201W', message: 'LIMIT must not be negative' }, firstReadable: true, issued: 1, desired: 'v1' });
+    return result;
+  });
+
+  // Astra 6.3 P8-G5-18. A bigint a value cannot fit is 22003: a rebind to epoch 2**63 stays refused, the epoch unchanged.
+  parityTest('a rebind epoch past bigint refuses with 22003 and keeps the epoch', {
+    methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'rebindSharedSkillMember', 'readSharedSkillMember', 'transaction'],
+  }, async (engine) => {
+    await enroll(engine, A, 'writer-a');
+    const read = async () => await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
+    let rebind: unknown = 'rebound';
+    try { await engine.rebindSharedSkillMember(A, POLICY, 2 ** 63); }
+    catch (error) { rebind = { code: (error as { code?: string }).code ?? null, range: /out of range for type bigint/.test((error as Error).message) }; }
+    const afterRebind = await read();
+    await enroll(engine, A, 'writer-a');
+    const result = { rebind, epochAfterRebind: String(afterRebind?.epoch), epochAfterEnroll: String((await read())?.epoch) };
+    expect(result).toEqual({ rebind: { code: '22003', range: true }, epochAfterRebind: '1', epochAfterEnroll: '2' });
+    return result;
   });
 
   parityTest('a malformed uuid fails with 22P02', {

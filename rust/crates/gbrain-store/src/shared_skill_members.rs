@@ -695,7 +695,37 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::uuid;
+    use super::{MemberRecord, member_key, uuid};
+    use crate::{OpenOptions, Store, SystemEnv, get_json, put_json};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    // Astra 6.3 P8-G5-18. `join_count` is an int4 column: a re-enrol past `i32::MAX` is 22003, not a wider value.
+    #[test]
+    fn a_re_enrol_past_the_int4_join_count_refuses_and_changes_nothing() {
+        let store = Store::open_kv(crate::test_support::mem_kv(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let spec: super::SharedSkillMemberEnroll = serde_json::from_value(json!({
+            "installationId": id, "principalKind": "token", "principalId": "p1", "adapter": "codex",
+            "brainId": "22222222-2222-4222-8222-222222222222", "followPolicy": {},
+        }))
+        .unwrap();
+        store.enroll_shared_skill_member(&spec).unwrap();
+        let key = member_key(id);
+        store
+            .write(|tx| {
+                let mut m = get_json::<MemberRecord>(&*tx, &key)?.unwrap();
+                m.join_count = i64::from(i32::MAX);
+                m.join_window_us = crate::env::Env::now_micros(&SystemEnv);
+                put_json(tx, &key, &m)
+            })
+            .unwrap();
+        let err = store.enroll_shared_skill_member(&spec).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert!(err.message.contains("integer out of range"), "{}", err.message);
+        let m = get_json::<MemberRecord>(&*store.read().unwrap(), &key).unwrap().unwrap();
+        assert_eq!((m.epoch, m.join_count), (1, i64::from(i32::MAX)));
+    }
 
     #[test]
     fn uuid_input_follows_postgres() {
