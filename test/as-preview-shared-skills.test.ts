@@ -86,6 +86,10 @@ for (const kind of testBackends()) {
       await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [roots.default, 'default']);
       await engine.executeRaw(`INSERT INTO sources(id,name,local_path,config) VALUES($1,$2,$3,'{"owner_only":true}'::jsonb)`, ['ownersrc', 'Owner only fixtures', roots.ownersrc]);
       await claimWorktree(engine, 'default', roots.default); await claimWorktree(engine, 'ownersrc', roots.ownersrc);
+      // A federated owner-only source with no skill until the last case puts one (a source cannot be added once persistence is active).
+      mkdirSync(join(dir, 'fedowner'), { recursive: true });
+      await engine.executeRaw(`INSERT INTO sources(id,name,local_path,config) VALUES($1,$2,$3,'{"federated":true,"owner_only":true}'::jsonb)`, ['fedowner', 'Federated owner only', join(dir, 'fedowner')]);
+      await claimWorktree(engine, 'fedowner', join(dir, 'fedowner'));
       await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
       await engine.setConfig('mcp.publish_skills', 'true');
       await registerLocalWriter(engine, 'cli');
@@ -256,6 +260,34 @@ for (const kind of testBackends()) {
       for (const name of ['zq-private', 'zq-owner-src', 'zq-local-only']) expect(joined).not.toContain(name);
       const synced = await as('sync_brain_skills', { installation_id: parse(joined).installation_id, enrollment_epoch: parse(joined).enrollment_epoch });
       for (const name of ['zq-private', 'zq-owner-src', 'zq-local-only']) expect(synced).not.toContain(name);
+    });
+
+    // Last in the file: the skill in the federated source would widen the trusted local caller's catalog the cases above pin.
+    const fedKeys: Caller[] = [];
+    test('a federated owner-only source is listed to the owner and to neither a member key with a grant nor one with no grant', async () => {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await approvePolicy({ ...local, sourceId: 'fedowner' }, 'fedowner', policy, null);
+        await put('fedowner', 'zq-fed-owner', [prose('zq-fed-owner', 'In a federated owner-only source')]);
+      });
+      const key = async (name: string, grant: string[] | undefined): Promise<Caller> => {
+        const minted = await mintLegacyToken(engine, { name, scopes: ['read'], sourceGrant: grant, takesHolders: ['world'] });
+        await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
+        return { token: '', clientId: name, principal: { kind: 'legacy_token', id: minted.id }, member: { id: MEMBER, groups: [] }, sourceId: 'default',
+          ...(grant ? { allowedSources: grant, hasSourceGrant: true } : { hasSourceGrant: false }), scopes: ['read'], readsUnscoped: false,
+          createdAt: Math.floor(Date.now() / 1000) + 60 } as unknown as Caller;
+      };
+      fedKeys.push(await key('as-skills-bob-fed', ['default', 'fedowner']), await key('as-skills-bob-floor', undefined));
+      // The owner reads it, so the skill exists and each exclusion is the read policy, not a missing head.
+      expect(await withEnv({ GBRAIN_HOME: home }, async () => asText(await asCliCall(engine, OWNER, 'list_skills', { schema_version: 2 })))).toContain('zq-fed-owner');
+      for (const params of [{}, { schema_version: 2 }]) for (const k of fedKeys) expect(await bobCall(k, 'list_skills', params)).not.toContain('zq-fed-owner');
+    });
+
+    test('the preview leaves a federated owner-only source out of the catalog when the member floor holds one source', async () => {
+      expect(fedKeys.length).toBe(2);
+      for (const params of [{}, { schema_version: 2 }]) expect(await as('list_skills', params)).not.toContain('zq-fed-owner');
+      const get = { schema_version: 2, name: 'zq-fed-owner', source_id: 'fedowner' };
+      expect(code(await as('get_skill', get))).toBe(code(await bobCall(fedKeys[0]!, 'get_skill', get)));
+      expect(listed(await as('list_skills', { schema_version: 2 }))).toEqual(listed(await remote('list_skills', { schema_version: 2 })));
     });
   });
 }
