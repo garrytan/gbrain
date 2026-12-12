@@ -609,6 +609,49 @@ mod tests {
     }
 
     #[test]
+    fn a_page_marked_for_rederive_hides_its_private_history_events() {
+        let store = store();
+        let id = page(&store, "notes/private-history", json!({}));
+        mint(&store, L1, "notes/private-history", id);
+        event(
+            &store,
+            "a0b1c2d3",
+            json!({
+                "slug": "notes/private-history", "page_lifetime": L1, "subject_kind": "page",
+                "subject_key": "[\"page\"]", "event_type": "page.published",
+                "visibility": "private", "value": "{\"deleted\": false}",
+            }),
+        );
+        let read = |store: &Store| {
+            store
+                .read_belief_history_rows(&query(json!({"slug": "notes/private-history"})))
+                .unwrap()
+        };
+        assert_eq!(pick(&read(&store), "id"), [Value::from(1)]);
+        store
+            .mark_needs_rederive(&crate::generations::needs_rederive::MarkRederiveArgs {
+                table: "pages".into(),
+                ids: vec![id.to_string()],
+                source_id: Some("default".into()),
+                request_id: None,
+                reason: "input_purged".into(),
+                hidden_now: vec![],
+            })
+            .unwrap();
+        assert!(read(&store).is_empty());
+        let visible = VisibleLifetimesQuery {
+            lifetimes: vec![L1.into()],
+            floor: floor(),
+        };
+        assert!(
+            store
+                .list_visible_belief_lifetimes(&visible)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn visible_lifetimes_are_open_live_and_pass_the_floor() {
         let store = store();
         let open = page(&store, "people/a", json!({}));
