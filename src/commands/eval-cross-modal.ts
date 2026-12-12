@@ -29,6 +29,7 @@ import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
 import {
+  CROSS_MODAL_OPENAI_FRONTIER_MODEL,
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   estimateCost,
@@ -355,7 +356,7 @@ export function substituteUnavailableDefaultSlots(
     }
   }
   for (const entry of PROVIDER_TIER_DEFAULTS) {
-    const deep = entry.tiers('deep');
+    const deep = entry.provider === 'openai' ? CROSS_MODAL_OPENAI_FRONTIER_MODEL : entry.tiers('deep');
     if (isAvailable('chat', deep)) {
       providerDeepDefaults.push(deep);
       const fam = providerFamily(deep);
