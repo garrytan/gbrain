@@ -588,7 +588,7 @@ export async function getBrainHotMemoryMeta(
   // fact leak through the cache, not through any query.
   const ttl = Math.max(1000, opts.ttlMs ?? DEFAULT_TTL_MS);
   // GST-687: an untrusted (remote MCP) reader gets facts below the owner's tier quoted; it is part of the key.
-  const untrusted = opts.untrusted ?? ctx.remote !== false;
+  const untrusted = opts.untrusted ?? appliesHiddenCitationPolicy(ctx); // a --as preview is untrusted like its member
   const hideHiddenCitations = opts.hideHiddenCitations ?? appliesHiddenCitationPolicy(ctx);
   const topK = Math.max(1, Math.min(opts.topK ?? DEFAULT_TOP_K, 25));
   const allowWidenedFallback = opts.allowWidenedFallback === true;

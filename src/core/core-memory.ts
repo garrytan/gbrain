@@ -245,7 +245,7 @@ export interface ListCorePagesOpts {
   /**
    * GST-2957: the reader's OperationContext.remote; a reader whose fact reads are world-only (worldOnlyFacts) gets no held rows.
    * A remote reader's pages also lose each citation bullet whose cited page it cannot read. Unset is a local
-   * hook or accounting read (no caller): the delivery verb passes `ctx.remote !== false`.
+   * hook or accounting read (no caller): the delivery verb (context_pack) passes `appliesHiddenCitationPolicy(ctx)`, so a --as preview reads as its member.
    */
   remote?: boolean;
 }

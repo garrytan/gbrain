@@ -8,7 +8,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { callerMember } from '../access/member-facts.ts';
-import { callerIsOwner } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner } from '../search/private-visibility.ts';
 import { CHANGE_NOTICE_MS } from '../policy/store.ts';
 import { confirmationKey, readConfirmations, type RuleConfirmation } from './confirm.ts';
 import { readRule, ruleDigest, RULE_PREFIX, RULE_TYPE, type RuleRecord } from './record.ts';
@@ -98,8 +98,8 @@ export async function rulesSectionFor(engine: BrainEngine, opts: { remote: boole
 }
 
 /** context_pack include_rules (C2): the caller's readable confirmed rules as a rules field, or nothing when none render. */
-export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean; sourceId?: string }, sourceId: unknown): Promise<{ rules?: RulesSection }> {
-  const rules = await rulesSectionFor(ctx.engine, { remote: ctx.remote !== false, sourceId: typeof sourceId === 'string' && sourceId ? sourceId : ctx.sourceId ?? 'default' });
+export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean; applyRemoteReadPolicy?: boolean; sourceId?: string }, sourceId: unknown): Promise<{ rules?: RulesSection }> {
+  const rules = await rulesSectionFor(ctx.engine, { remote: appliesHiddenCitationPolicy(ctx), sourceId: typeof sourceId === 'string' && sourceId ? sourceId : ctx.sourceId ?? 'default' });
   return rules ? { rules } : {};
 }
 
