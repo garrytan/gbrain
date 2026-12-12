@@ -446,6 +446,13 @@ replaced with the page now: `label_only` when only `visibility`, `access` or
 (`agent_page_edit:put_page`, `derived_page:submit_job`, ...). It changes no
 tier: raising a page back is your decision in `gbrain trust review`.
 
+<a id="refusing-writes-that-would-lower-trust"></a>
+## Refusing writes that would lower trust
+
+By default, an agent write (`put_page`, `edit_page`, `append_page`, or `put_pages`) that replaces a `user_confirmed` or `operator_curated` page lowers its trust tier and files a `lower_page` proposal in `gbrain trust review`. Curator or summary agents that should never overwrite owner-confirmed pages can opt in to `refuse_lowering: true` on `put_page`, `edit_page`, `append_page`, or `put_pages` (per page or as a batch default). When set, gbrain checks the page's live trust tier inside the write transaction under the page lock — closing the race when you confirm a page without changing its revision — and refuses with `trust_lowering_refused` before writing any file, version, or `lower_page` proposal. Omitting `refuse_lowering` keeps the existing behavior unchanged.
+
+**Say to your agent:** *"Update the draft notes you wrote, using `refuse_lowering: true` so you never overwrite pages I confirmed."*
+
 ## Scan older memory (only when you agree)
 
 ```bash

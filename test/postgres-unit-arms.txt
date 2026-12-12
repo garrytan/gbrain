@@ -11,6 +11,7 @@
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
+test/accept-fences-generalized-11314-10792.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -82,6 +83,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
+test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -502,6 +504,7 @@ test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
+test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
@@ -1010,6 +1013,7 @@ test/refresh-fence-retry-id-gst2353.test.ts
 test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
+test/refuse-lowering-10859.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-cross-entity-duplicate-11411.test.ts

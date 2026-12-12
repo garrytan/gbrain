@@ -79,6 +79,7 @@ export const SYNC_FLAGS = {
   '--no-auto-embed': local('boolean'),
   '--missing-path': local('value'),
   '--acknowledge-managed': local('boolean'),
+  '--rebind-checkout': { arity: 'boolean', field: 'rebindCheckout', type: 'boolean', serve: 'refuse', owner: 'refuse' },
   '--break-lock': managed(local('boolean')),
   '--force-break-lock': local('boolean'),
   '--max-age': local('value'),
