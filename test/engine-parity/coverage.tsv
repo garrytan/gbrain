@@ -760,7 +760,7 @@ releaseStaleOriginParkHolds	stale_origin_release_direct	yes	1	no	yes	yes	serves
 listPurgeOrigins	origin_purge_scan_direct	yes	1	no	yes	yes	serves
 readSharedSkillServingEpoch	shared_serving_epoch_direct	yes	1	no	yes	yes	serves
 listSharedSkillCatalogHeads	shared_skill_members	yes	5	no	yes	yes	serves
-listSharedSkillFollowSources	shared_skill_members	yes	1	no	yes	yes	serves
+listSharedSkillEnrollableSources	shared_skill_members	yes	1	no	yes	yes	serves
 lockSharedSkillBrainId	shared_skill_members	yes	7	no	yes	yes	serves
 readSharedSkillMember	shared_skill_members	yes	4	no	yes	yes	serves
 countSharedSkillMembers	shared_skill_members	yes	1	no	yes	yes	serves

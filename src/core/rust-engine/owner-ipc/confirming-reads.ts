@@ -86,7 +86,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
   'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
   // part8-87
-  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
+  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillEnrollableSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
   'readSharedSkillMember', 'readSharedSkillRevision',
   // part8-84

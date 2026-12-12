@@ -49,7 +49,7 @@ when the store seeds the brain; a brain created before this family mints it on t
 | `writeSharedSkillRevision({ sourceId, incarnation, packId, name, revision, metadata, files, deleted, policyEpoch, requestId })` | null; before activation the engine member refuses as the SQL publication guard (code `42501`, `writer_not_quiesced: shared publication is disabled`) | the revision insert and the head upsert of a publication |
 | `readSharedSkillRevision({ sourceId, incarnation, packId, name, revision })` | the revision (not deleted) or null | `readSharedSkillRevision` |
 | `listSharedSkillCatalogHeads({ sourceIds, limit, sourceId, sourceIncarnation, packId, name, hidePrivate })` | heads not deleted of live sources at their incarnation, each with `current_policy` and `current_epoch` (null without a policy), in key byte order, at most `limit` | `listSharedSkillCatalogHeads`; Postgres orders by collation, which agrees for lowercase ids |
-| `listSharedSkillFollowSources(allowed, sourceIds)` | `[{ id, incarnation }]`: sources not archived, in both lists (null matches every source), by id in byte order, at most 65 | `listSharedSkillFollowSources` |
+| `listSharedSkillEnrollableSources(allowed, sourceIds)` | `[{ id, incarnation }]`: sources not archived, in both lists (null matches every source), by id in byte order, at most 65 | `listSharedSkillEnrollableSources` |
 
 Each write is one `Store::write`. A new batch leases each revision it names for 24 hours, as the Postgres
 delivery-lease trigger does (`expires_at` keeps the later of the old and the new expiry). An issue that refuses leaves
