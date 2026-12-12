@@ -564,6 +564,42 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     expect(res.staleRemaining).toBe(5);
   }, 60_000);
 
+  // An unmanaged brain without raw_sql (a Rust-style view: kind 'rust', no raw_sql capability, executeRaw refused) now
+  // extracts right after import through the typed members, as PGLite does. PGLite and Postgres keep raw_sql, so their
+  // own extraction is unchanged.
+  test('extractImportLinks on an unmanaged brain without raw_sql extracts the links through typed members', async () => {
+    const rawlessCaps = new Set([...(engine.capabilities ?? [])].filter(c => c !== 'raw_sql'));
+    const rustStyle = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'kind') return 'rust';
+        if (prop === 'capabilities') return rawlessCaps;
+        if (prop === 'executeRaw') return () => { throw capabilityMissing('raw_sql', 'executeRaw'); };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const notes = makeTempDir('gbrain-imp-unmanaged-rawless-');
+    seedFixtureNotes(notes);
+    const home = makeTempDir('gbrain-imp-unmanaged-rawless-home-');
+    await withEnv({ GBRAIN_HOME: home }, () => runImport(engine, [notes, '--no-embed', '--json'], { noExtract: true }));
+    expect(await engine.getBacklinks('companies/acme-example')).toEqual([]);
+
+    const res = await extractImportLinks(rustStyle, {
+      sourceId: 'default',
+      managed: false,
+      importedSlugs: ['companies/acme-example', 'people/alice-example', 'meetings/2026-04-22-pricing'],
+    });
+    expect(res).not.toBeNull();
+    expect(res!.pagesProcessed).toBe(3);
+    const acmeBacklinks = await engine.getBacklinks('companies/acme-example');
+    expect(acmeBacklinks.some(l => l.from_slug === 'people/alice-example' && l.link_source === 'markdown' && l.link_type === 'works_at')).toBe(true);
+    expect(acmeBacklinks.some(l => l.from_slug === 'people/alice-example' && l.link_source === 'frontmatter' && l.origin_field === 'company')).toBe(true);
+    expect(acmeBacklinks.some(l => l.from_slug === 'meetings/2026-04-22-pricing' && l.link_source === 'markdown')).toBe(true);
+    const meetingBacklinks = await engine.getBacklinks('meetings/2026-04-22-pricing');
+    expect(meetingBacklinks.some(l => l.from_slug === 'people/alice-example' && l.link_type === 'attended' && l.link_source === 'frontmatter')).toBe(true);
+    expect(res!.linksCreated).toBe(acmeBacklinks.length + meetingBacklinks.length + (await engine.getBacklinks('people/alice-example')).length);
+  }, 60_000);
+
   // Only a managed brain skips the extractor without raw_sql now (src/commands/import-links.ts); an unmanaged Rust brain
   // answers it through typed members.
   test('extractImportLinks returns null cleanly for a managed brain whose engine lacks raw_sql (Rust engine)', async () => {
