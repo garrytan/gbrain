@@ -69,7 +69,7 @@ async function until(done: () => boolean): Promise<void> { for (let i = 0; i < 2
  * row's fired_at equals it; advice that only names "fired since the call began" means fired_at is at or after the start.
  */
 function advisedRow(advice: string, nudge: Nudge, startedAt: number, rows: NudgeRow[]): NudgeRow | undefined {
-  const byFiredAt = nudge.firedAt !== undefined && advice.includes('firedAt');
+  const byFiredAt = nudge.firedAt !== undefined && advice.includes('with the fired_at the call passed');
   return rows.find(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
     && (byFiredAt ? r.fired_at === nudge.firedAt : Date.parse(r.fired_at) >= startedAt));
 }
@@ -82,7 +82,7 @@ describe('the advice for a lost insertTakeNudge reply', () => {
   test('names the firedAt the call passed, and the call-began window only when it passed none', () => {
     expect(confirmingReadAdvice('insertTakeNudge')).toBe(
       'Before you rerun insertTakeNudge, run listTakeNudges for that source and the take or proposal the call named'
-      + ' (look for that pattern and wave, fired at the firedAt the call passed, or, when it passed none, fired since the call began)'
+      + ' (look for that pattern and wave, with the fired_at the call passed, or, when it passed none, fired since the call began)'
       + ' to see whether it committed; rerun it only if it did not.'
       + ' The owner answers that read only after the earlier insertTakeNudge call has ended, so what it finds is final.');
   });
