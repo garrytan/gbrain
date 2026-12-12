@@ -89,8 +89,9 @@ async function filterOwnerOnlySkillSources(
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
   if (previewReadsSkills(ctx)) {
     // A --as preview carries no credential: it reads the member's floor, minus the owner-only sources a non-owner never reads.
+    // Both wider read fields are replaced, never kept: a floor of one source would otherwise leave the operator's federated set in place.
     const ids = (await filterOwnerOnlySkillSources(ctx, readerSourceIds(ctx) ?? [], null, false)) ?? [];
-    return { ...ctx, sourceId: ids[0] ?? '__denied__', ...(ids.length > 1 ? { localFederatedSourceIds: ids } : {}) };
+    return { ...ctx, sourceId: ids[0] ?? '__denied__', localFederatedSourceIds: ids.length > 1 ? ids : undefined, explicitReadBinding: undefined };
   }
   if (!appliesHiddenCitationPolicy(ctx)) return ctx;
   const auth = ctx.auth;
