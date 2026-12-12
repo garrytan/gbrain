@@ -22,6 +22,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'readRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
   'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
   'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',
   'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listSourceIncarnations', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
@@ -351,6 +352,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'writeRepairCursor', 'deleteRepairCursor',
   // part7b-74
   // part7b-76
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',

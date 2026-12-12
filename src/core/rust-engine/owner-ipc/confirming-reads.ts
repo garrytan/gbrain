@@ -15,6 +15,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'readRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
   'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
   'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',
   'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listSourceIncarnations', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
@@ -321,6 +322,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  writeRepairCursor: 'readRepairCursor for the same fingerprint',
+  deleteRepairCursor: 'readRepairCursor for the same fingerprint',
   // part7b-74
   // part7b-76
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',

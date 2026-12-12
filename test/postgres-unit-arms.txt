@@ -326,6 +326,7 @@ test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/part7b-7375-f.test.ts
 test/engine-parity/part7b-7375-p.test.ts
+test/engine-parity/part7b-7375-r.test.ts
 test/engine-parity/part7b-7375-s.test.ts
 test/engine-parity/part7b-7375-t.test.ts
 test/engine-parity/people-promotion-receipts.test.ts

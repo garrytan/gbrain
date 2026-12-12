@@ -7,6 +7,11 @@ export const PART7B_MEMBERS = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  readRepairCursor: 'persistence_journal',
+  writeRepairCursor: 'persistence_journal',
+  deleteRepairCursor: 'persistence_journal',
+  readJournalCounterTotals: 'persistence_journal',
+  listRequestStates: 'persistence_journal',
   listWithdrawalSlugs: 'implemented',
   countPurgedPageFacts: 'implemented',
   listPurgedPageFactCandidates: 'implemented',

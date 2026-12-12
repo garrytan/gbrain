@@ -8,7 +8,8 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1009/1249
+# covered: 1014/1254
+# part7b_7375_repair: 5/5
 # part7b_7375_purge: 11/11
 # part7b_7375_page_scans: 10/10
 # part7b_7375_fence_scans: 8/8
@@ -269,6 +270,11 @@
 # part7_repair_exact21: 12/12
 # first_day_bindings: 11/11
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
+writeRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
+deleteRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
+readJournalCounterTotals	part7b_7375_repair	yes	1	no	yes	yes	serves
+listRequestStates	part7b_7375_repair	yes	1	no	yes	yes	serves
 listWithdrawalSlugs	part7b_7375_purge	yes	1	no	yes	yes	serves
 countPurgedPageFacts	part7b_7375_purge	yes	1	no	yes	yes	serves
 listPurgedPageFactCandidates	part7b_7375_purge	yes	1	no	yes	yes	serves
@@ -656,7 +662,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	2	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	4	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	3	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	2	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	22	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	23	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	2	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
