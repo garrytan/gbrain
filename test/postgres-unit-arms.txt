@@ -191,6 +191,7 @@ test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
+test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
