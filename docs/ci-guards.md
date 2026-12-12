@@ -355,3 +355,21 @@ together with `test/scripts/check-bash32.test.ts`, whose real-parser cases
 feed it the `test/fixtures/guards/check-bash32.sh/{bad,good}` trees. The
 macOS 26 job runs it under `/bin/bash` and then runs `bun run verify` there,
 which covers bash-4 runtime features the parser cannot see.
+
+### Rust store text-rule counts
+
+`rust/scripts/check-text-rule-counts.mjs` (`bun run check:rust-text-rule-counts`,
+in `bun run verify`) keeps hand-copied JavaScript and Postgres text rules in
+`rust/crates/gbrain-store/src` from growing unseen. It runs `git grep` over the
+tracked `.rs` files of the checked-out tree and counts each `.trim()`,
+`.to_lowercase()` and `is_whitespace` (comments and strings count too).
+`rust/scripts/text-rule-counts.tsv` lists the exact count per file and rule.
+It fails when a count rises, when a file with calls has no row, and when a row
+is higher than the real count (a renamed, deleted or cleaned-up file). It only
+checks: edit the table by hand, and `--counts` prints the real counts. A
+sparse checkout, a tracked symlink under `src` or as the table, an unreadable
+table and an unknown argument exit 2. `verify` is a required check on `master`;
+the Rust engine workflow's checks job is path-filtered and not required, so the
+guard lives in `verify`. Tests: `test/rust-text-rule-count-guard.test.ts`. Float
+printing has no count guard; it returns as a clippy `disallowed-methods` rule
+after the crate split.

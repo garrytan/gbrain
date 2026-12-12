@@ -170,7 +170,7 @@ describe('text-rule count guard: it fails when the table and the tree disagree',
       row('a.rs', 'str-trim', 1) + row('gone.rs', 'to-lowercase', 1),
     );
     expect(run(root).code).toBe(0);
-    git(root, 'rm', '-q', `${SRC}/gone.rs`);
+    git(root, 'rm', '-q', '-f', `${SRC}/gone.rs`);
     const r = run(root);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain(`${SRC}/gone.rs to-lowercase`);
@@ -240,6 +240,7 @@ describe('text-rule count guard: setup errors exit 2 and never go quiet', () => 
   it.skipIf(process.platform === 'win32')('refuses a table that is a symbolic link and never prints its target', () => {
     const root = repo({ [`${SRC}/a.rs`]: 's.trim();\n' }, null);
     write(root, 'elsewhere.tsv', `${SRC}/a.rs\tstr-trim\tSECRET-TOKEN-xyz\n`);
+    mkdirSync(dirname(join(root, TABLE)), { recursive: true });
     symlinkSync(join(root, 'elsewhere.tsv'), join(root, TABLE));
     git(root, 'add', '-A');
     const r = run(root);
@@ -249,6 +250,7 @@ describe('text-rule count guard: setup errors exit 2 and never go quiet', () => 
 
   it.skipIf(process.platform === 'win32')('refuses a tracked symbolic link under src, because rustc would still compile it', () => {
     const root = repo({ 'elsewhere.rs': 's.trim();\n' }, '');
+    mkdirSync(join(root, SRC), { recursive: true });
     symlinkSync(join(root, 'elsewhere.rs'), join(root, `${SRC}/linked.rs`));
     git(root, 'add', '-A');
     const r = run(root);

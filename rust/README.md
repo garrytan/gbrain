@@ -86,6 +86,15 @@ boundaries that `rust/scripts/store-boundaries/allowlist.tsv` does not list; `--
 both as the first step of the Rust engine workflow, then runs the bypass regression tests in
 `test/rust-engine-store-boundaries.test.ts` with Bun. The plan: [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 
+`bun run check:rust-text-rule-counts` (plain Node and `git grep`, no Rust needed, about a tenth of a second) counts the
+hand-copied JavaScript and Postgres text rules in `crates/gbrain-store/src`: each `.trim()`, `.to_lowercase()` and
+`is_whitespace` in a tracked `.rs` file. `rust/scripts/text-rule-counts.tsv` holds the exact count per file; the check
+fails when a count goes up, when a file has calls and no row, and when a row is higher than the real count (a file that
+was renamed, deleted or cleaned up). Edit the table by hand: `node rust/scripts/check-text-rule-counts.mjs --counts`
+prints the real counts. It runs in `bun run verify`, so it blocks a pull request. Its tests are
+`test/rust-text-rule-count-guard.test.ts`. Float printing in `gbrain-store` has no count guard yet; it returns as a
+clippy `disallowed-methods` rule after the shared JavaScript/Postgres text-rule module (the crate split) lands.
+
 ## Build times
 
 Measured on an 8-core, 30 GB Linux x64 machine with the crates already downloaded (a cold first

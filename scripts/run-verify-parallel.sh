@@ -85,6 +85,9 @@ CHECKS=(
   "check:error-codes"
   # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
   "check:rust-engine-status"
+  # Hand-copied trim / to_lowercase / is_whitespace rules in gbrain-store match the exact
+  # counts in rust/scripts/text-rule-counts.tsv (git grep, plain Node, ~0.1s).
+  "check:rust-text-rule-counts"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"
   # agent contract v1 scanner (B9): shrink-only per-rule baselines
