@@ -27,6 +27,8 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/shadow/write-map.ts';
 import { readDeadline, ReadDeadlineError, withReadDeadline } from '../../src/core/read-deadline.ts';
 import { StatementDeadlineError } from '../../src/core/statement-deadline.ts';
+import { boundedReads, PreparationDeadlineError } from '../../src/core/persistence/bounded-reads.ts';
+import { startClaimPhase } from '../../src/core/persistence/claim-phase.ts';
 import { resolveActiveEmbeddingColumnFromEngine, resolveWriteEmbeddingColumnFromEngine } from '../../src/core/search/embedding-column.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
@@ -277,13 +279,31 @@ describe('engine parity: raw_sql (a write path resolves its embedding column und
     expect(seen).toBeUndefined();
     expect(await name(live, false)).toBe(COLUMN);
     expect(seen).toBeNumber();
-    for (const error of [new StatementDeadlineError(5), new ReadDeadlineError(), Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })]) {
+    for (const error of [new StatementDeadlineError(5), new ReadDeadlineError(), Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+      new PreparationDeadlineError('embed', null), Object.assign(new Error('claim lost'), { code: 'claim_lost' })]) {
       const ended = { executeRaw: async () => [], getConfigValues: async () => { throw error; } };
       await expect(name(ended, true)).rejects.toBe(error);
       expect(await name(ended, false)).toBe('embedding');
     }
     const missing = { executeRaw: async () => [], getConfigValues: async () => { throw Object.assign(new Error('relation "config" does not exist'), { code: '42P01' }); } };
     expect(await name(missing, true)).toBe('embedding');
+  });
+  postgresTest('through a preparation\'s bounded engine view, the write resolver rejects with the preparation deadline', async () => {
+    const engine = arms().find(a => a.backend === 'postgres')!.engine;
+    try {
+      await engine.setConfig('embedding_columns', JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }));
+      await engine.setConfig('search_embedding_column', COLUMN);
+      // A clock whose budget ran out: the view sets the read deadline again inside its typed config read and turns the
+      // refusal into the preparation's own `preparation_deadline`.
+      const view = () => boundedReads(engine, startClaimPhase(Date.now() - 5_000, undefined, 1_000));
+      const error = await resolveWriteEmbeddingColumnFromEngine(view()).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(PreparationDeadlineError);
+      expect((await resolveActiveEmbeddingColumnFromEngine(view(), { fallbackToLegacy: true })).name).toBe('embedding');
+      expect((await resolveWriteEmbeddingColumnFromEngine(engine)).name).toBe(COLUMN);
+    } finally {
+      await engine.unsetConfig('search_embedding_column');
+      await engine.unsetConfig('embedding_columns');
+    }
   });
   const LEGACY = /"embedding"|:\\"embedding\\"|\b(?:cc|c|content_chunks)\.embedding\b(?!_)/;
   postgresTest('no write path names the legacy column when the read deadline ends its config read', async () => {
@@ -308,10 +328,10 @@ describe('engine parity: raw_sql (a write path resolves its embedding column und
       }
       return original.apply(this, args);
     };
-    await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS ${COLUMN} vector(8)`);
-    await engine.setConfig('embedding_columns', JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }));
-    await engine.setConfig('search_embedding_column', COLUMN);
     try {
+      await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS ${COLUMN} vector(8)`);
+      await engine.setConfig('embedding_columns', JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }));
+      await engine.setConfig('search_embedding_column', COLUMN);
       await engine.putPage('notes/wdl', PAGE('Deadline', 'deadline body'));
       await installFixtureChunks(engine, 'notes/wdl', [{ chunk_index: 0, chunk_text: 'deadline body', chunk_source: 'compiled_truth', embedding: VEC, model: MODEL }]);
       await engine.putPage('notes/wdl-stale', PAGE('Stale', 'stale body'));
@@ -329,9 +349,10 @@ describe('engine parity: raw_sql (a write path resolves its embedding column und
               try { await tx.executeRaw('LOCK TABLE config IN ACCESS EXCLUSIVE MODE NOWAIT'); }
               catch (error) { taken(`lock refused: ${String((error as { code?: unknown }).code)}`); return; }
               taken('held');
+              // The hold runs from the lock's acquisition, so a slow connection never shortens it.
+              setTimeout(release, 2_000);
               await gate;
             });
-            setTimeout(release, 2_000);
           }) : null;
           const result = await (deadline ? withReadDeadline(Date.now() + 1_000, () => run(engine)) : run(engine))
             .then(value => ({ value }), (error: { code?: unknown; message?: unknown }) => ({ error: String(error?.code ?? error?.message ?? error) }));
