@@ -2,7 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { BrainEngine } from '../../engine.ts';
 import { abortableSleep } from '../../retry.ts';
 import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef } from '../types.ts';
-import type { MinionQueue } from '../queue.ts';
+import { cancelJobsLocked } from '../queue.ts';
 import { JobDeferredError } from '../errors.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import {
@@ -13,9 +13,9 @@ import {
   withBackgroundChatPreflight,
   type BackgroundChatSourceRef,
 } from '../../background-chat-policy.ts';
-import { createInvocationSlot, invokeAI, sdkInvocationUsage, withAIInvocationMeter } from '../../ai/invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, withAIInvocationMeter } from '../../ai/invocation-guard.ts';
 import { chatInvocation } from '../../ai/guarded-generation.ts';
-import { hasAIInvocationGuardForKind, hasMeteredAIInvocationGuard } from '../../ai/invocation-guard-scope.ts';
+import { createInvocationSlot, hasAIInvocationGuardForKind, hasMeteredAIInvocationGuard } from '../../ai/invocation-guard-scope.ts';
 import { normalizeModelId } from '../../model-id.ts';
 import type { ChatOpts, ChatResult } from '../../ai/gateway.ts';
 import { loadPriorMessages, loadPriorTools, loadPriorToolsV2, type PersistedMessage } from './subagent-persistence.ts';
@@ -110,8 +110,8 @@ export function isBackgroundChatSkippedSubagentResult(result: unknown): boolean 
   return r.stop_reason === 'source_background_chat_off' && Number(r.pages_written ?? 0) === 0;
 }
 
-export async function cancelBackgroundChatSkip(queue: MinionQueue, jobId: number, lockToken: string): Promise<void> {
-  const cancelled = await queue.cancelJobs([jobId], { reason: 'source_background_chat_off', rootStatuses: ['active'], lockToken });
+export async function cancelBackgroundChatSkip(engine: BrainEngine, jobId: number, lockToken: string): Promise<void> {
+  const cancelled = await cancelJobsLocked(engine, [jobId], { reason: 'source_background_chat_off', rootStatuses: ['active'], lockToken });
   if (!cancelled.length) console.warn(`Job ${jobId} policy-skip cancel dropped (claim no longer active)`);
 }
 

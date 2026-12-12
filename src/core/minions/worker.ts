@@ -1556,7 +1556,7 @@ export class MinionWorker extends EventEmitter {
 
       const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
       if (isBackgroundChatSkippedSubagentResult(stored)) {
-        await cancelBackgroundChatSkip(this.queue, job.id, lockToken);
+        await cancelBackgroundChatSkip(this.engine, job.id, lockToken);
         const execution = this.executions.get(lockToken);
         if (execution) execution.stopped = true;
         return;

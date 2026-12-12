@@ -376,7 +376,7 @@ async function drainLoop(
         if (handlerRan) {
           const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
           if (isBackgroundChatSkippedSubagentResult(stored)) {
-            await cancelBackgroundChatSkip(queue, job.id, lockToken);
+            await cancelBackgroundChatSkip(engine, job.id, lockToken);
             return;
           }
           await queue.completeJob(job.id, lockToken, stored);

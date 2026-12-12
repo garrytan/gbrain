@@ -1,4 +1,4 @@
-import { createInvocationSlot } from '../ai/invocation-guard.ts';
+import { createInvocationSlot } from '../ai/invocation-guard-scope.ts';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';

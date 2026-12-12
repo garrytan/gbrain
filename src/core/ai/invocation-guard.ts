@@ -1,5 +1,12 @@
 import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  getGuardStore,
+  markAIInvocationRefused,
+  registerInvocationGuardRuntime,
+  runAIInvocationPreflight,
+  runWithGuardStore,
+} from './invocation-guard-scope.ts';
 
 export interface AIInvocation {
   operation: string;
@@ -44,51 +51,16 @@ export type AIInvocationGuard = (call: AIInvocation) => Promise<AIInvocationPerm
 const invocationScope = new AsyncLocalStorage<Record<symbol, unknown>>();
 const refused = new WeakSet<object>();
 
-export function createInvocationSlot<Value>() {
-  const key = Symbol();
-  return {
-    getStore: () => invocationScope.getStore()?.[key] as Value | undefined,
-    run<T>(value: Value, run: () => T): T {
-      return invocationScope.run({ ...invocationScope.getStore(), [key]: value }, run);
-    },
-  };
-}
-
-type GuardEntry = { guard: AIInvocationGuard; metered: boolean };
-type Kind = AIInvocation['kind'];
-type Preflight = (call: AIInvocation) => Promise<void>;
-const guards = createInvocationSlot<GuardEntry>();
-const scopedPreflights = createInvocationSlot<Array<{ preflight: Preflight; kinds: ReadonlySet<Kind> }>>();
-export const getGuardStore = guards.getStore;
-export const runWithGuardStore = guards.run;
-
-export function markAIInvocationRefused(error: unknown): void {
-  if (typeof error === 'object' && error !== null) refused.add(error);
-}
-
-export function withScopedAIInvocationPreflight<T>(
-  preflight: Preflight, run: () => Promise<T>, opts: { kinds: readonly Kind[] },
-): Promise<T> {
-  const entry = { preflight, kinds: new Set(opts.kinds) };
-  return scopedPreflights.run([...(scopedPreflights.getStore() ?? []), entry], run);
-}
-
-export function hasScopedPreflightForKind(kind: Kind): boolean {
-  return scopedPreflights.getStore()?.some(entry => entry.kinds.has(kind)) ?? false;
-}
-
-export async function runAIInvocationPreflight(call: AIInvocation): Promise<void> {
-  const stack = scopedPreflights.getStore();
-  if (!stack) return;
-  try {
-    for (const entry of stack) {
-      if (entry.kinds.has(call.kind)) await entry.preflight(call);
-    }
-  } catch (error) {
-    markAIInvocationRefused(error);
-    throw error;
-  }
-}
+registerInvocationGuardRuntime({
+  getScope: () => invocationScope.getStore(),
+  runScope: <T>(key: symbol, value: unknown, run: () => T): T =>
+    invocationScope.run({ ...invocationScope.getStore(), [key]: value }, run),
+  markRefused: (error: unknown): void => {
+    if (typeof error === 'object' && error !== null) refused.add(error);
+  },
+  isRefused: (error: unknown): boolean =>
+    typeof error === 'object' && error !== null && refused.has(error),
+});
 
 /** Preserve admission refusals through provider fallback/error normalization. */
 export function isAIInvocationPolicyError(error: unknown): boolean {
