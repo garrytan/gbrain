@@ -30,6 +30,7 @@
  *     throw e;
  *   }
  */
+import { runAbandonable } from './background-work.ts';
 
 export class OperationTimeoutError extends Error {
   readonly label: string;
@@ -75,5 +76,17 @@ export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promis
 
   return Promise.race([p, timeoutPromise]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+/**
+ * withTimeout for a call that may hold its writes until it answers (background-work.ts holdWritesUntilSettled): once
+ * the timeout fires, a held call that answers later starts none of them, since the caller already reported a timeout.
+ */
+export function withHeldTimeout<T>(fn: () => Promise<T>, ms: number, label: string): Promise<T> {
+  const run = runAbandonable(fn);
+  return withTimeout(run.promise, ms, label).catch((error: unknown) => {
+    if (error instanceof OperationTimeoutError) run.abandon();
+    throw error;
   });
 }

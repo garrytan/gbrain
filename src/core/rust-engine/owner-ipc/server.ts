@@ -61,6 +61,7 @@ import {
 } from './routes.ts';
 import { membersWaitingFor } from './confirming-reads.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
+import { withRustSearchOp } from '../../search/rust-search-op.ts';
 
 /** A whole operation the owner runs for a client in one request (whole-op.ts); it may open its own transaction. */
 export type OwnerWholeOperation = (engine: BrainEngine, ...args: unknown[]) => Promise<unknown>;
@@ -488,7 +489,8 @@ export async function serveOwnerEngine(
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
-    const invoke = () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args));
+    // A member a client sent from inside its Rust search or query reads with that op's page policy here too.
+    const invoke = () => withRustSearchOp(frame.search_op === true, () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args)));
     // The call runs under the caller's access record, re-checked by withCallerAccess, or under none when it had none.
     // The dispatch's signal is marked owner-IPC: the seeded-copy gate treats any read under it as unstamped, so
     // a socket client never inherits the shadow child's comparison stamp.

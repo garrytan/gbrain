@@ -26,6 +26,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -84,6 +85,7 @@
  "embeddings off: stdio query {\"query\":\"zzyzxqat\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -106,6 +108,7 @@
  "embeddings off: stdio query {\"query\":\"zzyzxqat\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -128,6 +131,7 @@
  "embeddings off: stdio search {\"query\":\"zzyzxqat\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -150,6 +154,7 @@
  "embeddings off: stdio search {\"query\":\"zzyzxqat\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -173,6 +178,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -226,6 +232,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -279,6 +286,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -331,6 +339,7 @@
  "embeddings off: stdio query {\"query\":\"quuxcorp\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -354,6 +363,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -412,6 +422,7 @@
  "embeddings off: stdio query {\"query\":\"quuxcorp\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -434,6 +445,7 @@
  "embeddings off: stdio query {\"query\":\"quuxcorp\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -456,6 +468,7 @@
  "embeddings off: stdio search {\"query\":\"quuxcorp\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -478,6 +491,7 @@
  "embeddings off: stdio search {\"query\":\"quuxcorp\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -501,6 +515,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -554,6 +569,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -607,6 +623,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -659,6 +676,7 @@
  "embeddings off: stdio query {\"query\":\"marko\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -682,6 +700,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -740,6 +759,7 @@
  "embeddings off: stdio query {\"query\":\"marko\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -762,6 +782,7 @@
  "embeddings off: stdio query {\"query\":\"marko\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -784,6 +805,7 @@
  "embeddings off: stdio search {\"query\":\"marko\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -806,6 +828,7 @@
  "embeddings off: stdio search {\"query\":\"marko\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -829,6 +852,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -882,6 +906,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -935,6 +960,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -987,6 +1013,7 @@
  "embeddings off: stdio query {\"query\":\"Marko\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1010,6 +1037,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -1068,6 +1096,7 @@
  "embeddings off: stdio query {\"query\":\"Marko\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1090,6 +1119,7 @@
  "embeddings off: stdio query {\"query\":\"Marko\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1112,6 +1142,7 @@
  "embeddings off: stdio search {\"query\":\"Marko\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1134,6 +1165,7 @@
  "embeddings off: stdio search {\"query\":\"Marko\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1157,6 +1189,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -1210,6 +1243,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -1263,6 +1297,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -1315,6 +1350,7 @@
  "embeddings off: stdio query {\"query\":\"fencezz\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1338,6 +1374,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -1396,6 +1433,7 @@
  "embeddings off: stdio query {\"query\":\"fencezz\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1418,6 +1456,7 @@
  "embeddings off: stdio query {\"query\":\"fencezz\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1440,6 +1479,7 @@
  "embeddings off: stdio search {\"query\":\"fencezz\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1462,6 +1502,7 @@
  "embeddings off: stdio search {\"query\":\"fencezz\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1485,6 +1526,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- selectLongPages (src/core/search/evidence-delivery.ts)",
@@ -1548,6 +1590,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
@@ -1610,6 +1653,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -1662,6 +1706,7 @@
  "embeddings off: stdio query {\"query\":\"sprockets\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1685,6 +1730,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -1743,6 +1789,7 @@
  "embeddings off: stdio query {\"query\":\"sprockets\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1765,6 +1812,7 @@
  "embeddings off: stdio query {\"query\":\"sprockets\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1787,6 +1835,7 @@
  "embeddings off: stdio search {\"query\":\"sprockets\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1809,6 +1858,7 @@
  "embeddings off: stdio search {\"query\":\"sprockets\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -1831,6 +1881,7 @@
  "embeddings off: stdio search {\"query\":\"sprockets\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- selectLongPages (src/core/search/evidence-delivery.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
    "getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)",
@@ -1865,6 +1916,7 @@
  "embeddings off: stdio search {\"query\":\"sprockets\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
    "getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)",
    "readPageTrustRows <- loadPageTrust (src/core/eligibility/stamp.ts)",
@@ -1899,6 +1951,7 @@
   "isError": false,
   "refusals": [
    "executeRaw <- assertUnscopedReadReachesPages (src/core/sources-not-readable.ts)",
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -4939,6 +4992,7 @@
  "embeddings on: stdio query {\"query\":\"zzyzxqat\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -4961,6 +5015,7 @@
  "embeddings on: stdio query {\"query\":\"zzyzxqat\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -4992,6 +5047,7 @@
  "embeddings on: stdio query {\"query\":\"zzyzxqat\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5014,6 +5070,7 @@
  "embeddings on: stdio query {\"query\":\"zzyzxqat\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5036,6 +5093,7 @@
  "embeddings on: stdio search {\"query\":\"zzyzxqat\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5058,6 +5116,7 @@
  "embeddings on: stdio search {\"query\":\"zzyzxqat\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5080,6 +5139,7 @@
  "embeddings on: stdio search {\"query\":\"zzyzxqat\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5108,6 +5168,7 @@
  "embeddings on: stdio search {\"query\":\"zzyzxqat\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5136,6 +5197,7 @@
  "embeddings on: stdio search {\"query\":\"zzyzxqat\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5164,6 +5226,7 @@
  "embeddings on: stdio query {\"query\":\"quuxcorp\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5186,6 +5249,7 @@
  "embeddings on: stdio query {\"query\":\"quuxcorp\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -5217,6 +5281,7 @@
  "embeddings on: stdio query {\"query\":\"quuxcorp\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5239,6 +5304,7 @@
  "embeddings on: stdio query {\"query\":\"quuxcorp\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5261,6 +5327,7 @@
  "embeddings on: stdio search {\"query\":\"quuxcorp\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5283,6 +5350,7 @@
  "embeddings on: stdio search {\"query\":\"quuxcorp\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5305,6 +5373,7 @@
  "embeddings on: stdio search {\"query\":\"quuxcorp\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5333,6 +5402,7 @@
  "embeddings on: stdio search {\"query\":\"quuxcorp\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5361,6 +5431,7 @@
  "embeddings on: stdio search {\"query\":\"quuxcorp\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5389,6 +5460,7 @@
  "embeddings on: stdio query {\"query\":\"marko\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5411,6 +5483,7 @@
  "embeddings on: stdio query {\"query\":\"marko\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -5442,6 +5515,7 @@
  "embeddings on: stdio query {\"query\":\"marko\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5464,6 +5538,7 @@
  "embeddings on: stdio query {\"query\":\"marko\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5486,6 +5561,7 @@
  "embeddings on: stdio search {\"query\":\"marko\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5508,6 +5584,7 @@
  "embeddings on: stdio search {\"query\":\"marko\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5530,6 +5607,7 @@
  "embeddings on: stdio search {\"query\":\"marko\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5558,6 +5636,7 @@
  "embeddings on: stdio search {\"query\":\"marko\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5586,6 +5665,7 @@
  "embeddings on: stdio search {\"query\":\"marko\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5614,6 +5694,7 @@
  "embeddings on: stdio query {\"query\":\"Marko\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5636,6 +5717,7 @@
  "embeddings on: stdio query {\"query\":\"Marko\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -5667,6 +5749,7 @@
  "embeddings on: stdio query {\"query\":\"Marko\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5689,6 +5772,7 @@
  "embeddings on: stdio query {\"query\":\"Marko\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5711,6 +5795,7 @@
  "embeddings on: stdio search {\"query\":\"Marko\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5733,6 +5818,7 @@
  "embeddings on: stdio search {\"query\":\"Marko\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5755,6 +5841,7 @@
  "embeddings on: stdio search {\"query\":\"Marko\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5783,6 +5870,7 @@
  "embeddings on: stdio search {\"query\":\"Marko\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5811,6 +5899,7 @@
  "embeddings on: stdio search {\"query\":\"Marko\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -5839,6 +5928,7 @@
  "embeddings on: stdio query {\"query\":\"fencezz\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5861,6 +5951,7 @@
  "embeddings on: stdio query {\"query\":\"fencezz\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -5892,6 +5983,7 @@
  "embeddings on: stdio query {\"query\":\"fencezz\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5914,6 +6006,7 @@
  "embeddings on: stdio query {\"query\":\"fencezz\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5936,6 +6029,7 @@
  "embeddings on: stdio search {\"query\":\"fencezz\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5958,6 +6052,7 @@
  "embeddings on: stdio search {\"query\":\"fencezz\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -5980,6 +6075,7 @@
  "embeddings on: stdio search {\"query\":\"fencezz\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- selectLongPages (src/core/search/evidence-delivery.ts)",
@@ -6018,6 +6114,7 @@
  "embeddings on: stdio search {\"query\":\"fencezz\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
@@ -6055,6 +6152,7 @@
  "embeddings on: stdio search {\"query\":\"fencezz\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",
@@ -6083,6 +6181,7 @@
  "embeddings on: stdio query {\"query\":\"sprockets\",\"expand\":false}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -6105,6 +6204,7 @@
  "embeddings on: stdio query {\"query\":\"sprockets\",\"expand\":false,\"cross_modal\":\"image\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "executeRaw <- namedEntity (src/core/search/entity-anchor.ts)",
@@ -6136,6 +6236,7 @@
  "embeddings on: stdio query {\"query\":\"sprockets\",\"expand\":false,\"cross_modal\":\"both\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -6158,6 +6259,7 @@
  "embeddings on: stdio query {\"query\":\"sprockets\",\"expand\":false,\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -6180,6 +6282,7 @@
  "embeddings on: stdio search {\"query\":\"sprockets\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -6202,6 +6305,7 @@
  "embeddings on: stdio search {\"query\":\"sprockets\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "resolveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "resolveCaseSensitiveAliases <- resolveQueryEntities (src/core/search/alias-fanout.ts)",
    "searchKeyword <- runLexicalArms (src/core/search/hybrid/arms.ts)",
@@ -6224,6 +6328,7 @@
  "embeddings on: stdio search {\"query\":\"sprockets\",\"match\":\"keyword\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- selectLongPages (src/core/search/evidence-delivery.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
    "getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)",
@@ -6258,6 +6363,7 @@
  "embeddings on: stdio search {\"query\":\"sprockets\",\"match\":\"keyword\",\"return_unit\":\"chunk\"}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)",
    "getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)",
    "readPageTrustRows <- loadPageTrust (src/core/eligibility/stamp.ts)",
@@ -6291,6 +6397,7 @@
  "embeddings on: stdio search {\"query\":\"sprockets\",\"match\":\"keyword\",\"offset\":5}": {
   "isError": true,
   "refusals": [
+   "executeRaw <- brainCreatedBefore (src/core/behavior-change-notice.ts)",
    "executeRaw <- cached (src/core/persistence/held-reads.ts)",
    "executeRaw <- matchingSavedFacts (src/core/search/saved-facts-match.ts)",
    "hasNotifierCoverage <- freshnessReported (src/core/notifier/status.ts)",

@@ -670,7 +670,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   if (enforced) await enforced.checkEnforcedOpArgs(engine, command, op, params);
 
   try {
-    const { withTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
+    const { withTimeout, withHeldTimeout, OperationTimeoutError } = await import('../core/timeout.ts');
     const { withRequestIdentityMemo } = await import('../core/persistence/identity.ts');
     const wallclockMs = getCliOptions().timeoutMs ?? READ_OP_TIMEOUT_MS;
     const onWallclockTimeout = (e: InstanceType<typeof OperationTimeoutError>) => {
@@ -709,7 +709,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
     if (enforced && enforcedClass === 'write') await enforced.checkEnforcedWrite(engine, command, op.name, params, ctx.sourceId);
     if (enforcedReadOf) {
       try {
-        rawResult = await withTimeout(enforcedReadOf(params), wallclockMs, `gbrain ${command}`);
+        rawResult = await withHeldTimeout(() => enforcedReadOf(params), wallclockMs, `gbrain ${command}`);
       } catch (e: unknown) {
         if (e instanceof OperationTimeoutError) {
           onWallclockTimeout(e);
@@ -719,7 +719,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       }
     } else if (op.scope === 'read') {
       try {
-        rawResult = await withTimeout(
+        rawResult = await withHeldTimeout(() => // a search or query that answers after its timeout writes nothing
           configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))).catch(async (e: unknown) => { // large pages: a segmented page streams to stdout
             if (op.name !== 'get_page') throw e;
             const { streamSegmentedGet, SEGMENTED_STREAMED } = await import('./page-render.ts');

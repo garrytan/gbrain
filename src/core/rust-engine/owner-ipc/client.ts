@@ -52,6 +52,7 @@ import {
   ownerPeerRefused,
 } from './routes.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
+import { inRustSearchOp } from '../../search/rust-search-op.ts';
 
 /** How long past `deadline_at` the client waits for the owner's own timeout before it ends the call itself. */
 const CLIENT_DEADLINE_GRACE_MS = 2_000;
@@ -355,7 +356,9 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
       const line = frameLine({ t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs,
         ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
         ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),
-        ...(access ? { access } : {}) });
+        ...(access ? { access } : {}),
+        // Inside a Rust search or query, the owner reads with that op's page policy too (search/rust-search-op.ts).
+        ...(inRustSearchOp() ? { search_op: true } : {}) });
       if (line === null) return Promise.reject(ownerIpcRefusal(member, `its arguments are larger than ${OWNER_IPC_MAX_FRAME_BYTES} bytes, the most the owner socket carries`));
       return new Promise((resolveCall, rejectCall) => {
         let grace: DeadlineTimer | undefined;

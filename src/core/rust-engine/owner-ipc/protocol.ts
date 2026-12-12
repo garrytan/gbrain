@@ -3,8 +3,8 @@
  * each frame is one JSON object on one line, and every call has an id the reply and any cancel name.
  *
  *   client -> owner  { t: 'hello', version }                       first frame; the owner answers with its hello
- *   client -> owner  { t: 'call', id, member, args, deadline_at?, read_deadline_at?, access? }  one BrainEngine member
- *   client -> owner  { t: 'fn', id, name, args, deadline_at?, read_deadline_at?, access? }     one whole operation (whole-op.ts)
+ *   client -> owner  { t: 'call', id, member, args, deadline_at?, read_deadline_at?, access?, search_op? }  one BrainEngine member
+ *   client -> owner  { t: 'fn', id, name, args, deadline_at?, read_deadline_at?, access?, search_op? }  one whole operation (whole-op.ts)
  *
  * `deadline_at` (epoch ms) is the caller's deadline: the owner ends the call with `timeout` there, queued or running;
  * a running call is not interrupted, so that timeout's outcome is unknown.
@@ -15,6 +15,9 @@
  * `access` is the caller's access record (search/private-visibility.ts CallerAccess), absent when it had none; the owner
  * runs the call under it, so a restricted caller (a labelled-only member, a remote grant) reads no more over the socket
  * than in process. The socket is owner-only (mode 0600), so a client is as trusted as the CLI that could open the brain.
+ * `search_op` is true when the client sent the call from inside a Rust `search` or `query` (search/rust-search-op.ts);
+ * the owner runs the call with that op's page policy, so the answer does not depend on which process owns the brain.
+ * An owner that predates the field ignores it and reads with the caller's tiers.
  *   client -> owner  { t: 'cancel', id }                            the caller's AbortSignal fired
  *   owner -> client  { t: 'hello', version, pid, kind, capabilities, serve }
  *   owner -> client  { t: 'cb', id, key, args }                     a void notification callback of call `id`
@@ -94,8 +97,8 @@ export interface OwnerHello {
 
 export type ClientFrame =
   | { t: 'hello'; version: number }
-  | { t: 'call'; id: number; member: string; args: Wire; deadline_at?: number; read_deadline_at?: number; access?: Wire }
-  | { t: 'fn'; id: number; name: string; args: Wire; deadline_at?: number; read_deadline_at?: number; access?: Wire }
+  | { t: 'call'; id: number; member: string; args: Wire; deadline_at?: number; read_deadline_at?: number; access?: Wire; search_op?: true }
+  | { t: 'fn'; id: number; name: string; args: Wire; deadline_at?: number; read_deadline_at?: number; access?: Wire; search_op?: true }
   | { t: 'cancel'; id: number };
 
 export type OwnerFrame =

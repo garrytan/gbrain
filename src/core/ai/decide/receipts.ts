@@ -6,7 +6,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { holdUntilSettled } from '../../background-work.ts';
-import { hmacRef, receiptSalt, recordReceipts, type ReceiptRow } from './store.ts';
+import { hmacRef, receiptSalt, recordReceipts, trackReceiptBuild, type ReceiptRow } from './store.ts';
 import type { SlotPolicy } from './policy.ts';
 import { thresholdValue, type DecideLane, type DecidePartial, type DecideQuestion, type DecideResult, type DecideSlot, type EvidenceItem } from './types.ts';
 
@@ -84,8 +84,8 @@ export function writeReceipts(engine: BrainEngine | null | undefined, input: Rec
   if (!engine) return Promise.resolve();
   // A held call (a Rust search or query, background-work.ts holdWritesUntilSettled) writes them only once it answers.
   return new Promise<void>((resolve) => holdUntilSettled(() => {
-    buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
+    trackReceiptBuild(buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
       // Receipts never break the caller (a vocabulary violation is pinned by unit tests on recordReceipts).
-    }).then(resolve);
+    })).then(resolve);
   }));
 }

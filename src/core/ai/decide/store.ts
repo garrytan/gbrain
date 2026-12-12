@@ -139,14 +139,26 @@ export function recordSpend(engine: BrainEngine, row: SpendRow): void {
   bumpSpendCache(engine, row);
 }
 
+/** Receipt rows still being built (receipts.ts writeReceipts): a held call starts them as it answers, just before teardown. */
+const building = new Set<Promise<void>>();
+
+/** Tracks a receipt build that never rejects, so the flush and the drain wait for its rows. */
+export function trackReceiptBuild(build: Promise<void>): Promise<void> {
+  building.add(build);
+  void build.finally(() => building.delete(build));
+  return build;
+}
+
 /** Flush both buffers now (CLI commands that read what they just wrote, tests). */
 export async function flushDecideWrites(): Promise<void> {
+  await Promise.all([...building]);
   await Promise.all([receipts.flush(), spend.flush(), receipts.pending(), spend.pending()]);
 }
 
 export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkDrainMode): Promise<{ unfinished: number }> {
   const bound = Math.min(timeoutMs, EXIT_FLUSH_BOUND_MS);
   const work = (async () => {
+    await Promise.all([...building]);
     await Promise.all([receipts.pending(), spend.pending()].map((p) => p?.catch(() => {})));
     if (mode === 'exit') await flushDecideWrites();
   })();
@@ -164,6 +176,7 @@ registerBackgroundWorkDrainer({ name: 'decide-receipts', order: 6, drain: drainD
 export function __resetDecideStoreForTests(): void {
   receipts.reset();
   spend.reset();
+  building.clear();
   spendCache = new WeakMap();
   saltCache = new WeakMap();
 }

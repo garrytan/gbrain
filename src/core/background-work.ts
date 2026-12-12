@@ -87,20 +87,37 @@ const HOLD_ONLY = new WeakSet<() => void>();
 
 /**
  * A write that only a held call (holdWritesUntilSettled) keeps back; everywhere else it starts now, as before. For
- * the writes the warm CLI socket does not defer past its response (decide receipts).
+ * the writes the warm CLI socket does not defer past its response (decide receipts). Each registration is marked on
+ * its own entry, so the same callback also registered with deferUntilResponse keeps that mode.
  */
 export function holdUntilSettled(start: () => void): void {
-  HOLD_ONLY.add(start);
-  deferInto(responseDeferral.getStore() ?? null, start, true);
+  const entry = () => start();
+  HOLD_ONLY.add(entry);
+  deferInto(responseDeferral.getStore() ?? null, entry, true);
+}
+
+/** A caller that may stop waiting (a timeout), and the held calls it started then drop their writes. */
+const abandonable = new AsyncLocalStorage<{ abandoned: boolean }>();
+
+/**
+ * Runs `fn` so that, after `abandon()`, every held call inside it that has not answered yet starts none of its writes
+ * when it does answer: the caller already reported a failure (timeout.ts withHeldTimeout).
+ */
+export function runAbandonable<T>(fn: () => Promise<T>): { promise: Promise<T>; abandon: () => void } {
+  const token = { abandoned: false };
+  return { promise: abandonable.run(token, fn), abandon: () => { token.abandoned = true; } };
 }
 
 /**
  * Runs `fn` holding back every write it defers (deferUntilResponse, holdUntilSettled), its fire-and-forget tails
- * included: when `fn` returns they go on to the enclosing scope (or start), and when it throws none ever starts. The
- * Rust engine's `search` and `query` run under it (search/rust-search-op.ts), so a call that refuses writes nothing.
+ * included: when `fn` returns they go on to the enclosing scope (or start), and when it throws, or returns after its
+ * caller stopped waiting (runAbandonable), none ever starts. The Rust engine's `search` and `query` run under it
+ * (search/rust-search-op.ts), so a call that refuses writes nothing it deferred; a write that starts at once (decide
+ * spend rows) is not held.
  */
 export async function holdWritesUntilSettled<T>(fn: () => Promise<T>): Promise<T> {
   const parent = responseDeferral.getStore() ?? null;
+  const caller = abandonable.getStore();
   const scope: Deferral = { released: false, queue: [], hold: { parent, failed: false } };
   let value: T;
   try {
@@ -109,6 +126,11 @@ export async function holdWritesUntilSettled<T>(fn: () => Promise<T>): Promise<T
     scope.hold!.failed = true;
     scope.queue.length = 0;
     throw error;
+  }
+  if (caller?.abandoned) {
+    scope.hold!.failed = true;
+    scope.queue.length = 0;
+    return value;
   }
   scope.released = true;
   for (const start of scope.queue.splice(0)) {

@@ -18,6 +18,10 @@
  *    for the coverage, freshness, trust and saved-fact reads, and master swallows those refusals into an empty part
  *    of the answer). The harness fails any Rust case that returns a value after a caught refusal, and that check
  *    stays unchanged, so this file pins the exact caught set instead: a new or a missing refusal fails here.
+ *  - Owner client: when another process owns the brain, the members run in the owner (owner-ipc), so the op's page
+ *    policy crosses the socket; the trusted local caller's cells also run through a second engine that is a client of
+ *    the owner, with the same answers, refusals and writes. The no-grant stdio caller is left out there: a client
+ *    refuses a remote caller's writes on master too, so its answered cells would differ by that write.
  *  - Seam: real Rust engine and MCP dispatcher with the stdio server's options; pages seeded with putPage and
  *    sealChunks (the import command stops on replaceDerivedAliases on Rust, so the case-sensitive alias cannot be held).
  */
@@ -31,9 +35,11 @@ import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { awaitPendingLastRetrievedWrites } from '../src/core/last-retrieved.ts';
 import { awaitPendingEvalCaptures } from '../src/core/eval-capture.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustBrain, removeBrainDir, rustArmAddonPath, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { loadRustArmAddon, openRustBrain, removeBrainDir, rustArmAddonPath, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { __resetBehaviorNoticeForTests } from '../src/core/behavior-change-notice.ts';
 
 const ADDON_REQUIRED = process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1';
 const RUN_RUST = rustArmRequested() || ADDON_REQUIRED;
@@ -153,21 +159,31 @@ async function settled(seen: { inFlight: number }): Promise<void> {
   expect(seen.inFlight).toBe(0);
 }
 
-/** Runs one cell on a new Rust brain. Eval capture is on, so a write before a refusal would show. */
-async function run(cell: Cell): Promise<Observed> {
+/**
+ * Runs one cell on a new Rust brain. Eval capture is on, so a write before a refusal would show. With `viaClient`
+ * the call runs on a second engine that is a client of the brain's owner, so every member crosses the owner socket.
+ */
+async function run(cell: Cell, viaClient = false): Promise<Observed> {
+  __resetBehaviorNoticeForTests(); // the notice looks once per brain key per process: every cell sees the first look
   const home = mkdtempSync(join(tmpdir(), 'gbrain-rust-empty-read-home-'));
   roots.push(home);
   const brain = await openRustBrain();
+  const client = viaClient ? openRustEngine({ addon: await loadRustArmAddon(), databasePath: brain.dir }) : null;
   try {
     const engine = brain.engine as unknown as BrainEngine;
     await engine.initSchema();
+    if (client) {
+      await client.connect({ engine: 'pglite', database_path: brain.dir } as never);
+      expect([brain.engine.ownerRole, client.ownerRole]).toEqual(['owner', 'client']);
+    }
+    const caller = (client ?? engine) as unknown as BrainEngine;
     return await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
       await seed(engine, cell.embeddings);
       const before = await retrieved(engine);
       const seen = { bumps: [] as number[][], evalWrites: [] as string[], writes: [] as string[], refusals: [] as string[], inFlight: 0 };
       const opts = { remote: cell.caller === 'stdio', admissionOrigin: 'interactive', transport: 'stdio' as const, takesHoldersAllowList: ['world'],
         sourceId: 'default', config: { engine: 'rust', eval: { capture: true } } };
-      const result = await dispatchToolCall(watched(engine, seen), cell.tool, cell.args as never, opts as never);
+      const result = await dispatchToolCall(watched(caller, seen), cell.tool, cell.args as never, opts as never);
       await awaitPendingLastRetrievedWrites();
       expect(await awaitPendingEvalCaptures()).toEqual({ unfinished: 0 });
       await settled(seen);
@@ -175,6 +191,7 @@ async function run(cell: Cell): Promise<Observed> {
         evalWrites: seen.evalWrites, writes: [...seen.writes].sort(), moved: JSON.stringify(await retrieved(engine)) !== JSON.stringify(before), out: comparable(result) };
     });
   } finally {
+    await client?.disconnect().catch(() => undefined);
     await brain.engine.disconnect();
     removeBrainDir(brain.dir);
   }
@@ -225,4 +242,28 @@ describe.skipIf(!RUN_RUST)('MCP query and search on Rust keep master\'s answers 
     expect(wrote.isError).toBe(true);
     expect(wrote.writes.length).toBeGreaterThan(0);
   });
+});
+
+/**
+ * Two marker reads a client refuses before sending, on master too: hybridSearch hands them its option bag, whose stage
+ * timer holds a function, and functions do not cross the owner socket. The answer swallows both, as it does in process.
+ */
+const CLIENT_ONLY_REFUSALS = new Set([
+  'getContentFlagsByPageIds <- stampContentFlags (src/core/search/hybrid.ts)',
+  'getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)',
+]);
+
+describe.skipIf(!RUN_RUST || !!RECORD)('MCP query and search on a client of the Rust brain\'s owner keep master\'s answers and errors', () => {
+  const master = RECORD ? {} : JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, Observed>;
+  for (const cell of CELLS.filter(c => c.caller === 'local')) {
+    test(`${key(cell)} through an owner client gives master's result`, async () => {
+      const was = master[key(cell)]!;
+      const now = await run(cell, true);
+      // Master's caught refusals, each one, plus at most the two the client refuses before sending.
+      const refusals = [...new Set([...was.refusals, ...now.refusals.filter(r => CLIENT_ONLY_REFUSALS.has(r))])].sort();
+      expect({ isError: now.isError, out: now.out, refusals: now.refusals }).toEqual({ isError: was.isError, out: was.out, refusals });
+      const writes = was.isError ? { bumps: [], evalWrites: [], writes: [], moved: false } : { bumps: was.bumps, evalWrites: was.evalWrites, writes: was.writes, moved: was.moved };
+      expect({ bumps: now.bumps, evalWrites: now.evalWrites, writes: now.writes, moved: now.moved }).toEqual(writes);
+    }, 60_000);
+  }
 });
