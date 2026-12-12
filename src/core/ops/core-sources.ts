@@ -10,6 +10,7 @@
  *    so no personal source is kept; the owner exemption is the credential's own and never one an audience names;
  *  - any other remote call: its credential's member (or the stdio member), as the dispatch preamble reads a floor (floorMember in
  *    mcp/session-dispatch.ts); the brain owner and a caller bound to nobody keep both.
+ * The credential's own bound member narrows every one of these too (an audience or an actor never widens a key's floor).
  * A source owner lookup that fails keeps neither source (fail closed). The source owners are read as the dispatch preamble reads a
  * floor (not remote-marked, outside the caller record): a served client refuses readSharedSourceRows to a remote-marked call, and
  * the rows only narrow this caller's sources, never reach it.
@@ -27,20 +28,31 @@ export async function coreAllowedSources(ctx: OperationContext, named: boolean, 
   if (!appliesHiddenCitationPolicy(ctx)) return null;
   const candidates = [...new Set(['default', sourceId || 'default'])];
   try {
-    const member = await readingMember(ctx);
-    if (member === null) return null;
-    const hidden = await withoutCallerAccess(() => withRemoteCaller(false, () => hiddenPersonalSources(ctx.engine, candidates, member, false)));
+    const members = await readingMembers(ctx);
+    if (members === null) return null;
+    const hidden = new Set<string>();
+    for (const member of members) {
+      for (const s of await withoutCallerAccess(() => withRemoteCaller(false, () => hiddenPersonalSources(ctx.engine, candidates, member, false)))) hidden.add(s);
+    }
     return hidden.size ? candidates.filter(s => !hidden.has(s)) : null;
   } catch { return []; }
 }
 
-/** The member the call reads as; '' reads as nobody (every personal source is hidden); null reads unnarrowed (the owner, or a caller bound to nobody). */
-async function readingMember(ctx: OperationContext): Promise<string | null> {
+/**
+ * The members the call reads as, each narrowing the block by its own floor; '' reads as nobody (every personal source is
+ * hidden); null reads unnarrowed (the owner, or a caller bound to nobody). The credential's own bound member always narrows
+ * (dispatch applies its floor, memberFloorScope, whatever the call asserts), so an audience or a preview never widens it.
+ * The bound member is read as the dispatch preamble reads a floor: outside the caller record, not remote-marked.
+ */
+async function readingMembers(ctx: OperationContext): Promise<string[] | null> {
   const access = currentCallerAccess();
-  if (ctx.applyRemoteReadPolicy === true || access.applyRemoteReadPolicy) return access.owner ? null : boundMemberId(access.identity) ?? '';
-  if (access.actor?.member) return access.actor.member;
-  if (access.audience) return access.owner ? null : boundMemberId(access.identity) ?? '';
-  const bound = await withoutCallerAccess(() => withRemoteCaller(false, async () =>
+  const id = await withoutCallerAccess(() => withRemoteCaller(false, async () =>
     boundMemberId(await boundIdentity(ctx.engine, ctx.auth, ctx.transport, ctx.transport === 'stdio' && !ctx.auth ? ctx.stdioMember : undefined))));
-  return !bound || bound === await ownerMemberId(ctx.engine) ? null : bound;
+  const bound = !id || id === await ownerMemberId(ctx.engine) ? null : id;
+  const members: string[] = [];
+  if (ctx.applyRemoteReadPolicy === true || access.applyRemoteReadPolicy) { if (!access.owner) members.push(boundMemberId(access.identity) ?? ''); }
+  else if (access.actor?.member) members.push(access.actor.member);
+  else if (access.audience && !access.owner) members.push(boundMemberId(access.identity) ?? '');
+  if (bound) members.push(bound);
+  return members.length ? members : null;
 }
