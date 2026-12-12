@@ -34,21 +34,30 @@ function timerDelay(ms) {
  * @template T
  * @param {number} ms
  * @param {AbortSignal | undefined} signal
+ * @param {() => boolean} isExpired
  * @param {(callSignal: AbortSignal) => Promise<T>} run
  */
-async function boundedCall(ms, signal, run) {
+async function boundedCall(ms, signal, isExpired, run) {
   signal?.throwIfAborted();
-  if (!(ms > 0)) throw new Error('Call deadline reached');
+  if (!(ms > 0) || isExpired()) throw new Error('Call deadline reached');
   const controller = new AbortController();
   const callSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), timerDelay(ms));
   const cancelled = /** @type {PromiseWithResolvers<never>} */ (Promise.withResolvers());
   cancelled.promise.catch(() => {});
   const abort = () => cancelled.reject(callSignal.reason);
-  const work = Promise.resolve().then(() => run(callSignal));
-  work.catch(() => {});
   callSignal.addEventListener('abort', abort, { once: true });
   try {
+    callSignal.throwIfAborted();
+    if (isExpired()) throw new Error('Call deadline reached');
+    /** @type {Promise<T>} */
+    let work;
+    try {
+      work = Promise.resolve(run(callSignal));
+    } catch (err) {
+      work = Promise.reject(err);
+    }
+    work.catch(() => {});
     const result = await Promise.race([cancelled.promise, work]);
     callSignal.throwIfAborted();
     return result;
@@ -65,8 +74,6 @@ export function relayForPair(opts, peer) {
   const { now = Date.now, callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS, laneMode = { kind: 'none' } } = opts;
   const lanes = resolveLanesForPoll(laneMode);
   const lane = lanes[0];
-  /** @param {number} deadline */
-  const remaining = deadline => Math.min(callTimeoutMs, deadline - now());
 
   return {
     now,
@@ -76,7 +83,8 @@ export function relayForPair(opts, peer) {
       const messages = [];
       for (const lane of lanes) {
         const args = { with: peer, limit: MAX_HISTORY_LIMIT, ...(lane ? { lane } : {}) };
-        const page = await boundedCall(remaining(deadline), signal, s => transport.relayHistory(args, { signal: s }));
+        const rem = Math.min(callTimeoutMs, deadline - now());
+        const page = await boundedCall(rem, signal, () => now() >= deadline, s => transport.relayHistory(args, { signal: s }));
         signal?.throwIfAborted();
         if (now() >= deadline) throw new Error('History deadline reached');
         if (page.messages) messages.push(...page.messages);
@@ -86,7 +94,8 @@ export function relayForPair(opts, peer) {
     /** @param {string} text @param {AbortSignal | undefined} signal @param {number} deadline */
     send(text, signal, deadline) {
       const args = { to: peer, text, ...(lane ? { lane } : {}) };
-      return boundedCall(remaining(deadline), signal, s => transport.relaySend(args, { signal: s }));
+      const rem = Math.min(callTimeoutMs, deadline - now());
+      return boundedCall(rem, signal, () => now() >= deadline, s => transport.relaySend(args, { signal: s }));
     },
   };
 }
@@ -176,7 +185,7 @@ export function createAskContextLookup(opts) {
       let delay = Math.min(initialPollMs, maxPollMs);
       for (let poll = 0; poll < maxPollsPerCall && active(); poll++) {
         const remaining = deadline - relay.now();
-        await boundedCall(remaining, signal, s => sleep(Math.min(delay, remaining), s));
+        await boundedCall(remaining, signal, () => relay.now() >= deadline, s => sleep(Math.min(delay, remaining), s));
         if (!active()) return pending;
         const snapshot = await relay.history(signal, deadline);
         if (!active()) return pending;

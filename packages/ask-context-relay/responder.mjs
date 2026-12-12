@@ -8,6 +8,7 @@ import {
 /** @import { LookupSuccess, LookupTarget, PollResult, RelayHistoryMessage } from './index.mjs' */
 
 export const DEFAULT_MAX_RESPONSES_PER_POLL = 20;
+const MAX_PENDING_FALLBACKS = 256;
 
 /** @param {unknown} entry @param {LookupTarget} target */
 export function verifyExcerptEntry(entry, target) {
@@ -122,8 +123,12 @@ function byUrgency(a, b) {
  * @param {PollResult} stats
  */
 function collectAsks(messages, opts, now, stats) {
+  /** @type {Set<string>} */
   const answered = new Set();
+  /** @type {Set<string>} */
   const conflictAnswered = new Set();
+  /** @type {Map<string, Set<string>>} */
+  const answeredDigests = new Map();
   /** @type {Map<string, Map<string, WorkItem>>} */
   const groups = new Map();
   for (const msg of messages) {
@@ -140,7 +145,14 @@ function collectAsks(messages, opts, now, stats) {
         && typeof env.requestId === 'string' && ID_RE.test(env.requestId)
         && typeof env.askDigest === 'string' && env.askDigest.length > 0;
       if (prior || hasCorrelators) {
-        answered.add(JSON.stringify([key, env.askDigest]));
+        const digest = /** @type {string} */ (env.askDigest);
+        answered.add(JSON.stringify([key, digest]));
+        let digests = answeredDigests.get(key);
+        if (!digests) {
+          digests = new Set();
+          answeredDigests.set(key, digests);
+        }
+        digests.add(digest);
         if ((prior && 'status' in prior && prior.status === 'conflict') || env.status === 'conflict') {
           conflictAnswered.add(key);
         }
@@ -160,10 +172,13 @@ function collectAsks(messages, opts, now, stats) {
   const work = [];
   for (const [key, group] of groups.entries()) {
     if (conflictAnswered.has(key)) continue;
+    const allDigests = new Set(group.keys());
+    const priorDigests = answeredDigests.get(key);
+    if (priorDigests) for (const d of priorDigests) allDigests.add(d);
     const item = [...group.values()].sort(byUrgency).find(item => !answered.has(JSON.stringify([item.key, item.ask.askDigest])));
-    if (item) work.push({ ...item, conflict: group.size > 1 });
+    if (item) work.push({ ...item, conflict: allDigests.size > 1 });
   }
-  return work.sort(byUrgency);
+  return { work: work.sort(byUrgency), answered, conflictAnswered };
 }
 
 /** @param {import('./index.mjs').RelaySendResult | undefined} sent */
@@ -205,6 +220,18 @@ export function createAskContextResponder(opts) {
   }
   /** @type {Promise<void>} */
   let activePoll = Promise.resolve();
+  /** @type {Map<string, { key: string, expires: number }>} */
+  const pendingFallbacks = new Map();
+  /** @param {string} fallbackKey @param {string} key @param {number} expires */
+  const rememberFallback = (fallbackKey, key, expires) => {
+    pendingFallbacks.delete(fallbackKey);
+    while (pendingFallbacks.size >= MAX_PENDING_FALLBACKS) {
+      const oldest = pendingFallbacks.keys().next().value;
+      if (oldest === undefined) break;
+      pendingFallbacks.delete(oldest);
+    }
+    pendingFallbacks.set(fallbackKey, { key, expires });
+  };
   return {
     async pollOnce({ signal } = {}) {
       const stats = { seen: 0, answered: 0, skipped: 0, conflicts: 0, errors: 0 };
@@ -223,14 +250,23 @@ export function createAskContextResponder(opts) {
           return stats;
         }
         if (signal?.aborted) return stats;
-        const work = collectAsks(messages, opts, relay.now(), stats);
+        const pollNow = relay.now();
+        const { work, answered, conflictAnswered } = collectAsks(messages, opts, pollNow, stats);
+        for (const [fbKey, meta] of pendingFallbacks.entries()) {
+          if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key)) {
+            pendingFallbacks.delete(fbKey);
+          }
+        }
         let attempts = 0;
         for (const item of work) {
           if (attempts >= limit || signal?.aborted) break;
           const { req, ask } = item;
           if (relay.now() >= req.expires) continue;
+          const fallbackKey = JSON.stringify([item.key, ask.askDigest]);
+          const forceUnavailable = !item.conflict && pendingFallbacks.has(fallbackKey);
           try {
-            const outcome = answerFor(opts, item);
+            /** @type {AnswerOutcome} */
+            const outcome = forceUnavailable ? { status: 'unavailable' } : answerFor(opts, item);
             let wire = serializeWireEnvelope(buildAnswerEnvelope(ask, outcome), opts.maxWireChars);
             let isExcerpt = 'text' in outcome;
             if (!wire.ok) {
@@ -251,6 +287,7 @@ export function createAskContextResponder(opts) {
             ));
             if (needsFallback) {
               if (attempts >= limit) {
+                rememberFallback(fallbackKey, item.key, req.expires);
                 stats.errors++;
                 continue;
               }
@@ -259,13 +296,16 @@ export function createAskContextResponder(opts) {
                 stats.errors++;
                 continue;
               }
+              if (signal?.aborted || relay.now() >= req.expires) continue;
               attempts++;
               const fallbackSent = await relay.send(fallback.text, signal, req.expires);
               if (signal?.aborted || relay.now() >= req.expires) continue;
               if (isSendRejected(fallbackSent)) {
+                rememberFallback(fallbackKey, item.key, req.expires);
                 stats.errors++;
                 continue;
               }
+              pendingFallbacks.delete(fallbackKey);
               stats.answered++;
               continue;
             }
@@ -273,6 +313,7 @@ export function createAskContextResponder(opts) {
               stats.errors++;
               continue;
             }
+            pendingFallbacks.delete(fallbackKey);
             stats.answered++;
           } catch {
             stats.errors++;

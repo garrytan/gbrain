@@ -1384,8 +1384,8 @@ describe('ask-context-relay offline verification suite', () => {
     });
   });
 
-  describe('6. 100 simultaneous synthetic workers interleaved isolation property check (not a live throughput claim)', () => {
-    test('100 interleaved workers x 2 dependent turns across shared and isolated jobs with duplicates, disconnects, cancels, expiries & spoofing have zero crossed answers', async () => {
+  describe('6. synthetic multi-worker isolation proofs: 10-wide batched waves & full-wave 100 outstanding callers (not a live throughput claim)', () => {
+    test('10-wide batched waves (100 workers total across 10 waves x 2 dependent turns with duplicates, disconnects, cancels, expiries & spoofing) have zero crossed answers', async () => {
       const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
       const nowMs: number = CONTRACT_FIXTURE.clock.nowMs;
       const WORKER_COUNT = 100;
@@ -1551,6 +1551,214 @@ describe('ask-context-relay offline verification suite', () => {
 
       expect(answeredT1).toBe(98);
       expect(answeredT2).toBe(98);
+    });
+
+    test('full-wave 100 simultaneous outstanding callers competing in one 100-message window with eviction + bounded 20/poll fair drain + resume complete with zero crossed answers (no live throughput claim)', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs: number = CONTRACT_FIXTURE.clock.nowMs;
+      const laneMode: LaneMode = { kind: 'fixed', lane: 'ask-context' };
+      const WORKER_COUNT = 100;
+
+      const entries: ExcerptEntry[] = [];
+      const reqsT1: LookupRequest[] = [];
+      const reqsT2: LookupRequest[] = [];
+      const expectedT1 = new Map<string, LookupSuccess>();
+      const expectedT2 = new Map<string, LookupSuccess>();
+
+      for (let i = 0; i < WORKER_COUNT; i += 1) {
+        const w = `fw-worker-${String(i).padStart(3, '0')}`;
+        const job = i < 50 ? 'job-fullwave-shared' : `job-fullwave-${String(i).padStart(3, '0')}`;
+        const targetRev = sha256Hex(`${job}:fw-packet:v1`);
+        const t1Text = `Full-wave clause alpha${i} for ${w} specifies fee code fwA${i}.`;
+        const t2Text = `Full-wave clause beta${i} for ${w} follows alpha${i} with grace fwB${i}.`;
+        const e1: ExcerptEntry = {
+          job,
+          targetRevision: targetRev,
+          revision: sha256Hex(t1Text),
+          scope: 'public',
+          source: `fw/${w}/t1`,
+          text: t1Text,
+          keywords: [`alpha${i}`, `fwA${i}`, w],
+        };
+        const e2: ExcerptEntry = {
+          job,
+          targetRevision: targetRev,
+          revision: sha256Hex(t2Text),
+          scope: 'public',
+          source: `fw/${w}/t2`,
+          text: t2Text,
+          keywords: [`beta${i}`, `fwB${i}`, w],
+        };
+        entries.push(e1, e2);
+        expectedT1.set(w, { job, targetRevision: targetRev, revision: e1.revision, scope: 'public', source: e1.source, text: e1.text });
+        expectedT2.set(w, { job, targetRevision: targetRev, revision: e2.revision, scope: 'public', source: e2.source, text: e2.text });
+        reqsT1.push({
+          job,
+          worker: w,
+          revision: targetRev,
+          requestId: 'req-1',
+          question: `What is alpha${i} fee code fwA${i} for ${w}?`,
+          reason: `Need alpha${i} for ${w}`,
+          expires: i === 99 ? nowMs - 1 : nowMs + 600_000 + i,
+        });
+        reqsT2.push({
+          job,
+          worker: w,
+          revision: targetRev,
+          requestId: 'req-2',
+          inReplyTo: 'req-1',
+          question: `What is beta${i} grace fwB${i} for ${w}?`,
+          reason: `Follow-up beta${i} for ${w}`,
+          expires: nowMs + 600_000 + i,
+        });
+      }
+
+      const bus = createFakeRelayBus({ maxReturned: 100, maxLaneScanned: 1000 });
+      const responder = createAskContextResponder({
+        transport: bus.transportFor(coordinatorPeer),
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: entries,
+        laneMode,
+        maxResponsesPerPoll: 20,
+        now: () => nowMs,
+      });
+      const makeLookup = () =>
+        createAskContextLookup({
+          transport: bus.transportFor(hostPeer),
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          laneMode,
+          waitBudgetMs: 500,
+          maxPollsPerCall: 0,
+          now: () => nowMs,
+        });
+
+      // Submit ALL 100 synthetic callers concurrently BEFORE any responder pollOnce()
+      const allPending = await Promise.all(
+        reqsT1.map((req, idx) => {
+          const lookup = makeLookup();
+          if (idx === 98) {
+            const ac = new AbortController();
+            ac.abort();
+            return lookup(req, { signal: ac.signal });
+          }
+          return lookup(req);
+        }),
+      );
+      for (const r of allPending) expect(r).toEqual({ status: 'pending' });
+      // Inject 15 unrelated/spoof messages so earliest asks are actively evicted past the 100-message window before draining
+      for (let n = 0; n < 15; n += 1) {
+        bus.pushRaw({
+          from: n % 2 === 0 ? 'spoof-peer' : hostPeer,
+          to: coordinatorPeer,
+          lane: 'ask-context',
+          text: `unrelated-noise-${n}`,
+          thread_id: null,
+          created_at: null,
+        });
+      }
+      expect(bus.messages.length).toBeGreaterThan(100);
+
+      // Fair bounded drain + resume schedule:
+      // 1) Drain visible asks in <= 20/poll bursts, letting each newly answered caller collect its answer and retire.
+      // 2) Once the visible queue is drained, still-pending callers (whose asks were evicted) resume in bounded <= 20 waves.
+      const pendingT1 = new Set<number>(Array.from({ length: 98 }, (_, i) => i));
+      const resolvedT1 = new Map<number, LookupSuccess>();
+      let maxSendsInAnyPoll = 0;
+      let sawEvictionReissue = false;
+
+      for (let round = 0; round < 12 && pendingT1.size > 0; round += 1) {
+        // Drain all currently visible asks with bounded 20/poll ticks
+        for (let tick = 0; tick < 8; tick += 1) {
+          const sendsBefore = bus.sends.filter((s) => s.sender === coordinatorPeer).length;
+          const stats = await responder.pollOnce();
+          const sendsDelta = bus.sends.filter((s) => s.sender === coordinatorPeer).length - sendsBefore;
+          maxSendsInAnyPoll = Math.max(maxSendsInAnyPoll, sendsDelta);
+          expect(sendsDelta).toBeLessThanOrEqual(20);
+          if (stats.answered === 0) break;
+
+          // Callers check current history window (read-only peek if answer landed; only collect resolved callers)
+          const historySnap = (await bus.transportFor(hostPeer).relayHistory({ with: coordinatorPeer, limit: 100, lane: 'ask-context' })).messages ?? [];
+          const readyIdx = [...pendingT1].filter((idx) => {
+            const ask = buildAskEnvelope(reqsT1[idx]!);
+            return reduceAnswerMessages(historySnap, {
+              trustedPeer: coordinatorPeer,
+              requestId: ask.requestId,
+              job: ask.job,
+              worker: ask.worker,
+              targetRevision: ask.targetRevision,
+              expectedAskDigest: ask.askDigest,
+            }) !== null;
+          });
+          for (const idx of readyIdx) {
+            const res = await makeLookup()(reqsT1[idx]!);
+            assertExactSixFieldSuccess(res, expectedT1.get(reqsT1[idx]!.worker)!);
+            resolvedT1.set(idx, res as LookupSuccess);
+            pendingT1.delete(idx);
+          }
+        }
+        // Resume remaining evicted callers in bounded batches of 20 (same requestId, fair schedule)
+        if (pendingT1.size > 0) {
+          sawEvictionReissue = true;
+          const batch = [...pendingT1].slice(0, 20);
+          const resumed = await Promise.all(batch.map((idx) => makeLookup()(reqsT1[idx]!)));
+          for (let i = 0; i < batch.length; i += 1) {
+            const idx = batch[i]!;
+            const res = resumed[i]!;
+            if (isLookupSuccess(res)) {
+              assertExactSixFieldSuccess(res, expectedT1.get(reqsT1[idx]!.worker)!);
+              resolvedT1.set(idx, res);
+              pendingT1.delete(idx);
+            } else {
+              expect(res).toEqual({ status: 'pending' });
+            }
+          }
+        }
+      }
+
+      expect(sawEvictionReissue).toBe(true);
+      expect(maxSendsInAnyPoll).toBeLessThanOrEqual(20);
+      expect(resolvedT1.size).toBe(98);
+      // Cancelled (#98) and expired (#99) stay pending
+      const ac98 = new AbortController();
+      ac98.abort();
+      expect(await makeLookup()(reqsT1[98]!, { signal: ac98.signal })).toEqual({ status: 'pending' });
+      expect(await makeLookup()(reqsT1[99]!)).toEqual({ status: 'pending' });
+
+      // Linked Turn 2 (inReplyTo: req-1) for all 98 live callers: submit all 98 concurrently before draining, then drain fairly
+      const t2Submit = await Promise.all(Array.from({ length: 98 }, (_, idx) => makeLookup()(reqsT2[idx]!)));
+      for (const r of t2Submit) expect(r).toEqual({ status: 'pending' });
+      const pendingT2 = new Set<number>(Array.from({ length: 98 }, (_, i) => i));
+      for (let round = 0; round < 10 && pendingT2.size > 0; round += 1) {
+        for (let tick = 0; tick < 8; tick += 1) {
+          const stats = await responder.pollOnce();
+          if (stats.answered === 0) break;
+          const historySnap = (await bus.transportFor(hostPeer).relayHistory({ with: coordinatorPeer, limit: 100, lane: 'ask-context' })).messages ?? [];
+          for (const idx of [...pendingT2]) {
+            const ask = buildAskEnvelope(reqsT2[idx]!);
+            if (
+              reduceAnswerMessages(historySnap, {
+                trustedPeer: coordinatorPeer,
+                requestId: ask.requestId,
+                job: ask.job,
+                worker: ask.worker,
+                targetRevision: ask.targetRevision,
+                expectedAskDigest: ask.askDigest,
+              }) !== null
+            ) {
+              const res = await makeLookup()(reqsT2[idx]!);
+              assertExactSixFieldSuccess(res, expectedT2.get(reqsT2[idx]!.worker)!);
+              pendingT2.delete(idx);
+            }
+          }
+        }
+        if (pendingT2.size > 0) {
+          const batch = [...pendingT2].slice(0, 20);
+          await Promise.all(batch.map((idx) => makeLookup()(reqsT2[idx]!)));
+        }
+      }
+      expect(pendingT2.size).toBe(0);
     });
   });
 
@@ -2081,6 +2289,263 @@ describe('ask-context-relay offline verification suite', () => {
           now: () => CONTRACT_FIXTURE.nowMs,
         });
         expect(await lookup(baseReq)).toEqual({ status: 'unavailable' });
+      }
+
+      // 9) Prior self-authored answer + 98 unrelated + changed ask in a 100-message window preserves conflict even after eviction
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const origReq: LookupRequest = { ...CONTRACT_FIXTURE.vectors.turn1Answered.request, expires: nowMs + 60_000 };
+        const origAsk = buildAskEnvelope(origReq);
+        const origAns = buildAnswerEnvelope(origAsk, CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult);
+        const changedReq: LookupRequest = {
+          ...origReq,
+          question: 'What is the shipping carrier cutoff time and coldchain policy?',
+          reason: 'Mutated question reusing requestId after original ask fell out of window',
+        };
+        const changedAsk = buildAskEnvelope(changedReq);
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        // Exactly 100 messages: [origAnswer (msg 1), 98 unrelated (msgs 2..99), changedAsk (msg 100)]
+        bus.pushRaw({ from: coordinatorPeer, to: hostPeer, text: JSON.stringify(origAns), thread_id: null, created_at: null });
+        for (let i = 0; i < 98; i += 1) {
+          bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: `unrelated-chat-${i}`, thread_id: null, created_at: null });
+        }
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(changedAsk), thread_id: null, created_at: null });
+        expect(bus.messages.length).toBe(100);
+
+        const lookup = createAskContextLookup({
+          transport: bus.transportFor(hostPeer),
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 500,
+          maxPollsPerCall: 0,
+          now: () => nowMs,
+        });
+        // Before poll: lookup sees origAns with mismatched askDigest -> conflict
+        expect(await lookup(changedReq)).toEqual({ status: 'conflict' });
+
+        // Responder polls: detects prior self-authored answer digest differs from changedAsk -> sends conflict (evicting origAns!)
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const poll1 = await responder.pollOnce();
+        expect(poll1.conflicts).toBe(1);
+        expect(poll1.answered).toBe(1);
+        expect(bus.messages.length).toBe(101); // origAns is now evicted from the 100-message window!
+
+        // After poll (with origAns evicted): BOTH changedReq AND origReq still resolve to conflict (never success!)
+        expect(await lookup(changedReq)).toEqual({ status: 'conflict' });
+        expect(await lookup(origReq)).toEqual({ status: 'conflict' });
+        // Next poll sees conflict answer and sends 0 additional messages
+        const poll2 = await responder.pollOnce();
+        expect(poll2.answered).toBe(0);
+      }
+
+      // 10) maxResponsesPerPoll = 1 guarantees progress after withheld/masked excerpt without starving ask B or exceeding cap
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-cap1-A', expires: nowMs + 60_000 });
+        const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-cap1-B', expires: nowMs + 60_001 });
+        for (const rejectPayload of [{ ok: true, withheld: true }, { ok: true, credentials_masked: true }]) {
+          const history: RelayHistoryMessage[] = [
+            { id: 'a1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+            { id: 'a2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+          ];
+          const sendsPerPoll: Array<Array<{ reqId: string; status: string }>> = [];
+          let currentBatch: Array<{ reqId: string; status: string }> = [];
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                currentBatch.push({ reqId: parsed.requestId, status: parsed.status });
+                if (parsed.requestId === askA.requestId && parsed.status === 'answered') {
+                  return rejectPayload;
+                }
+                history.push({ id: 'm-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+                return { ok: true, id: 'm-' + history.length };
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 1,
+            now: () => nowMs,
+          });
+          // Poll 1: attempts A excerpt -> rejected/masked (1 send, errors=1, answered=0)
+          currentBatch = [];
+          const s1 = await responder.pollOnce();
+          sendsPerPoll.push(currentBatch);
+          expect(currentBatch.length).toBe(1);
+          expect(s1.errors).toBe(1);
+          expect(s1.answered).toBe(0);
+          // Poll 2: sends compact unavailable fallback for A (1 send, answered=1, errors=0)
+          currentBatch = [];
+          const s2 = await responder.pollOnce();
+          sendsPerPoll.push(currentBatch);
+          expect(currentBatch).toEqual([{ reqId: askA.requestId, status: 'unavailable' }]);
+          expect(s2.answered).toBe(1);
+          expect(s2.errors).toBe(0);
+          // Poll 3: A is answered in history -> advances to B and sends B's excerpt (1 send, answered=1)
+          currentBatch = [];
+          const s3 = await responder.pollOnce();
+          sendsPerPoll.push(currentBatch);
+          expect(currentBatch).toEqual([{ reqId: askB.requestId, status: 'answered' }]);
+          expect(s3.answered).toBe(1);
+          expect(s3.errors).toBe(0);
+          expect(sendsPerPoll.every((b) => b.length <= 1)).toBe(true);
+        }
+
+        // Expired pending fallback is pruned cleanly on the next poll without sending for A
+        let clock = nowMs;
+        const askExpA = buildAskEnvelope({ ...baseReq, requestId: 'req-cap1-expA', expires: clock + 50 });
+        const askLiveB = buildAskEnvelope({ ...baseReq, requestId: 'req-cap1-liveB', expires: clock + 60_000 });
+        const expHist: RelayHistoryMessage[] = [
+          { id: 'e1', from: hostPeer, text: JSON.stringify(askExpA), thread_id: null, created_at: null },
+          { id: 'e2', from: hostPeer, text: JSON.stringify(askLiveB), thread_id: null, created_at: null },
+        ];
+        const sentReqs: string[] = [];
+        const expResp = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [...expHist] };
+            },
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              sentReqs.push(`${parsed.requestId}:${parsed.status}`);
+              if (parsed.requestId === askExpA.requestId) return { ok: true, withheld: true };
+              expHist.push({ id: 'm-b', from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true, id: 'm-b' };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          maxResponsesPerPoll: 1,
+          now: () => clock,
+        });
+        await expResp.pollOnce(); // records pending fallback for askExpA
+        clock += 50; // askExpA is now exactly expired
+        const afterExp = await expResp.pollOnce();
+        expect(afterExp.answered).toBe(1);
+        expect(sentReqs).toEqual([`${askExpA.requestId}:answered`, `${askLiveB.requestId}:answered`]);
+      }
+
+      // 11) Final-invocation abort and exact-deadline guards prevent late relaySend on BOTH lookup and responder
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const liveReq: LookupRequest = { ...baseReq, requestId: 'req-final-guard', expires: nowMs + 100 };
+
+        // 11a) Lookup: caller aborts in microtask right after relayHistory resolves (transport ignores signal) -> 0 relaySend calls
+        {
+          const ac = new AbortController();
+          let sendCalls = 0;
+          let sawAborted = false;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory() {
+                queueMicrotask(() => ac.abort(new Error('microtask-abort')));
+                return { messages: [] };
+              },
+              relaySend(_args, opts) {
+                sendCalls++;
+                if (opts?.signal?.aborted) sawAborted = true;
+                return new Promise(() => {});
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 500,
+            now: () => nowMs,
+          });
+          expect(await lookup(liveReq, { signal: ac.signal })).toEqual({ status: 'pending' });
+          expect(sendCalls).toBe(0);
+          expect(sawAborted).toBe(false);
+        }
+
+        // 11b) Lookup: clock reaches exact req.expires right at relaySend invocation -> 0 relaySend calls
+        {
+          let clock = nowMs;
+          let sendCalls = 0;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory() {
+                clock = liveReq.expires;
+                return { messages: [] };
+              },
+              relaySend() {
+                sendCalls++;
+                return new Promise(() => {});
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 500,
+            now: () => clock,
+          });
+          expect(await lookup(liveReq)).toEqual({ status: 'pending' });
+          expect(sendCalls).toBe(0);
+        }
+
+        // 11c) Responder: abort in microtask after relayHistory resolves -> 0 relaySend calls
+        {
+          const ac = new AbortController();
+          const ask = buildAskEnvelope(liveReq);
+          let sendCalls = 0;
+          let sawAborted = false;
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                queueMicrotask(() => ac.abort(new Error('resp-microtask-abort')));
+                return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+              },
+              relaySend(_args, opts) {
+                sendCalls++;
+                if (opts?.signal?.aborted) sawAborted = true;
+                return new Promise(() => {});
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            now: () => nowMs,
+          });
+          const stats = await responder.pollOnce({ signal: ac.signal });
+          expect(stats.answered).toBe(0);
+          expect(sendCalls).toBe(0);
+          expect(sawAborted).toBe(false);
+        }
+
+        // 11d) Responder: clock reaches exact ask.expires right before relaySend -> 0 relaySend calls (no late send!)
+        {
+          const ask = buildAskEnvelope(liveReq);
+          let calls = 0;
+          let sendCalls = 0;
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+              },
+              relaySend() {
+                sendCalls++;
+                return new Promise(() => {});
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            // Ticks to exact ask.expires right after history + collectAsks + pre-loop checks, right at relay.send invocation
+            now: () => (++calls >= 4 ? liveReq.expires : nowMs),
+          });
+          const stats = await responder.pollOnce();
+          expect(stats.answered).toBe(0);
+          expect(sendCalls).toBe(0);
+        }
       }
     });
   });
