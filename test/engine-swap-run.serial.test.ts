@@ -452,6 +452,30 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     }, 120_000);
   }
 
+  // MIG-03: a remote MCP server configured after the last eligibility check (while the destination is compared under the store
+  // fence) is refused at the switch. The second case answers "not configured" to every eligibility question, so only the
+  // check on the file the switch publishes over can catch it.
+  for (const [label, over] of [['the late eligibility check', {}], ['the switch\'s own check of the config file', { remoteMcpConfigured: () => false }]] as const) {
+    test(`remote MCP configured after the store fence went in refuses the switch (${label}) and the old engine keeps authority`, async () => {
+      let written = '';
+      const { w, stopped } = await stopAtVerified();
+      Object.assign(w.deps, over, {
+        onStep: (step: string) => {
+          if (step !== 'store_fenced') return;
+          written = JSON.stringify({ engine: 'pglite', database_path: w.dbPath, remote_mcp: REMOTE });
+          writeFileSync(join(w.home, '.gbrain', 'config.json'), written);
+        },
+      });
+      await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'remote_access_unserved'));
+      expect(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).toBe(written);
+      const back = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: back.state, code: back.error?.code, reason: back.error?.reason, switched: back.switch ?? null })
+        .toEqual({ state: 'verified', code: 'remote_access_unserved', reason: 'remote_access_unserved', switched: null });
+      expect(await primaryFenced(w.primary, back.run_id)).toBe(true);
+      expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: back.run_id, state: 'fenced' });
+    }, 120_000);
+  }
+
   for (const other of ['pglite', 'postgres'] as const) {
     test(`a config changed to another ${other} brain while the run verified is refused at the switch and that brain's route is not overwritten`, async () => {
       let armed = true;
