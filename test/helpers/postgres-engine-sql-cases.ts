@@ -295,7 +295,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'deleteRepairCursor': 'out-of-scope:repair-core (member=deleteRepairCursor; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
   'readJournalCounterTotals': 'out-of-scope:repair-core (member=readJournalCounterTotals; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
   'listRequestStates': 'out-of-scope:repair-core (member=listRequestStates; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)',
-  '_fenceRaw': OOS.helper, '_fenceBoundedRaw': OOS.helper, '_part7bSql': OOS.helper,
+  '_fenceRaw': OOS.helper, '_fenceBoundedRaw': OOS.helper,
   'listWithdrawalSlugs': 'out-of-scope:facts-purge (member=listWithdrawalSlugs; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
   'countPurgedPageFacts': 'out-of-scope:purged-page-facts (member=countPurgedPageFacts; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
   'listPurgedPageFactCandidates': 'out-of-scope:purged-page-facts (member=listPurgedPageFactCandidates; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
