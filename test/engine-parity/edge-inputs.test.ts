@@ -606,6 +606,8 @@ describe('engine parity: edge inputs', () => {
         expect(utf8Bytes(body)).toBe(expectedBytes);
         const written = await settle(() => engine.putPage('notes/edge-big', page('Big', { compiled_truth: body })));
         const read = await engine.getPage('notes/edge-big');
+        // A write that was accepted leaves the page behind, so a page every arm lost cannot pass as an agreement.
+        if (typeof written !== 'string') expect(read).not.toBeNull();
         const stored = read && read.body_storage !== 'segmented' ? read.compiled_truth : null;
         // An inline body is read back as written, so an identical truncation on every arm cannot pass.
         if (stored !== null) expect(stored === body).toBe(true);

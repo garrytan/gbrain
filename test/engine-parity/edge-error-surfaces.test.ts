@@ -82,6 +82,8 @@ describe('engine parity: error surfaces of edge-input refusals', () => {
     async (engine) => {
       await engine.putPage('people/surface-nan', { type: 'person', title: 'Nan', compiled_truth: 'x', timeline: '' });
       const e = await thrown(() => engine.insertFact({ fact: 'confidence NaN', source: 'parity', entity_slug: 'people/surface-nan', confidence: NaN }, { source_id: 'default' }));
+      // `insert_fact` is only the label the two renderers print: no registered operation takes this input, so this case
+      // compares how each arm's engine error renders, not an operation's own envelope.
       return surfaces(e, 'insert_fact');
     },
   );
