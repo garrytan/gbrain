@@ -87,7 +87,7 @@ describe('the members the Rust arm proves', () => {
     await runCase({ name: 'unsupported option', methods: [A, RAW], calls: [A, RAW], requires: 'raw_sql', refuses: true }, tally);
     expect(tally.cases).toEqual([
       expect.objectContaining({ outcome: 'equal', notCompared: [] }),
-      expect.objectContaining({ outcome: 'refused', notCompared: [], unsupportedOption: 'raw_sql' }),
+      expect.objectContaining({ outcome: 'refused', notCompared: [], refusedBy: expect.arrayContaining(['raw_sql']) }),
     ]);
     expect(methodsWithoutProof(tally.cases!)).toEqual([]);
   });
@@ -110,7 +110,7 @@ describe('the members the Rust arm proves', () => {
   });
 
   test('members the store does not serve need no proof', () => {
-    const cases: CaseRecord[] = [{ name: 'raw', outcome: 'refused', declared: [RAW], called: [RAW], notCompared: [] }];
+    const cases: CaseRecord[] = [{ name: 'raw', outcome: 'refused', declared: [RAW], called: [RAW], notCompared: [], refusedBy: [rustMemberCapability(RAW)!] }];
     expect(methodsWithoutProof(cases)).toEqual([]);
   });
 });

@@ -41,7 +41,7 @@ import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
-import { assertEveryServedMethodProven, type CaseRecord } from './method-proof.ts';
+import { assertEveryServedMethodProven, proofSummary, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
 } from './rust-arm.ts';
@@ -401,7 +401,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     if (closing.some((arm) => arm.backend === 'rust')) {
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
       // Totals cannot say which member was compared: every served member some case declares needs one successful comparison.
-      if (rustReached === registered) assertEveryServedMethodProven(testFile, tally.cases ?? []);
+      if (rustReached === registered) {
+        console.log(proofSummary(testFile, tally.cases ?? []));
+        assertEveryServedMethodProven(testFile, tally.cases ?? []);
+      }
     }
   }, 60_000);
 
@@ -535,7 +538,6 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const caught = c.refusals.filter(refusedBy).length;
-  const unsupportedOption = c.opts.requires !== undefined && !armHas('rust', c.opts.requires) ? c.opts.requires : undefined;
 
   if ('error' in outcome) {
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
@@ -550,7 +552,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     }
     tally.refused++;
     // Declared members the case never reached were not compared; the file-level proof needs another case for each.
-    tally.cases?.push({ ...record(c), outcome: 'refused', ...(unsupportedOption !== undefined ? { unsupportedOption } : {}) });
+    tally.cases?.push({ ...record(c), outcome: 'refused', refusedBy: [...capabilities] });
     return;
   }
 
