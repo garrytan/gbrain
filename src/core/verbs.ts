@@ -317,7 +317,7 @@ const entity: Operation = {
     const t0 = Date.now();
     const { buildEntityCard } = await import('./verbs/entity-card.ts');
     const result = await buildEntityCard(ctx.engine, walk.home, name, {
-      remote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), readerRemote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), includeReferences: true, // a --as preview builds the member's card surfaceCeiling: ctx.surfaceCeiling, sources: walk.sources, variants: p.variants !== false,
+      remote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), readerRemote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), includeReferences: true, surfaceCeiling: ctx.surfaceCeiling, sources: walk.sources, variants: p.variants !== false, // a --as preview builds the member's card
       omitQuarantined: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), // #5575: like get_page, a remote reader never gets a quarantined page's card
       emitNotice: n => ctx.emitNotice?.(n),
     });
