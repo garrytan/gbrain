@@ -798,9 +798,9 @@ archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
-listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
-insertPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
-patchPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+listPendingPeoplePromotions	people_promotion_receipts	yes	4	no	yes	yes	serves
+insertPeoplePromotionReceipt	people_promotion_receipts	yes	4	no	yes	yes	serves
+patchPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves

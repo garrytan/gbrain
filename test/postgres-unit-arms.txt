@@ -367,6 +367,7 @@ test/engine-parity/part7b-74-c2.test.ts
 test/engine-parity/part7b-76.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
+test/engine-parity/people-promotions-doctor-served.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/persistence.test.ts
