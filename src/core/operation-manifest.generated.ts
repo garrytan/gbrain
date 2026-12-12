@@ -527,6 +527,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "No Timeline in content: delete its entries.",
         "fullSurfaceOnly": true
       },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+        "fullSurfaceOnly": true
+      },
       "wait_ms": {
         "type": "number",
         "description": "Commit wait ms (0-30000, default 5000)."
@@ -1080,6 +1085,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Why this change, one line (max 500 chars); kept in page history.",
         "fullSurfaceOnly": true
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -1147,6 +1157,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "wait_ms": {
         "type": "number",
         "description": "Commit wait ms (0-30000, default 5000)."
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -1193,6 +1208,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
               "type": "boolean",
               "description": "Content without a Timeline section deletes its dated entries."
             },
+            "refuse_lowering": {
+              "type": "boolean",
+              "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+              "fullSurfaceOnly": true
+            },
             "reason": {
               "type": "string",
               "description": "Why this change, one line (max 500 chars); kept in page history.",
@@ -1209,6 +1229,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "source_id": {
         "type": "string",
         "description": "Write source."
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Default refuse_lowering for pages in this batch that omit it.",
+        "fullSurfaceOnly": true
       },
       "wait_ms": {
         "type": "number",
