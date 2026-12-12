@@ -34,6 +34,10 @@ const OOS = {
   lifecycle: 'out-of-scope:lifecycle (connection, pool, transaction, raw seams)',
   helper: 'out-of-scope:internal-helper (private; exercised through public callers)',
   search: 'out-of-scope:search (FTS/vector hot paths, dialect-specific, not a W1 domain)',
+  evalHarness: 'out-of-scope:eval-harness (born in engine-sql/eval-harness-reads.ts; pinned by test/eval-harness-sql-pin.test.ts and test/engine-parity/eval-harness-reads.test.ts)',
+  relationalReads: 'out-of-scope:relational-reads (born in engine-sql/relational-reads.ts; pinned by test/engine-parity/relational-reads.test.ts)',
+  embeddingCatalog: 'out-of-scope:embedding-catalog (born in engine-sql/embedding-catalog.ts; pinned by test/engine-parity/embedding-catalog.test.ts)',
+  embedStaleWork: 'out-of-scope:embed-stale-work (born in engine-sql/embed-stale-work.ts and engine-sql/embedding-provenance.ts; pinned by test/embed-stale-sql-pin.test.ts)',
   enrichment: 'out-of-scope:shared-read-enrichment (already one SQL copy in search/read-enrichment.ts)',
   stats: 'out-of-scope:stats-health (brain-wide aggregates)',
   config: 'out-of-scope:config',
@@ -226,10 +230,22 @@ const OOS = {
   part5_writer_release: 'out-of-scope:part5 ../engine-sql/writer-release (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part5_facade_members: 'out-of-scope:part5 ./postgres-engine/facade-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part8_83: 'out-of-scope:part8-83 (typed engine member family of the 8.3 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
+  part8_82: 'out-of-scope:part8-82 (typed engine member family of the 8.2 embedding, eval harness and search cut; the SQL lives in engine-sql/embedding-catalog.ts, embedding-provenance.ts, embed-stale-work.ts, eval-harness-reads.ts, relational-reads.ts and frontmatter-ids.ts)',
   part8_87: 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)',
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  // part8-82
+  '_part882Exec': OOS.part8_82, '_part882Raw': OOS.part8_82, '_part882Sql': OOS.part8_82,
+  'readEmbeddingColumnTypmod': OOS.callerRawSql, 'readEmbeddingSignatureCensus': OOS.callerRawSql, 'countUnembeddedLiveFacts': OOS.callerRawSql,
+  'countSynopsisTierPages': OOS.callerRawSql, 'countEmbedSkipNullChunks': OOS.callerRawSql, 'readFalseStampedChunkCounts': OOS.callerRawSql,
+  'hasChunkImageVectors': OOS.embeddingCatalog, 'filterPageIdsByFrontmatter': OOS.search,
+  'hasEmbeddingSignatureDrift': OOS.embedStaleWork, 'listUnembeddedChunkIndexes': OOS.embedStaleWork, 'sumEmbedBackfillChars': OOS.embedStaleWork,
+  'readPageProvenanceComplete': OOS.embedStaleWork, 'listBudgetLimitedRows': OOS.doctorDerived, 'readBudgetHoldAge': OOS.doctorDerived,
+  'readAdmittedPageRefs': OOS.relationalReads, 'readPageSynopses': OOS.relationalReads, 'readSeedTitleSlugs': OOS.relationalReads,
+  'getFactsByIds': OOS.evalHarness, 'findLiveFactsByText': OOS.evalHarness, 'listPageIdSlugs': OOS.evalHarness, 'hasTable': OOS.evalHarness,
+  'hasColumn': OOS.evalHarness, 'listTextBearingColumns': OOS.evalHarness, 'scanTextColumns': OOS.evalHarness,
+  'pauseManagedPersistence': OOS.evalHarness, 'restoreManagedPersistence': OOS.evalHarness, 'withManagedPersistencePaused': OOS.evalHarness,
   // part8-87
   '_part56c87Raw': OOS.part8_87,
   '_part56c87Sql': OOS.part8_87,

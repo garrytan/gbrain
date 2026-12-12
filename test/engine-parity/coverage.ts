@@ -74,6 +74,15 @@ export const FAMILIES: Record<string, readonly string[]> = {
   part7b_74_c1_repair_reads: ['readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt'],
   // part7b-74-c2
   part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
+  // part8-82
+  embedding_catalog_p8_82: ['readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors'],
+  embed_stale_work_p8_82: ['hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete'],
+  keyword_p8_82: ['filterPageIdsByFrontmatter'],
+  doctor_budget_p8_82: ['listBudgetLimitedRows', 'readBudgetHoldAge'],
+  pages_p8_82: ['readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs', 'listPageIdSlugs'],
+  facts_p8_82: ['getFactsByIds', 'findLiveFactsByText'],
+  eval_harness_reads_p8_82: ['hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns'],
+  persistence_pause_p8_82: ['pauseManagedPersistence', 'restoreManagedPersistence', 'withManagedPersistencePaused'],
   // part8-83
   chunks_p8_83: ['listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages'],
   doctor_pages_p8_83: ['probeSlugSources'],
