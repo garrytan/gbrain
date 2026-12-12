@@ -372,6 +372,7 @@ test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/persistence.test.ts
+test/engine-parity/pinned-questions.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
@@ -380,6 +381,7 @@ test/engine-parity/purge-slug-stores.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts
 test/engine-parity/purge-trust-proposals-direct.test.ts
 test/engine-parity/put-source-fork.test.ts
+test/engine-parity/question-reads.test.ts
 test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
