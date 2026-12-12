@@ -180,6 +180,7 @@ jobs:
             test/page-purge-text-sweep-parity.test.ts "$r"
           # Hidden-citation privacy files outside test/engine-parity whose Rust arm no other workflow runs.
           lane hidden-citation-review-tail-rust "suite:rust" test/hidden-citation-review-tail.test.ts "$r"
+          lane hidden-citation-allowed-writer-rust "suite:an allowed writer saves what it read (rust)" test/hidden-citation-allowed-writer.test.ts "$r"
           lane hidden-citation-review-timeline-rust "test:1:native store filters an aliased source mention before every timeline limit" \
             test/hidden-citation-review-timeline.test.ts "$pg $r"
           lane chronicle-last-seen-source-mention-rust all:2 test/chronicle-last-seen-source-mention.test.ts "$pg $r"

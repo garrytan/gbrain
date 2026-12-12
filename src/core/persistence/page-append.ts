@@ -558,11 +558,6 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
 
 /** The preparer of an append_page request (service.ts dispatch). */
 export async function prepareAppendMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
-  const { withCallerAccess } = await import('../search/private-visibility.ts');
-  return withCallerAccess(await storedWriterCallerAccess(engine, row.authority), () => prepareAppendMutationAsWriter(engine, row, config, signal, clock));
-}
-
-async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   signal?.throwIfAborted();
   const intent = row.intent as unknown as AppendIntent;
   const stored = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
@@ -579,12 +574,19 @@ async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequ
     if (expectedTail && ((remote && tail.guarded) || sha256Hex(tail.bytes) !== expectedTail)) throw tailRefusal(row, tail.region);
   };
   const separatorFor = (tail: RegionTail) => intent.separator === 'auto' && tail.bytes.length > 0 && tail.bytes[tail.bytes.length - 1] !== 0x0a ? '\n' : '';
+  // The tail's citation guard judges cited pages by the remote writer's own read view (storedWriterCallerAccess), so a
+  // tail it read verbatim is the tail it checks. Only that read runs under the view; the write is authorized as before.
+  const asWriterRead = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (!remote) return read();
+    const { withCallerAccess } = await import('../search/private-visibility.ts');
+    return withCallerAccess(await storedWriterCallerAccess(engine, row.authority), read);
+  };
 
   if (isSegmentedPage(stored.page)) {
     let mentionRange: PreparedMutation['mentionRange'];
     const prepared = await prepareSegmentedSpliceMutation(engine, row, stored, { full: appendProbe.fullRewrite, replacements: async page => {
       const region = targetRegion(intent.region, page.bodyBytes > page.truthBytes);
-      const tail = await segmentedRegionTail(engine, row.source_id, page, region, row.authority.remote);
+      const tail = await asWriterRead(() => segmentedRegionTail(engine, row.source_id, page, region, row.authority.remote));
       checkTail(tail);
       if (region === 'timeline' && page.bodyBytes === page.truthBytes) return null;
       const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
@@ -606,7 +608,7 @@ async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequ
   const page = snapshot.page;
   const region = targetRegion(intent.region, !!(page.timeline ?? ''));
   const before = (region === 'timeline' ? page.timeline : page.compiled_truth) ?? '';
-  checkTail((await regionTail(engine, stored, region, row.authority.remote))!);
+  checkTail((await asWriterRead(() => regionTail(engine, stored, region, row.authority.remote)))!);
   const after = before + separatorFor(inlineRegionTail(before, region)) + text;
   const content = serializePageToMarkdown({ ...page, ...(region === 'timeline' ? { timeline: after } : { compiled_truth: after }) }, snapshot.tags);
   const beforeBytes = Buffer.byteLength(page.compiled_truth ?? '', 'utf8') + Buffer.byteLength(page.timeline ?? '', 'utf8');

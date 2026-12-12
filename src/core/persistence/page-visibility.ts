@@ -16,6 +16,7 @@ import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { storedMinTrust, type TrustTier } from '../trust/tier.ts';
+import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
@@ -357,10 +358,13 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
 }
 
 /**
- * The current caller-access record of a queued remote write, reconstructed from
- * its durable authority. Preparation runs outside the request's AsyncLocalStorage
- * scope, but tail and citation guards must make the same visibility decision the
- * accepted writer made. Stored grants can only narrow through live resolution.
+ * The read view of a queued remote write's caller, reconstructed from its durable authority, for the hidden-citation
+ * and tail guards only. Preparation runs outside the request's AsyncLocalStorage scope, and those guards must judge a
+ * citation exactly as the writer's own get_page judged it, or a writer that read a citation verbatim is refused for
+ * saving it back. So the view is built the way dispatch builds a read's: as a non-mutating call (the owner's read
+ * lineage, and a member's under access.members_read_lineage) with the private-page sources the credential's grant
+ * reads now. Grants are read live, so a narrowed grant or a revoked credential narrows the view. Never use it to
+ * decide whether the write itself is allowed.
  */
 export async function storedWriterCallerAccess(engine: BrainEngine, authority: WriteAuthority) {
   if (!authority.remote) return {};
@@ -378,9 +382,24 @@ export async function storedWriterCallerAccess(engine: BrainEngine, authority: W
   }
   const principal = authority.principal.kind === 'oauth_client' || authority.principal.kind === 'legacy_token'
     ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
-  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...floor } : undefined, [],
-    authority.principal.kind === 'local_stdio' ? 'stdio' : 'http', authority.actingFor as AudiencePrincipal[] | undefined,
-    authority.stdioMember);
+  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...floor } : undefined,
+    await storedPrivatePagesSources(engine, authority.principal), authority.principal.kind === 'local_stdio' ? 'stdio' : 'http',
+    authority.actingFor as AudiencePrincipal[] | undefined, authority.stdioMember, true);
+}
+
+/**
+ * The sources whose private pages a stored writer's credential reads now (private_pages: granted_sources), as the
+ * HTTP transport gives a read: a live token's or OAuth client's grant. A revoked token, a deleted client, an id that
+ * names no row and every other principal read nothing private.
+ */
+async function storedPrivatePagesSources(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<string[]> {
+  if (principal.kind === 'legacy_token') {
+    const row = TOKEN_ID_RE.test(principal.id) ? await engine.readAccessTokenMemberGrant(principal.id, { lock: false }) : undefined;
+    return row ? privatePagesSources(grantFromTokenRow(row)) : [];
+  }
+  if (principal.kind !== 'oauth_client') return [];
+  const client = await engine.readOauthClient(principal.id);
+  return client && client.deleted_at == null ? privatePagesSources(grantFromClient(grantFromRow(client as unknown as Record<string, unknown>))) : [];
 }
 
 const TOKEN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

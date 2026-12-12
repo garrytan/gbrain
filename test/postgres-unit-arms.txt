@@ -562,6 +562,7 @@ test/held-row-review-2891.test.ts
 test/held-row-writeback-2891.test.ts
 test/hermes-clarify-transcripts-7396.test.ts
 test/hidden-citation-alias-vector.serial.test.ts
+test/hidden-citation-allowed-writer.test.ts
 test/hidden-citation-chunk-paging.test.ts
 test/hidden-citation-cjk-timeout.test.ts
 test/hidden-citation-delivery-decorations.test.ts

@@ -59,7 +59,8 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import type { GuestSource } from '../guests/sources.ts';
 import { admitGuestOperation, assertGuestFrontmatter, assertGuestReaders, GUEST_NOTE_INTENT_KEY, guestPageImmutable, guestSourcesUnreadable, refuseRemoteGuestDelete, schemaBehindGuests } from '../guests/admission.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { currentCallerAccess, withCallerAccess } from '../search/private-visibility.ts';
+import { storedWriterCallerAccess } from './page-visibility.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
@@ -632,8 +633,11 @@ export async function preparePageAdmission(ctx: OperationContext,
     const target = parseEditTarget(p);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
-      // The caller's view hides the citation blocks its read hides, so this precheck refuses exactly what publication will.
-      const hiddenSources = ctx.remote !== false ? await hiddenEditSources(ctx.engine, sourceId, snapshot.page) : undefined;
+      // The caller's view hides the citation blocks its read hides, judged by the same read view of this write's stored
+      // authority that preparation uses (storedWriterCallerAccess), so this precheck refuses exactly what publication will.
+      const hiddenSources = ctx.remote !== false
+        ? await withCallerAccess(await storedWriterCallerAccess(ctx.engine, authority), () => hiddenEditSources(ctx.engine, sourceId, snapshot.page))
+        : undefined;
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
       else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
     } else {

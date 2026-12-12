@@ -10,6 +10,7 @@ const workflow = readFileSync(new URL('../../.github/workflows/rust-addon-requir
 test('hidden-citation privacy files run their Rust arm in the addon workflow', () => {
   const want: Array<[string, string]> = [
     ['test/hidden-citation-review-tail.test.ts', '"suite:rust"'],
+    ['test/hidden-citation-allowed-writer.test.ts', '"suite:an allowed writer saves what it read (rust)"'],
     ['test/hidden-citation-review-timeline.test.ts', '"test:1:native store filters an aliased source mention before every timeline limit"'],
     ['test/chronicle-last-seen-source-mention.test.ts', 'all:2'],
   ];
