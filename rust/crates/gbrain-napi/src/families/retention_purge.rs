@@ -65,7 +65,10 @@ impl Brain {
 
     /// `recordPurgeFailureRecord(row)`: stores or bumps the failure record; resolves null.
     #[napi]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per argument of the JavaScript member it binds"
+    )]
     pub fn record_purge_failure_record<'env>(
         &self,
         env: &'env Env,

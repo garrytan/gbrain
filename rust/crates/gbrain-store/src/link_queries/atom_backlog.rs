@@ -50,7 +50,10 @@ pub struct AtomBacklogQuery {
     pub min_chars: usize,
     /// Accepted and unused: it bounds the partial dispositions the store never records.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "accepted and unused: it bounds partial dispositions the store never records"
+    )]
     pub max_input_chars: Option<i64>,
     #[serde(default)]
     pub connector_exclusion: Option<ConnectorExclusion>,
