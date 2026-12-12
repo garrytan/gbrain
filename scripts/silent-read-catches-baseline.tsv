@@ -313,6 +313,7 @@ src/commands/doctor/last-known.ts#readLastKnown	capability_refusal_swallowed	1
 src/commands/doctor/last-known.ts#readLastKnown	catch_empty	1
 src/commands/doctor/last-known.ts#writeLastKnown	capability_refusal_swallowed	1
 src/commands/doctor/last-known.ts#writeLastKnown	catch_empty	1
+src/commands/doctor/registry.ts#readEntryBudget	capability_refusal_swallowed	1	seen once the rule follows a promise held in a local and awaited inside the try (audit REFUSAL-LINT); fix by rethrowCapabilityRefusal(err) first, or catch only the typed non-capability failure
 src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
@@ -473,6 +474,7 @@ src/commands/serve-http-mcp.ts#mountMcp>handleMcpPost	promise_catch_empty	1
 src/commands/serve-http-mcp.ts#recordMcpToolResult	catch_empty	2
 src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	catch_empty	1
 src/commands/serve-http-mcp.ts#rejectUnknownMcpOperation	catch_empty	1
+src/commands/serve-http-metrics.ts#probeDeepHealth	capability_refusal_swallowed	1	seen once the rule follows a promise held in a local and awaited inside the try (audit REFUSAL-LINT); fix by rethrowCapabilityRefusal(err) first, or catch only the typed non-capability failure
 src/commands/serve-http-registration.ts#mountAdminRegistration<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-webhooks.ts#githubKindCoversRepo	catch_empty	1
 src/commands/serve-http-webhooks.ts#handleGitHubItemEvent	capability_refusal_swallowed	2
@@ -1303,6 +1305,7 @@ src/core/persistence/connector-sync.ts#prepareConnectorMutation	promise_catch_em
 src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catch_empty	1
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
 src/core/persistence/consumer-heartbeat.ts#consumerIdentity	catch_empty	2
+src/core/persistence/consumer.ts#PersistenceConsumer.probeQuery	capability_refusal_swallowed	1	seen once the rule follows a promise held in a local and awaited inside the try (audit REFUSAL-LINT); fix by rethrowCapabilityRefusal(err) first, or catch only the typed non-capability failure
 src/core/persistence/coordinator.ts#interruptionCharge	catch_empty	1
 src/core/persistence/coordinator.ts#publishMutation	capability_refusal_swallowed	1
 src/core/persistence/deactivation.ts#gitManagedMarker	catch_empty	1

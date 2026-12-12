@@ -197,7 +197,8 @@ Engine implementation files (the engines, `engine-sql/`, migrations) are out of
 scope, because Rust never runs them. The rule sees `try`/`catch` and
 `.catch(fn)` with an inline function; a `.then(ok, onError)` second argument, a
 named `.catch(handler)` and a promise held in a variable before `.catch` are
-not counted.
+not counted. A transaction promise held in a local and awaited or returned
+inside the `try` (`const p = engine.transaction(..); await p`) is counted.
 
 A new site fails with the file, function and fix. The three fixes:
 

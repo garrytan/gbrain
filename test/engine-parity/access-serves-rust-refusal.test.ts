@@ -2,15 +2,16 @@
  * `gbrain access serves several --yes` (src/commands/access-serves.ts labelSeveral) on a Rust brain.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: a run that adds the members, their folder rules and keys completes on PGLite and Postgres. On a Rust
- *    brain adding a folder rule (its preview count) still runs raw SQL, so the run refuses with
- *    engine_capability_missing before it writes anything. A re-run that only widens the keys it keeps runs on Rust and
- *    leaves the same receipt and stored grants as PGLite.
+ *  - Contract: a run that adds the members, their folder rules and keys completes on PGLite and Postgres. On a real Rust
+ *    brain the run, preview and apply alike, stops with engine_capability_missing at its first member read (the member
+ *    store is raw SQL until the typed member store, 5.7) and changes nothing. The folder-rule guard in labelSeveral
+ *    (sqlEngineKind before the first write) sits after that read, so a real Rust brain never reaches it today.
  *  - Regression: on a Rust brain the run added the members and then stopped at the folder rules, leaving a partial
  *    result the user did not ask for.
  *  - Why existing coverage misses it: test/setup-serves-several.test.ts runs on the SQL engines only.
- *  - Seam: none. labelSeveral with GBRAIN_HOME in a temp dir; pages through putPage. A parity case counts a typed
- *    refusal as a pass, so this reads every arm's own engine in one test.
+ *  - Seam: none for the real-Rust cases. The guard cases run a SQL engine that reports kind 'rust' (asRust below, a
+ *    simulation named in each test title): they pin the guard's own refusal by its message, and only what the guard
+ *    decides, not what a Rust store does. labelSeveral with GBRAIN_HOME in a temp dir; pages through putPage.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -38,6 +39,10 @@ const core = (title: string) =>
 
 const serves = (engine: BrainEngine, roster: string[], dir: string, opts: { labelledOnly?: boolean; owner?: string } = {}) =>
   withEnv({ GBRAIN_HOME: dir, GBRAIN_SETUP_ABORT_AFTER: undefined }, () => labelSeveral(engine, roster, 'default', true, true, opts));
+const GUARD = 'gbrain access serves several --yes that adds a folder rule';
+/** The code and message a run refuses with, or `ran` with what it completed. */
+const refusalOf = (run: Promise<unknown>): Promise<{ code?: string; message: string } | 'ran'> =>
+  run.then(() => 'ran' as const, (e: { code?: string; message?: string }) => ({ code: e.code, message: String(e.message) }));
 const outcomeOf = (run: Promise<{ completed: string[]; error?: { code: string } }>) =>
   run.then(r => `ran: ${r.completed.join(',')}${r.error ? `, stopped: ${r.error.code}` : ''}`, (e: { code?: string }) => String(e.code));
 /** The same engine reporting `kind` 'rust', so the guard's decision is read on a brain whose writes would succeed. */
@@ -53,7 +58,7 @@ const stored = async (engine: BrainEngine, dir: string) => JSON.stringify({
 });
 
 describe('gbrain access serves several --yes on a Rust brain', () => {
-  test('Rust refuses before any write when the run adds a folder rule, and a SQL brain finishes', async () => {
+  test('a real Rust brain refuses at its first member read, preview and apply, and changes nothing; a SQL brain finishes', async () => {
     for (const arm of arms()) {
       await resetArm(arm);
       await arm.engine.setConfig('version', String(LATEST_SCHEMA_VERSION));
@@ -63,15 +68,27 @@ describe('gbrain access serves several --yes on a Rust brain', () => {
       await createSource(arm.engine, arm.backend, 'company');
       const dir = home();
       const before = await stored(arm.engine, dir);
+      if (arm.backend === 'rust') {
+        // The refusal comes from the member read in plan(), before the folder-rule guard: its message names executeRaw, not the guard.
+        const apply = await refusalOf(serves(arm.engine, ['alice-example', 'bob-example'], dir));
+        const preview = await refusalOf(withEnv({ GBRAIN_HOME: dir, GBRAIN_SETUP_ABORT_AFTER: undefined }, () =>
+          labelSeveral(arm.engine, ['alice-example', 'bob-example'], 'default', false, true)));
+        for (const r of [apply, preview]) {
+          expect(r).not.toBe('ran');
+          expect((r as { code?: string }).code).toBe('engine_capability_missing');
+          expect((r as { message: string }).message).toContain('executeRaw');
+          expect((r as { message: string }).message).not.toContain(GUARD);
+        }
+        expect(await stored(arm.engine, dir)).toBe(before);
+        continue;
+      }
       const outcome = await outcomeOf(serves(arm.engine, ['alice-example', 'bob-example'], dir));
       const changed = (await stored(arm.engine, dir)) !== before;
-      expect({ backend: arm.backend, outcome, changed }).toEqual(arm.backend === 'rust'
-        ? { backend: 'rust', outcome: 'engine_capability_missing', changed: false }
-        : { backend: arm.backend, outcome: 'ran: members,rules,keys,config', changed: true });
+      expect({ backend: arm.backend, outcome, changed }).toEqual({ backend: arm.backend, outcome: 'ran: members,rules,keys,config', changed: true });
     }
   }, 120_000);
 
-  test('the guard on a brain that reports Rust: a re-run that adds nothing runs; or only widens kept keys runs; one that only adds the company/ rule is refused', async () => {
+  test('simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and lets a run that adds none through', async () => {
     const arm = arms().find(a => a.backend !== 'rust')!; // any SQL arm: a --postgres-only run has no PGLite arm
     const fresh = async (company: boolean) => {
       await resetArm(arm);
@@ -84,7 +101,9 @@ describe('gbrain access serves several --yes on a Rust brain', () => {
     };
     const refusedUnchanged = async (dir: string, opts: { labelledOnly?: boolean; owner?: string } = {}) => {
       const before = await stored(arm.engine, dir);
-      expect(await outcomeOf(serves(asRust(arm.engine), ['alice-example', 'bob-example'], dir, opts))).toBe('engine_capability_missing');
+      const refused = await refusalOf(serves(asRust(arm.engine), ['alice-example', 'bob-example'], dir, opts));
+      expect(refused).not.toBe('ran');
+      expect({ code: (refused as { code?: string }).code, guard: (refused as { message: string }).message.includes(GUARD) }).toEqual({ code: 'engine_capability_missing', guard: true });
       expect(await stored(arm.engine, dir)).toBe(before);
     };
     // A first run adds the people folder rules: refused before any write on every lane, not only the Rust arm.
