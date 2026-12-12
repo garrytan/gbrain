@@ -59,14 +59,14 @@ afterAll(async () => {
 async function captureAggregateSql(engine: PGLiteEngine | PostgresEngine, opts?: { sourceId?: string; sourceIds?: string[] }) {
   let firstSql = '';
   let firstParams: unknown[] = [];
-  const exec: LegacyUnscopedRead = {
+  const exec = {
     run: async <T>(frag: ReturnType<typeof sqlFragment>) => {
       const { text, params } = renderFragment(frag);
       if (!firstSql) { firstSql = text; firstParams = params; }
       const rows = await engine.executeRaw<T>(text, params);
-      return { rows };
+      return { rows, affectedRows: 0 };
     },
-  };
+  } as unknown as LegacyUnscopedRead;
   const health = await getHealth(exec, opts, {
     embeddingColumn: async () => 'embedding',
     countStalePagesForExtraction: async () => 0,
@@ -111,7 +111,7 @@ describe('GST-6559 F3: scoped getHealth SQL plan and count accuracy (PGLite)', (
 const PG_URL = process.env.DATABASE_URL;
 describe.skipIf(!PG_URL)('GST-6559 F3: Postgres 16 EXPLAIN ANALYZE parity', () => {
   test('scoped uses index scan without excluded chunk scans; unscoped keeps hash-agg', async () => {
-    assertSafeE2eDatabaseUrl(PG_URL);
+    assertSafeE2eDatabaseUrl(PG_URL!);
     const pg = new PostgresEngine();
     await pg.connect({ database_url: PG_URL! });
     try {

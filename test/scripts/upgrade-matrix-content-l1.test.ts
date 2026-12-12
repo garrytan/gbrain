@@ -239,7 +239,7 @@ registerL1Suite('PGLite', async () => {
 
 const pgUrl = process.env.DATABASE_URL;
 registerL1Suite('Postgres 16', async () => {
-  assertSafeE2eDatabaseUrl(pgUrl);
+  assertSafeE2eDatabaseUrl(pgUrl!);
   const pg = new PostgresEngine();
   await pg.connect({ database_url: pgUrl! });
   await pg.initSchema();
