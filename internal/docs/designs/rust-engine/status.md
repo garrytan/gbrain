@@ -10,13 +10,13 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**923 of 1215 members (76.0%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 862 served by the store. 291 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**938 of 1230 members (76.3%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 877 served by the store. 291 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 64 | 64 | yes |
+| access_control | 70 | 70 | yes |
 | belief_ledger | 18 | 28 | no |
 | chunks | 13 | 19 | no |
 | code_edges | 5 | 8 | no |
@@ -28,17 +28,17 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | facts | 121 | 124 | no |
 | files | 3 | 3 | yes |
 | graph | 7 | 7 | yes |
-| health | 11 | 12 | no |
+| health | 12 | 13 | no |
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 12 | 12 | yes |
 | links | 29 | 34 | no |
 | managed_persistence | 33 | 35 | no |
-| minion_queue | 70 | 80 | no |
+| minion_queue | 72 | 82 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
 | page_versions | 6 | 6 | yes |
-| pages | 101 | 222 | no |
-| persistence_journal | 114 | 178 | no |
+| pages | 106 | 227 | no |
+| persistence_journal | 115 | 179 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 51 | no |
 | salience | 5 | 5 | yes |

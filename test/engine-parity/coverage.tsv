@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 974/1213
+# covered: 991/1228
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -83,11 +83,12 @@
 # oauth_authorization_direct: 1/1
 # timeline_history_direct: 1/1
 # oauth_client_state_direct: 2/2
-# oauth_client_reads_direct: 2/2
+# oauth_client_reads_direct: 3/3
 # connector_attempt_direct: 1/1
 # source_share_direct: 1/1
 # oauth_codes_direct: 3/3
 # unbound_tokens_direct: 1/1
+# access_setup_members: 6/6
 # lexical_reads_direct: 2/2
 # access_prefix_direct: 1/1
 # origin_pages_direct: 1/1
@@ -162,7 +163,7 @@
 # page_purge_scrubs_direct: 3/3
 # sync_admission_direct: 3/3
 # fact_write_reads_direct: 2/2
-# receipt_diagnostics_direct: 3/3
+# receipt_diagnostics_direct: 4/4
 # checkpoint_validation_direct: 3/3
 # generation_reads_direct: 4/4
 # source_creation_holds_direct: 4/4
@@ -200,7 +201,7 @@
 # trust: 3/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 11/45
+# persistence_journal: 13/45
 # facts_recall: 2/2
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -229,7 +230,7 @@
 # facts: 14/14
 # segmented_body: 15/17
 # versions: 3/3
-# stats_ingest: 5/5
+# stats_ingest: 6/6
 # sync_aliases: 10/10
 # config: 6/7
 # withdrawal_pages: 0/2
@@ -244,6 +245,7 @@
 # field_usage: 1/1
 # decide_proposals: 16/16
 # decide_store: 20/20
+# write_attribution: 1/1
 # alias_fanout_reads: 5/6
 # cli_reads_export: 9/12
 # jobs_health: 8/8
@@ -252,7 +254,7 @@
 # belief_reads: 0/1
 # search_vector: 0/1
 # open_loops: 5/7
-# write_misc: 8/42
+# write_misc: 12/46
 # entity_reads: 2/2
 # owner_only: 1/1
 # wanted_links: 2/2
@@ -260,7 +262,7 @@
 # sync_routing_reads_direct: 5/5
 # sync_routing_file_claims_direct: 7/7
 # sync_routing_notifier_direct: 2/2
-# sync_routing_job_admission_direct: 1/1
+# sync_routing_job_admission_direct: 2/2
 # part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
 # first_day_bindings: 11/11
@@ -285,14 +287,14 @@ recordWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
 forgetWakeMember	wake_forget_direct	yes	1	no	yes	yes	serves
 forgetWakeCredential	wake_forget_direct	yes	1	no	yes	yes	serves
 readAccessTokenReceiptGrant	access_credentials_direct	yes	2	no	yes	yes	serves
-revokeAccessTokensNamed	access_credentials_direct	yes	1	no	yes	yes	serves
+revokeAccessTokensNamed	access_credentials_direct	yes	2	no	yes	yes	serves
 revokeAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
 insertOauthClientGrant	access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthAccessTokenRows	access_credentials_direct	yes	2	no	yes	yes	serves
 readActiveAccessTokenByHash	access_credentials_direct	yes	1	no	yes	yes	serves
 deleteExpiredOauthCredentials	access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthCodeChallenge	access_credentials_direct	yes	1	no	yes	yes	serves
-insertAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
+insertAccessToken	access_credentials_direct	yes	7	no	yes	yes	serves
 upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
 listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
@@ -332,7 +334,7 @@ readLastUndoneHandoverId	handover_counts_direct	yes	1	no	yes	yes	serves
 readHandoverRow	handover_counts_direct	yes	2	no	yes	yes	serves
 readOauthClientColumns	client_mutations_direct	yes	1	no	yes	yes	serves
 deleteOAuthClient	client_mutations_direct	yes	2	no	yes	yes	serves
-insertOauthClient	client_mutations_direct	yes	5	no	yes	yes	serves
+insertOauthClient	client_mutations_direct	yes	7	no	yes	yes	serves
 patchOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
 listAccessMemberLinks	credential_bindings_direct	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	credential_bindings_direct	yes	1	no	yes	yes	serves
@@ -479,14 +481,21 @@ setOauthClientReadSharedRevision	oauth_client_state_direct	yes	1	no	yes	yes	serv
 softDeleteOauthClient	oauth_client_state_direct	yes	3	no	yes	yes	serves
 readOauthClientForUpdate	oauth_client_reads_direct	yes	2	no	yes	yes	serves
 listOauthClients	oauth_client_reads_direct	yes	3	no	yes	yes	serves
+listAdminClientRows	oauth_client_reads_direct	yes	2	no	yes	yes	serves
 recordConnectorSyncAttempt	connector_attempt_direct	yes	2	no	yes	yes	serves
 readSourceArchivedForShare	source_share_direct	yes	2	no	yes	yes	serves
 deleteOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
 readOauthCodeForUpdate	oauth_codes_direct	yes	2	no	yes	yes	serves
 insertOauthCode	oauth_codes_direct	yes	3	no	yes	yes	serves
-listUnboundTokenNames	unbound_tokens_direct	yes	2	no	yes	yes	serves
+listUnboundTokenNames	unbound_tokens_direct	yes	3	no	yes	yes	serves
+listUnboundClientIds	access_setup_members	yes	2	no	yes	yes	serves
+readLiveAccessToken	access_setup_members	yes	2	no	yes	yes	serves
+recordTokenSetupReads	access_setup_members	yes	2	no	yes	yes	serves
+listKeysReadingSource	access_setup_members	yes	2	no	yes	yes	serves
+countCompanyPages	access_setup_members	yes	1	no	yes	yes	serves
+revokeAccessTokenById	access_setup_members	yes	2	no	yes	yes	serves
 wordLexemes	lexical_reads_direct	yes	1	no	yes	yes	serves
-matchHeadStems	lexical_reads_direct	yes	1	no	yes	yes	serves
+matchHeadStems	lexical_reads_direct	yes	2	no	yes	yes	serves
 listAccessPrefixSlugs	access_prefix_direct	yes	2	no	yes	yes	serves
 listPagesByOriginPath	origin_pages_direct	yes	2	no	yes	yes	serves
 readMcpLifetimeUsage	mcp_lifetime_direct	yes	2	no	yes	yes	serves
@@ -584,7 +593,7 @@ setLocalStatementTimeout	clock_timeout_direct	yes	1	no	yes	yes	serves
 hasSegmentStorage	revival_guards_direct	yes	1	no	yes	yes	serves
 listRevivalPages	revival_guards_direct	yes	1	no	yes	yes	serves
 readSyncAdmissionSettingRow	admission_setting_direct	yes	2	no	yes	yes	serves
-advanceSyncCheckpoint	source_checkpoint_direct	yes	2	no	yes	yes	serves
+advanceSyncCheckpoint	source_checkpoint_direct	yes	4	no	yes	yes	serves
 listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 listFenceHoldRows	fence_holds_direct	yes	3	no	yes	yes	serves
@@ -629,6 +638,7 @@ computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
+listRefusalBreakerRows	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readOpenPassWork	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	3	no	yes	yes	serves
@@ -839,7 +849,7 @@ shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	no	0	no	-	-	-
 readAdmissionRate	persistence_journal	no	0	no	-	-	-
 lockPersistenceCounters	persistence_journal	no	0	no	-	-	-
-insertWriteRequest	persistence_journal	no	0	no	-	-	-
+insertWriteRequest	persistence_journal	yes	1	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	no	0	no	-	-	-
 lockWriteRequest	persistence_journal	no	0	no	-	-	-
@@ -847,7 +857,7 @@ completeWriteRow	persistence_journal	no	0	no	-	-	-
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	no	0	no	-	-	-
+readSourceMembership	persistence_journal	yes	3	no	yes	yes	serves
 findTopologyChanges	persistence_journal	no	0	no	-	-	-
 renewWriteClaim	persistence_journal	no	0	no	-	-	-
 releaseUnpublishedClaim	persistence_journal	no	0	no	-	-	-
@@ -928,7 +938,7 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	no	0	no	-	-	-
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	1	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	3	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	no	0	no	-	-	-
 readSourceIncarnation	cli_reads_import	yes	3	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
@@ -936,8 +946,8 @@ listGuestSourceIds	cli_reads_import	no	0	no	-	-	-
 readPageTrustRows	cli_reads_import	no	0	no	-	-	-
 readRowTrustRows	cli_reads_import	no	0	no	-	-	-
 hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
-connect	lifecycle	yes	1	yes	yes	yes	serves
-disconnect	lifecycle	yes	1	yes	yes	yes	serves
+connect	lifecycle	yes	2	yes	yes	yes	serves
+disconnect	lifecycle	yes	2	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
@@ -945,17 +955,17 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	85	yes	yes	yes	serves
+getPage	pages	yes	87	yes	yes	yes	serves
 readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	314	yes	yes	yes	serves
+putPage	pages	yes	324	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	77	yes	yes	yes	serves
+softDeletePage	pages	yes	84	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -971,8 +981,8 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
-updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	9	no	yes	yes	serves
+updateSourceConfig	pages	yes	19	no	yes	yes	serves
+getSource	pages	yes	11	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -980,7 +990,7 @@ countDefaultSourceSplit	pages	no	0	no	-	-	-
 listImportOriginDirs	pages	yes	4	no	yes	yes	serves
 sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
 sampleDefaultHashTwinSlugs	pages	yes	2	no	yes	yes	serves
-readSourceRow	pages	yes	2	no	yes	yes	serves
+readSourceRow	pages	yes	3	no	yes	yes	serves
 markSourceSynced	pages	yes	8	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 readOwnerOnlySourcesPresent	pages	no	0	no	-	-	-
@@ -1084,7 +1094,7 @@ staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
 removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 edgeValidityCounts	links	yes	2	no	yes	yes	serves
 listPageStatusByRef	links	yes	3	no	yes	yes	serves
-readPageReferenceDate	links	yes	1	no	yes	yes	serves
+readPageReferenceDate	links	yes	2	no	yes	yes	serves
 addTag	tags	yes	10	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
@@ -1099,7 +1109,7 @@ storedTimelineRowsByPageIds	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
-addTimelineEntry	timeline	yes	16	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	19	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
 getTimeline	timeline	yes	13	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
@@ -1119,7 +1129,7 @@ upsertFile	raw_files	yes	7	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	32	yes	yes	yes	serves
+addTakesBatch	takes	yes	35	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
 listTakes	takes	yes	17	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
@@ -1151,7 +1161,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	46	yes	yes	yes	serves
+insertFact	facts	yes	47	yes	yes	yes	serves
 insertFacts	facts	yes	48	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
@@ -1188,6 +1198,7 @@ revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
 getStats	stats_ingest	yes	4	yes	yes	yes	serves
 getHealth	stats_ingest	yes	5	yes	yes	yes	serves
+pingStore	stats_ingest	yes	1	no	yes	yes	serves
 logIngest	stats_ingest	yes	2	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	2	no	yes	yes	serves
 updateSlug	sync_aliases	yes	25	no	yes	yes	serves
@@ -1217,7 +1228,7 @@ readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	9	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	10	no	yes	yes	serves
 readLedgerSource	import_guards	yes	6	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
@@ -1288,6 +1299,7 @@ storeDecideQualification	decide_store	yes	3	no	yes	yes	serves
 listDecideCalibrations	decide_store	yes	7	no	yes	yes	serves
 getDecideCalibration	decide_store	yes	6	no	yes	yes	serves
 setDecideCalibrationRetired	decide_store	yes	4	no	yes	yes	serves
+readRowAttribution	write_attribution	yes	3	no	yes	yes	serves
 resolveCaseSensitiveAliases	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
 readPageTitle	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 readPageAliasRows	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
@@ -1380,6 +1392,10 @@ readPendingProposalSummary	write_misc	no	0	no	-	-	-
 listMemoryProposalRows	write_misc	no	0	no	-	-	-
 listOwnerProposalRows	write_misc	no	0	no	-	-	-
 attachSourcePath	write_misc	no	0	no	-	-	-
+readStoredPageLabels	write_misc	yes	1	no	yes	yes	serves
+readMemberPageReadable	write_misc	yes	7	no	yes	yes	serves
+readSlugFolderRules	write_misc	yes	3	no	yes	yes	serves
+readHiddenPageSlugs	write_misc	yes	4	no	yes	yes	serves
 addPersistenceCounters	write_misc	no	0	no	-	-	-
 readLiveMember	write_misc	yes	1	no	yes	yes	serves
 readFolderAccess	write_misc	yes	1	no	yes	yes	serves
@@ -1410,7 +1426,8 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	3	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	4	no	yes	yes	serves
+readJobDataByIdempotencyKey	sync_routing_job_admission_direct	yes	1	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves

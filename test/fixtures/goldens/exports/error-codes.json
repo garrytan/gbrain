@@ -257,6 +257,7 @@
     "engine_scope_required",
     "engine_settings_invalid",
     "engine_swap_refused",
+    "engine_swap_write_fenced",
     "entity_types_unavailable",
     "eval_suite_unwired",
     "explicit_tasks_conflict",
