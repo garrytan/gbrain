@@ -719,7 +719,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       }
     } else if (op.scope === 'read') {
       try {
-        rawResult = await withHeldTimeout(() => // a search or query that answers after its timeout writes nothing
+        rawResult = await withHeldTimeout(() => // a Rust search or query that answers after its timeout writes nothing
           configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))).catch(async (e: unknown) => { // large pages: a segmented page streams to stdout
             if (op.name !== 'get_page') throw e;
             const { streamSegmentedGet, SEGMENTED_STREAMED } = await import('./page-render.ts');

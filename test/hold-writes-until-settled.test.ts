@@ -191,6 +191,21 @@ describe('a request that may still fail after its held call answered', () => {
     expect(started).toEqual(['late', 'late hold-only']);
   });
 
+  test('writes no held call made pass through nested requests too, as an enforced CLI read\'s SQL writes did', async () => {
+    const started: string[] = [];
+    const sqlRead = (label: string, isError: boolean) => startsWritesOnSuccess(async () => {
+      deferUntilResponse(() => started.push(label));
+      holdUntilSettled(() => started.push(`${label} hold-only`));
+      return { isError };
+    });
+    await withHeldTimeout(async () => { await sqlRead('answer', false); expect(started).toEqual(['answer', 'answer hold-only']); return 'ok'; }, 1_000, 'gbrain search');
+    await withHeldTimeout(() => sqlRead('over cap', true), 1_000, 'gbrain search');
+    await expect(withHeldTimeout(async () => { await new Promise(resolve => setTimeout(resolve, 30)); return sqlRead('late', false); }, 5, 'gbrain search'))
+      .rejects.toBeInstanceOf(OperationTimeoutError);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(started).toEqual(['answer', 'answer hold-only', 'over cap', 'over cap hold-only', 'late', 'late hold-only']);
+  });
+
   test('an accepted inner request hands its writes to an outer one, which drops them when it fails', async () => {
     const started: string[] = [];
     const outer = runAbandonable(async () => { await startsWritesOnSuccess(async () => { await heldAnswer(started, 'inner'); return { isError: false }; }); });
@@ -259,6 +274,57 @@ describe('runSearchOp', () => {
     expect(await drained).toEqual({ unfinished: 0 });
     expect(inserted).toHaveLength(1);
     __resetDecideStoreForTests();
+  });
+
+  const receiptEngine = (inserted: unknown[], insert: () => Promise<void> = async () => {}) => ({
+    ensureDecideState: async () => 'b'.repeat(64),
+    insertDecideReceipts: async (rows: unknown[]) => { await insert(); inserted.push(...rows); },
+    insertDecideSpend: async () => {},
+  }) as unknown as BrainEngine;
+  const receiptInput = (n: number) => ({ slot: 'retrieval', mode: 'shadow', callSite: 'test', lane: 'fast', provider: 'none', state: {}, outcomes: {},
+    questions: Array.from({ length: n }, (_, i) => ({ id: `q${i}`, kind: 'k', instructions: 'i' })) }) as never;
+
+  test('the exit drain writes every receipt, those built while a batch-threshold insert runs included', async () => {
+    __resetDecideStoreForTests();
+    const inserted: unknown[] = [];
+    const engine = receiptEngine(inserted, () => new Promise(resolve => setTimeout(resolve, 30)));
+    for (const n of [50, 50, 50, 50, 1]) void writeReceipts(engine, receiptInput(n));
+    expect(await drainDecideWrites(2_000, 'exit')).toEqual({ unfinished: 0 });
+    expect(inserted).toHaveLength(201);
+    __resetDecideStoreForTests();
+  });
+
+  test('the disconnect drain waits for an insert a receipt build started, and reports it unfinished while it runs', async () => {
+    __resetDecideStoreForTests();
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const inserted: unknown[] = [];
+    void writeReceipts(receiptEngine(inserted, () => gate), receiptInput(200));
+    try {
+      expect(await drainDecideWrites(40, 'disconnect')).toEqual({ unfinished: 1 });
+      expect(inserted).toHaveLength(0);
+    } finally {
+      open();
+      expect(await drainDecideWrites(2_000, 'disconnect')).toEqual({ unfinished: 0 });
+      expect(inserted).toHaveLength(200);
+      __resetDecideStoreForTests();
+    }
+  });
+
+  test('a receipt build that never finishes does not keep a ready receipt from the exit flush', async () => {
+    __resetDecideStoreForTests();
+    let finish!: () => void;
+    const inserted: unknown[] = [];
+    await writeReceipts(receiptEngine(inserted), receiptInput(1));
+    trackReceiptBuild(new Promise<void>(resolve => { finish = resolve; }));
+    try {
+      expect(await drainDecideWrites(20, 'exit')).toEqual({ unfinished: 1 });
+      expect(inserted).toHaveLength(1);
+    } finally {
+      finish();
+      await flushDecideWrites();
+      __resetDecideStoreForTests();
+    }
   });
 
   test('a paid decide call\'s spend row is kept when the held call then refuses: money spent is always recorded', async () => {

@@ -74,12 +74,14 @@ export function deferUntilResponse(start: () => void): void {
 /**
  * Queue `start` in `scope`, or, once that scope let its writes go, in the scope it hands them to (a held call's
  * parent). A held call that threw drops it. `holdOnly`: a response scope never queues it (see holdUntilSettled).
+ * `held`: the write comes from a held call; a request scope keeps only those, at any depth, and passes the rest on.
  */
-function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean): void {
+function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean, held = false): void {
   for (let s = scope; s; s = s.hold?.parent ?? null) {
-    if (s.request && s === scope) continue; // a request scope keeps only the writes its held calls let go
+    if (s.request && !held) continue; // a request scope keeps only the writes its held calls let go
     if (s.hold?.failed) { dropped([start]); return; }
     if (!s.released && (s.hold || !holdOnly)) { s.queue.push(start); return; }
+    if (s.hold) held = true; // a released held call or accepted request hands its writes up as held ones
   }
   start();
 }
@@ -119,7 +121,7 @@ export function runAbandonable<T>(fn: () => Promise<T>): { promise: Promise<T>; 
       if (scope.hold!.failed || scope.released) return;
       scope.released = true;
       for (const start of scope.queue.splice(0)) {
-        try { deferInto(scope, start, HOLD_ONLY.has(start)); } catch { /* a deferred sink never throws into the caller */ }
+        try { deferInto(scope, start, HOLD_ONLY.has(start), true); } catch { /* a deferred sink never throws into the caller */ }
       }
     },
   };
