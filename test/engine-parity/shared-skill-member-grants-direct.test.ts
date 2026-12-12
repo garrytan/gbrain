@@ -79,7 +79,7 @@ describe('engine parity: membership grants and restore expiry', () => {
   });
 
   parityTest('expireAllOauthCredentials expires every OAuth token and code of every client, live or not, and a second call changes nothing', {
-    methods: ['insertOauthClient', 'insertOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'readOauthCodeChallenge', 'expireAllOauthCredentials'],
+    methods: ['insertOauthClient', 'insertOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'readOauthRefreshTokenForUpdate', 'readOauthCodeChallenge', 'expireAllOauthCredentials'],
   }, async (engine) => {
     const now = Math.floor(Date.now() / 1000);
     for (const id of ['expire-a', 'expire-b']) await engine.insertOauthClient({ client_id: id, client_name: id, scope: 'read', client_id_issued_at: NOW } as never);
@@ -93,7 +93,13 @@ describe('engine parity: membership grants and restore expiry', () => {
     // The bearer read returns an expired token too (the caller checks the time), so a token is expired when its expires_at is 0.
     const access = async (secret: string) => (await engine.readOauthAccessTokenRows(hashToken(secret), 0)).map(r => Number(r.expires_at) > 0 ? 'live' : 'expired');
     const code = async (secret: string, client: string) => (await engine.readOauthCodeChallenge(hashToken(secret), client, now)) ?? null;
-    const state = async () => ({ a: await access('ex-live-a'), b: await access('ex-live-b'),
+    // The refresh credential is read whole (hash, client, scopes, grant type, family); its two generated instants are made
+    // relative to this arm's own clock reading `now`: seconds past issue for created_at, seconds left (0 = expired) for expires_at.
+    const refresh = async () => {
+      const r = await engine.readOauthRefreshTokenForUpdate(hashToken('ex-refresh'), 'expire-a');
+      return r === null ? null : { ...r, created_at: r.created_at.getTime() / 1000 - now, expires_at: r.expires_at === 0 || r.expires_at === null ? r.expires_at : r.expires_at - now };
+    };
+    const state = async () => ({ a: await access('ex-live-a'), b: await access('ex-live-b'), refresh: await refresh(),
       codeA: isSet(await code('ex-code-a', 'expire-a')), codeB: isSet(await code('ex-code-b', 'expire-b')) });
     const before = await state();
     await engine.expireAllOauthCredentials();
@@ -101,8 +107,12 @@ describe('engine parity: membership grants and restore expiry', () => {
     await engine.expireAllOauthCredentials();
     const again = await state();
     const result = { before, after, again };
-    expect(before).toEqual({ a: ['live'], b: ['live'], codeA: true, codeB: true });
-    expect(after).toEqual({ a: ['expired'], b: ['expired'], codeA: false, codeB: false });
+    const refreshRow = { token_hash: hashToken('ex-refresh'), token_type: 'refresh', client_id: 'expire-a', scopes: ['read'], resource: null, grant_type: 'client_credentials', created_at: 0 };
+    expect(before.refresh).toMatchObject({ ...refreshRow, expires_at: 7200 });
+    expect(before).toEqual({ a: ['live'], b: ['live'], refresh: before.refresh, codeA: true, codeB: true });
+    // The seeded refresh credential is the same row, expired and nothing else changed, and a repeat leaves it expired.
+    expect(after.refresh).toEqual({ ...before.refresh, expires_at: 0 });
+    expect(after).toEqual({ a: ['expired'], b: ['expired'], refresh: after.refresh, codeA: false, codeB: false });
     expect(again).toEqual(after);
     return result;
   });
