@@ -43,10 +43,11 @@ export const listVersionsByChangeReason: Member<'listVersionsByChangeReason'> = 
   return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path ?? null, reason: row.reason }));
 };
 
-/** No store call: the store always has the live schema, so every listed store and every probed table and column is present (as connect-gate.ts answers `hasPersistenceTable`). */
-export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (_brain, stores) => ({
-  stores: [...stores], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true,
-});
+/** The store always has the live schema, so every listed store and every probed table and column is present (as connect-gate.ts answers `hasPersistenceTable`). */
+export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (brain, stores) => {
+  await storeCall({ member: 'readPurgeReplaySchema' }, () => brain.pingStoreWith([...stores], false));
+  return { stores: [...stores], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true };
+};
 
 export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = async (brain, ids) => {
   wholeIds('listActivePositionedFactIds', ids);

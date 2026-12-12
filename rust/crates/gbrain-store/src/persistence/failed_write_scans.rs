@@ -7,11 +7,11 @@
 
 use crate::Store;
 use crate::cli_reads::doctor_terminal::{Journal, TerminalRules};
-use crate::env::parse_iso;
-use crate::error::{Result, StoreError};
+use crate::error::Result;
 use crate::journal::RequestRecord;
 use crate::pages::read_page;
 use crate::persistence::{all_requests, extra_bool, uuid_param};
+use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::repair_failed_writes::{drift_refusal, guard_refusal, text_of};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -268,13 +268,11 @@ impl Store {
     }
 
     /// `readPageUpdatedAfter(sourceId, slug, at)`: `{ later }` whether the page (live or soft-deleted) was updated after
-    /// `at`, or null when it does not exist. `at` is an ISO timestamp ending in `Z`.
+    /// `at`, or null when it does not exist. `at` is read as the `::timestamptz` cast reads it, to the microsecond.
     pub fn read_page_updated_after(&self, source_id: &str, slug: &str, at: &str) -> Result<Value> {
-        let at = parse_iso(at).ok_or_else(|| {
-            StoreError::invalid(format!(
-                "readPageUpdatedAfter: invalid input syntax for type timestamp with time zone: \"{at}\""
-            ))
-        })?;
+        no_nul_pg(&[source_id, slug, at])?;
+        // The cast is read before the page is looked up, so a bad `at` is the error even for a missing page.
+        let at = parse_timestamptz(at)?;
         let read = self.read()?;
         Ok(read_page(&*read, source_id, slug)?
             .map_or(Value::Null, |p| json!({ "later": p.updated_at_us > at })))

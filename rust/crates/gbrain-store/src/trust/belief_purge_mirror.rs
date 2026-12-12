@@ -16,6 +16,7 @@ use crate::facts::source_rows;
 use crate::jsonb::ordered;
 use crate::links::no_nul;
 use crate::pages::all_pages;
+use crate::pg_input::no_nul_pg;
 use crate::sources::all_sources;
 use crate::takes::page_takes;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -52,14 +53,24 @@ impl Store {
         slug: Option<&str>,
         ledger: bool,
     ) -> Result<Value> {
-        const OP: &str = "readReplayedPage";
-        no_nul(OP, &[("sourceId", source_id)])?;
+        no_nul_pg(
+            &[Some(source_id), slug]
+                .into_iter()
+                .flatten()
+                .chain(content_hashes.iter().map(String::as_str))
+                .chain(lifetimes.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
+        )?;
+        // The SQL casts `lifetimes::uuid[]` whatever the scope, so a text that is no uuid is the error with or without a ledger.
+        let lifetimes = lifetimes
+            .iter()
+            .map(|lifetime| canonical_uuid(lifetime))
+            .collect::<Result<Vec<_>>>()?;
         let read = self.read()?;
         let mut by_lifetime: BTreeSet<i64> = BTreeSet::new();
         if ledger {
-            for lifetime in lifetimes {
-                let lifetime = canonical_uuid(lifetime)?;
-                if let Some(record) = get_json::<LifetimeRecord>(&*read, &record_key(&lifetime))?
+            for lifetime in &lifetimes {
+                if let Some(record) = get_json::<LifetimeRecord>(&*read, &record_key(lifetime))?
                     && record.source_id == source_id
                     && let Some(page_id) = record.page_id
                 {

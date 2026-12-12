@@ -15,12 +15,12 @@ use super::{
     GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, remove_generation,
     source_records,
 };
-use crate::env::parse_iso;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::page_rows;
 use crate::kv::{KvRead, collect_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -57,23 +57,13 @@ struct Checked<'a> {
 
 impl RepairFilter {
     fn check(&self, op: &str) -> Result<Checked<'_>> {
-        for text in [&self.run_id, &self.since, &self.owner_key]
+        let texts: Vec<&str> = [&self.run_id, &self.since, &self.owner_key]
             .into_iter()
             .flatten()
-        {
-            no_nul(op, &[("filter", text.as_str())])?;
-        }
-        let since_us = match &self.since {
-            Some(text) => Some(parse_iso(text).ok_or_else(|| {
-                StoreError::new(
-                    INVALID_ARGUMENT,
-                    format!(
-                        "{op}: invalid input syntax for type timestamp with time zone: \"{text}\""
-                    ),
-                )
-            })?),
-            None => None,
-        };
+            .map(|text| text.as_str())
+            .collect();
+        no_nul_pg(&texts)?;
+        let since_us = self.since.as_deref().map(parse_timestamptz).transpose()?;
         let id = self.id.map(|id| int8(op, "id", id)).transpose()?;
         Ok(Checked {
             run_id: self.run_id.as_deref(),
@@ -561,17 +551,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let bad = RepairFilter {
-            since: Some("yesterday".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            store
-                .list_held_generation_rows(&sources, "repair_walk", &bad)
-                .unwrap_err()
-                .code,
-            INVALID_ARGUMENT
-        );
+        for (text, code) in [
+            ("not a time", "invalid_datetime_format"),
+            ("yesterday", "unmodeled_input"),
+        ] {
+            let bad = RepairFilter {
+                since: Some(text.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                store
+                    .list_held_generation_rows(&sources, "repair_walk", &bad)
+                    .unwrap_err()
+                    .code,
+                code,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -633,5 +629,59 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[test]
+    fn a_since_filter_reads_the_timestamp_forms_postgres_reads_and_refuses_the_rest_by_its_own_error()
+     {
+        let since = |text: &str| RepairFilter {
+            since: Some(text.to_string()),
+            ..RepairFilter::default()
+        };
+        let at = |text: &str| since(text).check("op").map(|c| c.since_us);
+        let refused = |text: &str| since(text).check("op").err().unwrap();
+        let midnight = Some(Some(1_767_225_600_000_000));
+        for ok in [
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01 00:00:00Z",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01",
+        ] {
+            assert_eq!(at(ok).ok(), midnight, "{ok}");
+        }
+        for (bad, code, message) in [
+            (
+                "not a time",
+                "invalid_datetime_format",
+                "invalid input syntax for type timestamp with time zone: \"not a time\"",
+            ),
+            (
+                "2026-13-01",
+                "datetime_field_overflow",
+                "date/time field value out of range: \"2026-13-01\"",
+            ),
+            (
+                "2026-01-01 00:00:00+16:00",
+                "invalid_time_zone_displacement",
+                "time zone displacement out of range: \"2026-01-01 00:00:00+16:00\"",
+            ),
+        ] {
+            let error = refused(bad);
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (code, message),
+                "{bad}"
+            );
+        }
+        let nul = refused("2026-01-01\0");
+        assert_eq!(nul.code, "invalid_byte_sequence");
+        let nul_run = RepairFilter {
+            run_id: Some("a\0b".into()),
+            ..RepairFilter::default()
+        };
+        assert_eq!(
+            nul_run.check("op").err().unwrap().code,
+            "invalid_byte_sequence"
+        );
     }
 }

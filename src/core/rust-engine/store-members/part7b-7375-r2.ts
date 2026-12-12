@@ -56,7 +56,8 @@ export const listLaterRequestCounts: Member<'listLaterRequestCounts'> = async (b
 
 export const readPageUpdatedAfter: Member<'readPageUpdatedAfter'> = (brain, sourceId, slug, at) => {
   throwIfRequestAborted();
-  const instant = new Date(at).toISOString();
+  // The text goes to the store as sent: the SQL cast reads it (to the microsecond, with its own error for text it cannot read); only a Date is spelled.
+  const instant = at instanceof Date ? at.toISOString() : at;
   return storeCall({ member: 'readPageUpdatedAfter' }, () => brain.readPageUpdatedAfter(sourceId, slug, instant)) as ReturnType<Member<'readPageUpdatedAfter'>>;
 };
 
