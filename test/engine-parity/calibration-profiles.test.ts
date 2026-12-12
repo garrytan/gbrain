@@ -50,13 +50,26 @@ function shown(row: CalibrationProfileRow | null) {
   return { ...rest, generated_at: generated_at.toISOString() };
 }
 
-async function refuses(run: () => Promise<unknown>): Promise<boolean> {
+/**
+ * What an insert refused with: the SQLSTATE (and the constraint or column type it names), read from the thrown error.
+ * Anything that is not a database refusal (a plain Error, `internal_error`, a missing-capability refusal) throws, so it can
+ * never pass for the constraint refusal a case expects.
+ */
+async function refusedWith(run: () => Promise<unknown>): Promise<{ code: string; constraint: string | null; type: string | null }> {
   try {
     await run();
-    return false;
-  } catch {
-    return true;
+  } catch (error) {
+    const e = error as { code?: unknown; message?: unknown; constraint?: unknown; constraint_name?: unknown };
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (!/^[0-9A-Z]{5}$/.test(code)) throw new Error(`expected a database constraint refusal, got ${String(e.code ?? 'no code')}: ${String(e.message)}`, { cause: error });
+    const constraint = e.constraint ?? e.constraint_name;
+    return {
+      code,
+      constraint: typeof constraint === 'string' ? constraint : null,
+      type: /for type (\w+)/.exec(String(e.message))?.[1] ?? null,
+    };
   }
+  throw new Error('expected the insert to be refused, but it was accepted');
 }
 
 async function seed(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
@@ -117,11 +130,17 @@ describe('calibration profiles parity', () => {
       const row = (await engine.getLatestCalibrationProfile({ holder: 'self' }))!;
       expect(Math.abs(row.generated_at.getTime() - before)).toBeLessThan(120_000);
       const refusals = {
-        missingSource: await refuses(() => engine.insertCalibrationProfile(profile({ sourceId: 'no-such-source', holder: 'ghost' }))),
-        attemptsOutOfRange: await refuses(() => engine.insertCalibrationProfile(profile({ holder: 'big-attempts', voiceGateAttempts: 40_000 }))),
-        totalOutOfRange: await refuses(() => engine.insertCalibrationProfile(profile({ holder: 'big-total', totalResolved: 2 ** 31 }))),
+        missingSource: await refusedWith(() => engine.insertCalibrationProfile(profile({ sourceId: 'no-such-source', holder: 'ghost' }))),
+        attemptsOutOfRange: await refusedWith(() => engine.insertCalibrationProfile(profile({ holder: 'big-attempts', voiceGateAttempts: 40_000 }))),
+        totalOutOfRange: await refusedWith(() => engine.insertCalibrationProfile(profile({ holder: 'big-total', totalResolved: 2 ** 31 }))),
       };
-      expect(refusals).toEqual({ missingSource: true, attemptsOutOfRange: true, totalOutOfRange: true });
+      // The missing source is the source foreign key (23503); each out-of-range number is numeric_value_out_of_range (22003)
+      // for its own column type.
+      expect(refusals).toEqual({
+        missingSource: { code: '23503', constraint: 'calibration_profiles_source_id_fkey', type: null },
+        attemptsOutOfRange: { code: '22003', constraint: null, type: 'smallint' },
+        totalOutOfRange: { code: '22003', constraint: null, type: 'integer' },
+      });
       // Nothing of a refused insert is kept.
       const ghosts = [] as Array<CalibrationProfileRow | null>;
       for (const holder of ['ghost', 'big-attempts', 'big-total']) ghosts.push(await engine.getLatestCalibrationProfile({ holder }));

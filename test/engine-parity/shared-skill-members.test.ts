@@ -238,6 +238,10 @@ describe('engine parity: shared-skill membership', () => {
     const again = await engine.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 1 }));
     const two = await engine.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 1, viewToken: 'v2' }));
     const read = await engine.transaction(tx => tx.readSharedSkillDeliveryBatch(one.batch.token, A, 1));
+    // Access cuts, read while the token is live (retention and the epoch prune below delete it): the right token under another
+    // installation or another epoch is not readable, though the same token under its own installation and epoch is (`read`).
+    const otherInstallation = await engine.readSharedSkillDeliveryBatch(one.batch.token, B, 1) ?? null;
+    const otherEpoch = await engine.readSharedSkillDeliveryBatch(one.batch.token, A, 2) ?? null;
     await engine.acknowledgeSharedSkillDeliveryBatch({ token: two.batch.token, evidence: { stage: 'installed', revisions: [] }, installationId: A,
       advance: { sequence: 2, viewToken: 'v2' } });
     await engine.acknowledgeSharedSkillDeliveryBatch({ token: one.batch.token, evidence: { stage: 'fetched', revisions: [] }, installationId: A,
@@ -264,15 +268,17 @@ describe('engine parity: shared-skill membership', () => {
       two: { created: two.created, seq: two.issuedSequence, batch: Number(two.batch.sequence), view: two.batch.view_token },
       read: read && { view: read.view_token, auth: read.authority_digest, revisions: read.revisions, acked: read.acknowledged_at, evidence: read.evidence,
         installation: read.installation_id, issued: read.issued_at instanceof Date },
-      // Access cuts: the right token under another installation or another epoch.
-      otherInstallation: await engine.readSharedSkillDeliveryBatch(one.batch.token, B, 1) ?? null,
-      otherEpoch: await engine.readSharedSkillDeliveryBatch(one.batch.token, A, 2) ?? null,
+      otherInstallation, otherEpoch,
       unknown: await engine.readSharedSkillDeliveryBatch(UNKNOWN, A, 1) ?? null,
       acked: { at: acked?.acknowledged_at instanceof Date, evidence: acked?.evidence },
       member: { issued: Number(member?.issued_sequence), acknowledged: Number(member?.acknowledged_sequence), view: member?.acknowledged_view },
       three: three.issuedSequence,
       kept,
-      next: { seq: next.issuedSequence, previous: await engine.readSharedSkillDeliveryBatch(three.batch.token, A, 1) ?? null },
+      next: { seq: next.issuedSequence, previous: await engine.readSharedSkillDeliveryBatch(three.batch.token, A, 1) ?? null,
+        // The live epoch-2 token: readable under its own installation and epoch only.
+        own: (await engine.readSharedSkillDeliveryBatch(next.batch.token, A, 2))?.token === next.batch.token,
+        otherInstallation: await engine.readSharedSkillDeliveryBatch(next.batch.token, B, 2) ?? null,
+        otherEpoch: await engine.readSharedSkillDeliveryBatch(next.batch.token, A, 1) ?? null },
       refused, afterRefusal,
     };
     expect(result).toEqual({
@@ -286,7 +292,7 @@ describe('engine parity: shared-skill membership', () => {
       member: { issued: 2, acknowledged: 2, view: 'v1' },
       three: 3,
       kept: [false, true, true],
-      next: { seq: 1, previous: null },
+      next: { seq: 1, previous: null, own: true, otherInstallation: null, otherEpoch: null },
       refused: { code: '23503', retained: true },
       afterRefusal: { view: 'v1', revisions: [], acked: null, issued: 1, desired: 'v1', acknowledged: 2 },
     });

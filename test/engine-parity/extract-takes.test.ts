@@ -11,9 +11,11 @@
  *    no SQL, so every read and write on the path has to be a typed member.
  *  - Why existing coverage misses it: the reads ran through `executeRaw` inside cycle/extract-takes.ts and
  *    trust/fence-guard.ts, which the parity cases cannot call (D18); test/extract-takes*.test.ts run PGLite only.
- *  - Rust: the write publishes a take-fence generation (generations/publish.ts `publishFenceGeneration`) and records
- *    each upserted take's taint edge (trust/taint.ts `recordTaintEdges`, the `recordDerivationEdges` member), both
- *    served by the store, so both cases are equal on the Rust arm.
+ *  - Rust: neither case is compared; both stop on a typed refusal, each pinned to its member and capability (`rustStop`):
+ *    `extractTakesFromDb` on `listCoveredSources` (`persistence_journal`, not an 8.6 member) and `extractTakesFromFs` on the
+ *    `executeRaw` (`raw_sql`) of cycle/extract-takes.ts that part 7's caller conversion owns. The take-fence generation
+ *    (generations/publish.ts `publishFenceGeneration`) and the taint edges (trust/taint.ts `recordTaintEdges`) are served by
+ *    the store but are not reached on Rust until those stops are served.
  *  - Seam: `withWriteTrustSettings` stamps the operator-curated take (the transaction-local `gbrain.write_trust_tier`
  *    every arm sets with `applyTransactionSettings`). The FS path reads a markdown checkout in a temp directory.
  */
@@ -29,6 +31,34 @@ import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
+
+/** `member/capability` of a typed refusal, read off its `detail` (`member=<m> capability=<c> outcome=...`). */
+function refusalLabel(error: unknown): string {
+  const match = /member=(.+?) capability=(\w+) outcome=/.exec((error as { detail?: string } | null)?.detail ?? '');
+  return match ? `${match[1]}/${match[2]}` : `unlabelled: ${(error as Error | null)?.message}`;
+}
+
+/**
+ * Rust arm only: both cases here end on a typed refusal (none is compared). Pin the member and capability each one stops on, so a
+ * case that starts stopping earlier (another member refusing first), stops somewhere else, fails with a different error, or stops
+ * stopping (it returns) fails here instead of keeping a `refused: 2` tally. The refusal is rethrown for the harness to count.
+ * The other arms run the case as written.
+ */
+async function rustStop<T>(backend: string, expected: string, run: () => Promise<T>): Promise<T> {
+  if (backend !== 'rust') return run();
+  let observed: string;
+  let thrown: unknown = undefined;
+  try {
+    await run();
+    observed = 'returned';
+  } catch (error) {
+    thrown = error;
+    observed = (error as { code?: unknown } | null)?.code === 'engine_capability_missing' ? `refused ${refusalLabel(error)}`
+      : `failed ${(error as { code?: string } | null)?.code ?? (error as Error | null)?.name}: ${(error as Error | null)?.message}`;
+  }
+  expect(observed).toEqual(expected);
+  throw thrown;
+}
 
 const SLUG = 'people/takes-example';
 const HEADER = '| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|';
@@ -79,7 +109,7 @@ const summary = (r: Awaited<ReturnType<typeof extractTakesFromDb>>) => ({ scanne
 describe('engine parity: the takes re-extract write', () => {
   parityTest('extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest', {
     methods: ['putPage', 'listAllPageRefs', 'getPage', 'addTakesBatch', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals'],
-  }, async (engine) => {
+  }, async (engine, backend) => rustStop(backend, 'refused listCoveredSources/persistence_journal', async () => {
     const page = await engine.putPage(SLUG, { type: 'person', title: 'Takes Example', compiled_truth: FIRST, timeline: '' });
     const first = summary(await extractTakesFromDb(engine, {}));
     const afterFirst = await storedTakes(engine, page.id);
@@ -109,11 +139,11 @@ describe('engine parity: the takes re-extract write', () => {
     expect(await storedTakes(engine, page.id)).toEqual(afterSecond);
     expect(await takeProposals(engine, claimOf)).toEqual(proposals);
     return { first, afterFirst, second, afterSecond, proposals, third };
-  });
+  }));
 
   parityTest('extractTakesFromFs projects the checkout\'s fences onto their pages, skips a page not in the brain and a quarantined page', {
     methods: ['putPage', 'listActiveTakesForPages', 'readRowTrustRows'],
-  }, async (engine) => {
+  }, async (engine, backend) => rustStop(backend, 'refused executeRaw/raw_sql', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'gbrain-parity-extract-takes-'));
     try {
       mkdirSync(join(repo, 'people'), { recursive: true });
@@ -130,10 +160,10 @@ describe('engine parity: the takes re-extract write', () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
-  });
+  }));
 });
 
-// Part 8.6 pin: extractTakesFromDb stops at listCoveredSources (the persistence journal, not an 8.6 member) and extractTakesFromFs at the raw SQL of cycle/extract-takes.ts that part 7's caller conversion owns. A case that starts refusing, or stops refusing, fails here.
+// Part 8.6 pin: the stop of each case is pinned at its `rustStop` call (extractTakesFromDb: listCoveredSources/persistence_journal; extractTakesFromFs: executeRaw/raw_sql). This tally only counts them: another member refusing first, or a case that returns, fails that case.
 test('the Rust arm compares 0 cases and stops on a typed refusal in 2', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/extract-takes.test.ts');
