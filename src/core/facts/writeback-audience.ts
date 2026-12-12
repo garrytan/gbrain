@@ -20,7 +20,7 @@
  * 'personal' (a plain personal PGLite brain has none of the multi-client
  * infra; missing tables are not evidence of sharing).
  *
- * Suppression (mounts, thin clients, ctx.remote) is the CALLER's job — those
+ * Suppression (mounts, thin clients, a remote caller) is the CALLER's job — those
  * are "don't ask here" conditions, not audience classifications.
  *
  * This module never enables anything: classification feeds ask-vs-silence

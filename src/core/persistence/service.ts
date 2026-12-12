@@ -42,6 +42,7 @@ import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { ensureProcessRegistration } from './managed-registration.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; starting?: Promise<void>; }
 const services = new WeakMap<BrainEngine, Service>();
@@ -448,12 +449,31 @@ function sharedOwnerRead(engine: BrainEngine, worktreeId: string): SharedOwnerRe
   reads.set(worktreeId, read);
   return read;
 }
+/**
+ * A fence normalization's `sample_paths` and `common_prefix` name files of the brain host. They are stored with the row
+ * the writer's own view made them for (the trusted local CLI's, a `--as` preview's too, since a preview writes with that
+ * trust), so a reader that applies the hidden-citation policy gets the report without them, as a remote writer's was.
+ */
+function withoutHostFencePaths<T extends object>(receipt: T): T {
+  const strip = (holder: unknown): unknown => {
+    const report = (holder as { fences_normalized?: unknown } | null)?.fences_normalized;
+    if (!report || typeof report !== 'object' || Array.isArray(report) || !('sample_paths' in report || 'common_prefix' in report)) return holder;
+    const { sample_paths: _paths, common_prefix: _prefix, ...rest } = report as Record<string, unknown>;
+    return { ...(holder as object), fences_normalized: rest };
+  };
+  const top = strip(receipt) as Record<string, unknown>;
+  const outcome = (receipt as { outcome?: unknown }).outcome;
+  return (outcome && typeof outcome === 'object' ? { ...top, outcome: strip(outcome) } : top) as T;
+}
 export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number | null; waiterOnlyOwner?: ElectedOwner | null } = {}): Record<string, unknown> {
   const owner = isTerminal(row) ? undefined : observedOwners.get(row);
   const receipt = receiptFor(row, owner ? { owner } : undefined);
   // #6007: an in-process estimate beats the fixed fallback, never an owner-inspection hold.
   if (!isTerminal(row) && hints.retryAfterMs != null && receipt.diagnostic?.next_action !== 'inspect_owner') receipt.retry_after_ms = hints.retryAfterMs;
-  if (row.state === 'committed') return { ...receipt, write_request: receipt };
+  if (row.state === 'committed') {
+    const shown = appliesHiddenCitationPolicy({ remote: row.authority?.remote }) ? withoutHostFencePaths(receipt) : receipt;
+    return { ...shown, write_request: shown };
+  }
   const reason = !isTerminal(row) ? 'write_pending' : row.error_code ?? (row.state === 'cancelled' ? 'cancelled' : 'storage_error');
   const delivered = isTerminal(row) ? receiptDeliveredHint(row) : null;
   // #5988: a content refusal reports its typed code, reason, key and line, and the content fix.
@@ -508,9 +528,9 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
     }
     if (content.key || content.line !== undefined) error.detail = [content.key ? `key ${content.key}` : '', content.line !== undefined ? `line ${content.line}` : ''].filter(Boolean).join(', ');
   }
-  // A remote requester never reads a stored withdrawal's detail (a refusal stored before this rule, or a managed
+  // A remote requester or a `--as` preview never reads a stored withdrawal's detail (a refusal stored before this rule, or a managed
   // extraction's locked check, may hold one): it gets the plain refusal, as factWithdrawnRefusal answers it.
-  const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
+  const withdrawn = isTerminal(row) && !appliesHiddenCitationPolicy({ remote: row.authority?.remote }) ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
   // An engine's typed capability refusal: the waiter's error names the member and capability the way the refusal did
   // (rust-engine/errors.ts), so a caller classifies it as that refusal. The message already names both.

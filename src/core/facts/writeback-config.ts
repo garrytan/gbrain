@@ -65,7 +65,7 @@ export const DEFAULT_TRANSIENT_TTL = '3d';
 
 /** #5671: the consequence + fix shared by `bootstrap harness` and doctor when
  * an explicit private default meets remote (MCP/HTTP) readers — remote reads
- * are world-only (ops/facts.ts honors include_private for ctx.remote===false). */
+ * are world-only (ops/facts.ts honors include_private for the trusted local caller). */
 export const PRIVATE_DEFAULT_REMOTE_CONSEQUENCE =
   'remote sessions read world-visible facts only, so they cannot recall or forget the private facts they save ' +
   '(extract_facts, the writeback backstop and the ambient instructions all write private here). ' +

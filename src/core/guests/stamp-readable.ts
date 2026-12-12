@@ -9,7 +9,7 @@
  */
 import type { OperationContext } from '../ops/contract.ts';
 import { federatedSearchScope } from '../ops/context.ts';
-import { currentCallerAccess, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { refKey, type PageRef } from '../access/page-items.ts';
 
 function sourceAdmitted(ctx: OperationContext, source: string): boolean {
@@ -26,7 +26,7 @@ function sourceAdmitted(ctx: OperationContext, source: string): boolean {
  * reads every page, except under an --as preview, which applies the member's policy like a remote read.
  */
 export async function readableGuestRefs(ctx: OperationContext, refs: readonly PageRef[]): Promise<Set<string>> {
-  if (ctx.remote === false && !currentCallerAccess().applyRemoteReadPolicy) return new Set(refs.map(refKey));
+  if (!appliesHiddenCitationPolicy(ctx)) return new Set(refs.map(refKey));
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const ids = refs.flatMap(r => (r.kind === 'page_id' ? [r.id] : []));
   const named = refs.flatMap(r => (r.kind === 'page' ? [r] : []));

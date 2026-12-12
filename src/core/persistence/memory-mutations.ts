@@ -30,7 +30,7 @@ import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './wri
 import type { WriteRequest } from './model.ts';
 import { prepareMemoryMutation } from './memory-prepare.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
-import { callerIsOwner, currentCallerAccess, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { callerMember, memberFactPage, memberPageIsOwn, memberPageNotOwned, memberPageSlug, ownMemberFactIds, scopePageIsShared, scopePageNotShared, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
@@ -136,7 +136,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   const { holdingHome, refuseUnheldFact } = await import('../facts/held-fact-move.ts');
   const home = !inferred && memberPage === null && entitySlug !== null && !snapshot && writeThrough ? await holdingHome(ctx.engine, sourceId, entitySlug) : null;
   // An exact page rule on the entity, or an access state this role cannot read: no holding page carries those readers.
-  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home.refused, ctx.remote !== false);
+  if (home && 'refused' in home) await refuseUnheldFact(ctx.engine, sourceId, entitySlug!, home.refused, appliesHiddenCitationPolicy(ctx));
   const holdingSlug = home && 'slug' in home ? home.slug : null;
   const holding = holdingSlug ? await ctx.engine.readPageSnapshot(holdingSlug, { sourceId, includeDeleted: true }) ?? 'absent' : null;
   const held = holding !== null && (holding === 'absent' || !holding.page.deleted_at && (Boolean(holding.page.source_path) || holdingSlug !== UNATTRIBUTED_MEMORY_SLUG));
@@ -144,7 +144,7 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   if (held) fence = true;
   // An inferred link never designates an owner or reports a missing one.
   const target = fence ? await resolveFactWriteTarget(ctx.engine, sourceId, source,
-    { sandbox, fileBacked: page ? Boolean(page.page.source_path) : unattributed || held, remote: ctx.remote !== false }).catch((error: unknown) => {
+    { sandbox, fileBacked: page ? Boolean(page.page.source_path) : unattributed || held, remote: appliesHiddenCitationPolicy(ctx) }).catch((error: unknown) => {
     if (inferred && error instanceof OperationError) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     // A source that refuses a new canonical file keeps the subjectless (or held) fact database-only, as before memory/unattributed had a page.
     if ((unattributed || held) && !page && error instanceof OperationError) return null;
@@ -218,7 +218,7 @@ async function inferRememberTarget(ctx: OperationContext, sourceId: string, sour
   if (p.infer_entity === false || !(await isEntityInferenceEnabled(ctx.engine))) return null;
   const fact = String(p.fact).trim();
   const inferred = await inferFactSubject(ctx.engine, sourceId,
-    { fact, mode: 'write', excludePrivate: await excludesPrivateWrites(ctx.engine, ctx.remote !== false) });
+    { fact, mode: 'write', excludePrivate: await excludesPrivateWrites(ctx.engine, appliesHiddenCitationPolicy(ctx)) });
   if (inferred.slug === null) return null;
   try {
     const target = await planRememberTarget(ctx, sourceId, source, inferred.slug, { fact, visibility: String(p.visibility ?? 'world') }, call);
@@ -257,8 +257,10 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   // GST-2243: share: true saves a member's fact as anyone else's, on the subject's page for every reader of the source.
   // GST-4031: a local replacement of a fact on a member page is saved on that same page (a correction never moves a fact).
   const scopePage = perCallWriteSource(ctx, sourceId);
-  const replacedOn = ctx.remote === false && !scopePage && p.replaces !== undefined && p.replaces !== null && Number.isSafeInteger(Number(p.replaces))
+  const replacedOnRead = ctx.remote === false && !scopePage && p.replaces !== undefined && p.replaces !== null && Number.isSafeInteger(Number(p.replaces))
     ? (await readForgetTarget(ctx.engine, Number(p.replaces), sourceId, false, false))?.source_markdown_slug ?? null : null;
+  // A `--as` preview replaces a fact on another member's page no more than that member's key does: it is not found there.
+  const replacedOn = appliesHiddenCitationPolicy(ctx) && replacedOnRead !== null && replacedOnRead !== memberPageSlug(callerMember()) && replacedOnRead.startsWith(MEMBER_PAGE_PREFIX) ? null : replacedOnRead;
   const ownPage = scopePage ? null : memberFactPage(ctx) ?? (replacedOn?.startsWith(MEMBER_PAGE_PREFIX) ? replacedOn : null);
   // GST-2346 D1: the brain owner speaking for itself saves as a caller with no member page does, unless it asks for private.
   const ownerShares = ownPage !== null && p.share !== true && ownerSpeaksForItself(ctx) && (opts.visibilityDefaulted === true
@@ -275,7 +277,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
   const defaultedVisibility = await rememberVisibility(ctx, call, snapshot?.page);
   const visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
-    ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
+    ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: appliesHiddenCitationPolicy(ctx) })
     : defaultedVisibility;
   // D1: a default save the page or the brain's default keeps private goes to the owner's own member page, as a member's does.
   if (ownerShares && visibility === 'private') {
@@ -297,9 +299,9 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   if (p.replaces !== undefined && p.replaces !== null) {
     // Fail fast on an invalid target; the coordinator re-checks it under the row lock before publishing.
     await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-      { pageSlug: slug, remote: ctx.remote !== false, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), slugPrefixes: authority.slugPrefixes });
+      { pageSlug: slug, remote: appliesHiddenCitationPolicy(ctx), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), slugPrefixes: authority.slugPrefixes });
   }
-  await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), remote: ctx.remote !== false });
+  await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), remote: appliesHiddenCitationPolicy(ctx) });
   if (writeThrough && binding && snapshot && fence) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
@@ -423,7 +425,10 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   if (!Number.isSafeInteger(id) || id <= 0) throw verbError(operation === 'forget' ? 'not_found' : 'fact_not_found',
     `No fact with id "${rawId}".`, 'Pass the fact id returned by remember or recall.');
   const remote = ctx.remote !== false;
+  const view = appliesHiddenCitationPolicy(ctx);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  // A `--as` preview keeps the local write trust, but a fact its member cannot read is not found, as it is for that member's key.
+  if (!remote && view && !await ctx.engine.factReadableUnder({ id, sourceId, anyVisibility: callerIsOwner(), eligibility: await resolveReadEligibility(ctx), excludePrivate })) throw missing();
   // GST-359 D: a remote caller that is one member (an attested person or a member-bound credential) withdraws only facts
   // on its own member page, and only there (the page is the withdrawal's subject), so another member's copy of the same
   // claim stays active and rememberable. Ownership is judged first: any other fact is not_found before a trust check,
@@ -491,11 +496,11 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const heldOn = isHoldingSlug(fact.source_markdown_slug) && fact.entity_slug !== null ? fact.source_markdown_slug : null;
   const struck = plan ? plan.slugs.filter(page => plan.subject === '*' || plan.subject === page || page === heldOn) : [];
   const fileBacked = struck.length > 0 && await ctx.engine.hasLiveFileBackedPage(sourceId, struck);
-  const target = await resolveFactWriteTarget(ctx.engine, sourceId, source, { sandbox, fileBacked, remote })
+  const target = await resolveFactWriteTarget(ctx.engine, sourceId, source, { sandbox, fileBacked, remote: view })
     .catch(async (error: unknown) => {
       if (!fileBacked && error instanceof OperationError) return null;
       const mirror = error instanceof OperationError && error.detail === 'unbound_source' ? await readOnlyCheckout(ctx.engine, sourceId) : null;
-      throw mirror ? readOnlyMirrorForgetError(sourceId, id, mirror, remote ? null : source.local_path) : error;
+      throw mirror ? readOnlyMirrorForgetError(sourceId, id, mirror, view ? null : source.local_path) : error;
     });
   // Likewise with sync.write_through off or from a sandboxed subagent: the struck file would not be written, so the claim
   // would come back from Git.
@@ -522,7 +527,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
 
 /**
  * Local-only post-commit check for tracked compiled summary files affected by a
- * committed world withdrawal. Remote callers (`ctx.remote !== false`) return
+ * committed world withdrawal. A remote caller and a `--as` preview return
  * immediately with zero filesystem reads and no `stale_compiled_views` field.
  */
 async function withStaleCompiledViews(
@@ -531,7 +536,7 @@ async function withStaleCompiledViews(
   response: Record<string, unknown>,
   affectedSlugs: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
-  if (ctx.remote !== false || written.state !== 'committed') return response;
+  if (appliesHiddenCitationPolicy(ctx) || written.state !== 'committed') return response;
   const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
   if (!affected || affected.visibility !== 'world') return response;
   try {

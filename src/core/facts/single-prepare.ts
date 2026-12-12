@@ -16,6 +16,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -95,7 +96,7 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
 }
 
 /**
- * The refusal for a claim `isFactWithdrawn` matched. A caller that is neither remote (`remote: true`) nor barred from
+ * The refusal for a claim `isFactWithdrawn` matched. A caller that is neither remote (`remote: true`), nor a `--as` preview, nor barred from
  * private pages (`excludePrivate`) gets the `withdrawn` detail from the withdrawal ledger alone (never a purge): the most specific subject first, then the newest
  * withdrawal. It covers the exact normalized claim only. Any other caller gets the plain refusal with no detail, whether
  * the withdrawn rows sit on pages it can read, on pages it cannot read, or on no page at all, so the refusal never tells
@@ -104,7 +105,7 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
 export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean; remote?: boolean } = {}): Promise<OperationError> {
   // A caller that cannot read private pages gets the same plain refusal for every withdrawal (see assertFactNotWithdrawn).
   // A remote caller gets no detail, even where an operator relaxed remote page privacy (excludePrivate off).
-  if (opts.excludePrivate === true || opts.remote === true) return withdrawnRefusal(undefined);
+  if (opts.excludePrivate === true || appliesHiddenCitationPolicy({ remote: opts.remote === true })) return withdrawnRefusal(undefined);
   const met = await engine.readClaimWithdrawal({
     sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug,
     ownPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: false,

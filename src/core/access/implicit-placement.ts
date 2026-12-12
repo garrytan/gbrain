@@ -2,10 +2,11 @@
  * GBRA-585: where a trusted local `gbrain put` that named no source put its page, on a brain that serves several
  * people. Source routing is unchanged; the result gains a `placement` object naming the source, the rule that
  * picked it, who may read the page and how to choose otherwise, so a page never lands in a source its writer did
- * not pick without a word. A one-person brain, a remote caller and a put that named its source get nothing.
+ * not pick without a word. A one-person brain, a remote caller, a `--as` preview and a put that named its source get nothing.
  */
 import type { BrainEngine } from '../engine.ts';
 import { brainServes } from './serves.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { resolveImplicitDefaultSourceId } from '../source-resolver.ts';
 
@@ -60,9 +61,9 @@ export async function implicitPlacement(engine: BrainEngine, sourceId: string, s
 }
 
 /** put_page's result with `placement` added for the trusted local CLI's unscoped put on a brain that serves several people. */
-export async function withImplicitPlacement<R>(ctx: { engine: BrainEngine; remote?: boolean; localSourceImplicit?: boolean },
+export async function withImplicitPlacement<R>(ctx: { engine: BrainEngine; remote?: boolean; applyRemoteReadPolicy?: boolean; localSourceImplicit?: boolean },
   sourceId: string, params: Record<string, unknown>, result: R): Promise<R> {
-  if (ctx.remote !== false || ctx.localSourceImplicit !== true || params.source_id !== undefined) return result;
+  if (appliesHiddenCitationPolicy(ctx) || ctx.localSourceImplicit !== true || params.source_id !== undefined) return result;
   const written = (result ?? {}) as Record<string, unknown>;
   if (written.status !== 'created_or_updated' && written.status !== 'skipped') return result;
   try {

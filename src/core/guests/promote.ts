@@ -17,7 +17,7 @@ import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { federatedSearchScope } from '../ops/context.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import type { PageType } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 
@@ -48,7 +48,7 @@ const text = (value: unknown, name: string, required = false): string | undefine
 
 async function guestNote(ctx: OperationContext, slug: string, guestSource: string | undefined): Promise<{ id: number; source_id: string }> {
   const rows = await ctx.engine.listGuestNotes(slug, guestSource);
-  const scope = ctx.remote === false ? null : federatedSearchScope(ctx, guestSource);
+  const scope = appliesHiddenCitationPolicy(ctx) ? federatedSearchScope(ctx, guestSource) : null;
   const readable = scope ? scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null) : null;
   const found = rows.filter(r => !readable || readable.includes(r.source_id));
   if (!found.length) {
