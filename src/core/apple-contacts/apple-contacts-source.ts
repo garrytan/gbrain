@@ -406,8 +406,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     state.item_holds = holds.finish();
     await save(true);
     await holds.complete();
-    // Best-effort, except that an engine that cannot record the sync time says so instead of reporting success.
-    if (!managed) await engine.markSourceSynced(sourceId).catch((e: unknown) => { rethrowCapabilityRefusal(e); });
+    if (!managed) await engine.markSourceSynced(sourceId).catch((e: unknown) => { rethrowCapabilityRefusal(e); }); // best-effort; only a typed capability refusal stops the run
   } catch (error) {
     if (stopsRun(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
