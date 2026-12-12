@@ -16,9 +16,92 @@ import { agentFix, checkError, doctorVerify, withSkippedSegmented } from '../che
 import { scanDeadline } from '../budget.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
+import type { ContentSanityAuditEvent } from '../../../core/audit/content-sanity-audit.ts';
+import type { BrainEngine } from '../../../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { isSegmentedPage, pageBodyBytes } from '../../../core/page-body/page-shape.ts';
+import { pageSnapshotKey } from '../../../core/page-snapshot-batch.ts';
 
 /** Oversized pages `oversized_pages` lists before it reports a floor. */
 const OVERSIZED_LIST_LIMIT = 100;
+
+/**
+ * Pure `PAGE_OVERSIZE_WARN` audit event eligible for settlement against live
+ * page state. Bypass, hard/soft/flag, pattern/literal, mixed-reason, and
+ * source-less events never settle automatically.
+ */
+function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
+  return ev.event_type === 'warn'
+    && ev.bypass_active !== true
+    && ev.junk_pattern_matches.length === 0
+    && ev.literal_substring_matches.length === 0
+    && ev.reason_messages.length === 1
+    && ev.reason_messages[0]!.startsWith('PAGE_OVERSIZE_WARN:')
+    && typeof ev.slug === 'string' && ev.slug.length > 0
+    && typeof ev.source_id === 'string' && ev.source_id.length > 0;
+}
+
+async function settleOversizeWarnEvents(
+  engine: BrainEngine,
+  events: ReadonlyArray<ContentSanityAuditEvent>,
+): Promise<{ activeEvents: ContentSanityAuditEvent[]; settledCount: number; bytesWarn: number | null }> {
+  const candidateFlags = events.map(isPureOversizeWarnEvent);
+  if (!candidateFlags.some(Boolean)) {
+    return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
+  }
+  try {
+    const { effectiveBytesWarn } = await import('../../../core/import-screen.ts');
+    const { bytesWarn, disabled } = await effectiveBytesWarn(engine);
+    if (disabled) {
+      return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
+    }
+    const refs: Array<{ slug: string; sourceId: string }> = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < events.length; i++) {
+      if (!candidateFlags[i]) continue;
+      const ev = events[i]!;
+      const key = pageSnapshotKey(ev.source_id, ev.slug);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push({ slug: ev.slug, sourceId: ev.source_id });
+    }
+    const knownSources = new Set((await engine.listAllSources({ includeArchived: true })).map(s => String(s.id)));
+    const snapshots = new Map<string, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>();
+    for (let offset = 0; offset < refs.length;) {
+      const batch = await engine.readPageSnapshotsBatch(refs.slice(offset), { includeDeleted: true, absentIsNull: true });
+      for (const [k, snap] of batch.snapshots) snapshots.set(k, snap);
+      if (batch.covered <= 0) break;
+      offset += batch.covered;
+    }
+    const activeEvents: ContentSanityAuditEvent[] = [];
+    let settledCount = 0;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i]!;
+      if (!candidateFlags[i]) {
+        activeEvents.push(ev);
+        continue;
+      }
+      const snap = snapshots.get(pageSnapshotKey(ev.source_id, ev.slug));
+      let settled = false;
+      if (snap) {
+        if (snap.page.deleted_at != null) {
+          settled = true;
+        } else if (!isSegmentedPage(snap.page) || snap.page.body_bytes != null) {
+          const bytes = pageBodyBytes(snap.page, { joinNewline: true });
+          if (Number.isFinite(bytes) && bytes <= bytesWarn) settled = true;
+        }
+      } else if (knownSources.has(ev.source_id)) {
+        settled = true;
+      }
+      if (settled) settledCount++;
+      else activeEvents.push(ev);
+    }
+    return { activeEvents, settledCount, bytesWarn };
+  } catch (err) { // silent-read-ok: failing closed on transient settlement read errors preserves every audit warning instead of clearing them
+    rethrowCapabilityRefusal(err);
+    return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
+  }
+}
 
 async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   const { args, progress } = ctx;
@@ -207,7 +290,8 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
         message: 'No content-sanity events in last 7 days (audit JSONL is local to this host; share GBRAIN_AUDIT_DIR for multi-host visibility)',
       });
     } else {
-      const summary = summarizeContentSanityEvents(events);
+      const { activeEvents, settledCount, bytesWarn } = await settleOversizeWarnEvents(engine, events);
+      const summary = summarizeContentSanityEvents(activeEvents);
       const topPatterns = summary.top_patterns.slice(0, 3).map(p => `${p.name}=${p.count}`).join(', ');
       const topSources = Object.entries(summary.by_source)
         .sort((a, b) => b[1] - a[1])
@@ -232,11 +316,16 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       const softBlocked = summary.by_type.soft_block + summary.by_type.flag;
       const status: 'ok' | 'warn' | 'fail' =
         hardBlocked > 0 ? 'fail' :
-          (softBlocked > 0 || events.length >= 10) ? 'warn' : 'ok';
+          (softBlocked > 0 || activeEvents.length >= 10) ? 'warn' : 'ok';
+      const settledSuffix = settledCount > 0
+        ? (activeEvents.length === 0
+          ? `0 active events (${settledCount} historical oversize warn event(s) settled — pages now deleted or <= ${bytesWarn} bytes). (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`
+          : `${activeEvents.length} events (hard=${hardBlocked} [hard_block=${summary.by_type.hard_block} reject=${summary.by_type.reject} quarantine=${summary.by_type.quarantine}] soft=${softBlocked} [soft_block=${summary.by_type.soft_block} flag=${summary.by_type.flag}] warn=${summary.by_type.warn})${topPatterns ? ', patterns: ' + topPatterns : ''}${topSources ? ', sources: ' + topSources : ''}; ${settledCount} historical oversize warn event(s) settled. (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`)
+        : `${events.length} events (hard=${hardBlocked} [hard_block=${summary.by_type.hard_block} reject=${summary.by_type.reject} quarantine=${summary.by_type.quarantine}] soft=${softBlocked} [soft_block=${summary.by_type.soft_block} flag=${summary.by_type.flag}] warn=${summary.by_type.warn})${topPatterns ? ', patterns: ' + topPatterns : ''}${topSources ? ', sources: ' + topSources : ''}. (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`;
       checks.push({
         name: 'content_sanity_audit_recent',
         status,
-        message: `${events.length} events (hard=${hardBlocked} [hard_block=${summary.by_type.hard_block} reject=${summary.by_type.reject} quarantine=${summary.by_type.quarantine}] soft=${softBlocked} [soft_block=${summary.by_type.soft_block} flag=${summary.by_type.flag}] warn=${summary.by_type.warn})${topPatterns ? ', patterns: ' + topPatterns : ''}${topSources ? ', sources: ' + topSources : ''}. (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`,
+        message: settledSuffix,
       });
     }
   } catch (err) {

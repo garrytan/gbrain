@@ -108,9 +108,15 @@ export function assertInlineBody(page: BodyShape & { slug?: string; source_id?: 
  * UTF-8 bytes of the page body: `body_bytes` for a segmented page (its body is
  * never loaded), else the bytes of `compiled_truth` + `timeline`.
  */
-export function pageBodyBytes(page: BodyShape & { compiled_truth?: string | null; timeline?: string | null }): number {
+export function pageBodyBytes(
+  page: BodyShape & { compiled_truth?: string | null; timeline?: string | null },
+  opts?: { joinNewline?: boolean },
+): number {
   if (isSegmentedPage(page)) return Number(page.body_bytes ?? 0);
-  return Buffer.byteLength(page.compiled_truth ?? '', 'utf8') + Buffer.byteLength(page.timeline ?? '', 'utf8');
+  const timeline = page.timeline ?? '';
+  return Buffer.byteLength(page.compiled_truth ?? '', 'utf8')
+    + Buffer.byteLength(timeline, 'utf8')
+    + (opts?.joinNewline && timeline.length > 0 ? 1 : 0);
 }
 
 // Each throwing body getter carries the `site` it was made for under this key, so a codec can send a guard as data instead of calling it.
