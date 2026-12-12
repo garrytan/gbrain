@@ -305,6 +305,7 @@ test/engine-parity/page-purge-scrubs-direct.test.ts
 test/engine-parity/page-purge-sweep-direct.test.ts
 test/engine-parity/page-retrievals.test.ts
 test/engine-parity/page-tier-reads-direct.test.ts
+test/engine-parity/page-trust-rows.test.ts
 test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
