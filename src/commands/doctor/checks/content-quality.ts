@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { lstatSync } from 'node:fs';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import { checkUnverifiedExtractions } from './extraction-sync.ts';
@@ -17,16 +18,22 @@ import { scanDeadline } from '../budget.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import type { ContentSanityAuditEvent } from '../../../core/audit/content-sanity-audit.ts';
+import { configDir, configPath, loadConfigFileOnly } from '../../../core/config.ts';
+import { DEFAULT_BYTES_WARN } from '../../../core/content-sanity.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { loadGbrainEnvFile } from '../../../core/gbrain-env-file.ts';
+import { isSegmentedPage, pageBodyBytes } from '../../../core/page-body/page-shape.ts';
+import { preparationConfigView } from '../../../core/persistence/config-snapshot.ts';
 import { ReadDeadlineError, withReadDeadline } from '../../../core/read-deadline.ts';
-import { StatementDeadlineError, currentStatementDeadline, deadlineFailure } from '../../../core/statement-deadline.ts';
+import { StatementDeadlineError, currentStatementDeadline, deadlineBoundEngine, deadlineFailure } from '../../../core/statement-deadline.ts';
 
 /** Oversized pages `oversized_pages` lists before it reports a floor. */
 const OVERSIZED_LIST_LIMIT = 100;
 
 /** Max distinct slugs per `readPageSizeRows` metadata batch during audit settlement. */
 const OVERSIZE_SETTLEMENT_SLUG_BATCH = 500;
+const EXACT_BOUNDARY_PROBE_CAP = 64;
 
 /** Bound a typed engine read by the active doctor statement deadline (including server-side cancellation and connection discard on Postgres). */
 async function runUnderStatementDeadline<T>(run: () => Promise<T>): Promise<T> {
@@ -66,6 +73,49 @@ function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
     && typeof ev.source_id === 'string' && ev.source_id.length > 0;
 }
 
+function needsPreparationConfigView(kind: BrainEngine['kind']): boolean {
+  switch (kind) {
+    case 'postgres': return true;
+    case 'pglite':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+async function resolveSettlementBytesWarn(engine: BrainEngine): Promise<{ bytesWarn: number; disabled: boolean }> {
+  loadGbrainEnvFile(configDir);
+  const file = loadConfigFileOnly();
+  if ((file === null && lstatSync(configPath(), { throwIfNoEntry: false })) || typeof file !== 'object' || Array.isArray(file)) {
+    throw new Error('Cannot read content-sanity settings from config.json');
+  }
+  const local = file?.content_sanity;
+  if (local !== undefined && (!local || typeof local !== 'object' || Array.isArray(local))) {
+    throw new Error('Invalid content_sanity settings');
+  }
+  const envWarn = parseInt(process.env.GBRAIN_PAGE_WARN_BYTES ?? '', 10);
+  const localWarn = Number.isFinite(envWarn) && envWarn > 0 ? envWarn : local?.bytes_warn;
+  const localDisabled = process.env.GBRAIN_NO_SANITY === '1' ? true : local?.disabled;
+  if (localDisabled === true) return { bytesWarn: localWarn ?? DEFAULT_BYTES_WARN, disabled: true };
+  if (localDisabled !== undefined && typeof localDisabled !== 'boolean') throw new Error('Invalid content_sanity.disabled');
+  if (localWarn !== undefined && (!Number.isInteger(localWarn) || localWarn <= 0)) throw new Error('Invalid content_sanity.bytes_warn');
+
+  const keysToRead: string[] = [];
+  if (localDisabled === undefined) keysToRead.push('content_sanity.disabled');
+  if (localWarn === undefined) keysToRead.push('content_sanity.bytes_warn');
+  const rows = keysToRead.length ? await engine.getConfigValues(keysToRead) : [];
+  const disabled = rows.find(row => row.key === 'content_sanity.disabled')?.value;
+  const warn = rows.find(row => row.key === 'content_sanity.bytes_warn')?.value;
+  if (disabled && disabled !== 'true' && disabled !== 'false') throw new Error('Invalid content_sanity.disabled');
+  if (warn && (!/^[1-9]\d*$/.test(warn.trim()) || !Number.isFinite(Number(warn)))) throw new Error('Invalid content_sanity.bytes_warn');
+  return {
+    bytesWarn: localWarn ?? (warn ? Number(warn) : DEFAULT_BYTES_WARN),
+    disabled: localDisabled ?? (disabled === 'true'),
+  };
+}
+
 async function settleOversizeWarnEvents(
   engine: BrainEngine,
   events: ReadonlyArray<ContentSanityAuditEvent>,
@@ -75,8 +125,7 @@ async function settleOversizeWarnEvents(
     return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
   }
   try {
-    const { effectiveBytesWarn } = await import('../../../core/import-screen.ts');
-    const { bytesWarn, disabled } = await effectiveBytesWarn(engine);
+    const { bytesWarn, disabled } = await runUnderStatementDeadline(() => resolveSettlementBytesWarn(engine));
     if (disabled) {
       return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
     }
@@ -91,18 +140,32 @@ async function settleOversizeWarnEvents(
       }
       set.add(ev.slug);
     }
-    const knownSources = new Set(await engine.listSourceIds());
+    const knownSources = new Set(await runUnderStatementDeadline(() => engine.listSourceIds()));
     const stillOversized = new Set<string>();
+    let boundaryProbes = 0;
     for (const [sourceId, slugSet] of slugsBySource) {
       if (!knownSources.has(sourceId)) continue;
       const slugs = [...slugSet];
       for (let offset = 0; offset < slugs.length; offset += OVERSIZE_SETTLEMENT_SLUG_BATCH) {
         const chunk = slugs.slice(offset, offset + OVERSIZE_SETTLEMENT_SLUG_BATCH);
-        const rows = await runUnderStatementDeadline(() => engine.readPageSizeRows(sourceId, bytesWarn, chunk));
+        const rows = await runUnderStatementDeadline(() => engine.readPageSizeRows(sourceId, Math.max(0, bytesWarn - 1), chunk));
         for (const row of rows) {
+          const key = `${sourceId}\u0000${row.slug}`;
           const bytes = row.bytes == null ? Number.NaN : Number(row.bytes);
           if (!Number.isFinite(bytes) || bytes > bytesWarn) {
-            stillOversized.add(`${sourceId}\u0000${row.slug}`);
+            stillOversized.add(key);
+            continue;
+          }
+          if (row.segmented || bytes !== bytesWarn) continue;
+          if (boundaryProbes >= EXACT_BOUNDARY_PROBE_CAP) {
+            stillOversized.add(key);
+            continue;
+          }
+          boundaryProbes++;
+          const snap = await runUnderStatementDeadline(() => engine.readPageSnapshot(row.slug, { sourceId }));
+          if (!snap) continue;
+          if (isSegmentedPage(snap.page) || snap.withdrawals.length > 0 || pageBodyBytes(snap.page, { joinNewline: true }) > bytesWarn) {
+            stillOversized.add(key);
           }
         }
       }
@@ -166,7 +229,10 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   try {
     // #6526: the write gate's bytes_block (the DB config plane over file and env),
     // so a `gbrain config set content_sanity.bytes_block N` reaches this check too.
-    const bytesBlock = await (await import('../../../core/import-screen.ts')).effectiveBytesBlock(engine);
+    const configEngine = needsPreparationConfigView(engine.kind) && currentStatementDeadline()?.deadlineAt != null
+      ? await preparationConfigView(deadlineBoundEngine(engine))
+      : engine;
+    const bytesBlock = await (await import('../../../core/import-screen.ts')).effectiveBytesBlock(configEngine);
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = await engine.executeRaw<{ slug: string; source_id: string; bytes: number }>(
       `SELECT p.slug, p.source_id,

@@ -11,7 +11,7 @@
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
 import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
-import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, DEFAULT_BYTES_WARN, type ContentSanityResult } from './content-sanity.ts';
+import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
 import { carryStoredQuarantineOverride, dropClassifierMarkers, hasCurrentQuarantineOverride, QUARANTINE_OVERRIDE_KEY, withQuarantineOverride } from './quarantine-override.ts';
 import { logContentSanityAssessment } from './audit/content-sanity-audit.ts';
 import { buildEmbedSkipMarker, EMBED_SKIP_KEY } from './embed-skip.ts';
@@ -109,19 +109,6 @@ export async function effectiveBytesBlock(engine: BrainEngine): Promise<number> 
   const sanity = await loadImportSanityConfig(engine);
   const block = sanity.disabled ? PAGE_MAX_BYTES : (sanity.cs.bytes_block ?? DEFAULT_BYTES_BLOCK);
   return Math.min(block, PAGE_MAX_BYTES);
-}
-
-/**
- * The bytes_warn the content-sanity gate applies (env > file > DB > defaults),
- * alongside whether content sanity is disabled so doctor settlement never
- * clears prior warnings while the kill-switch is active.
- */
-export async function effectiveBytesWarn(engine: BrainEngine): Promise<{ bytesWarn: number; disabled: boolean }> {
-  const sanity = await loadImportSanityConfig(engine);
-  return {
-    bytesWarn: sanity.cs.bytes_warn ?? DEFAULT_BYTES_WARN,
-    disabled: sanity.disabled,
-  };
 }
 
 export interface ContentDispositionContext {
