@@ -61,6 +61,7 @@ test/as-preview-operator-diagnostics.test.ts
 test/as-preview-pack-core-sources.test.ts
 test/as-preview-rank-duplicates.test.ts
 test/as-preview-read-scope-floor.test.ts
+test/as-preview-remote-mark-reads.test.ts
 test/as-preview-secret-learned-review.test.ts
 test/as-preview-source-scope.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
