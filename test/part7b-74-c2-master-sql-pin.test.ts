@@ -29,7 +29,7 @@ const MASTER_HELD = `SELECT completed_keys->0->>'path' AS path FROM op_checkpoin
 test('readRepairBusyRows sends master\'s statements and binds, each with its sort, and skips the holds when no cursor is open', async () => {
   const { raw, calls } = recorder([[{ slug: 'a' }], []]);
   const rows = await readRepairBusyRows(raw, 'src', 'inc');
-  expect(rows).toEqual({ pending: [{ slug: 'a' }], cursors: [], held: [] });
+  expect(rows as unknown).toEqual({ pending: [{ slug: 'a' }], cursors: [], held: [] });
   expect(calls).toEqual([
     { text: `${MASTER_PENDING_HEAD}${MASTER_ALL_OPEN} ORDER BY sequence`, params: ['src', []] },
     { text: `${MASTER_CURSORS} ORDER BY fingerprint COLLATE "C"`, params: ['src', 'inc'] },
@@ -65,6 +65,6 @@ test('readReindexSpendInputs sends master\'s statement and binds and reads the c
 
 test('listFactRowsByIds sends the whole-row statement by source and id, ordered by id', async () => {
   const { raw, calls } = recorder([[{ id: 1 }]]);
-  expect(await listFactRowsByIds(raw, ['default'], [2, 1])).toEqual([{ id: 1 }]);
+  expect((await listFactRowsByIds(raw, ['default'], [2, 1])) as unknown).toEqual([{ id: 1 }]);
   expect(calls).toEqual([{ text: 'SELECT * FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[]) ORDER BY id', params: [['default'], [2, 1]] }]);
 });

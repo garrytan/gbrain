@@ -83,7 +83,7 @@ const INVOCATIONS: Record<keyof typeof adapters, unknown[]> = {
   listRedactedFactCandidates: [['src'], [1]],
   restoreRedactedFactTexts: ['src', [{ id: 1, from_text: 'a', to_text: 'b', visibility: 'world', entity_slug: null, source_markdown_slug: null, row_num: null }], 'marker'],
 };
-const recording = (calls: unknown[][]) => new Proxy({}, { get: (_t, member) => (...native: unknown[]) => { calls.push([member, native]); return Promise.resolve(member === 'countLabelFacts' ? 3 : []); } }) as Brain;
+const recording = (calls: unknown[][]) => new Proxy({}, { get: (_t, member) => (...native: unknown[]) => { calls.push([member, native]); return Promise.resolve(member === 'countLabelFacts' ? 3 : []); } }) as never;
 
 for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof adapters, unknown[]]>) {
   test(`${name} pre-abort dispatches no native store call`, async () => {

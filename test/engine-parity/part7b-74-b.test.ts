@@ -225,7 +225,7 @@ parityTest('restoreRedactedFactTexts rewrites only the rows still exactly as pre
     // A second apply finds nothing still as previewed; the caller's wrapper answers rows of the same ids.
     expect(await e.restoreRedactedFactTexts('default', approved, 'restored: again')).toEqual([]);
     expect(await e.transaction(tx => restoreRedactedRows(tx, 'default', []))).toEqual([]);
-    const view = after.map(r => ({ fact: r.fact, context: r.context, row_num: r.row_num })).sort((x, y) => (x.fact < y.fact ? -1 : x.fact > y.fact ? 1 : 0));
+    const view = after.map(r => ({ fact: r.fact, context: r.context, row_num: (r as { row_num?: number | null }).row_num })).sort((x, y) => (x.fact < y.fact ? -1 : x.fact > y.fact ? 1 : 0));
     return { restored: done.map(id => row(id).fact), view };
   }));
 

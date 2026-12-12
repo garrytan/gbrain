@@ -14,7 +14,7 @@ function recorder(rows: unknown[][] = []) {
     executeRaw: async (text: string, params: unknown[] = []) => { calls.push({ via: 'executeRaw', text, params }); return rows.shift() ?? []; },
     query: async (text: string, params: unknown[] = []) => { calls.push({ via: 'query', text, params }); return { rows: [], affectedRows: 3 }; },
   };
-  return { exec, calls };
+  return { exec: exec as never, calls };
 }
 /** master's LABEL_LINE_SQL (conversation-labels.ts) as the captured bind. */
 const LABEL_LINE = "(^|\\n)\\*\\*(attendees?|participants?|present|absent|invitees?|date|time|when|where|location|venue|duration|summary|agenda|notes?|subject|title|topics?|purpose|organi[sz]er|recording|transcript|meeting|action items?|next steps?|decisions?|key points?|takeaways?|outcomes?|status|owner|tags?|links?|source|type|context|background)[[:space:]]*:\\*\\*";

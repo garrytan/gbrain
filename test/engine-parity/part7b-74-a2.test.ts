@@ -38,7 +38,7 @@ const insert = async (e: BrainEngine, rows: NewFact[]): Promise<number[]> => {
   const ids: number[] = [];
   for (const row of rows) {
     const fenced = (row as { row_num?: number }).row_num !== undefined;
-    ids.push(fenced ? (await e.insertFacts([row], { source_id: 'default' })).ids[0]! : (await e.insertFact(row, { source_id: 'default' })).id);
+    ids.push(fenced ? (await e.insertFacts([row as never], { source_id: 'default' })).ids[0]! : (await e.insertFact(row, { source_id: 'default' })).id);
   }
   return ids;
 };
