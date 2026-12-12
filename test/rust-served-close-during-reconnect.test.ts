@@ -75,10 +75,14 @@ async function relay(): Promise<Relay> {
   const waiting: Socket[] = [];
   let holding = false;
   let closedByClient = 0;
+  const buffered = new Map<Socket, Buffer[]>();
   const pipe = (client: Socket) => {
     const upstream = net.createConnection({ host: '127.0.0.1', port: listener.port });
     sockets.add(upstream);
     upstream.on('error', () => {});
+    for (const chunk of buffered.get(client) ?? []) upstream.write(chunk);
+    buffered.delete(client);
+    client.removeAllListeners('data');
     client.pipe(upstream);
     upstream.pipe(client);
     client.once('close', () => upstream.destroy());
@@ -89,6 +93,10 @@ async function relay(): Promise<Relay> {
     client.on('error', () => {});
     if (holding) {
       waiting.push(client);
+      // Read what the client sends (its hello) so that it sees the client closing, and replay it on release.
+      const chunks: Buffer[] = [];
+      buffered.set(client, chunks);
+      client.on('data', (chunk: Buffer) => chunks.push(chunk));
       client.once('close', () => { if (waiting.includes(client)) closedByClient++; });
       return;
     }
