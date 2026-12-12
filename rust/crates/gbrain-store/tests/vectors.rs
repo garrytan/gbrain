@@ -275,6 +275,19 @@ fn an_offset_the_bigint_statement_cannot_hold_is_refused_but_a_large_one_is_not(
 }
 
 #[test]
+fn an_empty_where_takes_the_bigint_statement_like_any_other_where() {
+    // The SQL builder reads any `opts.where` as a narrowing, an empty object included, so 2^31 is held, not refused.
+    assert_eq!(
+        offset_refusal(json!({"limit": 20, "offset": 2147483648_u64, "where_given": true})),
+        None
+    );
+    assert!(
+        offset_refusal(json!({"limit": 20, "offset": 2147483648_u64})).is_some(),
+        "the index walk refuses it"
+    );
+}
+
+#[test]
 fn the_legacy_guard_takes_the_bigint_statement_and_a_source_scope_the_index_walk() {
     let text = "invalid input syntax for type bigint: \"1e+21\"";
     assert_eq!(
@@ -285,7 +298,7 @@ fn the_legacy_guard_takes_the_bigint_statement_and_a_source_scope_the_index_walk
     // the pages is large or tiny against a big table. At 1e21 the walk refuses in every state the SQL engines were
     // captured in, with a setting that is the offset times the scope's overfetch (2e+21 for all pages up to 5e+22 for a
     // tiny scope). The store weighs no share, so it gives the least: it never answers an empty page there. The adapter
-    // refuses a scoped offset from 42,949,672 up before the store is asked (test/engine-parity/search.test.ts).
+    // refuses a scoped search whose offset plus window passes 42,949,672 before the store is asked (test/engine-parity/search.test.ts).
     assert_eq!(
         offset_refusal(json!({"limit": 20, "offset": 1e21, "source_ids": ["default"]})),
         refused("invalid value for parameter \"hnsw.max_scan_tuples\": \"2e+21\"")

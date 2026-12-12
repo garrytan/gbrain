@@ -90,6 +90,9 @@ pub struct VectorSearchOptions {
     /// equals one of its values or is a list holding one (`keyword::frontmatter_holds`).
     #[serde(rename = "where")]
     pub where_fields: Vec<(String, Vec<Value>)>,
+    /// `opts.where` was given, even as an empty object: the SQL builder reads any `where` as a narrowing and takes the
+    /// bigint statement (`offset_form`), though an empty one adds no predicate.
+    pub where_given: bool,
     /// `afterDate` / `beforeDate` with their `*Inclusive` flags, the bound in UTC microseconds
     /// (`search-filters.ts` `dateMicros`).
     pub after_date: Option<DateBound>,
@@ -477,11 +480,12 @@ enum OffsetForm {
 /// The statement form this search takes. A source-scoped search is read as the walk: the SQL engines walk the index for
 /// it too (with a larger overfetch for a small scope), or run a plain pool statement when the scope's share of pages
 /// is large or tiny against a big table, a state this store does not weigh. The walk's refusal is the one every
-/// scope shares at the least overfetch; the TypeScript adapter refuses a scoped offset from 2^31 / 50 up, below
-/// which no scope's statement refuses (`SCOPED_OFFSET_LIMIT` in store-members/vectors.ts).
+/// scope shares at the least overfetch; the TypeScript adapter refuses a scoped search whose offset plus candidate
+/// window passes 2^31 / 50, up to which no scope's statement refuses (`SCOPED_WINDOW_LIMIT` in store-members/vectors.ts).
 fn offset_form(options: &VectorSearchOptions, query_len: usize) -> OffsetForm {
     let narrowed = options.page_type.as_deref().is_some_and(|t| !t.is_empty())
         || options.types.as_ref().is_some_and(|t| !t.is_empty())
+        || options.where_given
         || !options.where_fields.is_empty()
         || options.after_date.is_some()
         || options.before_date.is_some();

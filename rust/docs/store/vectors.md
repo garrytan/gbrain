@@ -113,16 +113,17 @@ the shape `searchTakes` returns, with the cosine as `score`.
   (`"Infinity"`). An offset the SQL statement cannot hold is refused, with the number JavaScript prints, never
   saturated into an empty page. A search with no type or date filter takes the index-walk statement, which sets
   `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4: past 1073741723 it refuses with
-  `invalid value for parameter "hnsw.max_scan_tuples": "<number>"`. A type or date filter, `vectorLegacyGuard` or a
-  query wider than 2000 dimensions takes the bigint statement: it refuses text such as `1e+21`, a fraction and a value
+  `invalid value for parameter "hnsw.max_scan_tuples": "<number>"`. A type or date filter, any `where` (an empty one
+  too), `vectorLegacyGuard` or a query wider than 2000 dimensions takes the bigint statement: it refuses text such as `1e+21`, a fraction and a value
   past int8 (`invalid input syntax for type bigint`, `value "<number>" is out of range for type bigint`), and holds
   anything else.
 - **Source-scoped offsets.** A scoped search walks the index too, or runs a plain pool statement, depending on the
   scope's share of the pages, which PGLite and Postgres read from planner statistics and an asynchronous count and
-  this store does not weigh. From an offset of 42,949,672 (2^31 / 50, where the walk setting overflows an int4 for a
-  small scope) they refuse in some states and return `[]` in others. The member refuses every scoped search from that
-  offset with `engine_capability_missing` naming the limit; below it all engines agree. In rare states PGLite and
-  Postgres return `[]` where this engine refuses. Matching the scope-share estimate is a design follow-up.
+  this store does not weigh. Once the offset plus the candidate window `max(limit * 5, 100)` passes 42,949,672 (2^31 / 50,
+  where the walk setting overflows an int4 for a small scope) they refuse in some states and return `[]` in others. The
+  member refuses every scoped search past that sum with `engine_capability_missing` naming the limit; up to it all
+  engines agree. In rare states PGLite and Postgres return `[]` where this engine refuses. Matching the scope-share
+  estimate is a design follow-up.
 - **Dimensions.** A query whose length differs from a stored vector's refuses with
   `different vector dimensions <query> and <stored>`, as soon as the scan compares the first vector the
   filters admit. When the filters admit no vector, or the brain has none, nothing is compared and the

@@ -413,7 +413,7 @@ describe('engine parity: search', () => {
         }
         return out;
       };
-      const probe = async () => ({ walk: await outcome({}), narrowed: await outcome({ type: 'note' }) });
+      const probe = async () => ({ walk: await outcome({}), narrowed: await outcome({ type: 'note' }), emptyWhere: await outcome({ where: {} }) });
       const empty = await probe();
       await seedPage(engine, {
         slug: 'notes/probe',
@@ -433,19 +433,21 @@ describe('engine parity: search', () => {
       expect(populated.walk['1e21']).toStartWith('refused');
       expect(populated.narrowed['2^31']).toBe('ok ');
       expect(populated.narrowed['2^63']).toStartWith('refused');
+      // The SQL builder reads any `where` as a narrowing, an empty object included, so it takes the bigint statement.
+      expect(populated.emptyWhere).toEqual(populated.narrowed);
       return { empty, populated };
     },
   );
 
   // A source-scoped search runs the index walk or a plain pool statement, chosen by the scope's share of the stored pages
   // (planner statistics and an asynchronous count the SQL engines keep), so its statement depends on state the Rust store
-  // does not estimate. Below SCOPED_OFFSET_LIMIT (2^31 / 50: the walk setting `(offset + 100) * 50` fits an int4 at the
-  // largest overfetch) every statement holds the offset, so all engines agree. At or above it the SQL engines refuse in
-  // some states and answer [] in others; the Rust engine refuses all of them with a named capability refusal.
-  const SCOPED_OFFSET_LIMIT = 42_949_672;
-  // The largest offset whose walk setting `(offset + 100) * 50` fits an int4 even for a tiny scope (limit 20). The 99
-  // offsets between it and the limit are refused by the SQL engines for a tiny scope and answered [] by Rust.
-  const LARGEST_SAFE_SCOPED_OFFSET = 42_949_572;
+  // does not estimate. Up to SCOPED_WINDOW_LIMIT (2^31 / 50) for the offset plus the candidate window
+  // `max(limit * 5, 100)`, the walk setting `(offset + window) * 50` fits an int4 at the largest overfetch, so every
+  // statement holds the offset and all engines agree. Past it the SQL engines refuse in some states and answer [] in
+  // others; the Rust engine refuses all of them with a named capability refusal.
+  const SCOPED_WINDOW_LIMIT = 42_949_672;
+  // The largest offset that fits at each limit tried: limit 20 has a window of 100, limit 100 a window of 500.
+  const SCOPED_FIT: Array<[number, number]> = [[20, SCOPED_WINDOW_LIMIT - 100], [100, SCOPED_WINDOW_LIMIT - 500]];
   const seedScopes = async (engine: BrainEngine, backend: string): Promise<void> => {
     await seedPage(engine, {
       slug: 'notes/probe', input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
@@ -465,41 +467,47 @@ describe('engine parity: search', () => {
   const SCOPES: Array<[string, string[]]> = [['all pages', ['big', 'mid', 'tiny', 'default']], ['large', ['big']], ['mid', ['mid']], ['tiny', ['tiny']]];
 
   parityTest(
-    'searchVector with a source scope answers the same on every engine below the scoped offset limit',
+    'searchVector with a source scope answers the same on every engine up to the scoped window limit',
     { methods: ['searchVector'] },
     async (engine, backend) => {
       await seedScopes(engine, backend);
       const out: Record<string, string> = {};
       for (const [scopeName, sourceIds] of SCOPES) {
-        for (const offset of [0, 1, 5, 1_000_000, 42_000_000, LARGEST_SAFE_SCOPED_OFFSET]) {
-          for (const opts of [{}, { type: 'note' }]) {
-            try {
-              const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts });
-              out[`${scopeName} ${offset} ${JSON.stringify(opts)}`] = `ok ${rows.map((r) => r.slug).join(',')}`;
-            } catch (e) {
-              out[`${scopeName} ${offset} ${JSON.stringify(opts)}`] = `refused ${(e as Error).message}`;
+        for (const [limit, fit] of SCOPED_FIT) {
+          for (const offset of [0, 1, 5, 1_000_000, 42_000_000, fit]) {
+            for (const opts of [{}, { type: 'note' }]) {
+              try {
+                const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `ok ${rows.map((r) => r.slug).join(',')}`;
+              } catch (e) {
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `refused ${(e as Error).message}`;
+              }
             }
           }
         }
       }
-      expect(out['all pages 0 {}']).toStartWith('ok notes/');
+      expect(out['all pages 20 0 {}']).toStartWith('ok notes/');
       expect(Object.values(out).filter((v) => v.startsWith('refused'))).toEqual([]);
       return out;
     },
   );
 
   parityTest(
-    'searchVector with a source scope refuses an offset the SQL statements may not hold, naming the scoped offset limit',
+    'searchVector with a source scope refuses an offset plus window the SQL statements may not hold, naming the scoped window limit',
     { methods: ['searchVector'] },
     async (engine, backend) => {
       await seedScopes(engine, backend);
-      const OFFSETS = [SCOPED_OFFSET_LIMIT, 1.5e9, 2 ** 31, 2 ** 53, 1e21, Infinity];
+      // The first offset past each limit's fit, then offsets far past it.
+      const OFFSETS: Array<[number, number]> = [
+        ...SCOPED_FIT.map(([limit, fit]): [number, number] => [limit, fit + 1]),
+        ...[1.5e9, 2 ** 31, 2 ** 53, 1e21, Infinity].map((offset): [number, number] => [20, offset]),
+      ];
       if (backend === 'rust') {
         let last: unknown;
         for (const [, sourceIds] of SCOPES) {
-          for (const offset of OFFSETS) {
+          for (const [limit, offset] of OFFSETS) {
             for (const opts of [{}, { type: 'note' }]) {
-              const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
               expect(error).not.toBeNull();
               expect((error as { code?: string }).code).toBe('engine_capability_missing');
               expect((error as Error).message).toContain('42,949,672');
@@ -517,10 +525,10 @@ describe('engine parity: search', () => {
       for (const round of ['first call', 'after the count lands']) {
         if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
         for (const [scopeName, sourceIds] of SCOPES) {
-          for (const offset of OFFSETS) {
+          for (const [limit, offset] of OFFSETS) {
             let outcome: string;
             try {
-              const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds });
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds });
               outcome = `ok ${rows.length} rows`;
               expect(rows).toEqual([]);
             } catch (e) {
@@ -528,7 +536,7 @@ describe('engine parity: search', () => {
               outcome = `refused ${err.code ?? ''} ${err.message}`;
               expect(['22023', '22003']).toContain(err.code as string);
             }
-            evidence.push(`${backend} | ${scopeName} | ${round} | offset ${offset}: ${outcome}`);
+            evidence.push(`${backend} | ${scopeName} | ${round} | limit ${limit} offset ${offset}: ${outcome}`);
           }
         }
       }

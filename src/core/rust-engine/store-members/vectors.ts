@@ -51,14 +51,14 @@ const TAKES_IGNORED = [
 ] as const;
 
 /**
- * The lowest offset a source-scoped search is refused at: 2^31 / 50. The SQL engines walk the index for a scoped search
- * too, and set `hnsw.max_scan_tuples` to `(offset + window) * overfetch` as an int4, with an overfetch of up to 50 for a
- * small scope. Whether a given scoped search walks, and its overfetch, depend on the scope's share of the stored pages
- * (planner statistics and an asynchronous count), which the store does not estimate. So from this offset on the SQL
- * engines refuse in some states and answer an empty page in others; this engine refuses in all of them rather than
- * pick one. Below it every statement holds the offset and all engines agree.
+ * The largest offset plus candidate window a source-scoped search is answered at: 2^31 / 50. The SQL engines walk the
+ * index for a scoped search too, and set `hnsw.max_scan_tuples` to `(offset + max(limit * 5, 100)) * overfetch` as an
+ * int4, with an overfetch of up to 50 for a small scope. Whether a given scoped search walks, and its overfetch, depend
+ * on the scope's share of the stored pages (planner statistics and an asynchronous count), which the store does not
+ * estimate. So past this sum the SQL engines refuse in some states and answer an empty page in others; this engine
+ * refuses in all of them rather than pick one. Up to it every statement holds the offset and all engines agree.
  */
-const SCOPED_OFFSET_LIMIT = 42_949_672;
+const SCOPED_WINDOW_LIMIT = 42_949_672;
 
 /** The SQL module's source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */
 function sourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown[] | null {
@@ -126,6 +126,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     detail: o.detail === 'low' ? 'low' : null,
     language: o.language || null,
     symbolKind: o.symbolKind || null,
+    where_given: !!opts.where,
     source_ids: sourceScope(o),
     model,
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
@@ -134,8 +135,8 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     vector_legacy_guard: o.vectorLegacyGuard === true,
   };
   // A scoped search past the limit is refused by name, never answered with an empty page the SQL engines may not give.
-  if (options.source_ids && Number(o.offset || 0) >= SCOPED_OFFSET_LIMIT) {
-    refuseMember('searchVector', `source-scoped offset at or above ${SCOPED_OFFSET_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
+  if (options.source_ids && Number(o.offset || 0) + Math.max(limit * 5, 100) > SCOPED_WINDOW_LIMIT) {
+    refuseMember('searchVector', `source-scoped offset plus candidate window above ${SCOPED_WINDOW_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
   }
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
