@@ -219,6 +219,68 @@ merge5-0d9d72a61e/sweep/lane3-port5455/test_fix-wave-5-integration.test.ts.log	8
 merge5-0d9d72a61e/sweep/lane3-port5455/test_postgres-rls-scope-inventory.test.ts.log	1	0	
 merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-engine-special-json-members.test.ts.log	6	0	
 merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-owner-ipc.test.ts.log	50	0	
+merge6-88ec08ffa2/MERGE6.log			
+merge6-88ec08ffa2/boundary-m6.log			
+merge6-88ec08ffa2/clippy-m6.log			
+merge6-88ec08ffa2/gates/function-size.log			
+merge6-88ec08ffa2/gates/master-preserved.log			
+merge6-88ec08ffa2/gates/module-size.log			
+merge6-88ec08ffa2/gates/postgres-lanes.log			
+merge6-88ec08ffa2/gates/raw-sql-ratchet.log			
+merge6-88ec08ffa2/gates/regen-all.log			
+merge6-88ec08ffa2/gates/rust-ci-evidence.log	12	0	
+merge6-88ec08ffa2/gates/store-boundary-tests.log	281	0	
+merge6-88ec08ffa2/gates/store-boundary.log			
+merge6-88ec08ffa2/gates/typecheck.log			
+merge6-88ec08ffa2/gates/verify.log			
+merge6-88ec08ffa2/napi-m6.log			
+merge6-88ec08ffa2/regen-m6.log			
+merge6-88ec08ffa2/sweep/lane0-port5452/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_import-command.test.ts.log	9	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part7-repair33.test.ts.log	12	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part8-83-served.test.ts.log	8	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_take-trust-reads.test.ts.log	3	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-swap-failback.test.ts.log	32	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_part5-rule409-surface-absence.test.ts.log	2	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-engine-special-json-members.test.ts.log	6	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-owner-ipc.test.ts.log	50	0	
+merge6-88ec08ffa2/sweep/lane0-port5452/test_takes-reservation-callers.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	4	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part8-84-served.test.ts.log	5	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-surface-coverage.test.ts.log	22	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_fix-wave-5-integration.test.ts.log	8	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_part7-repair33-caller-bytes.test.ts.log	13	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_repair-explicit-only.test.ts.log	10	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_rust-engine-store-boundaries.test.ts.log	281	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_same-statements-helper.test.ts.log	4	0	
+merge6-88ec08ffa2/sweep/lane1-port5453/test_typed-preparation-read-members.test.ts.log	35	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_e2e_typed-preparation-reads-deadline-postgres.test.ts.log	9	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_derived-link-options.test.ts.log	11	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_rank-identity-members.test.ts.log	13	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-swap-cli.test.ts.log	63	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_n3-typed-read-guards.test.ts.log	24	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_persistence-bounded-reads.test.ts.log	6	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_repair-lost-fence-rows.test.ts.log	48	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane2-port5454/test_shadow-follow-seal.test.ts.log	108	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_e2e_typed-preparation-reads-guard-postgres.test.ts.log	48	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_export-bytes.test.ts.log	2	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_shared-skill-members.test.ts.log	20	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-swap-collation-report.test.ts.log	9	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_part5-rule409-reachable-guards.test.ts.log	2	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_persistence-preparation-memo-rule.test.ts.log	1	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-arm-harness.test.ts.log	13	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+merge6-88ec08ffa2/sweep/lane3-port5455/test_shadow-off-cost.test.ts.log	4	0	
 sweep-merge2/test_attendance-retrieval.test.ts.log	389	0	
 sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy

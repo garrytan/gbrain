@@ -1,0 +1,4 @@
+file	resolution
+docs/designs/RUST_STORE_CRATE_BOUNDARIES.md	5 Appendix A row hunks; took HEAD, then docrows-all.py (fmt() on EVERY row) against check-store-boundaries.mjs --edges on the merged tree; rewrote the 5 stale rows list_reads->cli_reads, link_queries->sources, facts->keyword, cli_reads->aliases, cli_reads->facts; result equals a2f5fed0c2 byte for byte (empty diff); 683 rows, 59 empty items cells (7b SF6 carry); 683 pairs, 8,900 sites
+internal/docs/designs/rust-engine/status.md	took --theirs, then bun run regen:all --goldens
+test/engine-parity/coverage.tsv	took --theirs, then bun test/engine-parity/coverage.ts --write (1461/1653)
