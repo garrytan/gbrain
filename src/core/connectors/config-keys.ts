@@ -31,7 +31,7 @@ export const doctorStaleHoursKey = () => 'connectors.doctor_stale_hours';
 export const autoSyncKey = (p: ConnectorProviderName) => `connectors.${p}.auto_sync`;
 export const authErrorAtKey = (p: ConnectorProviderName) => `connectors.${p}.auth_error_at`;
 
-export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed';
+export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed' | 'repair';
 /** Per-(provider, source) sync state. */
 export const connectorSourceKey = (p: ConnectorProviderName, sourceId: string, field: ConnectorSourceField) =>
   `connectors.${p}.source.${sourceId}.${field}`;

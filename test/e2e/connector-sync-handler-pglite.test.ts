@@ -1,17 +1,19 @@
 /**
  * connector-sync-handler e2e (PGLite) — the minion handler contract:
- * single-flight lock (already_in_progress, not a throw), terminal auth_required
+ * single-flight lock (defer on contention), terminal auth_required
  * returned (not thrown), and lock released so a later job proceeds.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { makeConnectorSyncHandler, connectorSyncLockId } from '../../src/core/minions/handlers/connector-sync.ts';
 import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import type { MinionJobContext } from '../../src/core/minions/types.ts';
+import { JobDeferredError } from '../../src/core/minions/errors.ts';
+import { MinionQueue } from '../../src/core/minions/queue.ts';
+import { buildConnectorSyncJobPayload } from '../../src/core/connectors/job-payload.ts';
 
 let engine: PGLiteEngine;
 let tmp: string;
@@ -24,11 +26,15 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await engine.disconnect();
+});
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
   if (prevHome === undefined) delete process.env.GBRAIN_HOME;
   else process.env.GBRAIN_HOME = prevHome;
 });
 beforeEach(async () => {
-  await resetPgliteState(engine);
+  await engine.executeRaw('DELETE FROM minion_jobs', []);
+  await engine.executeRaw("DELETE FROM config WHERE key LIKE 'connectors.%'", []);
   tmp = mkdtempSync(join(tmpdir(), 'gb-conn-handler-'));
   prevHome = process.env.GBRAIN_HOME;
   process.env.GBRAIN_HOME = tmp; // no credential on disk → runConnectorSync returns auth_required
@@ -55,6 +61,27 @@ function fakeJob(data: Record<string, unknown>): MinionJobContext {
 }
 
 describe('connector-sync handler', () => {
+  test('reuses only identical live, delayed or waiting syncs, never an expired lease or a completed row', async () => {
+    const queue = new MinionQueue(engine);
+    const payload = buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'work-src' });
+    const submit = (data = payload) => queue.add('connector-sync', data, { coalesce_params: true, coalesce_nonterminal: true });
+    const first = await submit();
+    expect(await submit()).toMatchObject({ id: first.id, coalesced: true });
+    for (const change of [{ sourceId: 'other-src' }, { provider: 'claude' as const }, { windowDays: 0 }, { embed: true },
+      { limit: 1 }, { maxRequests: 5 }, { deadlineSec: 20 }, { full: true }, { explicit: true }]) {
+      expect((await submit(buildConnectorSyncJobPayload({ ...payload, ...change }))).id).not.toBe(first.id);
+    }
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'delayed' WHERE id = $1", [first.id]);
+    expect(await submit()).toMatchObject({ id: first.id, coalesced: true });
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'active', claim_generation = claim_generation + 1, lock_until = now() + interval '5 minutes' WHERE id = $1", [first.id]);
+    expect(await submit()).toMatchObject({ id: first.id, coalesced: true });
+    await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() - interval '1 minute' WHERE id = $1", [first.id]);
+    const fresh = await submit();
+    expect(fresh.id).not.toBe(first.id);
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'completed' WHERE id = $1", [fresh.id]);
+    expect((await submit()).id).not.toBe(fresh.id);
+  });
+
   test('bad provider → parseParams throws', async () => {
     const handler = makeConnectorSyncHandler(engine);
     await expect(handler(fakeJob({ provider: 'bogus' }))).rejects.toThrow(/invalid provider/i);
@@ -72,13 +99,16 @@ describe('connector-sync handler', () => {
     await relock!.release();
   });
 
-  test('lock contention → already_in_progress (not a throw)', async () => {
+  test('lock contention defers another source, but never a disabled scheduled job', async () => {
     const held = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 5);
     expect(held).not.toBeNull();
     try {
-      const handler = makeConnectorSyncHandler(engine);
-      const r = (await handler(fakeJob({ provider: 'chatgpt', sourceId: 'default' }))) as { status: string };
-      expect(r.status).toBe('already_in_progress');
+      const handler = makeConnectorSyncHandler(engine, { lockContentionRetryMs: () => 250 });
+      const result = handler(fakeJob({ provider: 'chatgpt', sourceId: 'work-src', explicit: true }));
+      await expect(result).rejects.toBeInstanceOf(JobDeferredError);
+      await expect(result).rejects.toMatchObject({ reason: 'provider_sync_in_progress', retryInMs: 250 });
+      await engine.setConfig('connectors.chatgpt.auto_sync', 'false');
+      expect(await handler(fakeJob({ provider: 'chatgpt' }))).toMatchObject({ status: 'skipped', reason: 'auto_sync_off' });
     } finally {
       await held!.release();
     }

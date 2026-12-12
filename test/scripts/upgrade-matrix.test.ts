@@ -609,6 +609,70 @@ describe('GitHub fixture', () => {
 });
 
 describe('preservation and mixed-version snapshots (real PGLite)', () => {
+  test('checks live bytes across storage changes, global tiling and missing text even when unchanged', async () => {
+    const db = await PGlite.create();
+    try {
+      const snapshot = () => takeSnapshot(async (sql, params) => (await db.query(sql, params ?? [])).rows as Record<string, unknown>[], { catalog: false });
+      await db.exec(`
+        CREATE TABLE pages (id int, source_id text, slug text, title text, compiled_truth text, timeline text, content_hash text);
+        INSERT INTO pages VALUES (1,'work-src','note','[ 1 ]','é','row','stable');
+      `);
+      const inline = await snapshot();
+      expect(inline.content.pages!.rows[0]).toMatchObject({ title: '[ 1 ]', truth_sha256: createHash('sha256').update('é').digest('hex'), body_integrity: 'ok' });
+      await db.exec(`
+        ALTER TABLE pages ADD COLUMN body_storage text DEFAULT 'segmented', ADD COLUMN body_generation bigint DEFAULT 2, ADD COLUMN body_bytes bigint DEFAULT 5;
+        UPDATE pages SET compiled_truth = NULL, timeline = NULL;
+      `);
+      const missing = await snapshot();
+      expect(diffContent(missing, missing).some(d => d.where.includes('body_integrity'))).toBe(true);
+      await db.exec(`
+        CREATE TABLE page_body_manifest (page_id int, source_id text, seq int, region text, byte_start bigint, byte_len int, sha256 text, staging_id int, gen_from int, gen_to int);
+        CREATE TABLE page_segment_texts (source_id text, sha256 text, body bytea);
+        INSERT INTO page_body_manifest VALUES
+          (1,'work-src',0,'truth',0,2,'a',NULL,1,NULL),(1,'work-src',1,'timeline',2,3,'b',NULL,2,NULL),
+          (1,'work-src',1,'timeline',2,7,'old',NULL,1,2),(1,'work-src',2,'truth',5,1,'future',NULL,3,NULL),(1,'work-src',2,'truth',5,1,'stage',9,2,NULL);
+        INSERT INTO page_segment_texts VALUES ('work-src','a',convert_to('é','UTF8')), ('work-src','b',convert_to('row','UTF8'));
+      `);
+      expect(diffContent(inline, await snapshot())).toEqual([]);
+      await db.exec("UPDATE page_segment_texts SET body = 'new' WHERE sha256 = 'b'");
+      expect(diffContent(inline, await snapshot()).map(d => d.where)).toEqual(['pages ["work-src","note"] timeline_sha256']);
+      for (const change of [
+        "UPDATE page_body_manifest SET byte_start = 0 WHERE sha256 = 'b'",
+        "UPDATE page_body_manifest SET byte_start = 2 WHERE sha256 = 'b'; UPDATE page_segment_texts SET body = 'x' WHERE sha256 = 'b'",
+        "DELETE FROM page_segment_texts WHERE sha256 = 'b'",
+      ]) {
+        await db.exec(change);
+        const broken = await snapshot();
+        expect(diffContent(broken, broken).some(d => d.where.includes('body_integrity'))).toBe(true);
+      }
+    } finally { await db.close(); }
+  }, 60_000);
+
+  test('preserves duplicate facts and events, comparing prose literally and event references by source and slug', async () => {
+    const db = await PGlite.create();
+    try {
+      const snapshot = () => takeSnapshot(async (sql, params) => (await db.query(sql, params ?? [])).rows as Record<string, unknown>[], { catalog: false });
+      await db.exec(`
+        CREATE TABLE pages (id int, source_id text, slug text);
+        INSERT INTO pages VALUES (1,'work-src','note'), (2,'work-src','event');
+        CREATE TABLE timeline_entries (id int, page_id int, event_page_id int, date date, source text, summary text, detail text);
+        INSERT INTO timeline_entries SELECT n,1,2,'2026-01-01','calendar','[ 1 ]','example' FROM generate_series(1,2) n;
+        CREATE TABLE facts (id int, source_id text, entity_slug text, row_num int, source_markdown_slug text, fact text, context text);
+        INSERT INTO facts SELECT n,'work-src','entity',NULL,NULL,'[ 1 ]','[ 2 ]' FROM generate_series(1,2) n;
+        INSERT INTO facts SELECT n,'work-src','entity',1,'note','example','a' FROM generate_series(3,4) n;
+      `);
+      const before = await snapshot();
+      expect(before.content.timeline_entries!.rows[0]).toMatchObject({ date: '2026-01-01', summary: '[ 1 ]', event_slug: 'event', event_source_id: 'work-src' });
+      await db.exec('UPDATE pages SET id = 9 WHERE id = 2; UPDATE timeline_entries SET event_page_id = 9, id = 3 - id');
+      expect(diffContent(before, await snapshot())).toEqual([]);
+      await db.exec("DELETE FROM timeline_entries WHERE id = 1; DELETE FROM facts WHERE id IN (2,4); UPDATE facts SET context = '[2]' WHERE id = 1");
+      const after = await snapshot();
+      expect(diffContent(before, after).filter(d => d.kind === 'row_missing')).toHaveLength(4);
+      expect(diffContent(before, after, { allowAdded: () => true })).toHaveLength(4);
+      expect(diffContent(after, before, { allowAdded: () => true }).map(d => d.kind)).toEqual(['row_missing']);
+    } finally { await db.close(); }
+  }, 60_000);
+
   test('timestamps and bookkeeping changes are not differences; canonical changes are', async () => {
     const db = await PGlite.create();
     try {

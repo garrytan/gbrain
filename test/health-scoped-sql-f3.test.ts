@@ -13,6 +13,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { getHealth } from '../src/core/engine-sql/health.ts';
 import { renderFragment, sqlFragment } from '../src/core/engine-sql/fragment.ts';
 import type { LegacyUnscopedRead } from '../src/core/engine-sql/brands.ts';
@@ -110,6 +111,7 @@ describe('GST-6559 F3: scoped getHealth SQL plan and count accuracy (PGLite)', (
 const PG_URL = process.env.DATABASE_URL;
 describe.skipIf(!PG_URL)('GST-6559 F3: Postgres 16 EXPLAIN ANALYZE parity', () => {
   test('scoped uses index scan without excluded chunk scans; unscoped keeps hash-agg', async () => {
+    assertSafeE2eDatabaseUrl(PG_URL);
     const pg = new PostgresEngine();
     await pg.connect({ database_url: PG_URL! });
     try {

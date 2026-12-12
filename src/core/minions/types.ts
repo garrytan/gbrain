@@ -196,6 +196,7 @@ export interface MinionJobInput {
    * submits never coalesce regardless of this flag.
    */
   coalesce_params?: boolean;
+  coalesce_nonterminal?: boolean;
 
   // v12: scheduler polish
   /**

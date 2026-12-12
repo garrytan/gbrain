@@ -59,7 +59,7 @@ export interface JobInsertValues {
 export interface AdmitJobSpec {
   insert: JobInsertValues;
   /** Return the newest identical waiting row (same name, queue and payload hash) instead of inserting. */
-  paramCoalesce?: { paramHash: string; maxAgeHours: number | null } | null;
+  paramCoalesce?: { paramHash: string; maxAgeHours: number | null; nonterminal?: boolean } | null;
   /** Refuse when this many rows of the name already wait, across every queue. */
   quotaMaxWaiting?: number | null;
   /** Return an existing row when the (name, queue, source) scope is at its pending or waiting cap. */
@@ -170,8 +170,11 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
       `SELECT pg_advisory_xact_lock(hashtext('minion_admission:' || $1 || ':' || $2 || ':' || $3))`, [v.name, v.queue, paramHash]);
     const age = maxAgeHours != null ? sqlFragment`
               AND updated_at > now() - (${maxAgeHours} * interval '1 hour')` : sqlFragment``;
+    const status = spec.paramCoalesce.nonterminal
+      ? sqlFragment`(status IN ('waiting', 'delayed') OR (status = 'active' AND lock_until > now()))`
+      : sqlFragment`status = 'waiting'`;
     const { text, params } = renderFragment(sqlFragment`SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
-            WHERE name = ${v.name} AND queue = ${v.queue} AND status = 'waiting'
+            WHERE name = ${v.name} AND queue = ${v.queue} AND ${status}
               AND parent_job_id IS NULL
               AND data->>'__param_hash' = ${paramHash}${age}
             ORDER BY created_at DESC, id DESC
@@ -274,6 +277,9 @@ export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobS
       return await admitJob(tx, spec, policy);
     } catch (error) {
       if (!isEngineCapabilityRefusal(error)) throw error;
+      if (spec.paramCoalesce?.nonterminal) {
+        throw new Error('Nonterminal job coalescing requires SQL admission; this engine does not support it.', { cause: error });
+      }
       return await tx.admitJob(spec, policy);
     }
   });

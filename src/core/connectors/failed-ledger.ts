@@ -9,8 +9,8 @@
  * so new conversations cannot starve them. A quarantined entry waits
  * HOLD_BACKOFF_MS[n] (then HOLD_DAILY_MS) after each further failure — the
  * connector item-holds schedule, so connector retry timing is one policy.
- * A conversation the provider lists with a new updatedAt, and `--full`,
- * retry at once.
+ * Edits and uncapped full repairs retry at once. Bounded repairs leave
+ * quarantined items on backoff so older conversations also get a turn.
  *
  * Providers that route a detail fetch by organization (`routesByOrg`) record
  * the org with the entry. An entry written before orgs were recorded cannot
@@ -76,6 +76,7 @@ export interface FetchPlan {
   retries: ConversationStub[];
   /** Listed new work the `--limit` cap left for a later run. */
   capped: boolean;
+  remaining: number;
   skippedUnchanged: number;
   /** Quarantined, not due yet. */
   waiting: string[];
@@ -84,7 +85,7 @@ export interface FetchPlan {
 }
 
 /**
- * Decide what one run fetches. `--full` fetches every listed conversation;
+ * Decide what one run fetches. A full repair uses its own completed set;
  * retained failures it does not list are left to the caller (a complete
  * listing that omits them means the provider no longer has them).
  */
@@ -93,7 +94,10 @@ export function planConnectorFetch(input: {
   synced: Record<string, string>;
   failed: FailedLedger;
   full: boolean;
+  repairCompleted?: Record<string, string>;
+  repairFailed?: Record<string, number>;
   limit?: number;
+  bounded?: boolean;
   nowMs: number;
   routesByOrg: boolean;
 }): FetchPlan {
@@ -106,7 +110,21 @@ export function planConnectorFetch(input: {
   let skippedUnchanged = 0;
 
   for (const stub of input.stubs) {
-    if (input.full) { listed.push(stub); continue; }
+    if (input.full) {
+      const version = stub.updatedAt ?? '';
+      const completed = input.repairCompleted;
+      const entry = input.failed[stub.id];
+      if (completed && Object.prototype.hasOwnProperty.call(completed, stub.id) && completed[stub.id] === version) {
+        skippedUnchanged++;
+      } else if ((input.limit !== undefined || input.bounded) && completed &&
+        (((input.repairFailed?.[stub.id] ?? 0) >= QUARANTINE_ATTEMPTS && (!entry || entry.updatedAt === version)) ||
+         (entry?.updatedAt === version && isQuarantined(entry) && !isDue(entry, nowIso)))) {
+        waiting.push(stub.id);
+      } else {
+        listed.push(stub);
+      }
+      continue;
+    }
     if (stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     const entry = input.failed[stub.id];
     if (entry && entry.updatedAt === (stub.updatedAt ?? '') && isQuarantined(entry)) {
@@ -133,7 +151,7 @@ export function planConnectorFetch(input: {
     take = Math.min(listed.length, input.limit - reserved);
     retries = retries.slice(0, input.limit - take);
   }
-  return { listed: listed.slice(0, take), retries, capped: take < listed.length, skippedUnchanged, waiting, held };
+  return { listed: listed.slice(0, take), retries, capped: take < listed.length, remaining: listed.length - take, skippedUnchanged, waiting, held };
 }
 
 export async function readFailedLedger(engine: BrainEngine, provider: ConnectorProviderName, sourceId: string): Promise<FailedLedger> {
@@ -147,6 +165,9 @@ export async function readFailedLedger(engine: BrainEngine, provider: ConnectorP
   }
 }
 
+export const connectorTargetArgv = (sourceId: string, brainId?: string): string[] =>
+  ['--source', sourceId, ...(brainId && brainId !== 'host' ? ['--brain', brainId] : [])];
+
 /** The full-repair command a held or pruned failure needs (it re-downloads the whole history; ask first). */
-export const fullSyncArgv = (provider: ConnectorProviderName, sourceId: string): string[] =>
-  ['gbrain', 'connectors', 'sync', provider, '--full', '--source', sourceId];
+export const fullSyncArgv = (provider: ConnectorProviderName, sourceId: string, brainId?: string): string[] =>
+  ['gbrain', 'connectors', 'sync', provider, '--full', ...connectorTargetArgv(sourceId, brainId)];

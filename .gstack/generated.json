@@ -26,6 +26,21 @@
       ]
     },
     {
+      "id": "bundled-catalogs",
+      "command": "bun run scripts/generate-bundled-catalogs.ts",
+      "outputs": [
+        "src/core/recipes/bundled-recipes.generated.ts",
+        "src/core/skillpack/bundled-extra-skills.generated.ts"
+      ],
+      "inputs": [
+        "openclaw.plugin.json",
+        "recipes/*.md",
+        "skills/*/SKILL.md",
+        "src/core/skills/bundled-skills.generated.ts",
+        "scripts/generate-bundled-catalogs.ts"
+      ]
+    },
+    {
       "id": "llms",
       "command": "bun run scripts/build-llms.ts",
       "outputs": [

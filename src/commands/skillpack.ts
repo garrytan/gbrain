@@ -240,7 +240,7 @@ export async function runSkillpack(args: string[]): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// list  — unchanged from v0.32; lightly reformatted
+// list
 // ---------------------------------------------------------------------------
 
 async function cmdList(args: string[]): Promise<void> {
@@ -249,29 +249,9 @@ async function cmdList(args: string[]): Promise<void> {
     process.exit(0);
   }
   const json = args.includes('--json');
-  const gbrainRoot = findGbrainOrDie();
-  let manifest;
-  try {
-    manifest = loadBundleManifest(gbrainRoot);
-  } catch (err) {
-    console.error(`skillpack list: ${(err as Error).message}`);
-    process.exit(2);
-  }
-  const slugs = bundledSkillSlugs(manifest);
+  const { embeddedManifest: manifest, embeddedSlugs: slugs, embeddedSkillEntry } = await import('../core/skillpack/embedded-catalog.ts');
   if (json) {
-    const entries = slugs.map(slug => {
-      const skillMd = join(gbrainRoot, 'skills', slug, 'SKILL.md');
-      let description: string | null = null;
-      if (existsSync(skillMd)) {
-        const body = readFileSync(skillMd, 'utf-8');
-        const fm = body.match(/^---\n([\s\S]*?)\n---/);
-        if (fm) {
-          const descMatch = fm[1].match(/^description:\s*["']?([^\n"']+)/m);
-          if (descMatch) description = descMatch[1].trim();
-        }
-      }
-      return { name: slug, description };
-    });
+    const entries = slugs.map(embeddedSkillEntry);
     console.log(JSON.stringify({ name: manifest.name, version: manifest.version, skills: entries }, null, 2));
   } else {
     console.log(`${manifest.name} ${manifest.version} bundle — ${slugs.length} skills:`);

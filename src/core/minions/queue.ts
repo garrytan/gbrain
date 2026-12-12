@@ -275,14 +275,9 @@ export class MinionQueue {
 
     // Admission policy (param-coalescing + name-global quota). Resolved
     // OUTSIDE the transaction (60s in-process cache; fail-open to defaults).
-    // Parented submits never coalesce: fanout children belong to their
-    // parent's bookkeeping/aggregator — returning some other child would
-    // corrupt child_done accounting. opts.coalesce_params overrides per call.
+    // Parented submits never coalesce: reusing another child would corrupt child_done accounting.
     const policy = await resolveAdmissionPolicy(this.engine, jobName);
-    // An EMPTY payload (after excluding the hash key itself) carries no
-    // dedupe signal — two no-param submits are more likely distinct
-    // placeholder/scaffolding jobs than a runaway producer (which always
-    // carries a prompt). Never coalesce those.
+    // An empty payload carries no dedupe signal. Never coalesce those.
     // A caller-supplied idempotency_key also disables param-coalescing:
     // producer-owned idempotency is the STRONGER contract ("this exact key
     // maps to this exact row"), and a param-coalesce hit would return a row
@@ -364,7 +359,10 @@ export class MinionQueue {
       },
       // Age-bounded to ttl/2: coalescing onto a nearly-TTL-expired row would silently kill the fresh intent (round-2 V7).
       paramCoalesce: coalesceActive && paramHash
-        ? { paramHash, maxAgeHours: policy.ttlWaitingHours != null ? policy.ttlWaitingHours / 2 : null }
+        ? {
+            paramHash, maxAgeHours: policy.ttlWaitingHours != null ? policy.ttlWaitingHours / 2 : null,
+            ...(opts?.coalesce_params && opts.coalesce_nonterminal ? { nonterminal: true } : {}),
+          }
         : null,
       quotaMaxWaiting: policy.quotaMaxWaiting ?? null,
       // Multi-source scope: both payload spellings (camelCase sourceId, snake_case source_id) are read.

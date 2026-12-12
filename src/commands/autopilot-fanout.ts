@@ -781,8 +781,7 @@ export async function dispatchGlobalMaintenance(
  * provider that has a credential AND `connectors.<p>.auto_sync` truthy AND no
  * `auth_error_at` newer than the credential's `savedAt` (a dead cookie must not
  * burn job slots), submit a `connector-sync` job when the last sync is older
- * than `connectors.sync_floor_min` (default 1440). Idempotency-keyed +
- * maxPending:1 so a slow sync never stacks.
+ * than `connectors.sync_floor_min` (default 1440). Reuse identical in-flight work.
  */
 export async function maybeDispatchConnectorSyncs(
   engine: BrainEngine,
@@ -794,6 +793,7 @@ export async function maybeDispatchConnectorSyncs(
   const nowMs = opts.nowMs ?? Date.now();
 
   const { connectorProviderNames } = await import('../core/connectors/registry.ts');
+  const { buildConnectorSyncJobPayload } = await import('../core/connectors/job-payload.ts');
   const { loadCredential } = await import('../core/connectors/credentials.ts');
   const {
     autoSyncKey,
@@ -829,13 +829,13 @@ export async function maybeDispatchConnectorSyncs(
 
     const job = await queue.add(
       'connector-sync',
-      { provider, sourceId },
+      buildConnectorSyncJobPayload({ provider, sourceId }),
       {
         queue: 'default',
-        idempotency_key: `connector-sync:${provider}:${opts.slot}`,
+        coalesce_params: true,
+        coalesce_nonterminal: true,
         max_attempts: 2,
         timeout_ms: opts.timeoutMs,
-        maxPending: 1,
       },
     );
     if (job.coalesced) {

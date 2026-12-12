@@ -38,7 +38,7 @@ gbrain config set connectors.chatgpt.auto_sync true
 gbrain autopilot --install
 ```
 
-A usage error (no provider, an unknown provider, or `--source` without a
+A usage error (no provider, an unknown provider or flag, or `--source` without a
 value) exits 2 with an `invalid_params` error; under `--json` it is one
 envelope whose `fix` is the corrected command (`gbrain connectors sync --help`
 prints the usage).
@@ -127,7 +127,8 @@ ledger until it imports, even after the watermark passes it and the provider
 stops listing it. Each sync retries up to 10 due failures by id, oldest first,
 and keeps slots for them under `--limit`. A quarantined conversation waits 1
 hour, then 6 hours, then a day between attempts; an edit at the
-provider or `--full` retries it at once. While any conversation is
+provider or an uncapped `--full` retries it at once. Under `--limit`, a repair
+skips quarantined items still on backoff so other conversations get a turn. While any conversation is
 unresolved, the sync status is `partial` and the result counts `unresolved`;
 `gbrain connectors status <provider> --json` lists each one with its next
 retry time, and `gbrain doctor` warns that the archive is incomplete. Aborting
@@ -217,6 +218,9 @@ while the job waited. Only an explicit `gbrain connectors sync <provider>`
 
 On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 `--background` submits a `connector-sync` minion job (single-flight per provider).
+An identical waiting, delayed or actively leased job is reused. A different source
+or set of options gets its own job and waits for the provider to be free.
+`--background --json` reports `queued` or `reused` and `job_id` in each result.
 
 ## Config keys
 
@@ -227,9 +231,10 @@ On PGLite (the default engine, no worker daemon) sync runs inline; on Postgres,
 | `connectors.embed_kickoff_min_pages` | `25` | Embed backfill after a run importing ≥ this many pages. |
 | `connectors.doctor_stale_hours` | `72` | `gbrain doctor` flags a stalled auto-sync past this. |
 | `connectors.<p>.auto_sync` | off | Opt-in scheduled sync for a provider. |
-| `connectors.<p>.last_sync_at` | — | Stamped each run (staleness gate). |
+| `connectors.<p>.source.<id>.last_sync_at` | — | Stamped each run (staleness gate). |
 | `connectors.<p>.auth_error_at` | — | Stamped on a dead credential. |
-| `connectors.<p>.watermark_iso` | — | Incremental watermark. |
+| `connectors.<p>.source.<id>.watermark_iso` | — | Incremental watermark. |
+| `connectors.<p>.source.<id>.repair` | — | Active full repair, completed conversations and bounds. |
 
 Env override for a credential (incident escape hatch):
 `GBRAIN_CONNECTOR_<PROVIDER>_COOKIE` / `_TOKEN`.
@@ -266,12 +271,23 @@ provider together). Both are checked before each request and before each retry
 wait, so a run never starts a request after its deadline. ChatGPT's token refresh
 goes through the same client: it is paced and counted like any other request.
 
-A run that stops at a bound keeps what it imported, leaves the watermark where it
-was and records no failure against the conversations it did not reach. Continue
-with `gbrain connectors sync <provider>` without `--full`: conversations already
-imported are skipped, so each run gets further. (`--full` fetches every listed
-conversation again, so a history larger than the ceiling never completes in one
-`--full` run.)
+A run that stops at a bound keeps what it imported, holds the watermark and
+records no failure against conversations it did not reach. **Exit 11** means
+run the printed `resume_command` (or execute `resume_argv` directly). It keeps
+the source, mounted brain and bounds, for example
+`gbrain connectors sync chatgpt --source work-src --brain work --limit 50`.
+`remaining_listed` counts only work the provider has listed so far.
+
+An unfinished `--full` repair resumes automatically for that provider and
+source, even on a scheduled sync. It lists the whole history but skips versions
+completed in this repair, not versions recorded before it began. Repeating
+`--full` also resumes until the repair finishes. Omitted bounds are inherited;
+pass a new value to override one. A preview never changes the checkpoint.
+If listing alone uses up the budget, `no_progress: true` and **exit 1** mean
+do not loop: raise `--max-requests` or `--deadline` in the printed command.
+To return to incremental sync, run `gbrain connectors sync chatgpt --source
+work-src --brain work --cancel-repair`. Cancellation needs no credentials,
+keeps imported pages and clears only that repair.
 
 ## Feasibility caveat (Cloudflare)
 
@@ -298,7 +314,7 @@ the export-file lane (`conversation-archive`) — it always works.
 | Symptom | Cause | Fix | Who acts | Consent | Verify |
 |---|---|---|---|---|---|
 | `forbidden` | Cloudflare/bot challenge on server-side fetch | Use the official export + `gbrain transcripts ingest` | user (downloads the export); agent ingests it | none | `gbrain connectors status --json` |
-| `partial` with `stopReason: max_requests` or `deadline` | the run reached its request ceiling, `--max-requests` or `--deadline` ([request bounds](#request-bounds)) | Run `gbrain connectors sync <provider>` again, without `--full`; imported conversations are skipped | agent | `credentials` | `gbrain connectors status --json` |
+| `partial` after `--limit`, `max_requests` or `deadline` | the run reached a [bound](#request-bounds) | On exit 11 run the exact `resume_command`; on `no_progress` raise the bound or use `--cancel-repair` for that source instead | agent | `credentials` for a resume | `gbrain connectors status --json` |
 | `connectors sync --all` prints `Skipped <p>: connectors.<p>.auto_sync is off` | that provider's owner has not opted in to unattended sync | Nothing, or sync it once explicitly with `gbrain connectors sync <p>`; `gbrain config set connectors.<p>.auto_sync true` opts in | user (decides on unattended sync) | `credentials` | `gbrain config get connectors.<p>.auto_sync` |
 | `rate_limited` | the provider kept answering 429 after four retries, or asked for a wait over two minutes | Wait, then re-run; the next sync resumes where this one stopped. Don't loop it | agent | `credentials` | `gbrain connectors status --json` |
 | `auth_required` with "cannot carry" in the hint | the saved cookie or token holds a line break, control or non-ASCII character (`invalid_header_value`); nothing was sent | Re-copy the Cookie header on one line, `gbrain connectors auth` | user (copies the cookie) | `credentials` | `gbrain connectors status --json` |

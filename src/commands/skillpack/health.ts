@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import { autoDetectSkillsDirReadOnly } from '../../core/repo-root.ts';
-import { bundledSkillSlugs, findGbrainRoot, loadBundleManifest } from '../../core/skillpack/bundle.ts';
+import { embeddedSlugs } from '../../core/skillpack/embedded-catalog.ts';
 import { computeSkillHealth, parseSkillBudgets, registeredSkillSurface, skillHealthSummary, type SkillHealthReport } from '../../core/skill-health.ts';
 import { resolveAbs } from './shared.ts';
 
@@ -29,15 +29,9 @@ no skills folder is found.`;
 
 /** Health for one skills folder, with the bundle's budgets and slugs when a bundle is found. */
 export function skillHealthFor(skillsDir: string, only?: string): SkillHealthReport {
-  const gbrainRoot = findGbrainRoot();
-  const budgetsPath = gbrainRoot ? join(gbrainRoot, 'skills', 'skill-budgets.tsv') : null;
-  const budgets = budgetsPath && existsSync(budgetsPath) ? parseSkillBudgets(readFileSync(budgetsPath, 'utf8')).rows : new Map();
-  let bundled = new Set<string>();
-  try {
-    if (gbrainRoot) bundled = new Set(bundledSkillSlugs(loadBundleManifest(gbrainRoot)));
-  } catch {
-    // A broken bundle manifest leaves only managed folders checkable.
-  }
+  const budgetsPath = join(import.meta.dir, '../../../skills/skill-budgets.tsv');
+  const budgets = existsSync(budgetsPath) ? parseSkillBudgets(readFileSync(budgetsPath, 'utf8')).rows : new Map();
+  const bundled = new Set(embeddedSlugs);
   return computeSkillHealth({ skillsDir, surface: registeredSkillSurface(), budgets, bundled, only });
 }
 

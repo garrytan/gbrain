@@ -13,14 +13,18 @@
 
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../../cli/command-table.ts';
-import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
+import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
+import { brainRoutingArgs } from '../../core/brain-resolver.ts';
+import { shellQuote } from '../../core/agent-output.ts';
 import { createProgress } from '../../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../../core/cli-options.ts';
 import { runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { loadCredential } from '../../core/connectors/credentials.ts';
-import { autoSyncKey, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
+import { autoSyncKey, connectorSourceKey, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
+import { connectorTargetArgv } from '../../core/connectors/failed-ledger.ts';
+import { buildConnectorSyncJobPayload } from '../../core/connectors/job-payload.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
 import type { ConnectorProviderName } from '../../core/connectors/types.ts';
@@ -28,6 +32,7 @@ import { flagValueError, intFlagValue } from '../../cli/flag-values.ts';
 import { usageError } from '../../cli/cli-error.ts';
 
 interface SyncFlags {
+  cancelRepair?: boolean;
   full: boolean;
   dryRun: boolean;
   limit?: number;
@@ -59,6 +64,7 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--all') flags.all = true;
+    else if (a === '--cancel-repair') flags.cancelRepair = true;
     else if (a === '--full') flags.full = true;
     else if (a === '--dry-run') flags.dryRun = true;
     else if (a === '--embed') flags.embed = true;
@@ -70,12 +76,14 @@ function parseFlags(args: string[]): { provider: string; providerIndex: number; 
     else if (a === '--max-requests') flags.maxRequests = intFlagValue(args[++i], '--max-requests', { min: 1, max: MAX_CONNECTOR_REQUESTS_PER_RUN, example: 500 });
     else if (a === '--deadline') flags.deadlineSec = deadlineFlagValue(args[++i]);
     else if (a === '--source') flags.source = args[++i];
-    else if (!a.startsWith('-')) { provider = a; providerIndex = i; }
+    else if (a.startsWith('-')) throw syncUsageError(`Unknown flag '${a}'.`, { argv: ['gbrain', 'connectors', 'sync', '--help'], inputs: [] });
+    else if (provider) throw syncUsageError('Name only one connector provider.', { argv: ['gbrain', 'connectors', 'sync', '--help'], inputs: [] });
+    else { provider = a; providerIndex = i; }
   }
   return { provider, providerIndex, flags };
 }
 
-const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--json]';
+const SYNC_USAGE = 'gbrain connectors sync <chatgpt|claude>|--all [--full] [--dry-run] [--limit N] [--window-days N] [--max-requests N] [--deadline 30m] [--source id] [--embed] [--background] [--cancel-repair] [--json]';
 
 /** Agent contract v1: usage errors are `invalid_params` (exit 2, one `--json` envelope) naming the usage and the fix. */
 function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ name: string; how: string }> }) {
@@ -85,7 +93,14 @@ function syncUsageError(message: string, fix: { argv: string[]; inputs: Array<{ 
   });
 }
 
-export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
+function syncExit(r: ConnectorSyncResult): 0 | 1 | 11 {
+  if (r.status === 'success' || r.status === 'nothing_new' || r.status === 'dry_run') return 0;
+  if (r.status !== 'partial' || r.noProgress || r.stopReason === 'consecutive_fetch_failures' ||
+      r.fetchErrors || r.ingest?.errored || r.unresolved || r.listComplete === false) return 1;
+  return r.stopReason === 'max_requests' || r.stopReason === 'deadline' || r.capped ? 11 : 1;
+}
+
+export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], dispatch: Partial<Pick<CliDispatchContext, 'makeContext' | 'dbMarkerBrainId'>> = {}): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage: ${SYNC_USAGE}`);
     return;
@@ -99,10 +114,18 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
   }
 
   const { provider, providerIndex, flags } = parseFlags(args);
+  if (flags.cancelRepair && (flags.dryRun || flags.full || flags.background)) {
+    throw syncUsageError('Cancel a repair separately from a sync or preview.', { argv: ['gbrain', 'connectors', 'sync', '--help'], inputs: [] });
+  }
+  const sourceId = flags.source ?? ((await engine.getConfig(sourceIdKey())) || 'default');
+  const selectedBrain = getCliOptions().brain ?? dispatch.dbMarkerBrainId?.() ?? brainRoutingArgs()[1];
+  const brainId = selectedBrain === 'host' ? undefined : selectedBrain;
 
   // Resolve the target provider set.
   let providers: ConnectorProviderName[];
-  if (flags.all) {
+  if (flags.all && flags.cancelRepair) {
+    providers = connectorProviderNames();
+  } else if (flags.all) {
     // Only providers that have a credential (env or file) are worth syncing.
     const credentialed = connectorProviderNames().filter((p) => loadCredential(p) !== null);
     if (credentialed.length === 0) {
@@ -114,7 +137,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
     providers = [];
     for (const p of credentialed) {
       if (isTruthy(await engine.getConfig(autoSyncKey(p)))) providers.push(p);
-      else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`gbrain connectors sync ${p}\` syncs it explicitly).`);
+      else console.error(`Skipped ${p}: connectors.${p}.auto_sync is off (\`${shellQuote(['gbrain', 'connectors', 'sync', p, ...connectorTargetArgv(sourceId, brainId)])}\` syncs it explicitly).`);
     }
   } else if (isConnectorProviderName(provider)) {
     providers = [provider];
@@ -126,14 +149,25 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
     });
   }
 
-  const sourceId = flags.source ?? (await engine.getConfig(sourceIdKey())) ?? 'default';
-  const results: ConnectorSyncResult[] = [];
+  const results: Array<ConnectorSyncResult | Record<string, unknown>> = [];
+  let verdict: 0 | 1 | 11 = 0;
   const deadlineAt = flags.deadlineSec !== undefined ? Date.now() + flags.deadlineSec * 1000 : undefined;
 
   for (const p of providers) {
+    if (flags.cancelRepair) {
+      const key = connectorSourceKey(p, sourceId, 'repair');
+      const cancelled = !!(await engine.getConfig(key));
+      if (cancelled) await engine.setConfig(key, '');
+      results.push({ provider: p, source_id: sourceId, status: cancelled ? 'cancelled' : 'no_active_repair', cancelled, repair_active: false });
+      if (!flags.json) console.log(`${p} (${sourceId}): ${cancelled ? 'Cancelled repair.' : 'No active repair.'}`);
+      continue;
+    }
     if (flags.background && !flags.dryRun) {
       const submitted = await submitBackground(engine, p, sourceId, flags);
-      if (submitted) continue; // job queued (Postgres); else fell through to inline
+      if (submitted) {
+        results.push(submitted);
+        continue;
+      }
     }
     const reporter = createProgress(cliOptsToProgressOptions(getCliOptions()));
     reporter.start(`connector.sync.${p}`);
@@ -142,6 +176,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
         context: flags.dryRun ? undefined : await dispatch.makeContext?.(engine, { source: sourceId }),
         provider: p,
         sourceId,
+        brainId,
         full: flags.full,
         dryRun: flags.dryRun,
         limit: flags.limit,
@@ -149,19 +184,23 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
         embed: flags.embed,
         maxRequests: flags.maxRequests,
         deadlineAt,
+        deadlineSec: flags.deadlineSec,
         onProgress: (pr) => reporter.heartbeat(`${pr.phase}: listed ${pr.listed}, fetched ${pr.fetched}, imported ${pr.imported}`),
       });
       results.push(r);
+      const exit = syncExit(r);
+      if (exit === 1 || verdict === 0) verdict = exit;
       reporter.finish();
       if (!flags.json) printResult(r);
     } catch (e) {
       reporter.finish();
       console.error(`connector sync ${p} failed: ${e instanceof Error ? e.message : String(e)}`);
-      setCliExitVerdict(1);
+      verdict = 1;
     }
   }
 
-  if (flags.json) console.log(JSON.stringify({ results }, null, 2));
+  if (flags.json) await writeJsonDocument(JSON.stringify({ results }, null, 2));
+  setCliExitVerdict(verdict);
 }
 
 async function submitBackground(
@@ -169,24 +208,22 @@ async function submitBackground(
   provider: ConnectorProviderName,
   sourceId: string,
   flags: SyncFlags,
-): Promise<boolean> {
+) {
   if (engine.kind !== 'postgres') {
     console.error(`(${provider}) --background needs Postgres (PGLite has no worker daemon); running inline.`);
     return false;
   }
   const { MinionQueue } = await import('../../core/minions/queue.ts');
+  const { defaultTimeoutMsFor } = await import('../../core/minions/handler-timeouts.ts');
   const queue = new MinionQueue(engine);
-  const slot = new Date().toISOString().slice(0, 13); // hour bucket
+  const payload = buildConnectorSyncJobPayload({ ...flags, provider, sourceId, explicit: !flags.all });
   const job = await queue.add(
     'connector-sync',
-    {
-      provider, sourceId, full: flags.full, limit: flags.limit, maxRequests: flags.maxRequests,
-      deadlineSec: flags.deadlineSec, explicit: !flags.all,
-    },
-    { idempotency_key: `connector-sync:${provider}:${slot}`, max_attempts: 2 },
+    payload,
+    { coalesce_params: true, coalesce_nonterminal: true, max_attempts: 2, timeout_ms: defaultTimeoutMsFor('connector-sync') ?? undefined },
   );
-  console.log(`Queued connector-sync for ${provider} (job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
-  return true;
+  if (!flags.json) console.log(`${job.coalesced ? 'Reused existing' : 'Queued'} connector-sync for ${provider} (${sourceId}, job ${job.id}). Track with \`gbrain jobs get ${job.id}\`.`);
+  return { ...payload, source_id: sourceId, status: job.coalesced ? 'reused' : 'queued', coalesced: Boolean(job.coalesced), job_id: job.id };
 }
 
 function printResult(r: ConnectorSyncResult): void {
