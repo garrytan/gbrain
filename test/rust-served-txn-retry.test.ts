@@ -51,6 +51,9 @@ let losses = 0;
 /** Calls inside a transaction the fake fails with the store's write_conflict (a transaction it doomed) before one goes through. */
 let doomed = 0;
 const committed: string[] = [];
+/** The same committed writes with the fake transaction that took each: the Nth `transaction` call the server made (1-based, in call order). */
+const committedBy: Array<{ slug: string; txn: number }> = [];
+let txnSeq = 0;
 /** Per server transaction: the age and lost keys it started from (the rerun state the brain server carried in). */
 const started: Array<{ age: number; keys: string[] }> = [];
 let nextAge = 0;
@@ -71,6 +74,7 @@ const fake = {
   // The optimistic engine on a lost commit: nothing of the run is kept, and the callback runs again (at most 8 more).
   transaction: async (fn: (tx: unknown) => Promise<unknown>, opts?: TransactionOptions) => {
     // As the optimistic engine does: start from the rerun state the server carries in, keep the first run's age.
+    const txn = ++txnSeq;
     const rerun = transactionRerunOf(opts);
     started.push({ age: rerun.age.value ?? nextAge + 1, keys: [...rerun.keys].sort() });
     rerun.age.value ??= ++nextAge;
@@ -88,6 +92,7 @@ const fake = {
       });
       if (losses > 0) { losses--; rerun.keys.add(`6d2a${String(started.length).padStart(2, '0')}`); if (attempt > 8) throw Object.assign(new Error('contention'), { code: 'revision_conflict' }); continue; }
       committed.push(...writes);
+      committedBy.push(...writes.map(slug => ({ slug, txn })));
       return value;
     }
   },
@@ -112,7 +117,7 @@ afterAll(async () => {
 });
 
 const undo: Array<() => void> = [];
-afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; rollbackLostCommit = false; rollbackWriteConflict = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
+afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; rollbackLostCommit = false; rollbackWriteConflict = false; losses = 0; doomed = 0; committed.length = 0; committedBy.length = 0; txnSeq = 0; outside.length = 0; started.length = 0; });
 
 async function servedEngine(): Promise<BrainEngine> {
   const engine = { kind: 'rust', capabilities: new Set<string>() };
@@ -289,5 +294,8 @@ describe('two served engines with nested callbacks inside each other (carbon rou
       a.transaction(async atx => atx.transaction(async () => { await btx.putPage('notes/two-engines', {} as never); return 'written'; }))))
       .then(value => value, (error: { code?: unknown; message?: unknown }) => ({ code: error.code, message: error.message }));
     expect({ outcome, committed: committed.includes('notes/two-engines') }).toEqual({ outcome: 'written', committed: true });
+    // The server opened four transactions, in order: B's outer (1), B's nested (2), A's outer (3), A's nested (4). The write went to
+    // B's nested transaction, not to B's enclosing one (which a slug-membership check on `committed` cannot tell apart).
+    expect({ opened: txnSeq, writes: committedBy.filter(w => w.slug === 'notes/two-engines') }).toEqual({ opened: 4, writes: [{ slug: 'notes/two-engines', txn: 2 }] });
   });
 });
