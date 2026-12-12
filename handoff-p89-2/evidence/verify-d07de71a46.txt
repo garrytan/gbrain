@@ -1,0 +1,27 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=400s, logs=/tmp/gbrain-verify-gLwANL)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 50s, typecheck 49s, check:newlines 30s, check:module-size 29s, check:test-placeholders 19s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: check:engine-sql-brands
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:engine-sql-brands (rc=1) ---
+$ bun scripts/check-engine-sql-brands.ts
+FAIL: src/core/engine-sql/part7b-71a-facade.ts:17 double cast 'as unknown as { preparationRead?: (run: (exec: SqlExecutor) => Promise<T>) => Promise<T> }' onto an executor type
+      Fix: build the executor with pgliteExecutor() / postgresExecutor() and brand it with scopedRead() / unscopedExecutor()
+FAIL: src/core/engine-sql/part7b-74-a2-facade.ts:24 double cast 'as unknown as { preparationRead?: (fn: (exec: SqlExecutor) => Promise<T>) => Promise<T>; _pageTransaction?: unknown }' onto an executor type
+      Fix: build the executor with pgliteExecutor() / postgresExecutor() and brand it with scopedRead() / unscopedExecutor()
+Why:  ScopedRead / LegacyUnscopedRead record how master scoped each read (RLS, #1794); a forged or widely imported brand silently changes scoping (EO4).
+See:  docs/ci-guards.md#engine-sql-brands
+check-engine-sql-brands: 2 violation(s)
+error: script "check:engine-sql-brands" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=68s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-gLwANL (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
