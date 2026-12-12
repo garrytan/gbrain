@@ -564,6 +564,7 @@ test/hermes-clarify-transcripts-7396.test.ts
 test/hidden-citation-alias-vector.serial.test.ts
 test/hidden-citation-allowed-writer.test.ts
 test/hidden-citation-chunk-paging.test.ts
+test/hidden-citation-cite-existence.test.ts
 test/hidden-citation-cjk-timeout.test.ts
 test/hidden-citation-delivery-decorations.test.ts
 test/hidden-citation-evidence-wrapper.serial.test.ts
