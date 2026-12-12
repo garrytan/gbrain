@@ -96,10 +96,21 @@ const TIMELINE_DEFAULTS = {
   last_write_principal_kind: null, last_write_principal_id: null, last_written_at: null, trust_tier: 'unknown', write_origin: null,
 } as const;
 
-/** A timeline row. The entry's `date` (a calendar day, "2026-03-04") reads back as the Date at that day's midnight UTC, as PGLite's DATE column does. */
+/** PGLite's `timeline_entries` column order (`SELECT te.*`), so a stringified row has the same key order. */
+const TIMELINE_COLUMNS = ['id', 'page_id', 'date', 'source', 'summary', 'detail', 'event_page_id', 'created_at',
+  ...Object.keys(TIMELINE_DEFAULTS), 'origin'];
+
+/**
+ * A timeline row, keyed in PGLite's column order (any other key the store adds follows). The entry's `date` (a
+ * calendar day, "2026-03-04") reads back as the Date at that day's midnight UTC, as PGLite's DATE column does, and the
+ * stamps read back as Dates (milliseconds), as PGLite's timestamptz columns do.
+ */
 export function toTimelineEntry<T extends object>(entry: T): T {
-  const row = { ...TIMELINE_DEFAULTS, ...withDates(entry, ['created_at']) } as Record<string, unknown>;
-  if (typeof row.date === 'string') row.date = new Date(`${row.date.slice(0, 10)}T00:00:00.000Z`);
+  const merged = { ...TIMELINE_DEFAULTS, ...withDates(entry, ['created_at', 'last_written_at']) } as Record<string, unknown>;
+  if (typeof merged.date === 'string') merged.date = new Date(`${merged.date.slice(0, 10)}T00:00:00.000Z`);
+  const row: Record<string, unknown> = {};
+  for (const key of TIMELINE_COLUMNS) if (key in merged) row[key] = merged[key];
+  for (const key of Object.keys(merged)) if (!(key in row)) row[key] = merged[key];
   return row as T;
 }
 

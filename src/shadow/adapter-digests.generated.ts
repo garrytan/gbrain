@@ -35,7 +35,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
-  ["store-codec.ts", "947fc3103fa3cfbf45f19bbc48907900d968646219950bc61065fabeab8d5674"],
+  ["store-codec.ts", "0008af0ef6987ad2c472694252fa99bd6dba61e7e25942898b77290dfd5723c3"],
 
   ["store-errors.ts", "3da9a4e6f3e44528ed5aa4a1da74b6b74c4931cd5641a5ead427856025fa4230"],
 
