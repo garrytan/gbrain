@@ -48,15 +48,17 @@ export async function interruptBackfills(tx: Executor, rows: Record<string, unkn
     const attempts = (row.progress as { spend_attempts?: EmbedBackfillSpendAttempt[] } | null)?.spend_attempts;
     const last = Array.isArray(attempts) ? attempts.at(-1) : undefined;
     if (!last || last.settled || last.interrupted_at) continue;
-    const at = row.finished_at ? new Date(row.finished_at as string).toISOString() : last.updated_at ?? last.started_at;
+    const transition = row.finished_at ?? row.updated_at;
+    const at = transition ? new Date(transition as string | Date).toISOString() : last.updated_at ?? last.started_at;
     await tx.executeRaw(
       `WITH interrupted AS (
          UPDATE minion_jobs SET progress = jsonb_set(progress, '{spend_attempts,-1,interrupted_at}', to_jsonb($2::text))
           WHERE id = $1 AND progress #>> '{spend_attempts,-1,execution_id}' = $3 AND status = $4
-          RETURNING data->>'sourceId' AS source_id, finished_at
+            AND progress #>> '{spend_attempts,-1,interrupted_at}' IS NULL
+          RETURNING data->>'sourceId' AS source_id, COALESCE(finished_at, updated_at) AS interrupted_at
        )
        UPDATE mcp_spend_reservations SET status = 'expired',
-         expires_at = COALESCE(interrupted.finished_at + interval '24 hours', expires_at)
+         expires_at = COALESCE(interrupted.interrupted_at + interval '24 hours', expires_at)
          FROM interrupted WHERE budget_key = 'embed-backfill:' || interrupted.source_id
           AND provider = 'embed-backfill:hold' AND reservation_id::text = $3 AND status = 'pending'`,
       [row.id, at, last.execution_id, row.status]);
@@ -95,14 +97,16 @@ export async function freezeInactiveBackfills(tx: Executor, sourceId: string, st
   const key = `embed-backfill:${sourceId}`;
   await tx.executeRaw(
     `WITH inactive AS (
-       SELECT h.reservation_id, j.finished_at FROM mcp_spend_reservations h
+       SELECT h.reservation_id,
+         COALESCE(NULLIF(j.progress #>> '{spend_attempts,-1,interrupted_at}', '')::timestamptz, j.finished_at, j.updated_at) AS interrupted_at
+       FROM mcp_spend_reservations h
        LEFT JOIN minion_jobs j ON h.model = 'job:' || j.id AND j.name = 'embed-backfill' AND j.data->>'sourceId' = $1
          AND j.progress #>> '{spend_attempts,-1,execution_id}' = h.reservation_id::text
        WHERE h.budget_key = $2 AND h.provider = 'embed-backfill:hold' AND h.status = 'pending'
          AND (j.status IS DISTINCT FROM 'active' OR j.id = $3 OR j.progress #>> '{spend_attempts,-1,interrupted_at}' IS NOT NULL)
      )
      UPDATE mcp_spend_reservations h SET status = 'expired',
-       expires_at = COALESCE(inactive.finished_at + interval '24 hours', h.expires_at)
+       expires_at = COALESCE(inactive.interrupted_at + interval '24 hours', h.expires_at)
        FROM inactive WHERE h.reservation_id = inactive.reservation_id AND h.status = 'pending'`,
     [sourceId, key, startingJob ?? null]);
 }

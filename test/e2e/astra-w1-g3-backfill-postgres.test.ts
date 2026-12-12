@@ -875,4 +875,220 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
       await other.disconnect();
     }
   });
+
+  for (const branch of ['ordinary', 'co-runner'] as const) {
+    test(`stalled ${branch} reclaim anchors newly interrupted hold to reclaim time, blocking competing reservations in (progress+24h, reclaim+24h) after retry and cleanup`, async () => {
+      const engine = getEngine();
+      const queue = new MinionQueue(engine);
+      const workerToken = branch === 'co-runner' ? 'co-worker:claim-1' : 'solo-worker:claim-1';
+      await queue.add('embed-backfill', { sourceId: SOURCE, maxCostUsd: 2 }, { max_stalled: 3 });
+      const { job, ctx } = await claim(queue, workerToken);
+      let siblingId: number | null = null;
+      try {
+        if (branch === 'co-runner') {
+          const sibling = await queue.add('sync', { sourceId: SOURCE });
+          siblingId = sibling.id;
+          const claimedSibling = await queue.claim('co-worker:claim-2', 60_000, 'default', ['sync']);
+          expect(claimedSibling?.id).toBe(siblingId);
+        }
+
+        const attempt = await beginBackfillAttempt(engine, ctx, SOURCE, 2, 25, 10);
+        await attempt.save(0.4);
+
+        // Simulate 2h between last saved progress (before possible unreported provider spend) and reclaim.
+        const progressMs = Date.now() - 2 * HOUR;
+        const progressIso = new Date(progressMs).toISOString();
+        await engine.executeRaw(
+          `UPDATE minion_jobs
+              SET created_at = $2::timestamptz,
+                  started_at = $2::timestamptz,
+                  updated_at = $2::timestamptz,
+                  lock_until = now() - interval '1 hour',
+                  progress = jsonb_set(
+                    jsonb_set(
+                      jsonb_set(
+                        jsonb_set(progress, '{spend_attempts,0,started_at}', to_jsonb($2::text)),
+                        '{spend_attempts,0,updated_at}', to_jsonb($2::text)
+                      ),
+                      '{spend_attempts,0,charged_at}', to_jsonb($2::text)
+                    ),
+                    '{spend_attempts,0,charges,0,at}', to_jsonb($2::text)
+                  )
+            WHERE id = $1`,
+          [job.id, progressIso],
+        );
+        await engine.executeRaw(
+          `UPDATE mcp_spend_reservations
+              SET created_at = $2::timestamptz,
+                  settled_at = CASE WHEN settled_at IS NOT NULL THEN $2::timestamptz ELSE NULL END,
+                  expires_at = $2::timestamptz + interval '24 hours'
+            WHERE budget_key = $1`,
+          [budgetKey, progressIso],
+        );
+        if (siblingId !== null) {
+          await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() - interval '1 hour' WHERE id = $1", [siblingId]);
+        }
+
+        const stalled = await queue.handleStalled(0);
+        const reclaimed = stalled.requeued.find(j => j.id === job.id);
+        expect(reclaimed).toBeDefined();
+        expect(stalled.dead.find(j => j.id === job.id)).toBeUndefined();
+        expect(reclaimed!.finished_at).toBeNull();
+        if (branch === 'co-runner') {
+          expect(reclaimed!.stalled_counter).toBe(0);
+          expect(reclaimed!.error_text).toContain('worker_stalled_with_co_runners: co-worker');
+        } else {
+          expect(reclaimed!.stalled_counter).toBe(1);
+        }
+
+        const reclaimMs = reclaimed!.updated_at.getTime();
+        expect(reclaimMs).toBeGreaterThan(progressMs + HOUR);
+
+        // Verify interrupted_at & durable hold expiry anchored to reclaim transition, not earlier progress save.
+        const [afterReclaim] = await engine.executeRaw<{ at: string | null }>(
+          `SELECT progress #>> '{spend_attempts,0,interrupted_at}' AS at FROM minion_jobs WHERE id = $1`,
+          [job.id],
+        );
+        expect(afterReclaim.at).not.toBeNull();
+        expect(Math.abs(Date.parse(afterReclaim.at!) - reclaimMs)).toBeLessThan(1000);
+
+        // Retry completes cleanly with $0 spend, then job row is cleaned up.
+        const retried = await claim(queue, 'retry-worker:claim-2');
+        expect(retried.job.id).toBe(job.id);
+        const retryAttempt = await beginBackfillAttempt(engine, retried.ctx, SOURCE, 2, 25, 10);
+        await retryAttempt.save(0, {}, 'success');
+        await queue.completeJob(job.id, 'retry-worker:claim-2', { spentUsd: 0 });
+        expect(await queue.removeJob(job.id)).toBe(true);
+        expect(await queue.getJob(job.id)).toBeNull();
+
+        // Controlled clock inside the gap (progress + 24h < gapNow < reclaim + 24h):
+        // the $0.40 charge from progressMs has aged out, but the $1.60 unknown hold MUST block competing reservations.
+        await engine.setConfig('embed.backfill_max_usd_per_source_24h', '1.50');
+        await engine.setConfig('embed.backfill_max_usd', '5.00');
+        const gapNow = progressMs + 24 * HOUR + 30 * MIN;
+        expect(gapNow).toBeLessThan(reclaimMs + 24 * HOUR - 30 * MIN);
+
+        const gapLedger = await ledger(gapNow);
+        expect(gapLedger.settled24hUsd).toBe(0);
+        expect(gapLedger.unknownCostUsd).toBeCloseTo(1.6, 4);
+        expect(gapLedger.unknownCostJobs).toBe(1);
+
+        const blocked = await submitEmbedBackfill(engine, SOURCE, {
+          reason: `competing-in-gap-${branch}`,
+          cooldownMinOverride: 0,
+          nowMs: gapNow,
+        });
+        expect(blocked.status).toBe('spend_capped');
+
+        // After reclaim + 24h, the hold expires cleanly and a new reservation is admitted.
+        const afterWindow = reclaimMs + 24 * HOUR + MIN;
+        expect((await ledger(afterWindow)).totalAccountedUsd).toBe(0);
+        const admitted = await submitEmbedBackfill(engine, SOURCE, {
+          reason: `competing-after-window-${branch}`,
+          cooldownMinOverride: 0,
+          nowMs: afterWindow,
+        });
+        expect(admitted.status).toBe('submitted');
+      } finally {
+        if (siblingId !== null) {
+          await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [siblingId]);
+        }
+      }
+    });
+  }
+
+  test('previously interrupted holds retain their original expiry across subsequent cancel, retry, and cleanup transitions', async () => {
+    const engine = getEngine();
+    const { queue, id, attempt } = await startBackfill();
+    await attempt.save(0.4);
+    await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() - interval '1 hour' WHERE id = $1", [id]);
+    const stalled = await queue.handleStalled(0);
+    expect(stalled.requeued.map(j => j.id)).toContain(id);
+
+    // Backdate the already-recorded first interruption and its frozen durable hold to 4h ago.
+    const firstInterruptMs = Date.now() - 4 * HOUR;
+    const firstInterruptIso = new Date(firstInterruptMs).toISOString();
+    await engine.executeRaw(
+      `UPDATE minion_jobs
+          SET progress = jsonb_set(progress, '{spend_attempts,0,interrupted_at}', to_jsonb($2::text))
+        WHERE id = $1`,
+      [id, firstInterruptIso],
+    );
+    await engine.executeRaw(
+      `UPDATE mcp_spend_reservations
+          SET expires_at = $2::timestamptz + interval '24 hours'
+        WHERE budget_key = $1 AND provider = 'embed-backfill:hold'`,
+      [budgetKey, firstInterruptIso],
+    );
+
+    // Trigger subsequent transitions NOW (4h later): cancelJob -> removeJob.
+    // Must preserve original firstInterruptMs expiry and never extend to now() + 24h!
+    const cancelled = await queue.cancelJob(id);
+    expect(cancelled?.status).toBe('cancelled');
+    const [afterCancel] = await engine.executeRaw<{ at: string; finished_at: Date }>(
+      `SELECT progress #>> '{spend_attempts,0,interrupted_at}' AS at, finished_at FROM minion_jobs WHERE id = $1`,
+      [id],
+    );
+    expect(Date.parse(afterCancel.at)).toBe(firstInterruptMs);
+    expect(afterCancel.finished_at.getTime()).toBeGreaterThan(firstInterruptMs + 3 * HOUR);
+
+    expect(await queue.removeJob(id)).toBe(true);
+    const [holdRow] = await engine.executeRaw<{ status: string; expires_at: Date }>(
+      `SELECT status, expires_at FROM mcp_spend_reservations WHERE budget_key = $1 AND provider = 'embed-backfill:hold'`,
+      [budgetKey],
+    );
+    expect(holdRow.status).toBe('expired');
+    expect(holdRow.expires_at.getTime()).toBe(firstInterruptMs + 24 * HOUR);
+
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '1.50');
+    await engine.setConfig('embed.backfill_max_usd', '5.00');
+    // Still blocked 5m before original expiry:
+    expect((await ledger(firstInterruptMs + 24 * HOUR - 5 * MIN)).unknownCostUsd).toBeCloseTo(1.6, 4);
+    expect((await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'before-original-expiry',
+      cooldownMinOverride: 0,
+      nowMs: firstInterruptMs + 24 * HOUR - 5 * MIN,
+    })).status).toBe('spend_capped');
+
+    // Expired 5m after original expiry (nearly 4h BEFORE cancel+24h!):
+    const afterOriginal = firstInterruptMs + 24 * HOUR + 5 * MIN;
+    expect(afterOriginal).toBeLessThan(afterCancel.finished_at.getTime() + 24 * HOUR - 3 * HOUR);
+    expect((await ledger(afterOriginal)).unknownCostUsd).toBe(0);
+    expect((await submitEmbedBackfill(engine, SOURCE, {
+      reason: 'after-original-expiry',
+      cooldownMinOverride: 0,
+      nowMs: afterOriginal,
+    })).status).toBe('submitted');
+
+    // Also verify dead -> retryJob -> cancelJob -> removeJob preserves original interrupted expiry.
+    await resetSourceState();
+    const deadCase = await startBackfill();
+    await deadCase.attempt.save(0.4);
+    await deadCase.queue.failJob(deadCase.id, 'first', 'fatal', 'dead');
+    const deadInterruptMs = Date.now() - 4 * HOUR;
+    const deadInterruptIso = new Date(deadInterruptMs).toISOString();
+    await engine.executeRaw(
+      `UPDATE minion_jobs
+          SET finished_at = $2::timestamptz,
+              updated_at = $2::timestamptz,
+              progress = jsonb_set(progress, '{spend_attempts,0,interrupted_at}', to_jsonb($2::text))
+        WHERE id = $1`,
+      [deadCase.id, deadInterruptIso],
+    );
+    await engine.executeRaw(
+      `UPDATE mcp_spend_reservations
+          SET expires_at = $2::timestamptz + interval '24 hours'
+        WHERE budget_key = $1 AND provider = 'embed-backfill:hold'`,
+      [budgetKey, deadInterruptIso],
+    );
+    expect((await deadCase.queue.retryJob(deadCase.id))?.status).toBe('waiting');
+    expect((await deadCase.queue.cancelJob(deadCase.id))?.status).toBe('cancelled');
+    expect(await deadCase.queue.removeJob(deadCase.id)).toBe(true);
+    const [deadHold] = await engine.executeRaw<{ status: string; expires_at: Date }>(
+      `SELECT status, expires_at FROM mcp_spend_reservations WHERE budget_key = $1 AND provider = 'embed-backfill:hold'`,
+      [budgetKey],
+    );
+    expect(deadHold.status).toBe('expired');
+    expect(deadHold.expires_at.getTime()).toBe(deadInterruptMs + 24 * HOUR);
+  });
 });
