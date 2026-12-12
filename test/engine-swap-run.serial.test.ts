@@ -302,6 +302,40 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(readSwapRecord(w.deps.recordPath)!.state).toBe('verified');
     expect(configEngine(w)).toBe('pglite');
   }, 120_000);
+  for (const other of ['pglite', 'postgres'] as const) {
+    test(`a config changed to another ${other} brain while the run verified is refused at the switch and that brain's route is not overwritten`, async () => {
+      let armed = true;
+      let swapped = '';
+      const w = await open({ beforeState: (s) => {
+        // The operator repoints the config at brain B while A's run is at `verified`, just before the switch step.
+        if (armed && s === 'verified') {
+          armed = false;
+          const b = other === 'pglite' ? { engine: 'pglite', database_path: join(world!.home, 'other-brain.pglite') }
+            : { engine: 'postgres', database_url: 'postgresql://operator:secret@db.example.test:5432/brain_b' };
+          swapped = `${JSON.stringify({ ...b, search: { keyword_statement_timeout_ms: 1234 }, remote_mcp: false }, null, 2)}\n`;
+          writeFileSync(join(world!.home, '.gbrain', 'config.json'), swapped);
+        }
+      } });
+      const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+      expect(first).toBeInstanceOf(OperationError);
+      expect((first as OperationError).code).toBe('engine_swap_refused');
+      expect((first as OperationError).reason).toBe('brain_in_use');
+      expect(String((first as OperationError).message)).toContain('configured brain changed');
+      // B's config is byte for byte what the operator wrote: not the Rust store, no predecessor recorded from B.
+      expect(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).toBe(swapped);
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: stopped.state, code: stopped.error?.code, switched: stopped.switch ?? null }).toEqual({ state: 'verified', code: 'configured_source_changed', switched: null });
+      expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+      // Putting the configured brain back lets the same run finish, and unrelated settings stay.
+      writeFileSync(join(w.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: w.dbPath, search: { keyword_statement_timeout_ms: 4321 } }));
+      const done = await inHome(w, async () => runSwapStates(stopped, w.deps));
+      expect(done.state).toBe('succeeded');
+      const config = JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'));
+      expect(config).toMatchObject({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
+      expect(done.switch?.previous).toEqual({ engine: 'pglite', database_path: w.dbPath });
+    }, 120_000);
+  }
+
   test('swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same', async () => {
     const w = await open();
     const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
