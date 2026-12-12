@@ -1,0 +1,9 @@
+test/evidence-date-header.test.ts
+test/extract-facts-fence-failure-health-8758.test.ts
+test/extract-facts-guard-rollup.test.ts
+test/extract-rollup-halt-reasons-5495.test.ts
+test/outside-wave-1e-small-fixes.test.ts
+test/part7-facts-caller-output-capture.test.ts
+test/schema-error-write-paths.test.ts
+test/sources.test.ts
+test/write-attribution-legacy.test.ts

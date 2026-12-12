@@ -1,0 +1,7 @@
+doctor-sync-freshness-working-tree: === TOTAL: 0 pass, 4 fail, rc=1 (1 shared + 0 serial processes)
+doctor-sync-policy: === TOTAL: 11 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+extract-rollup-schema-diagnostics: === TOTAL: 6 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
+migration-host-work-owed: === TOTAL: 22 pass, 2 fail, rc=1 (1 shared + 0 serial processes)
+part7-exact21-caller-output-capture: === TOTAL: 13 pass, 3 fail, rc=1 (1 shared + 0 serial processes)
+d9-dream-summary-overwrite: === TOTAL: 8 pass, 2 fail, rc=1 (1 shared + 0 serial processes)
+setup-verify-hardening: === TOTAL: 27 pass, 1 fail, rc=1 (1 shared + 0 serial processes)
