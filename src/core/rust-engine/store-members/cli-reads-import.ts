@@ -4,7 +4,7 @@ import type {CanonicalTimelineRow} from '../../engine-sql/timeline.ts';
  * The source reads of the CLI import path (BrainEngine listSourceRecords, readSyncDispatchRow, readSourceIncarnation, hasCompanyBrainReceipt, readGuestSourceRow),
  * served by gbrain-store `cli_reads::import`. What the store does not keep: rust/docs/store/cli-reads-import.md.
  */
-import type { GuestSourceLookupRow, SourceIncarnationRow, SourceRecordRow } from '../../engine.ts';
+import type { GuestSourceLookupRow, PageTrustLookup, PageTrustRow, SourceIncarnationRow, SourceRecordRow } from '../../engine.ts';
 import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
@@ -63,3 +63,9 @@ export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string
 export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
   await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
 };
+
+/** Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). */
+export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
+    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
+  }));

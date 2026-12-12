@@ -930,7 +930,7 @@ readGuestSourceRow	cli_reads_import	no	0	no	-	-	-
 readSourceIncarnation	cli_reads_import	yes	3	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
 listGuestSourceIds	cli_reads_import	no	0	no	-	-	-
-readPageTrustRows	cli_reads_import	yes	1	no	yes	yes	refuses:pages
+readPageTrustRows	cli_reads_import	yes	1	no	yes	yes	serves
 readRowTrustRows	cli_reads_import	no	0	no	-	-	-
 hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
