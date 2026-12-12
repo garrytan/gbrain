@@ -1,5 +1,5 @@
 /**
- * Part 7b: the doctor's label-fact, session/captured-fact, unwithdrawn-fact and lost-caller-write checks read through the
+ * Part 7b: the doctor's label-fact, session/captured-fact, unwithdrawn-fact, lost-caller-write, uncommitted-deletion and fence-repair checks read through the
  * doctor's deadline-bound `executeRaw` on master. The typed members that replaced those reads must end at the same deadline:
  * on Postgres each member, run inside `withStatementDeadline` through `deadlineBoundEngine`, rejects near the deadline
  * while its table is locked, marks the scope expired and leaves no backend waiting on the lock. PGLite has one connection
@@ -31,6 +31,7 @@ const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) 
   { member: 'listCommittedSlugSpans', table: 'persistence_requests', call: (e) => e.listCommittedSlugSpans(['default'], ['notes/x'], ['delete_page']) },
   { member: 'listCommittedDigestSpans', table: 'persistence_requests', call: (e) => e.listCommittedDigestSpans(['default'], ['notes/x'], ['d1']) },
   { member: 'listRequestStatesByIds', table: 'persistence_requests', call: (e) => e.listRequestStatesByIds(['00000000-0000-0000-0000-000000000001']) },
+  { member: 'listFileTombstones', table: 'pages', call: (e) => e.listFileTombstones('default', { before: null, limit: 10 }) },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
