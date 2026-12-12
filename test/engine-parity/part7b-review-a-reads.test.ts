@@ -4,13 +4,14 @@
  * compared as the bytes the SQL arms return.
  */
 import { afterAll, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['readReplayedPage', 'listHeldFactRows'] as const;
+const MEMBERS = ['readReplayedPage', 'listHeldFactRows', 'lockFactRows', 'factRelinkAttemptsTableExists', 'readPurgeReplaySchema', 'listAccessReaderDrift'] as const;
 
 /** Runs one call: its value, or the rejection as `{ code, message }` (a panic, a typed refusal or a JavaScript runtime error fails the case). */
 async function settle<T>(b: string, member: (typeof MEMBERS)[number], run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
@@ -71,4 +72,38 @@ parityTest('listHeldFactRows casts the days text only for a row it produces, so 
   expect(held.word).toMatchObject({ code: '22007' });
   expect((held.plain as { value: Array<{ old: boolean }> }).value.map(r => r.old)).toEqual([false]);
   return { empty, held: { ...held, plain: (held.plain as { value: unknown[] }).value.length, wide: (held.wide as { value: unknown[] }).value?.length ?? held.wide } };
+});
+
+/** The four members the Rust adapters answered without touching the store. */
+const calls = (e: BrainEngine, b: string, text = 'default') => ({
+  lockFactRows: () => settle(b, 'lockFactRows', () => e.lockFactRows(text, [1])),
+  factRelinkAttemptsTableExists: () => settle(b, 'factRelinkAttemptsTableExists', () => e.factRelinkAttemptsTableExists()),
+  readPurgeReplaySchema: () => settle(b, 'readPurgeReplaySchema', () => e.readPurgeReplaySchema([text === 'default' ? 'pages' : text])),
+  listAccessReaderDrift: () => settle(b, 'listAccessReaderDrift', () => e.listAccessReaderDrift([text], 0)),
+});
+
+parityTest('lockFactRows, factRelinkAttemptsTableExists, readPurgeReplaySchema and listAccessReaderDrift refuse a NUL byte in a text argument as the SQL engines do', { methods: ['lockFactRows', 'factRelinkAttemptsTableExists', 'readPurgeReplaySchema', 'listAccessReaderDrift'] }, async (e, b) => {
+  const clean = Object.fromEntries(await Promise.all(Object.entries(calls(e, b)).map(async ([name, run]) => [name, await run()])));
+  const nul = Object.fromEntries(await Promise.all(Object.entries(calls(e, b, 'de\u0000fault')).filter(([name]) => name !== 'factRelinkAttemptsTableExists').map(async ([name, run]) => [name, await run()])));
+  for (const name of Object.keys(nul)) expect(nul[name], name).toMatchObject({ code: '22021' });
+  for (const name of Object.keys(clean)) expect(clean[name], name).not.toHaveProperty('code');
+  return { clean, nul };
+});
+
+parityTest('the four members fail on a closed engine rather than answer, and lockFactRows refuses inside a read-only transaction', { methods: ['lockFactRows', 'factRelinkAttemptsTableExists', 'readPurgeReplaySchema', 'listAccessReaderDrift', 'transaction'] }, async (e, b, ctx) => {
+  const { engine: closed, config } = ctx.unconnectedEngine();
+  await closed.connect(config);
+  await closed.disconnect();
+  const afterClose = Object.fromEntries(await Promise.all(Object.entries(calls(closed, b)).map(async ([name, run]) => [name, await run()])));
+  // The SQL engines name a closed connection their own way; what must agree is that every call is refused, and the Rust engine names it.
+  for (const name of Object.keys(afterClose)) expect(afterClose[name], name).toHaveProperty('code');
+  if (b === 'rust') for (const name of Object.keys(afterClose)) expect(afterClose[name], name).toMatchObject({ code: 'engine_closed' });
+  // PGLite's `transaction` ignores `{ readOnly }`, so there the mode is set with SQL inside the transaction; the other arms take the option.
+  const readOnly = await settle(b, 'lockFactRows', () => b === 'pglite'
+    ? e.transaction(async tx => { await tx.executeRaw('SET TRANSACTION READ ONLY'); return tx.lockFactRows('default', [1]); })
+    : e.transaction(tx => tx.lockFactRows('default', [1]), { readOnly: true }));
+  expect(readOnly).toEqual({ code: '25006', message: 'cannot execute SELECT FOR UPDATE in a read-only transaction' });
+  const writing = await settle(b, 'lockFactRows', () => e.transaction(tx => tx.lockFactRows('default', [1])));
+  expect(writing).toEqual({ value: undefined });
+  return { refusedAfterClose: Object.keys(afterClose), writing };
 });

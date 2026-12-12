@@ -75,7 +75,11 @@ export const listConversationRelinkPages: Member<'listConversationRelinkPages'> 
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
   guarded(() => storeCall({ member: 'readReextractOutcomeRow', sourceId }, () => brain.readReextractOutcomeRow({ sourceId, slug })));
 /** The store keeps the `fact_relink_attempts` table on every brain (rust/crates/gbrain-store/src/facts/relink.rs). */
-export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = async () => { throwIfRequestAborted(); return true; };
+export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = async (brain) => {
+  throwIfRequestAborted();
+  await storeCall({ member: 'factRelinkAttemptsTableExists' }, () => brain.pingStoreWith([], false));
+  return true;
+};
 export const upsertFactRelinkAttempt: Member<'upsertFactRelinkAttempt'> = (brain, sourceId, a, opts = {}) => {
   integer('upsertFactRelinkAttempt', 'fact id', a.factId);
   return guarded(() => storeCall({ member: 'upsertFactRelinkAttempt', sourceId }, async () => {
