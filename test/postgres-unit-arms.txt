@@ -193,6 +193,7 @@ test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-count-bindings.test.ts
+test/engine-parity/c1-journal-effects.test.ts
 test/engine-parity/c1-journal-put-pages.test.ts
 test/engine-parity/c1-journal-remember.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts

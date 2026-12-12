@@ -55,6 +55,8 @@ export interface PersistenceMembers {
   requeueEffectRow(claim: EffectClaimRef & { dataJson: string; reason: string | null; delayMs: number }): Promise<void>;
   parkEffectRow(claim: EffectClaimRef & { dataJson: string }): Promise<void>;
   readMirrorGateRows(requestIds: readonly string[]): Promise<MirrorGateRow[]>;
+  /** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms (`hasRearmableTargets`). */
+  hasRearmableTargets(requestIds: readonly string[], code: string): Promise<boolean>;
   probeNoopEmbeddingSettle(from: string): Promise<boolean>;
   lockNoopEmbeddingWindow(spec: { from: string; limit: number }): Promise<NoopSettleWindow>;
   readNoopEmbeddingCandidates(spec: NoopSettleCandidateSpec): Promise<NoopSettleCandidate[]>;

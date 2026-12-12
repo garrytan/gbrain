@@ -26,6 +26,10 @@ export const parkEffectRow: Settle<{ dataJson: string }> = async (brain, claim) 
 export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], MirrorGateRow[]> = (brain, requestIds) =>
   storeCall({ member: 'readMirrorGateRows' }, () => brain.readMirrorGateRows([...requestIds])) as Promise<MirrorGateRow[]>;
 
+/** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms. */
+export const hasRearmableTargets: StoreMember<[requestIds: readonly string[], code: string], boolean> = (brain, requestIds, code) =>
+  storeCall({ member: 'hasRearmableTargets' }, () => brain.hasRearmableTargets([...requestIds], code)) as Promise<boolean>;
+
 /** The next effect to claim as its row, or null (the claim's candidate read). */
 export const selectClaimableEffect: StoreMember<[hostId: string, deadOwners: readonly string[]], Record<string, unknown> | null> = (brain, hostId, deadOwners) =>
   storeCall({ member: 'selectClaimableEffect' }, () => brain.selectClaimableEffect(hostId, [...deadOwners])) as Promise<Record<string, unknown> | null>;

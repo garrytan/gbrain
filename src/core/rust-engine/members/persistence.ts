@@ -20,6 +20,7 @@ export const PERSISTENCE_MEMBERS = {
   requeueEffectRow: 'persistence_journal',
   parkEffectRow: 'persistence_journal',
   readMirrorGateRows: 'persistence_journal',
+  hasRearmableTargets: 'persistence_journal',
   probeNoopEmbeddingSettle: 'persistence_journal',
   lockNoopEmbeddingWindow: 'persistence_journal',
   readNoopEmbeddingCandidates: 'persistence_journal',

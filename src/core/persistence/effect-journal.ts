@@ -21,6 +21,7 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { REARMABLE_SQL } from '../engine-sql/persistence-effect-worker.ts';
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -250,16 +251,12 @@ export async function mirrorGates(engine: Pick<BrainEngine, 'readMirrorGateRows'
  * calls this in its own transaction; each effect pass calls it again for the
  * requests it touched, for a park that settled after a concurrent mirror commit.
  */
-const REARMABLE = `e.request_id=ANY($1::uuid[])
-    AND e.kind IN ('git','embedding') AND e.state IN ('queued','failed') AND e.execution_token IS NULL AND e.recovery IS NULL AND NOT (e.data ? 'settled')
-    AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.data->'parked','[]'::jsonb)) AS p(target) WHERE p.target->>'error_code'=$2)
-    AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror' AND m.state='committed')`;
+const REARMABLE = REARMABLE_SQL;
 
 /** Whether any of these requests has a target rearmWithheldTargets would re-arm; a pass opens its re-arm transaction only then. */
-export async function hasRearmableTargets(engine: SqlEngine, requestIds: readonly string[]): Promise<boolean> {
-  requireLegacyPart5Sql(engine, 'hasRearmableTargets');
+export async function hasRearmableTargets(engine: Pick<BrainEngine, 'hasRearmableTargets'>, requestIds: readonly string[]): Promise<boolean> {
   if (!requestIds.length) return false;
-  return (await engine.executeRaw(`SELECT 1 FROM persistence_effects e WHERE ${REARMABLE} LIMIT 1`, [[...new Set(requestIds)], WITHHELD_BY_MIRROR])).length > 0;
+  return engine.hasRearmableTargets([...new Set(requestIds)], WITHHELD_BY_MIRROR);
 }
 
 export async function rearmWithheldTargets(engine: SqlEngine, requestIds: readonly string[]): Promise<number> {

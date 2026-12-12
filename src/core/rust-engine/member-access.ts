@@ -348,7 +348,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
-  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
+  'selectClaimableEffect', 'readMirrorGateRows', 'hasRearmableTargets', 'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
