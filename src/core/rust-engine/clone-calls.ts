@@ -89,7 +89,7 @@ export function newCloneCalls(scope?: NestedScope): CloneCalls {
 
 /**
  * Why a call of `member` made now on `engine` is refused before it counts, or undefined: its nested transaction's handle
- * has ended, or it opens a nested transaction through an
+ * has ended, it is a continuation of a nested callback that rolled back, or it opens a nested transaction through an
  * enclosing handle from inside a nested callback (`NESTED_OPENING_MEMBERS`).
  */
 export function refusedCloneCall(engine: object, member: string): Error | undefined {

@@ -61,7 +61,7 @@ type EngineRecord = Record<string, unknown>;
 
 /**
  * Sends one call made through the transaction `ref` (the handle of a nested transaction when `scope` is its scope): refused
- * when that handle has ended (nested-callback.ts `refusedNestedCall`),
+ * when that handle has ended or the call continues a rolled-back nested callback (nested-callback.ts `refusedNestedCall`),
  * else to the innermost open nested transaction the caller is inside the callback of, as every forwarded member does.
  */
 function sentThrough(ref: string, scope: NestedScope | undefined, send: (txn: string) => Promise<unknown>): Promise<unknown> {
@@ -208,13 +208,14 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   const ref = String(await connection.txn('begin', { ...(parent ? { txn: parent } : {}), ...(opts?.readOnly ? { readOnly: true } : {}),
     ...(rerun?.rerunOf ? { rerunOf: rerun.rerunOf } : {}) }));
   if (rerun) rerun.begun.begun = ref;
-  // A nested transaction's handle sends nothing once its callback has ended (nested-callback.ts); a top-level transaction has no such scope.
-  const scope: NestedScope | undefined = parent !== undefined ? { ended: false } : undefined;
+  // A nested transaction's handle sends nothing once its callback has ended, and a continuation of a callback that threw
+  // writes nothing into its parent (nested-callback.ts); a top-level transaction has no such scope.
+  const scope: NestedScope | undefined = parent !== undefined ? { ended: false, rolledBack: false } : undefined;
   const tx = transactionHandle(engine, connection, ref, parentHeld, scope);
   let value: T;
   try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref, scope) : fn(tx)); }
   catch (error) {
-    if (scope) scope.ended = true;
+    if (scope) scope.ended = scope.rolledBack = true;
     // A rollback the server could not finish leaves the outcome unknown, so the call ends with it (as in process, M13).
     // A lost commit is a known outcome (nothing was kept), so the callback's error stands and a doomed run runs again.
     try { await connection.txn('rollback', { txn: ref }); } catch (rollback) {

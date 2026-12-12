@@ -340,7 +340,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     scope.savepointDepth = depth;
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
-      const nested: NestedScope = { ended: false };
+      const nested: NestedScope = { ended: false, rolledBack: false };
       const inner = boundEngine(engine, scope, held, nested);
       // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
       // rollback nor the release below sees it: it would open later, outside this savepoint, and its writes would commit
@@ -354,8 +354,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         // The callback caught a refused statement and returned: the savepoint is aborted, so it ends as a failed one.
         assertSavepointNotFailed(scope, depth);
       } catch (error) {
-        // From here the handle sends nothing more.
-        nested.ended = true;
+        // From here the handle sends nothing more, and a continuation of the callback may not write into the parent.
+        nested.ended = nested.rolledBack = true;
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
         await settleLeftCalls(scope, inner);

@@ -10,9 +10,10 @@ import { NestedTransactionUnsafeError } from '../page-state/transactions.ts';
 
 /**
  * What a nested transaction's callback has come to: `ended` once the callback has settled (its handle sends nothing more, and
- * a call through an enclosing handle from a continuation of the callback is that enclosing transaction's again).
+ * a call through an enclosing handle from a continuation of the callback is that enclosing transaction's again), and
+ * `rolledBack` once it threw (such a continuation is refused).
  */
-export interface NestedScope { ended: boolean }
+export interface NestedScope { ended: boolean; rolledBack: boolean }
 
 /** `parent` is the enclosing transaction's clone (in process) or ref (served); `child` the nested one's ref, when known. */
 interface Entry { readonly parent: unknown; readonly child?: unknown; readonly scope?: NestedScope }
@@ -31,15 +32,24 @@ export function insideNestedCallback(parent: unknown): boolean {
   return running().some((entry) => entry.parent === parent);
 }
 
-/** page-state/transactions.ts `endedNestedHandleError`, which that module does not export: the same words. */
+/** page-state/transactions.ts `endedNestedHandleError` and `rolledBackError`, which that module does not export: the same words. */
 const endedHandleError = () => new NestedTransactionUnsafeError('This nested transaction has ended, so its handle sends nothing more. Send the statement through the enclosing transaction\'s handle.');
+const rolledBackError = () => new Error('The nested transaction this statement was sent from rolled back.');
 
 /**
  * Why a call made now through `handle` is refused, or undefined: `handle` is the handle of a nested transaction that has
- * ended (`own`, its scope), as page-state/transactions.ts `routeOf` refuses it.
+ * ended (`own`, its scope), or the call is a continuation of a nested callback on `handle`'s chain that rolled back, which
+ * would otherwise write into the enclosing transaction (as page-state/transactions.ts `routeOf` refuses both).
  */
-export function refusedNestedCall(_handle: unknown, own?: NestedScope): Error | undefined {
-  return own?.ended ? endedHandleError() : undefined;
+export function refusedNestedCall(handle: unknown, own?: NestedScope): Error | undefined {
+  if (own?.ended) return endedHandleError();
+  let cur = handle;
+  for (const entry of [...(insideNested.getStore() ?? [])].reverse()) {
+    if (entry.parent !== cur) continue;
+    if (entry.scope?.rolledBack) return rolledBackError();
+    if (entry.child !== undefined) cur = entry.child;
+  }
+  return undefined;
 }
 
 /**
