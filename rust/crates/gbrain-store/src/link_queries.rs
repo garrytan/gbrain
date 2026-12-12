@@ -1950,9 +1950,12 @@ mod tests {
     fn js_trim_removes_exactly_the_javascript_whitespace_set() {
         for c in [
             '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}',
-            '\u{1680}', '\u{2000}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}',
-            '\u{3000}', '\u{FEFF}',
-        ] {
+            '\u{1680}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{FEFF}',
+        ]
+        .into_iter()
+        // Every space in the U+2000..=U+200A block, not only its two ends.
+        .chain('\u{2000}'..='\u{200A}')
+        {
             assert_eq!(
                 js_trim(&format!("{c}x{c}")),
                 "x",
@@ -1978,7 +1981,32 @@ mod tests {
         assert!(!origin("\u{0085}meeting", ""));
         // U+0130 lowercases to "i" plus a combining dot, which is not an ASCII "i".
         assert!(!origin("source", "transcr\u{0130}pt"));
-        // The slug check stays ASCII, as in TypeScript.
+        // The slug check lowercases ASCII only. TypeScript lowercases the whole slug, which gives the same answer for
+        // these prefixes: swapping any one character of a prefix for a non-ASCII character never makes the lowercased
+        // text start with the prefix (U+212A, the Kelvin sign, lowercases to "k", which no prefix has; U+0130 lowercases
+        // to "i" plus a combining dot, which breaks the prefix). Checked for every such character, so a new prefix
+        // letter that some other character lowercases to would fail here.
+        for prefix in [
+            "meetings/",
+            "meeting/",
+            "transcripts/",
+            "transcript/",
+            "calls/",
+        ] {
+            let chars: Vec<char> = prefix.chars().collect();
+            for c in (0x80_u32..=0x10FFFF).filter_map(char::from_u32) {
+                for k in 0..chars.len() {
+                    let mut swapped = chars.clone();
+                    swapped[k] = c;
+                    let swapped: String = swapped.into_iter().collect();
+                    assert!(
+                        !swapped.to_lowercase().starts_with(prefix),
+                        "U+{:04X} at {k} of {prefix:?} lowercases into the prefix",
+                        c as u32
+                    );
+                }
+            }
+        }
         let none = serde_json::Map::new();
         assert!(is_attendance_origin_page("source", "Meetings/x", &none));
         assert!(!is_attendance_origin_page(
