@@ -46,6 +46,8 @@ const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) 
   { member: 'listOrphanedFenceHoldRows', table: 'derived_generations', call: (e) => e.listOrphanedFenceHoldRows(['default'], ['facts_fence']) },
   { member: 'readFenceHoldFiles', table: 'pages', call: (e) => e.readFenceHoldFiles(['default'], ['people/a']) },
   { member: 'listFenceHoldRows', table: 'derived_generations', call: (e) => e.listFenceHoldRows(['default'], ['facts_fence'], 'page:people/a') },
+  { member: 'listAtomFenceCandidates', table: 'pages', call: (e) => e.listAtomFenceCandidates(['default'], { atomId: null, afterId: 0, limit: 10 }) },
+  { member: 'listPageTruths', table: 'pages', call: (e) => e.listPageTruths([1]) },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
