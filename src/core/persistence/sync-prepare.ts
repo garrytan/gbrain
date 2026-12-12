@@ -43,7 +43,7 @@ import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { withStoredLabels } from './label-edit.ts';
-import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncGit, syncRawHash, type SyncRename } from './sync-discovery.ts';
+import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncGit, syncGitAsync, syncRawHash, type SyncRename } from './sync-discovery.ts';
 import { directoryAt } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin, sameSyncOrigin, syncOriginPath, syncOriginScope, type SyncOriginScope } from './sync-origin.ts';
 import { assertManagedSyncActive, validateSyncAuthority, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
@@ -375,19 +375,42 @@ function companyWritebackRefusal(row: WriteRequest, p: SyncIntent, fenceFixes: r
  * read again whenever the top level's `.git` entry is replaced or removed or a `.git` appears between it and the root,
  * the changes that move the top level of a checkout.
  */
-const gitTopLevels = new Map<string, { gitRoot: string; dotGit: string }>();
+type GitTopLevel = { gitRoot: string; dotGit: string } | Promise<string>;
+const gitTopLevels = new Map<string, GitTopLevel>();
 function dotGitIdentity(root: string, gitRoot: string): string | null {
   for (let dir = root; dir !== gitRoot; dir = dirname(dir)) if (dir === dirname(dir) || existsSync(join(dir, '.git'))) return null;
   try { const stat = lstatSync(join(gitRoot, '.git')); return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`; } catch { return null; }
 }
+function setGitTopLevel(key: string, value: GitTopLevel | null): void {
+  gitTopLevels.delete(key);
+  if (!value) return;
+  if (gitTopLevels.size >= 64) gitTopLevels.delete(gitTopLevels.keys().next().value!);
+  gitTopLevels.set(key, value);
+}
+function rememberGitTopLevel(root: string, key: string, gitRoot: string): void {
+  const dotGit = dotGitIdentity(root, gitRoot);
+  setGitTopLevel(key, dotGit === null ? null : { gitRoot, dotGit });
+}
 export function syncGitTopLevel(root: string, runId: string): string {
   const key = `${root}\0${runId}`, known = gitTopLevels.get(key);
-  if (known && dotGitIdentity(root, known.gitRoot) === known.dotGit) return known.gitRoot;
+  if (known && !(known instanceof Promise) && dotGitIdentity(root, known.gitRoot) === known.dotGit) return known.gitRoot;
   const gitRoot = realpathSync(syncGit(root, ['rev-parse', '--show-toplevel']).trim());
-  const dotGit = dotGitIdentity(root, gitRoot);
-  if (gitTopLevels.size >= 64) gitTopLevels.clear();
-  if (dotGit === null) gitTopLevels.delete(key); else gitTopLevels.set(key, { gitRoot, dotGit });
+  rememberGitTopLevel(root, key, gitRoot);
   return gitRoot;
+}
+export async function syncGitTopLevelAsync(root: string, runId: string): Promise<string> {
+  const key = `${root}\0${runId}`, known = gitTopLevels.get(key);
+  if (known instanceof Promise) return known;
+  if (known && dotGitIdentity(root, known.gitRoot) === known.dotGit) return known.gitRoot;
+  const pending = syncGitAsync(root, ['rev-parse', '--show-toplevel']).then(out => realpathSync(out.trim()));
+  setGitTopLevel(key, pending);
+  try {
+    const gitRoot = await pending;
+    if (gitTopLevels.get(key) === pending) rememberGitTopLevel(root, key, gitRoot);
+    return gitRoot;
+  } finally {
+    if (gitTopLevels.get(key) === pending) gitTopLevels.delete(key);
+  }
 }
 
 /**
@@ -414,7 +437,7 @@ async function resolveSyncOrigin(engine: BrainEngine, row: WriteRequest, p: Sync
   }
   const origin = { path: p.path, sourcePath: p.sourcePath, action: p.kind === 'managed_sync_delete' ? 'delete' as const : 'import' as const, working };
   enterClaimStep(clock, 'git_rev_parse', undefined, 'git');
-  const originContext = { root, gitRoot: syncGitTopLevel(root, p.passId ?? p.runId ?? row.request_id), target: p.target, slugMode: p.slugMode };
+  const originContext = { root, gitRoot: await syncGitTopLevelAsync(root, p.passId ?? p.runId ?? row.request_id), target: p.target, slugMode: p.slugMode };
   assertSyncEntryOrigin(originContext, origin);
   const originScope = syncOriginScope({ ...originContext, sourceId: row.source_id });
   enterClaimStep(clock, 'origin_check', undefined, 'db');
@@ -547,7 +570,8 @@ export const PASS_LEASE_LOST_MESSAGE = 'The sync pass that admitted this checkpo
  * obligation, hold release, the retry compare-and-delete, and the pass row's converged state (`request_hwm`,
  * `open_at_stamp`, fingerprints), written under the lease token. The cursor checkpoint (`applyManagedSyncCheckpoint`) is unchanged.
  */
-async function applyPassCheckpoint(tx: BrainEngine, row: WriteRequest, p: SyncIntent, root: string, releaseHold: (tx: BrainEngine, path: string | null) => Promise<void>, trend?: FenceTrendPrefix): Promise<Record<string, unknown>> {
+async function applyPassCheckpoint(tx: BrainEngine, row: WriteRequest, p: SyncIntent, root: string, releaseHold: (tx: BrainEngine, path: string | null) => Promise<void>,
+  emptyScope: boolean | undefined, trend?: FenceTrendPrefix): Promise<Record<string, unknown>> {
   const stamp = p.stamp!;
   const lease = await fenceLockRow(tx, syncLockId(row.source_id), stamp.leaseToken);
   const pass = lease.length ? await readPassRow(tx, row.source_id, stamp.incarnation) : null;
@@ -558,7 +582,7 @@ async function applyPassCheckpoint(tx: BrainEngine, row: WriteRequest, p: SyncIn
     `Sync request ${open} of ${row.source_id} is still open or needs recovery, so checkpoint request ${row.request_id} did not commit. Let it finish; do not resubmit it. `
       + `Then run: ${checkpointRetryCommand({ sourceId: row.source_id, processingOptions: p.processingOptions, syncOptions: p.syncOptions, repoPath: p.repoPath })}`,
     { fix: syncInspectFix(row, open, false) });
-  return publishPassStamp(tx, row, p, root, releaseHold, pass, { changed: stamp.changed, trend });
+  return publishPassStamp(tx, row, p, root, releaseHold, pass, { changed: stamp.changed, emptyScope, trend });
 }
 
 /**
@@ -570,7 +594,7 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
   pass: { value: ManagedSyncPassValue }, read: { changed: number; watermark?: Awaited<ReturnType<typeof readConvergedWatermark>>; emptyScope?: boolean; trend?: FenceTrendPrefix }): Promise<Record<string, unknown>> {
   const stamp = p.stamp!;
   if (stamp.configured) {
-    const emptyScope = read.emptyScope ?? emptySyncScope(root, syncGitTopLevel(root, p.passId!));
+    const emptyScope = read.emptyScope ?? emptySyncScope(root, await syncGitTopLevelAsync(root, p.passId!));
     const changed = await tx.executeRaw(`UPDATE sources SET last_commit=$3,last_sync_at=now(),
       config=jsonb_set(${SOURCE_CONFIG_OBJECT_SQL},'{slug_root_mode}',to_jsonb(CASE WHEN $6::boolean THEN COALESCE(config->>'slug_root_mode',$5::text) ELSE $5::text END)),
       newest_content_at=(SELECT MAX(updated_at) FROM pages WHERE source_id=$1 AND deleted_at IS NULL)
@@ -878,8 +902,11 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     ]);
     await validateCompanyApproval(tx, row, p);
   };
-  if (p.kind === 'managed_sync_checkpoint') return { sourceExclusive: true, observedRevision: null, validate,
-    apply: tx => p.passId ? applyPassCheckpoint(tx, row, p, root, releaseHold, at.trend) : applyManagedSyncCheckpoint(tx, row, p, root, releaseHold) };
+  if (p.kind === 'managed_sync_checkpoint') {
+    const emptyScope = p.passId && p.stamp?.configured ? emptySyncScope(root, await syncGitTopLevelAsync(root, p.passId)) : undefined;
+    return { sourceExclusive: true, observedRevision: null, validate,
+      apply: tx => p.passId ? applyPassCheckpoint(tx, row, p, root, releaseHold, emptyScope, at.trend) : applyManagedSyncCheckpoint(tx, row, p, root, releaseHold) };
+  }
   const source = { sourceId: row.source_id };
   enterClaimStep(clock, 'page_snapshot', undefined, 'db');
   const read = await engine.readPageSnapshot(row.slug, { ...source, includeDeleted: true });

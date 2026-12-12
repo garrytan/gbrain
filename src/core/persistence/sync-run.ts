@@ -72,9 +72,10 @@ import { withSyncTail } from './sync-tail.ts';
 import { assertDrainLease, currentDrainLease, leaseHeldResult, readDrainHolder, withDrainLease } from './sync-lease.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
+import { currentVerifiedLocalWriter } from './identity.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
-import { runSyncPass } from './sync-pass-run.ts';
+import { emptyPassResult, runSyncPass } from './sync-pass-run.ts';
 import { maybeRebindLocalCheckout } from './checkout-rebind.ts';
 import { serr } from '../console-prefix.ts';
 import { noteIdentityDowngrades } from '../sync-identity-downgrades.ts';
@@ -1421,39 +1422,40 @@ async function resolvePassCursor(engine: BrainEngine, input: { sourceId: string;
 }
 async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxPages: number; maxMs: number } | undefined, state: HoldRunState): Promise<SyncResult> {
   // #6712 PR 4b: the mode, the company profile and the source's rows in one round trip; each check refuses in its old order.
-  const rows = readManagedSyncRows(engine, opts.sourceId ?? 'default'); rows.catch(() => undefined);
-  const [active, profile] = await Promise.allSettled([activeManagedBrainId(engine),
-    opts.sourceId && !currentCompanyBrainSync(opts.sourceId) ? getCompanyBrainProfile(engine, opts.sourceId) : null]);
-  for (const read of [active, profile]) if (read.status === 'rejected') throw read.reason;
-  if (profile.status === 'fulfilled' && profile.value) return (await import('../company-brain/runtime.ts')).performCompanyBrainSync(engine, opts);
-  assertPersistenceAccepting(engine);
-  validateManagedSyncOptions(opts);
-  const context = await resolveManagedSyncContext(engine, opts, rows);
-  // Independent reads, one round trip; a refusal still wins over the authority's own error, as when they ran in turn.
-  const reads = await Promise.allSettled([opts.dryRun ? null : assertManagedSyncAllowed(engine, context.binding.worktree_id, context.sourceId),
-    managedSyncAuthority(engine, context.sourceId, context.incarnation, opts.repoPath ?? context.root, (active as PromiseFulfilledResult<string>).value)] as const);
-  for (const read of reads) if (read.status === 'rejected') throw read.reason;
-  const authority = (reads[1] as PromiseFulfilledResult<SyncAuthority>).value;
-  await maybeRebindLocalCheckout(engine, { context, authority, opts, brainId: (active as PromiseFulfilledResult<string>).value });
-  const company = currentCompanyBrainSync(context.sourceId);
-  const processingOptions = syncProcessingOptions(opts);
-  const syncOptions = syncCursorOptions(opts);
-  const frozenRun: Parameters<typeof freezeEntry>[4] = { syncOptions, ...(opts.repoPath ? { repoPath: resolve(opts.repoPath) } : {}), ...(opts.embedDeferred ? { embedDeferred: true } : {}) };
-  const runStartedAt = new Date().toISOString();
+  const rows = readManagedSyncRows(engine, opts.sourceId ?? 'default'), prior = rows.catch(() => undefined);
+  const inheritedSignal = currentSourceFilesystemSignal();
+  const signal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal;
+  let context: ManagedSyncContext, authority: SyncAuthority;
+  try {
+    const [active, profile] = await Promise.allSettled([activeManagedBrainId(engine),
+      opts.sourceId && !currentCompanyBrainSync(opts.sourceId) ? getCompanyBrainProfile(engine, opts.sourceId) : null]);
+    for (const read of [active, profile]) if (read.status === 'rejected') throw read.reason;
+    if (profile.status === 'fulfilled' && profile.value) return (await import('../company-brain/runtime.ts')).performCompanyBrainSync(engine, opts);
+    assertPersistenceAccepting(engine);
+    validateManagedSyncOptions(opts);
+    context = await resolveManagedSyncContext(engine, signal ? { ...opts, signal } : opts, rows);
+    // Independent reads, one round trip; a refusal still wins over the authority's own error, as when they ran in turn.
+    const reads = await Promise.allSettled([opts.dryRun ? null : assertManagedSyncAllowed(engine, context.binding.worktree_id, context.sourceId),
+      managedSyncAuthority(engine, context.sourceId, context.incarnation, opts.repoPath ?? context.root, (active as PromiseFulfilledResult<string>).value)] as const);
+    for (const read of reads) if (read.status === 'rejected') throw read.reason;
+    authority = (reads[1] as PromiseFulfilledResult<SyncAuthority>).value;
+    await maybeRebindLocalCheckout(engine, { context, authority, opts, brainId: (active as PromiseFulfilledResult<string>).value });
+  } catch (error) {
+    if (!(signal?.aborted && error instanceof Error && error.name === 'AbortError')) throw error;
+    assertSyncDispatchActive();
+    const remote = (currentSubmissionAuthority()?.kind ?? 'application') !== 'application' || currentVerifiedLocalWriter()?.remote === true;
+    return emptyPassResult(remote || opts.full ? null : (await prior)?.[0]?.last_commit ?? null, remote, 'partial', 'timeout');
+  }
+  const company = currentCompanyBrainSync(context.sourceId), processingOptions = syncProcessingOptions(opts), syncOptions = syncCursorOptions(opts);
+  const frozenRun: Parameters<typeof freezeEntry>[4] = { syncOptions, signal, ...(opts.repoPath ? { repoPath: resolve(opts.repoPath) } : {}), ...(opts.embedDeferred ? { embedDeferred: true } : {}) };
+  const runStartedAt = new Date().toISOString(), discoveryRun = randomUUID();
   let key = managedCursorKey(context.incarnation, company); // #6712 PR 1: one per incarnation; resolvePassCursor may pick an older key's cursor
   let cursor: Cursor | null = null;
   if (!company) Object.assign(state, { sourceId: context.sourceId, incarnation: context.incarnation, remote: authority.writer.remote, cursor: () => live.cursor ?? cursor });
   const dryRun = (value: Cursor, base: Cursor = value) => managedDryRun(engine, value, base, { company: !!company, processingOptions, syncOptions, repoPath: frozenRun.repoPath, remote: authority.writer.remote });
   let phase: ManagedSyncFailure['phase'] = 'resume';
   let discoveryTarget: string | null = null, levelReading = false;
-  const discoveryRun = randomUUID();
-  const inheritedSignal = currentSourceFilesystemSignal();
-  const signal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal; if (signal) frozenRun.signal = signal;
-  const assertActive = () => {
-    assertSyncDispatchActive();
-    throwIfAborted(signal);
-    assertPersistenceAccepting(engine);
-  };
+  const assertActive = () => { assertSyncDispatchActive(); throwIfAborted(signal); assertPersistenceAccepting(engine); };
   // #6696 C4: the checkpoint commit is the run's last commit. #6712 PR 2 (L5): its tail (statistics, links) is owed from that
   // commit (sync-tail.ts) and runs after the lease is released, outside this governed pass.
   const finishing = (done: Cursor) => { opts.onProgress?.({ phase: 'managed_sync.finish', bankedFiles: done.index, total: done.entries.length }); };
@@ -1703,9 +1705,7 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
     if (live.cursor && !levelReading) cursor = live.cursor;
     if (signal?.aborted && error instanceof Error && error.name === 'AbortError') {
       if (cursor) return result(cursor, 'partial', 'timeout');
-      const from = authority.writer.remote || opts.full ? null : context.source.last_commit;
-      return { status: 'partial', reason: 'timeout', fromCommit: from, toCommit: authority.writer.remote ? '' : discoveryTarget ?? from ?? '',
-        added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], filesImported: 0, bankedFiles: 0 };
+      return emptyPassResult(opts.full ? null : context.source.last_commit, authority.writer.remote, 'partial', 'timeout', discoveryTarget);
     }
     if (!opts.dryRun) {
       await recordRunFailure(engine, error, { cursor, key, phase, discoveryTarget, discoveryRun, context, remote: authority.writer.remote, syncOptions, processingOptions, repoPath: frozenRun.repoPath });

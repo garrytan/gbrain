@@ -942,9 +942,9 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
 /** The source's current HEAD (the commit a fresh discovery would pin), or null when the checkout cannot be read. */
 async function headOfSource(engine: BrainEngine, opts: SyncOpts): Promise<string | null> {
   try {
-    const { resolveManagedSyncContext, syncGit } = await import('./sync-discovery.ts');
+    const { resolveManagedSyncContext, syncGitAsync } = await import('./sync-discovery.ts');
     const context = await resolveManagedSyncContext(engine, opts);
-    return syncGit(context.gitRoot, ['rev-parse', 'HEAD']).trim() || null;
+    return (await syncGitAsync(context.gitRoot, ['rev-parse', 'HEAD'], opts.signal ? { signal: opts.signal } : undefined)).trim() || null;
   } catch { return null; }
 }
 
