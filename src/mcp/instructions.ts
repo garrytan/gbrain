@@ -15,8 +15,7 @@
  * rendering with no tail (bootstrap's instructions file and the static
  * fallback the SDK serves before the per-initialize resolver runs).
  */
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { InitializeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { Server, ServerContext } from '@modelcontextprotocol/server';
 import type { GBrainConfig } from '../core/config.ts';
 import type { ReadinessEntry } from '../core/readiness.ts';
 import { buildAmbientWritebackSection } from '../core/facts/writeback-instructions.ts';
@@ -229,23 +228,22 @@ export function resolveMcpInstructions(
  * Resolve the instructions when the client actually initializes (F1): the
  * callable set, readiness tail and status line are computed for THIS
  * handshake instead of at server construction. The constructor's static
- * value stays the fallback when `compute` throws. Relies on the SDK Server's
- * initialize handler reading `_instructions` (pinned by
- * test/mcp-initialize-instructions.test.ts). `onAnswered` runs once the
+ * value stays the fallback when `compute` throws. `onAnswered` runs once the
  * response is written (stdio serve starts its deferred boot there).
  */
-export function installInstructionsResolver(server: Server, compute: () => Promise<string>, onAnswered?: () => void): void {
-  const s = server as unknown as {
-    _instructions?: string;
-    _oninitialize(request: unknown): Promise<unknown>;
-    removeRequestHandler(method: string): void;
-  };
-  if (typeof s._oninitialize !== 'function') return;
-  s.removeRequestHandler('initialize');
-  server.setRequestHandler(InitializeRequestSchema, async (request) => {
-    try { s._instructions = await compute(); } catch { /* keep the constructor value */ }
-    // setImmediate fires after the SDK has written this response.
-    if (onAnswered) setImmediate(onAnswered);
-    return s._oninitialize(request) as never;
-  });
+export function installDynamicInitializeInstructions(server: Server, compute: (ctx: ServerContext) => Promise<string>, onAnswered?: () => void): void {
+  for (const method of ['initialize', 'server/discover'] as const) {
+    server.use(method, async (request, ctx, next) => {
+      const result = await next(request, ctx);
+      try {
+        return { ...result, instructions: await compute(ctx) };
+      } catch {
+        return result;
+      } finally {
+        if (onAnswered) setImmediate(onAnswered);
+      }
+    });
+  }
 }
+
+export { installDynamicInitializeInstructions as installInstructionsResolver };

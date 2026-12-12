@@ -434,8 +434,8 @@ function cliClient(b: Brain, work: string): ConformanceClient & { close(): Promi
 
 /** One stdio `gbrain serve` per brain, as `gbrain protocol conformance` spawns it. */
 async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { close(): Promise<void> }> {
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const { Client } = await import('@modelcontextprotocol/client');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
   const client = new Client({ name: 'gbrain-engine-pregate', version: '1.0.0' }, { capabilities: {} });
   const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'serve'], env: b.env, cwd: work, stderr: 'ignore' });
   // Each request gets the same bound a CLI call has, cut to the run deadline; the SDK's request timeout becomes cli_timeout.
@@ -458,7 +458,7 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
       return tools.map(t => ({ name: t.name, description: t.description }));
     },
     async callTool(name, args) {
-      const res = (await bounded(`MCP ${name}`, timeout => client.callTool({ name, arguments: args }, undefined, { timeout }))) as { isError?: boolean; content?: Array<{ text?: string }> };
+      const res = (await bounded(`MCP ${name}`, timeout => client.callTool({ name, arguments: args }, { timeout }))) as { isError?: boolean; content?: Array<{ text?: string }> };
       const first = res.content?.[0];
       return { isError: !!res.isError, text: typeof first?.text === 'string' ? first.text : '' };
     },

@@ -10,8 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall, requestLogStatusForResult, type ToolResult } from '../../src/mcp/dispatch.ts';
 import { startHttpTransport } from '../../src/mcp/http-transport.ts';
@@ -94,7 +93,7 @@ async function withFixture(databaseUrl: string | undefined, run: (fixture: Fixtu
             tokenName,
             call: async (tool, args, opts = {}) => {
               const client = opts.surface ? verbsClient : fullClient;
-              const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: opts.abortAfterMs ?? 30_000 });
+              const result = await client.callTool({ name: tool, arguments: args }, { timeout: opts.abortAfterMs ?? 30_000 });
               return reply(result as ToolResult);
             },
             revoke: async () => { await engine.executeRaw('UPDATE access_tokens SET revoked_at=now() WHERE id=$1::uuid', [id]); },

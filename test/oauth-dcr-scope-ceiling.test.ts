@@ -15,7 +15,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite/vector';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
-import { InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientMetadataError } from '@modelcontextprotocol/server-legacy/auth';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { PGLITE_SCHEMA_SQL } from '../src/core/pglite-schema.ts';
 import { DCR_REGISTRABLE_SCOPES, dcrScopeViolation } from '../src/core/scope.ts';

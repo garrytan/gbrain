@@ -20,10 +20,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, type AuthInfo } from '../src/core/operations.ts';
 import { VERB_NAMES } from '../src/core/verbs.ts';
@@ -876,7 +875,7 @@ describe('live stdio serve --surface starter in fresh keyless HOME (B2 E2E)', ()
     });
     const client = new Client({ name: 'b2-e2e', version: '1' }, { capabilities: {} });
     let listChangedCount = 0;
-    client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { listChangedCount++; });
+    client.setNotificationHandler('notifications/tools/list_changed', async () => { listChangedCount++; });
     await client.connect(transport);
     try {
       const initial = (await client.listTools()).tools;

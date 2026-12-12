@@ -1,7 +1,7 @@
 /**
  * Outbound HTTP MCP client for thin-client mode (multi-topology v1, Tier B).
  *
- * Wraps the official @modelcontextprotocol/sdk Client + StreamableHTTPClientTransport
+ * Wraps the official @modelcontextprotocol/client Client + StreamableHTTPClientTransport
  * with OAuth `client_credentials` minting + token caching + 401 retry. Used by:
  *   - `gbrain remote ping`   — submits autopilot-cycle, polls get_job
  *   - `gbrain remote doctor` — calls run_doctor MCP op
@@ -20,10 +20,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isPersistenceIpcMutation } from './persistence/ipc.ts';
 import { replayWhilePending } from './persistence/write-wait.ts';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import type { Client, SdkHttpError, CallToolResult, Tool } from '@modelcontextprotocol/client';
 import { anySignal } from './abort-check.ts';
 import type { GBrainConfig } from './config.ts';
 import { discoverOAuth, mintClientCredentialsToken } from './remote-mcp-probe.ts';
@@ -78,21 +75,20 @@ function rateLimitedMintDetail(retryAfterS: number | undefined): RemoteMcpErrorD
   };
 }
 
-type HttpClientSdk = typeof import('@modelcontextprotocol/sdk/client/index.js')
-  & typeof import('@modelcontextprotocol/sdk/client/streamableHttp.js');
-let httpClientSdk: HttpClientSdk | undefined;
+const MCP_ERROR_BRANDS = Symbol.for('mcp.sdk.errorBrands');
+
+function errorBrands(e: unknown): Set<string> | undefined {
+  const brands = (e as { [MCP_ERROR_BRANDS]?: unknown } | null)?.[MCP_ERROR_BRANDS];
+  return brands instanceof Set ? brands : undefined;
+}
 
 /**
  * The SDK's client + Streamable HTTP transport, loaded by the first remote
  * call (buildClient). Only thin-client calls use them, so a local CLI command
  * never pays for their import graph.
  */
-async function loadHttpClientSdk(): Promise<HttpClientSdk> {
-  httpClientSdk ??= {
-    ...(await import('@modelcontextprotocol/sdk/client/index.js')),
-    ...(await import('@modelcontextprotocol/sdk/client/streamableHttp.js')),
-  };
-  return httpClientSdk;
+function loadHttpClientSdk() {
+  return import('@modelcontextprotocol/client');
 }
 
 /**
@@ -100,16 +96,19 @@ async function loadHttpClientSdk(): Promise<HttpClientSdk> {
  * (GBRA-218), the client is fine and its bound member cannot read, so the error says that instead of "revoked". The OAuth
  * host's SDK bearer check puts the code at the start of error_description; the bearer-token transport sends a code key.
  */
-function authAfterRefresh(e: StreamableHTTPError, mcpUrl: string, fallback: string): RemoteMcpError {
-  return /"(?:code|error_description)"\s*:\s*"access_member_disabled\b/.test(e.message)
+function authAfterRefresh(e: { message?: string }, mcpUrl: string, fallback: string): RemoteMcpError {
+  return /"(?:code|error_description)"\s*:\s*"access_member_disabled\b/.test(e.message ?? '')
     ? new RemoteMcpError('auth_after_refresh', 'The brain host refused this client: its credential is bound to a member who is disabled, removed or missing (access_member_disabled). Ask the brain host\'s operator to enable the member or bind this client to an enabled one.',
       { mcp_url: mcpUrl, status: 401, code: 'access_member_disabled' })
     : new RemoteMcpError('auth_after_refresh', fallback, { mcp_url: mcpUrl, status: 401 });
 }
 
-/** A transport error: only possible once loadHttpClientSdk has loaded the transport that throws it. */
-function isStreamableHttpError(e: unknown): e is StreamableHTTPError {
-  return httpClientSdk !== undefined && e instanceof httpClientSdk.StreamableHTTPError;
+function isHttp401(e: unknown): e is { message?: string } {
+  if (!e || typeof e !== 'object') return false;
+  const brands = errorBrands(e);
+  if (brands) return brands.has('mcp.SdkHttpError') && (e as SdkHttpError).status === 401;
+  const { status, code } = e as { status?: unknown; code?: unknown };
+  return status === 401 || code === 401;
 }
 
 /**
@@ -137,7 +136,8 @@ export function toRemoteMcpError(e: unknown, mcpUrl: string, signal?: AbortSigna
   if (e instanceof RemoteMcpError) return e;
   // The SDK's own request timer can fire while our composed signal is still
   // live. A slow operation on a reachable server is a timeout, not unreachable.
-  if (e instanceof McpError && e.code === ErrorCode.RequestTimeout) {
+  const code = (e as { code?: unknown } | null)?.code;
+  if ((errorBrands(e)?.has('mcp.SdkError') && code === 'REQUEST_TIMEOUT') || code === -32001) {
     return new RemoteMcpError('network', `Request to ${mcpUrl} timed out`, { mcp_url: mcpUrl, kind: 'timeout' });
   }
   if (e instanceof Error) {
@@ -155,8 +155,7 @@ export function toRemoteMcpError(e: unknown, mcpUrl: string, signal?: AbortSigna
       {
         mcp_url: mcpUrl,
         kind: 'unreachable',
-        ...(isStreamableHttpError(e) && e.code !== undefined && e.code > 0
-          ? { status: e.code } : {}),
+        ...(errorBrands(e)?.has('mcp.SdkHttpError') ? { status: (e as SdkHttpError).status } : {}),
       },
     );
   }
@@ -321,6 +320,7 @@ async function buildClient(
   signal?: AbortSignal,
   clientName: string = GBRAIN_THIN_CLIENT_NAME,
   clientCapabilities?: readonly string[],
+  clientInfo?: { name: string; version: string },
 ): Promise<Client> {
   const { Client, StreamableHTTPClientTransport } = await loadHttpClientSdk();
   const clientHeader = clientCapabilities?.length
@@ -341,7 +341,7 @@ async function buildClient(
     }),
   });
   const client = new Client(
-    { name: clientName, version: '1' },
+    clientInfo ?? { name: clientName, version: '1' },
     { capabilities: {} },
   );
   try {
@@ -464,7 +464,7 @@ export async function callRemoteTool(
       try {
         signal.throwIfAborted();
         submitted = true;
-        const res = await client.callTool({ name: toolName, arguments: args, ...(opts.meta ? { _meta: opts.meta } : {}) }, undefined, buildMcpRequestOptions(opts, signal));
+        const res = await client.callTool({ name: toolName, arguments: args, ...(opts.meta ? { _meta: opts.meta } : {}) }, buildMcpRequestOptions(opts, signal));
         if (res.isError) {
           // Agent contract v1: the envelope is content[0] alone. A notice
           // block from a newer server never joins the body.
@@ -501,7 +501,7 @@ export async function callRemoteTool(
       // Application errors can contain arbitrary text (including client IDs
       // with "401"). Only a rejected HTTP request authorizes a replay.
       signal.throwIfAborted();
-      if (!isStreamableHttpError(e) || e.code !== 401) throw e;
+      if (!isHttp401(e)) throw e;
       submitted = false; // This attempt was explicitly refused, not accepted.
       // Drop cached token and retry once with a fresh mint.
       dropAccessToken(config);
@@ -523,7 +523,7 @@ export async function callRemoteTool(
       } catch (e2) {
         if (e2 instanceof RemoteMcpError && e2.detail?.write_request) throw e2;
         signal.throwIfAborted();
-        if (isStreamableHttpError(e2) && e2.code === 401) {
+        if (isHttp401(e2)) {
           submitted = false;
           dropAccessToken(config);
           throw authAfterRefresh(e2, remote.mcp_url,
@@ -562,7 +562,11 @@ export interface RemoteToolDefs {
 }
 
 /** Which client the host sees: the thin client's own name by default (its header asks for full rows). */
-export interface RemoteClientOptions extends CallRemoteToolOptions { clientName?: string; clientCapabilities?: readonly string[] }
+export interface RemoteClientOptions extends CallRemoteToolOptions {
+  clientName?: string;
+  clientCapabilities?: readonly string[];
+  clientInfo?: { name: string; version: string };
+}
 
 /**
  * #6696 B2: the tools a remote serve lists for this client's token (tools/list
@@ -580,7 +584,7 @@ export async function listRemoteToolDefs(config: GBrainConfig, opts: RemoteClien
   const remote = requireRemoteMcp(config);
   const { signal, cleanup } = buildAbortController(opts);
   const list = async (token: string): Promise<RemoteToolDefs> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities, opts.clientInfo);
     try {
       const { tools } = await client.listTools(undefined, buildMcpRequestOptions(opts, signal));
       const instructions = client.getInstructions();
@@ -595,7 +599,7 @@ export async function listRemoteToolDefs(config: GBrainConfig, opts: RemoteClien
       return await list(await getAccessToken(config, false, signal));
     } catch (e) {
       signal.throwIfAborted();
-      if (!isStreamableHttpError(e) || e.code !== 401) throw e;
+      if (!isHttp401(e)) throw e;
       dropAccessToken(config);
       return await list(await getAccessToken(config, true, signal));
     }
@@ -640,13 +644,13 @@ export async function forwardRemoteToolCall(
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);
   const send = async (token: string): Promise<CallToolResult> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities, opts.clientInfo);
     try {
       const refused = opts.admit?.(client.getServerVersion());
       if (refused) return refused;
       signal.throwIfAborted();
       submitted = true;
-      return await client.callTool({ name: toolName, arguments: sent, ...(opts.meta ? { _meta: opts.meta } : {}) }, undefined, buildMcpRequestOptions(opts, signal)) as CallToolResult;
+      return await client.callTool({ name: toolName, arguments: sent, ...(opts.meta ? { _meta: opts.meta } : {}) }, buildMcpRequestOptions(opts, signal));
     } finally {
       try { await client.close(); } catch { /* best-effort */ }
     }
@@ -656,7 +660,7 @@ export async function forwardRemoteToolCall(
       return await send(await getAccessToken(config, false, signal));
     } catch (e) {
       signal.throwIfAborted();
-      if (!isStreamableHttpError(e) || e.code !== 401) throw e;
+      if (!isHttp401(e)) throw e;
       submitted = false; // The host refused this attempt; it was not accepted.
       dropAccessToken(config);
       let fresh: string;
@@ -672,7 +676,7 @@ export async function forwardRemoteToolCall(
         return await send(fresh);
       } catch (e2) {
         signal.throwIfAborted();
-        if (!isStreamableHttpError(e2) || e2.code !== 401) throw e2;
+        if (!isHttp401(e2)) throw e2;
         submitted = false;
         dropAccessToken(config);
         throw authAfterRefresh(e2, remote.mcp_url, 'Auth failed after token refresh.');

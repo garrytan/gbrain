@@ -50,7 +50,7 @@ export async function startServeHttp(engine: BrainEngine, opts: { surface?: 'ver
     base,
     mcpUrl: `${base}/mcp`,
     bootstrap: built.bootstrapToken,
-    close: () => new Promise(resolve => { server.closeAllConnections?.(); server.close(() => resolve()); }),
+    close: async () => { await built.closeMcp?.(); await new Promise<void>(resolve => { server.closeAllConnections?.(); server.close(() => resolve()); }); },
   };
 }
 

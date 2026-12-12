@@ -12,10 +12,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { STARTER_OPS } from '../src/mcp/surface.ts';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
 
@@ -212,7 +210,7 @@ describe('thin-client gbrain serve relays stdio to the remote brain', () => {
       expect(text(refused)).toContain('unknown_tool');
       expect(text(refused)).toContain('request_tools');
       let changed = 0;
-      b.client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });
+      b.client.setNotificationHandler('notifications/tools/list_changed', () => { changed++; });
       const outside = await b.client.callTool({ name: 'request_tools', arguments: { tools: [hidden] } });
       expect(outside.isError ?? false).toBe(false);
       expect(text(outside)).toContain('request_tools {\\"surface\\":\\"full\\"}');

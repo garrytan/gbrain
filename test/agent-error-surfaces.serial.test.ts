@@ -66,8 +66,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { opError, type Operation } from '../src/core/ops/contract.ts';
@@ -139,7 +139,7 @@ async function stdioSession<T>(home: string, fn: (client: Client) => Promise<T>)
 }
 
 const stdioCall = async (client: Client, name: string, args: Record<string, unknown>) =>
-  await client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }) as unknown as ToolResultWire;
+  await client.callTool({ name, arguments: args }, { timeout: 60_000 }) as unknown as ToolResultWire;
 
 // ── shared state ────────────────────────────────────────────────────────────
 

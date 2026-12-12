@@ -7,7 +7,7 @@
  * purpose and when it was created (credentialScopeFields), so the
  * requester-scope gate adds no query.
  */
-import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidTokenError } from '@modelcontextprotocol/server-legacy/auth';
 import type { SqlQuery } from '../sql-query.ts';
 import { MemberBindingRefused, storedMayActFor, verifiedMember } from './members.ts';
 

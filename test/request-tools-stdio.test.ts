@@ -22,9 +22,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { CAPABILITIES_URI } from '../src/mcp/capabilities.ts';
@@ -46,7 +45,7 @@ async function session(args: string[], extraEnv: Record<string, string> = {}, cl
   transport.stderr?.on('data', (chunk: Buffer) => { err += chunk.toString('utf8'); });
   const client = new Client({ name: clientName, version: '1.0.0' }, { capabilities: {} });
   let changed = 0;
-  client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { changed++; });
+  client.setNotificationHandler('notifications/tools/list_changed', async () => { changed++; });
   await client.connect(transport);
   return { client, stderr: () => err, listChanged: () => changed, close: async () => { await client.close().catch(() => {}); await transport.close().catch(() => {}); } };
 }

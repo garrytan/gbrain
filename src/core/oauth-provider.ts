@@ -17,15 +17,11 @@ import { OAuthGrants, type OAuthTransaction } from './oauth-grants.ts';
 import { safeHexEqual } from './timing-safe.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Response } from 'express';
-import type {
-  OAuthClientInformationFull,
-  OAuthTokens,
-  OAuthTokenRevocationRequest,
-} from '@modelcontextprotocol/sdk/shared/auth.js';
-import type { OAuthServerProvider, AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
-import type { AuthInfo as SdkAuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import { InvalidTokenError, InvalidClientMetadataError, InvalidClientError, InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from '@modelcontextprotocol/server';
+import {
+  type OAuthServerProvider, type AuthorizationParams, type OAuthRegisteredClientsStore, type AuthInfo as SdkAuthInfo,
+  InvalidTokenError, InvalidClientMetadataError, InvalidClientError, InvalidGrantError,
+} from '@modelcontextprotocol/server-legacy/auth';
 import { hashToken, generateToken, isUndefinedColumnError } from './utils.ts';
 import {
   hasScope,
@@ -246,6 +242,7 @@ interface GBrainOAuthProviderOptions {
   dcrDisabled?: boolean;
   /** #5222: the canonical /mcp resource from the configured public URL; grants canonicalize `resource` against it. */
   resourceUrl?: URL;
+  issuerUrl?: URL;
   /**
    * Allow the consent-bypassing `client_credentials` grant on the unauthenticated
    * Dynamic Client Registration path. Default false (#1353): a self-registered
@@ -588,7 +585,8 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     this.dcrDisabled = options.dcrDisabled === true;
     this.tokenTtl = options.tokenTtl || 3600;
     this.refreshTtl = options.refreshTtl || 30 * 24 * 3600;
-    this.grants = new OAuthGrants({ sql: this.sql, transaction: options.transaction, tokenTtl: this.tokenTtl, refreshTtl: this.refreshTtl, resourceUrl: options.resourceUrl });
+    this.grants = new OAuthGrants({ sql: this.sql, transaction: options.transaction, tokenTtl: this.tokenTtl, refreshTtl: this.refreshTtl,
+      resourceUrl: options.resourceUrl, issuerUrl: options.issuerUrl });
     // #2179 fail-closed: an unset DCR max is bounded by the operator's own
     // token TTL — never a fixed permissive ceiling — so a self-registering
     // client cannot elect a longer-lived token than the server default

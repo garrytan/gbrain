@@ -6,9 +6,8 @@
 import express, { type Express, type NextFunction, type Request, type Response, type RequestHandler } from 'express';
 import cors from 'cors';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { OAuthError, InvalidClientError, InvalidRequestError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { OAuthTokenRevocationRequestSchema } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { mcpAuthRouter, OAuthError, InvalidClientError, InvalidRequestError } from '@modelcontextprotocol/server-legacy/auth';
+import { OAuthTokenRevocationRequestSchema } from '@modelcontextprotocol/core';
 import { dcrRegistrationContext, type GBrainOAuthProvider } from '../core/oauth-provider.ts';
 import { OAuthConsentError } from '../core/oauth-grants.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
@@ -71,7 +70,7 @@ export function resolveCorsOrigin(allowlist: Set<string> | null): cors.CorsOptio
  *
  * Why this is necessary (#3845): the MCP SDK's `mcpAuthRouter` mounts a bare
  * `cors()` (origin `*`) as the FIRST middleware on `/token`, `/revoke`, and
- * `/register` (see @modelcontextprotocol/sdk auth/handlers/{token,revoke,
+ * `/register` (see @modelcontextprotocol/server-legacy auth/handlers/{token,revoke,
  * register}). Our gate at `app.use('/token', cors(oauthOptions))` runs first,
  * but when the origin is denied — either the allowlist is unset (origin
  * `false`) or the request Origin is not on the allowlist — cors@2.8.x does NOT
@@ -127,13 +126,17 @@ export function mountOAuth(app: Express, ctx: ServeHttpContext): void {
       '[serve-http] WARNING: --bind 0.0.0.0 is set but GBRAIN_HTTP_CORS_ORIGIN is unset. OAuth endpoints will reject ALL cross-origin requests until you set the env var (comma-separated origins).',
     );
   }
-  const corsOAuthOptions: cors.CorsOptions = {
+  const corsOAuthOptions = {
     origin: resolveCorsOrigin(corsAllowlistOAuth),
     credentials: false,
     methods: ['GET', 'POST', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'Accept', AGENT_LABEL_HEADER, GBRAIN_CLIENT_HEADER],
+  } satisfies cors.CorsOptions;
+  const corsMcpOptions = {
+    ...corsOAuthOptions,
+    allowedHeaders: [...corsOAuthOptions.allowedHeaders, 'MCP-Protocol-Version', 'Mcp-Method', 'Mcp-Name'],
   };
-  app.use('/mcp', cors(corsOAuthOptions));
+  app.use('/mcp', cors(corsMcpOptions));
   app.use('/authorize', cors(corsOAuthOptions));
   // /token, /revoke and /register are shadowed by the MCP SDK's own bare
   // `cors()` (origin `*`) mounted inside mcpAuthRouter. A denied preflight must

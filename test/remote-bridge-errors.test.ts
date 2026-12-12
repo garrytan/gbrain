@@ -10,9 +10,9 @@ import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { Client } from '@modelcontextprotocol/client';
+import { CallToolResultSchema } from '@modelcontextprotocol/core';
+import { InMemoryTransport, ProtocolError, type CallToolResult } from '@modelcontextprotocol/server';
 import { RemoteMcpError, type ForwardRemoteToolOptions, type RemoteToolDefs } from '../src/core/mcp-client.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -96,8 +96,8 @@ describe('bridge list failures', () => {
       try {
         let caught: unknown;
         try { await b.client.listTools(); } catch (e) { caught = e; }
-        expect(caught).toBeInstanceOf(McpError);
-        const data = (caught as McpError).data as Record<string, unknown>;
+        expect(caught).toBeInstanceOf(ProtocolError);
+        const data = (caught as ProtocolError).data as Record<string, unknown>;
         expect(data.code).toBe(code);
         expect(data.side_effects).toBe('none');
         expect(typeof data.stage).toBe('string');

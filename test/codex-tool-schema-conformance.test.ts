@@ -58,8 +58,8 @@ describe('a fresh Codex registration lists the core memory surface (<5K tokens) 
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+    const { Client } = await import('@modelcontextprotocol/client');
+    const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
     const { keylessBrainEnv } = await import('./helpers/provider-env.ts');
     const { registrationProfile, stdioServeArgv } = await import('../src/core/mcp-registration.ts');
     const { CORE_OPS } = await import('../src/mcp/surface.ts');

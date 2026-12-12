@@ -46,8 +46,8 @@ import { manifestIsRunningBuild } from '../helpers/shadow-epoch-running.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 // The child opens its epoch with the real build inputs, read with the addon override inside `withEnv`; the status read after it runs outside
 // that env. This file is not about the running-build comparison (test/shadow-epoch-running-build.test.ts pins it), so the manifest counts as current.

@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { createSharedSkillsAdapter, type SharedSkillsToolCaller } from '../shared-skills/adapter.ts';
@@ -38,7 +37,7 @@ export async function installSharedSkillsConnection(credentials: HarnessCredenti
           });
           await client.connect(transport);
         }
-        const result = await client.callTool({ name, arguments: params }, undefined, { timeout: 30_000 });
+        const result = await client.callTool({ name, arguments: params }, { timeout: 30_000 });
         const text = resultBodyText(result.content);
         let data: any;
         try { data = JSON.parse(text); } catch {

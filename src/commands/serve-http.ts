@@ -24,9 +24,7 @@ import rateLimit from 'express-rate-limit';
 import { randomBytes, createHash } from 'crypto';
 import { createMetricsCounters, metricsTrackingMiddleware, mountHealth, mountMetrics, type MetricsCounters } from './serve-http-metrics.ts';
 import { ADMIN_TOKEN_SHAPE } from '../core/serve-service.ts';
-import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import { getOAuthProtectedResourceMetadataUrl, InvalidTokenError, type OAuthTokenVerifier } from '@modelcontextprotocol/server-legacy/auth';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
 import { createRequireAdmin, mountAdminApi, mountAdminLogin } from './serve-http-admin-api.ts';
@@ -155,6 +153,7 @@ export function waitForHttpServerLifecycle(
   options: {
     signals?: SignalSource;
     register?: CleanupRegistrar;
+    closeMcp?: () => Promise<void>;
     /** Upper bound on how long `close()` may keep shutdown waiting. */
     closeTimeoutMs?: number;
     log?: (msg: string) => void;
@@ -173,7 +172,7 @@ export function waitForHttpServerLifecycle(
 
     const closeServer = (): Promise<void> => {
       if (closePromise) return closePromise;
-      closePromise = new Promise<void>((closeResolve, closeReject) => {
+      const closeListener = () => new Promise<void>((closeResolve, closeReject) => {
         if (!server.listening) {
           closeResolve();
           return;
@@ -206,9 +205,9 @@ export function waitForHttpServerLifecycle(
         // connections are severed rather than waited on.
         sockets.destroyAll();
       });
+      closePromise = options.closeMcp ? options.closeMcp().catch(error => log(`MCP shutdown failed: ${error}`)).then(closeListener) : closeListener();
       return closePromise;
     };
-
     const deregister = register('http-server', closeServer);
 
     const finish = (error?: Error) => {
@@ -684,7 +683,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     allowClientCredentialsDcr: enableDcrInsecure === true,
     dcrTtlMinSeconds,
     dcrTtlMaxSeconds,
-    resourceUrl: mcpResourceUrl,
+    resourceUrl: mcpResourceUrl, issuerUrl,
   });
 
   // #1353: loud stderr security WARN when DCR is enabled. DCR is an
@@ -844,10 +843,10 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountMetrics(app, ctx);
   mountAdminApi(app, ctx);
   await mountSpa(app, ctx);
-  mountMcp(app, ctx);
+  const { close: closeMcp } = mountMcp(app, ctx);
   mountWebhooks(app, ctx);
 
-  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint };
+  return { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, closeMcp };
 }
 
 /** The HTTP server runs in a local scope; each POST /mcp enters its engine's scope (serve-http-mcp.ts). */
@@ -856,7 +855,7 @@ export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
     const { port, tokenTtl, enableDcr, enableDcrInsecure } = options;
     // Express 5 app
     const app = express();
-    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint } =
+    const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint, closeMcp } =
       await buildServeHttpApp(app, engine, options);
 
     // ---------------------------------------------------------------------------
@@ -938,7 +937,7 @@ ${bootstrapFromEnv
       await engine.disconnect();
     });
     try {
-      await waitForHttpServerLifecycle(httpServer);
+      await waitForHttpServerLifecycle(httpServer, { closeMcp });
     } finally {
       await headWatcher.stop();
       movementWatch.stop();

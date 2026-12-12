@@ -1,6 +1,6 @@
 import { noteForwardProgress } from '../core/forward-progress.ts';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server, type CallToolResult, type Tool, type Transport } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, opError, type OperationMeta } from '../core/ops/contract.ts';
 import { transientDatabaseFailure } from '../core/persistence/transient-retry.ts';
@@ -21,7 +21,7 @@ import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
 import { instructionReadiness, stdioCapabilityReadiness } from './initialize-context.ts';
 import { STATUS_TOOL_DEF, STATUS_TOOL_NAME, attemptStatusRecovery, statusHeadline, statusInstructionLine, statusModeErrorResult, statusModeOf, statusPayload, statusToolResult } from './status-mode.ts';
-import { installCapabilitiesResource, mcpAdministrationGuidance } from './capabilities.ts';
+import { installCapabilitiesResource, mcpAdministrationGuidance, requestClientInfo } from './capabilities.ts';
 import { createSkillResources, type SkillResources } from './skill-resources.ts';
 import { readLocalWriter, verifyLocalWriter } from '../core/persistence/identity.ts';
 import { ambientOptsFrom, type WritebackConfig } from '../core/facts/writeback-config.ts';
@@ -34,7 +34,10 @@ import { stdioMemberIdentity } from '../core/access/caller.ts';
 
 // The sized stdio transport moved to the engine-free lifecycle module the thin-client bridge shares.
 export { MCP_STDIO_MAX_MESSAGE_BYTES, mcpStdioTransport } from './stdio-lifecycle.ts';
-import { MCP_STDIO_MAX_MESSAGE_BYTES, mcpStdioTransport } from './stdio-lifecycle.ts';
+import {
+  MCP_STDIO_MAX_MESSAGE_BYTES, createGuardedStdioTransport, installStdioShutdownTriggers, onStdioWireClose,
+  probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs,
+} from './stdio-lifecycle.ts';
 
 // initialize and tools/list read OPERATION_MANIFEST; the handler graph behind
 // dispatch.ts (src/core/operations.ts, ~760 modules) loads with the deferred
@@ -69,6 +72,7 @@ function bootGatedReads(skills: SkillResources, awaitBoot: () => Promise<void>):
  */
 function deferredBoot(opts: { degraded: boolean }) {
   let listsInFlight = 0;
+  let handshakeAnswered = false;
   let request!: () => void;
   const requested = new Promise<void>(resolve => { request = resolve; });
   const booted = Promise.withResolvers<void>();
@@ -81,7 +85,11 @@ function deferredBoot(opts: { degraded: boolean }) {
     awaitBoot,
     /** Boot, then the dispatch and hot-memory modules a tools/call needs. */
     awaitCall: async () => { await awaitBoot(); return Promise.all([loadDispatch(), loadMetaHook()]); },
-    initializeAnswered: (): void => { setTimeout(() => { if (listsInFlight === 0) request(); }, BOOT_LIST_GRACE_MS); },
+    initializeAnswered: (): void => {
+      if (handshakeAnswered) return;
+      handshakeAnswered = true;
+      setTimeout(() => { if (listsInFlight === 0) request(); }, BOOT_LIST_GRACE_MS);
+    },
     async list<T>(work: () => Promise<T>): Promise<T> {
       listsInFlight++;
       try { return await work(); } finally { listsInFlight--; setImmediate(request); }
@@ -263,10 +271,11 @@ export async function stdioVisibleTools<T extends OperationMeta>(
 // response on the floor. Module-level because one process runs one stdio
 // server (matches the serve-sync-runner singleton posture).
 let _stdioRpcsInFlight = 0;
+let inFlightWireRequests: (() => number) | undefined;
 
 /** Live count of stdio JSON-RPC requests whose handlers have not settled. */
 export function stdioRpcsInFlightCount(): number {
-  return _stdioRpcsInFlight;
+  return Math.max(_stdioRpcsInFlight, inFlightWireRequests?.() ?? 0);
 }
 
 /** Wrap one request handler invocation in the in-flight counter. @internal */
@@ -378,9 +387,12 @@ function installStandaloneStdioShutdown(
   transport: { onclose?: () => void },
   cleanupMcp: () => Promise<void>,
   markShuttingDown: () => boolean,
+  isShuttingDown: () => boolean,
+  customTransport: boolean,
 ): void {
   const shutdown = (reason: string, code = 0) => {
     if (!markShuttingDown()) return;
+    triggers.stopWatchdog();
     process.stderr.write(`[gbrain-serve] shutdown: ${reason}\n`);
     const deadline = setTimeout(() => { process.exit(code); }, 5_000);
     deadline.unref?.();
@@ -397,17 +409,18 @@ function installStandaloneStdioShutdown(
       })
       .finally(() => { clearTimeout(deadline); process.exit(code); });
   };
-  if (process.env.MCP_STDIO !== '1') {
-    process.stdin.on('end', () => shutdown('stdin end'));
-    process.stdin.on('close', () => shutdown('stdin close'));
-  }
-  transport.onclose = () => shutdown('transport close');
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGHUP', () => shutdown('SIGHUP'));
+  const triggers = installStdioShutdownTriggers({
+    stdin: process.stdin, signals: process, log: console.error, exit: process.exit,
+    getParentPid: readLiveParentPid, probeWatchdog: probeWatchdogAvailable,
+    setInterval, clearInterval: timer => clearInterval(timer as ReturnType<typeof setInterval>),
+  }, {
+    beginShutdown: shutdown, isShuttingDown, pendingRpcs: stdioRpcsInFlightCount,
+    eofDrainMs: resolveEofDrainMs(), mcpStdio: customTransport || process.env.MCP_STDIO === '1',
+  });
+  onStdioWireClose(transport, () => { if (!isShuttingDown()) shutdown('transport-close'); });
 }
 
-export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
+export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle; transport?: Transport | (() => Transport) } = {}) {
   const config = loadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
   // Refuse to serve a well-formed GBRAIN_SOURCE that no active source row
@@ -425,8 +438,9 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // remote:true — so gate-off ops are subtracted per tools/list below.
   // (Resolved before Server construction: the initialize instructions need
   // the allowed-op set to decide whether extract_facts may be advertised.)
-  let server: Server | null = null; const advisoryDedup = createSessionAdvisoryDedup();
-  const { session, finishResult, statusResult } = stdioSurfaceSession(opts, () => server);
+  let activeServer: Server | null = null;
+  const advisoryDedup = createSessionAdvisoryDedup();
+  const { session, finishResult, statusResult } = stdioSurfaceSession(opts, () => activeServer);
 
   const gate = deferredBoot({ degraded: isEngineDegraded(engine) }); // engine-dependent boot waits for the handshake
   // Ambient writeback (opt-in, default off): resolved ONCE at boot — a
@@ -444,57 +458,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   const statusMode = statusModeOf(engine);
   const writeback = statusMode ? null : (await resolveAgentWriteback(engine, config)).bundle;
   const writebackOpts = writeback ? await stdioAmbientOpts(engine, writeback, session.allowedOps, opts.stdioMember) : null;
-  server = new Server(
-    { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
-    // listChanged: a client that handshakes during DEGRADED mode receives the
-    // gate-hidden catalog (stdioVisibleTools fail-closes every publishGateKey
-    // op on engine failure) and caches it — recovery sends the notification
-    // so the full catalog comes back without a harness restart.
-    {
-      capabilities: { tools: { listChanged: true }, resources: {} },
-      // #4748: canonical contract (+ opt-in ambient-writeback section) plus the
-      // optional operator-set deployment identity, appended last.
-      instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
-    },
-  );
-  const listing = stdioToolListing(() => resolveAdvertisedSurface(isEngineDegraded(engine) ? null : engine, config, opts.advertise ?? null), session, server);
-  // F1: callable-set contract + readiness tail (or status-only line), resolved at client initialize.
-  installInstructionsResolver(server, async () => {
-    if (statusMode && isEngineDegraded(engine)) {
-      return resolveMcpInstructions(config, process.env, { tools: { callable: n => n === STATUS_TOOL_NAME, statusLine: statusInstructionLine(statusMode) } });
-    }
-    const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
-    return resolveMcpInstructions(config, process.env, {
-      writeback: writebackOpts, ...await readInstructionContent(engine),
-      tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
-    });
-  }, gate.initializeAnswered);
-
-  // WP3: strict-params schema emission, resolved ONCE at startup from the
-  installCapabilitiesResource(server, async () => {
-    if (statusMode && isEngineDegraded(engine)) return { transport: 'stdio', status_only: statusPayload(statusMode) };
-    const scope = await resolveMcpStdioSourceScope(engine);
-    const available = (await stdioVisibleTools(engine, session.surfacedOps)).map(op => op.name);
-    let scopes: readonly string[] = [];
-    if (!isEngineDegraded(engine)) {
-      try {
-        const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
-        if (verified.remote) scopes = verified.grant.scopes;
-      } catch {}
-    }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
-      available_operations: available,
-      administration: mcpAdministrationGuidance(),
-      shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
-        can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
-      ...await stdioCapabilityReadiness(engine, config),
-      note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
-  }, bootGatedReads(createSkillResources(engine, async () => {
-    const scope = await resolveMcpStdioSourceScope(engine);
-    return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
-      localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
-  }), gate.awaitBoot));
-
+  const listing = stdioToolListing(() => resolveAdvertisedSurface(isEngineDegraded(engine) ? null : engine, config, opts.advertise ?? null), session,
+    { sendToolListChanged: async () => activeServer?.sendToolListChanged() });
   // FILE config plane only — stdio has no per-request list cycle, so a
   // `mcp.strict_params` flip needs a serve restart here (deliberate; the
   // OAuth HTTP path re-reads dual-plane per request).
@@ -505,102 +470,154 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     : await resolveResultRowsMode(engine, config);
   session.widenAllowed = await sessionWidenAllowed(isEngineDegraded(engine) ? null : engine, config);
 
-  // Generate tool definitions from operations. Extracted to buildToolDefs so
-  // the subagent tool registry (v0.15+) can call the same mapper against a
-  // filtered OPERATIONS subset instead of duplicating this shape. Publish-gate
-  // subtraction happens per request (stdioVisibleTools) — no caching, so a
-  // `gbrain config set mcp.publish_skills true` takes effect on the next
-  // tools/list without a serve restart (matches the HTTP transports).
-  server.setRequestHandler(ListToolsRequestSchema, async () => trackStdioRpc(() => gate.list(async () => {
-    if (statusMode && isEngineDegraded(engine)) return { tools: [STATUS_TOOL_DEF] };
-    const tools = buildToolDefs(await listing.listed(await stdioVisibleTools(engine, session.surfacedOps)), { strictParams });
-    listing.noteServed(tools.map(t => t.name));
-    return { tools };
-  })));
-
   // #4583 (fixes #4564's misrouted-write symptom): once-per-process advisory
   // for unscoped default writes on a multi-source brain; latch semantics live
   // in createDefaultWriteAdvisory above. Skipped under --source-guard (the
   // opt-in fail-closed guard owns that lane).
   const defaultWriteAdvisory = createDefaultWriteAdvisory(engine, { enabled: !opts.sourceGuard });
 
-  // Dispatch tool calls via shared dispatch.ts (parity with HTTP transport).
-  // MCP stdio callers are remote/untrusted; dispatch defaults remote=true.
-  // The MCP SDK's response type widened in 1.29 to allow a managed-task wrapper;
-  // gbrain ops are synchronous, so we return the legacy `{ content, isError? }`
-  // shape and cast through `any` (the SDK accepts it via the ServerResult union).
-  server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
-    const { name, arguments: params } = request.params;
-    const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
-    // F4: status-only mode answers gbrain_status and refuses the rest until
-    // a tool call's re-probe finds the brain openable (then dispatch normally).
-    if (statusMode) {
-      const open = await attemptStatusRecovery(engine, statusMode);
-      if (name === STATUS_TOOL_NAME) return statusResult(statusMode);
-      if (!open) return statusModeErrorResult(statusMode, name);
-    }
-    // #3242 / #3906: stdio resolves its source through the same ambient chain
-    // as local CLI dispatch: GBRAIN_SOURCE, then .gbrain-source, then the
-    // non-explicit fallback tiers. Non-explicit tiers may widen to federated
-    // local reads; explicit/env/dotfile scopes stay scalar.
-    const sourceScope = await resolveMcpStdioSourceScope(engine, hookSessionCwd(), { warmConfig: OPERATION_MANIFEST.find(o => o.name === name)?.mutating === false });
-    // v0.28: stdio MCP has no per-token auth (local pipe). Default the
-    // takes-holder allow-list to ['world'] so agent-facing callers don't
-    // see private hunches via takes_list / takes_search / query. Operators
-    // who want stdio to see everything should call ops directly via
-    // `gbrain call <op>` (sets remote=false in src/cli.ts).
-    // CX2-11: MCP carries `_meta.session_id` as a sibling of `arguments` in
-    // request.params. Thread it (clamped in dispatch) into the typed
-    // OperationContext.sessionId so the hot-memory metaHook's cache keys per
-    // session instead of collapsing every caller onto the null-session key.
-    const sessionId = requestMetaSessionId(request.params);
-    // #4583 rework: warn (once per process) when a MUTATING call's RESOLVED
-    // source scope actually lands in 'default' (tier seed_default) on a
-    // bulk-non-default brain. Keyed on the already-computed resolution tier —
-    // NOT on raw GBRAIN_SOURCE presence — so dotfile / local_path /
-    // brain_default pins never false-positive. No `--source` flag exists on
-    // this transport, so warn instead of refusing the agent's write.
-    await defaultWriteAdvisory(
-      sourceScope.tier,
-      OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
+  const factory = () => {
+    const server = new Server(
+      { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
+      // listChanged: a client that handshakes during DEGRADED mode receives the
+      // gate-hidden catalog (stdioVisibleTools fail-closes every publishGateKey
+      // op on engine failure) and caches it — recovery sends the notification
+      // so the full catalog comes back without a harness restart.
+      {
+        capabilities: { tools: { listChanged: true }, resources: {} },
+        // #4748: canonical contract (+ opt-in ambient-writeback section) plus the
+        // optional operator-set deployment identity, appended last.
+        instructions: resolveMcpInstructions(config, process.env, { writeback: writebackOpts }),
+      },
     );
-    return finishResult(await dispatchToolCall(engine, name, params, {
-      remote: true, admissionOrigin: 'interactive',
-      // #1061: mark the transport so whoami can report {transport: 'stdio'}
-      // instead of throwing unknown_transport. Trust posture unchanged —
-      // stdio stays remote/untrusted.
-      transport: 'stdio', inboundFrameBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
-      takesHoldersAllowList: ['world'],
-      ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
-      mcpCaller: { client: server?.getClientVersion()?.name, meta: request.params?._meta },
-      sourceId: sourceScope.sourceId,
-      ...(sourceScope.localFederatedSourceIds
-        ? { localFederatedSourceIds: sourceScope.localFederatedSourceIds }
-        : {}),
-      ...(sourceScope.explicitReadBinding
-        ? { explicitReadBinding: sourceScope.explicitReadBinding }
-        : {}),
-      // --source-guard (plugin lanes): thread the winning resolution tier so
-      // dispatch can fail-close ambient-tier writes. Off (undefined) unless
-      // the serve was started with the flag.
-      ...(opts.sourceGuard ? { sourceGuardTier: sourceScope.tier } : {}), ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}),
-      // v0.31 (eD3): _meta.brain_hot_memory injection so Claude Desktop /
-      // Code see the brain's relevant hot memory automatically alongside
-      // every tool-call response. Best-effort; absorbs errors.
-      metaHook: getBrainHotMemoryMeta, advisoryDedup,
-      // MEMORY_VERBS v1: fail-closed surface enforcement + usage attribution.
-      ...(session.allowedOps ? { allowedOps: session.allowedOps } : {}),
-      surface: session.surface,
-      // WP4 (D2): stdio has no per-client rows; its surface is the ceiling
-      // request_tools bounds its catalog by; its {surface} call widens the session.
-      surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
-      resultRows,
-    }), dispatchRenderContext);
-  })));
+    activeServer = server;
+    // F1: callable-set contract + readiness tail (or status-only line), resolved at client initialize.
+    installInstructionsResolver(server, async () => {
+      if (statusMode && isEngineDegraded(engine)) {
+        return resolveMcpInstructions(config, process.env, { tools: { callable: n => n === STATUS_TOOL_NAME, statusLine: statusInstructionLine(statusMode) } });
+      }
+      const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
+      return resolveMcpInstructions(config, process.env, {
+        writeback: writebackOpts, ...await readInstructionContent(engine),
+        tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
+      });
+    }, gate.initializeAnswered);
 
-  const transport = mcpStdioTransport();
+    installCapabilitiesResource(server, async () => {
+      if (statusMode && isEngineDegraded(engine)) return { transport: 'stdio', status_only: statusPayload(statusMode) };
+      const scope = await resolveMcpStdioSourceScope(engine);
+      const available = (await stdioVisibleTools(engine, session.surfacedOps)).map(op => op.name);
+      let scopes: readonly string[] = [];
+      if (!isEngineDegraded(engine)) {
+        try {
+          const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
+          if (verified.remote) scopes = verified.grant.scopes;
+        } catch {}
+      }
+      return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
+        available_operations: available,
+        administration: mcpAdministrationGuidance(),
+        shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
+          can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
+        ...await stdioCapabilityReadiness(engine, config),
+        note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
+    }, bootGatedReads(createSkillResources(engine, async () => {
+      const scope = await resolveMcpStdioSourceScope(engine);
+      return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
+        localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
+    }), gate.awaitBoot));
+
+    // Generate tool definitions from operations. Extracted to buildToolDefs so
+    // the subagent tool registry (v0.15+) can call the same mapper against a
+    // filtered OPERATIONS subset instead of duplicating this shape. Publish-gate
+    // subtraction happens per request (stdioVisibleTools) — no caching, so a
+    // `gbrain config set mcp.publish_skills true` takes effect on the next
+    // tools/list without a serve restart (matches the HTTP transports).
+    server.setRequestHandler('tools/list', async () => trackStdioRpc(() => gate.list(async () => {
+      if (statusMode && isEngineDegraded(engine)) return { tools: [STATUS_TOOL_DEF] };
+      const tools = buildToolDefs(await listing.listed(await stdioVisibleTools(engine, session.surfacedOps)), { strictParams });
+      listing.noteServed(tools.map(t => t.name));
+      return { tools: tools as Tool[] };
+    })));
+
+    // Dispatch tool calls via shared dispatch.ts (parity with HTTP transport).
+    // MCP stdio callers are remote/untrusted; dispatch defaults remote=true.
+    server.setRequestHandler('tools/call', async (request, ctx) => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
+      const { name, arguments: params } = request.params;
+      const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
+      // F4: status-only mode answers gbrain_status and refuses the rest until
+      // a tool call's re-probe finds the brain openable (then dispatch normally).
+      if (statusMode) {
+        const open = await attemptStatusRecovery(engine, statusMode);
+        if (name === STATUS_TOOL_NAME) return statusResult(statusMode);
+        if (!open) return statusModeErrorResult(statusMode, name);
+      }
+      // #3242 / #3906: stdio resolves its source through the same ambient chain
+      // as local CLI dispatch: GBRAIN_SOURCE, then .gbrain-source, then the
+      // non-explicit fallback tiers. Non-explicit tiers may widen to federated
+      // local reads; explicit/env/dotfile scopes stay scalar.
+      const sourceScope = await resolveMcpStdioSourceScope(engine, hookSessionCwd(), { warmConfig: OPERATION_MANIFEST.find(o => o.name === name)?.mutating === false });
+      // v0.28: stdio MCP has no per-token auth (local pipe). Default the
+      // takes-holder allow-list to ['world'] so agent-facing callers don't
+      // see private hunches via takes_list / takes_search / query. Operators
+      // who want stdio to see everything should call ops directly via
+      // `gbrain call <op>` (sets remote=false in src/cli.ts).
+      // CX2-11: MCP carries `_meta.session_id` as a sibling of `arguments` in
+      // request.params. Thread it (clamped in dispatch) into the typed
+      // OperationContext.sessionId so the hot-memory metaHook's cache keys per
+      // session instead of collapsing every caller onto the null-session key.
+      const sessionId = requestMetaSessionId(request.params);
+      // #4583 rework: warn (once per process) when a MUTATING call's RESOLVED
+      // source scope actually lands in 'default' (tier seed_default) on a
+      // bulk-non-default brain. Keyed on the already-computed resolution tier —
+      // NOT on raw GBRAIN_SOURCE presence — so dotfile / local_path /
+      // brain_default pins never false-positive. No `--source` flag exists on
+      // this transport, so warn instead of refusing the agent's write.
+      await defaultWriteAdvisory(
+        sourceScope.tier,
+        OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
+      );
+      return finishResult(await dispatchToolCall(engine, name, params, {
+        remote: true, admissionOrigin: 'interactive',
+        // #1061: mark the transport so whoami can report {transport: 'stdio'}
+        // instead of throwing unknown_transport. Trust posture unchanged —
+        // stdio stays remote/untrusted.
+        transport: 'stdio', inboundFrameBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
+        takesHoldersAllowList: ['world'],
+        ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
+        mcpCaller: { client: requestClientInfo(server, ctx)?.name, meta: request.params?._meta },
+        sourceId: sourceScope.sourceId,
+        ...(sourceScope.localFederatedSourceIds
+          ? { localFederatedSourceIds: sourceScope.localFederatedSourceIds }
+          : {}),
+        ...(sourceScope.explicitReadBinding
+          ? { explicitReadBinding: sourceScope.explicitReadBinding }
+          : {}),
+        // --source-guard (plugin lanes): thread the winning resolution tier so
+        // dispatch can fail-close ambient-tier writes. Off (undefined) unless
+        // the serve was started with the flag.
+        ...(opts.sourceGuard ? { sourceGuardTier: sourceScope.tier } : {}), ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}),
+        // v0.31 (eD3): _meta.brain_hot_memory injection so Claude Desktop /
+        // Code see the brain's relevant hot memory automatically alongside
+        // every tool-call response. Best-effort; absorbs errors.
+        metaHook: getBrainHotMemoryMeta, advisoryDedup,
+        // MEMORY_VERBS v1: fail-closed surface enforcement + usage attribution.
+        ...(session.allowedOps ? { allowedOps: session.allowedOps } : {}),
+        surface: session.surface,
+        // WP4 (D2): stdio has no per-client rows; its surface is the ceiling
+        // request_tools bounds its catalog by; its {surface} call widens the session.
+        surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
+        resultRows,
+      }), dispatchRenderContext);
+    })) as Promise<CallToolResult>);
+    return server;
+  };
+
+  const guarded = opts.transport ? undefined : createGuardedStdioTransport({ maxBufferSize: MCP_STDIO_MAX_MESSAGE_BYTES });
+  const wire = (typeof opts.transport === 'function' ? opts.transport() : opts.transport) ?? guarded!.transport;
+  inFlightWireRequests = guarded?.inFlightWireRequests;
   bootPhase('mcp_connect');
-  await server.connect(transport);
+  const stdioHandle = serveStdio(factory, { transport: wire });
 
   // Engine-dependent boot: the resolve-IPC listener, session-cursor GC, and
   // the startup maintenance sweep all touch the engine. In DEGRADED mode
@@ -615,6 +632,10 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   const cleanupMcp = async (): Promise<void> => {
     if (mcpCleanedUp) return;
     mcpCleanedUp = true;
+    shuttingDown = true;
+    guarded?.releaseEof();
+    inFlightWireRequests = undefined;
+    await stdioHandle.close();
     try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
     ipcBinding?.close();
     ipcBinding = null;
@@ -623,7 +644,13 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   };
   if (opts.lifecycle) {
     opts.lifecycle.onShutdown(cleanupMcp);
-    (transport as { onclose?: () => void }).onclose = () => opts.lifecycle!.triggerShutdown('transport-close');
+    onStdioWireClose(wire, () => { if (!isShuttingDown()) opts.lifecycle!.triggerShutdown('transport-close'); });
+  } else {
+    installStandaloneStdioShutdown(engine, wire, cleanupMcp, () => {
+      if (shuttingDown) return false;
+      shuttingDown = true;
+      return true;
+    }, isShuttingDown, !!opts.transport);
   }
 
   const bootEngineDependents = async (): Promise<void> => {
@@ -685,22 +712,13 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       if (isShuttingDown()) return;
       process.stderr.write('[gbrain-serve] RECOVERED: database reachable — full service restored.\n');
       // Refresh clients holding the degraded (gate-hidden) tool catalog.
-      Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ });
+      Promise.resolve(activeServer?.sendToolListChanged()).catch(() => { /* best-effort */ });
       bootEngineDependents().catch(() => { /* deferred boot is best-effort */ });
     });
   } else {
     await gate.run(bootPhase, bootEngineDependents);
   }
 
-  // When runServe() owns the stdio lifecycle, it coordinates stdin EOF drain,
-  // signals, resident tickers, cleanupMcp, and bounded engine.disconnect() in
-  // one place. Standalone callers (e.g. test drivers) keep the fallback below.
-  if (opts.lifecycle) return;
-  installStandaloneStdioShutdown(engine, transport as { onclose?: () => void }, cleanupMcp, () => {
-    if (shuttingDown) return false;
-    shuttingDown = true;
-    return true;
-  });
 }
 
 // Backward compat: used by `gbrain call` command (trusted local path).

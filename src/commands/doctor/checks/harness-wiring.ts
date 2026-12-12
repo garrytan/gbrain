@@ -345,8 +345,8 @@ export async function smokeStdioRegistration(
   timeoutMs = HARNESS_SMOKE_TIMEOUT_MS,
   opts?: SmokeStdioOpts,
 ): Promise<SmokeOutcome> {
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const { Client } = await import('@modelcontextprotocol/client');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(opts?.envBase ?? process.env)) if (typeof v === 'string') env[k] = v;
   Object.assign(env, r.env ?? {});

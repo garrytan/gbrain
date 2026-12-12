@@ -12,7 +12,7 @@ import {
 } from '../src/core/oauth-provider.ts';
 import { hashToken, generateToken } from '../src/core/utils.ts';
 import { PGLITE_SCHEMA_SQL } from '../src/core/pglite-schema.ts';
-import { InvalidTokenError, InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidTokenError, InvalidClientMetadataError } from '@modelcontextprotocol/server-legacy/auth';
 import type { AuthInfo as CoreAuthInfo } from '../src/core/operations.ts';
 
 // ---------------------------------------------------------------------------
@@ -1079,7 +1079,7 @@ describe('redirect_uri validation (DCR)', () => {
 
   test('DCR validation failures throw InvalidClientMetadataError (not plain Error)', async () => {
     const { InvalidClientMetadataError } = await import(
-      '@modelcontextprotocol/sdk/server/auth/errors.js'
+      '@modelcontextprotocol/server-legacy/auth'
     );
     try {
       await provider.clientsStore.registerClient!({
@@ -1397,7 +1397,7 @@ describe('v0.28 ALLOWED_SCOPES allowlist', () => {
 
   test('registerClient (DCR) rejects when every requested scope is unknown', async () => {
     const { InvalidClientMetadataError } = await import(
-      '@modelcontextprotocol/sdk/server/auth/errors.js'
+      '@modelcontextprotocol/server-legacy/auth'
     );
     try {
       await provider.clientsStore.registerClient!({

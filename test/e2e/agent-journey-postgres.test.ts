@@ -42,8 +42,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import postgres from '#postgres';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { makeDoctorHome, networkAttempts, runGbrain, type DoctorHome, type GbrainRun } from '../helpers/doctor-json-golden.ts';
@@ -132,7 +132,7 @@ async function openServe(h: DoctorHome, surface: string): Promise<Session> {
 type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean; _meta?: Record<string, unknown> };
 
 async function call(s: Session, name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  return await s.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }) as ToolResult;
+  return await s.client.callTool({ name, arguments: args }, { timeout: 60_000 }) as ToolResult;
 }
 
 function expectOneBlockError(res: ToolResult, label: string): Record<string, any> {

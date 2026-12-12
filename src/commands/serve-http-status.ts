@@ -22,12 +22,11 @@
  * `brain_unopenable`. Shutdown during a recovery waits for it, then closes
  * once; only this instance's marker is removed.
  */
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server as McpServer, createMcpHandler, type CallToolResult } from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
 import type { BrainEngine } from '../core/engine.ts';
 import { cliRenderContext, renderAction } from '../core/agent-output.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
@@ -63,27 +62,29 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function serveStatusMcp(state: StatusModeState, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const server = new McpServer({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: statusInstructionLine(state, 'http') });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [HTTP_STATUS_TOOL_DEF] }));
-  server.setRequestHandler(CallToolRequestSchema, async (request) => (request.params.name === STATUS_TOOL_NAME
-    ? statusToolResult(state, 'http') : statusModeErrorResult(state, request.params.name, 'http')));
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
-  res.setHeader('Connection', 'close');
-  try {
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
-  } catch {
-    if (!res.headersSent) sendJson(res, 503, httpStatusEnvelope());
-  }
-}
-
-function statusHandler(state: StatusModeState, nonce: string): HttpRequestHandler {
-  return (req, res) => {
+function statusHandler(state: StatusModeState, nonce: string) {
+  const mcpHandler = createMcpHandler(() => {
+    const server = new McpServer({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: statusInstructionLine(state, 'http') });
+    server.setRequestHandler('tools/list', async () => ({ tools: [HTTP_STATUS_TOOL_DEF] }));
+    server.setRequestHandler('tools/call', async request => (request.params.name === STATUS_TOOL_NAME
+      ? statusToolResult(state, 'http') : statusModeErrorResult(state, request.params.name, 'http')) as CallToolResult);
+    return server;
+  });
+  const nodeHandler = toNodeHandler({
+    async fetch(request, options) {
+      const response = await mcpHandler.fetch(request, options);
+      response.headers.set('Connection', 'close');
+      return response;
+    },
+  });
+  const handle: HttpRequestHandler = (req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/health') return sendJson(res, 503, { ...httpStatusPayload(), instance: nonce });
-    if (path === '/mcp' && req.method === 'POST') { void serveStatusMcp(state, req, res); return; }
+    if (path === '/mcp' && req.method === 'POST') {
+      res.setHeader('Connection', 'close');
+      void nodeHandler(req, res).catch(() => { if (!res.headersSent) sendJson(res, 503, httpStatusEnvelope()); });
+      return;
+    }
     if (path === '/mcp' && req.method === 'GET') {
       res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST, DELETE', Connection: 'close' });
       res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null }));
@@ -91,6 +92,7 @@ function statusHandler(state: StatusModeState, nonce: string): HttpRequestHandle
     }
     sendJson(res, 503, httpStatusEnvelope());
   };
+  return { handle, close: () => mcpHandler.close() };
 }
 
 /** The human banner: the reason, the fix and how the daemon behaves. */
@@ -120,7 +122,8 @@ export async function runHttpStatusServe(
   const nonce = randomBytes(16).toString('hex');
   const enteredAt = Date.now();
 
-  let handler: HttpRequestHandler = statusHandler(state, nonce);
+  const status = statusHandler(state, nonce);
+  let handler = status.handle;
   const dispatch: HttpRequestHandler = (req, res) => handler(req, res);
   const sockets = new Set<Socket>();
   const listen = (p: number, h: string) => createServer(dispatch)
@@ -159,6 +162,7 @@ export async function runHttpStatusServe(
       server,
       adopt(next: HttpRequestHandler) {
         if (stopping) throw new Error('gbrain serve --http is shutting down');
+        void status.close();
         handler = next;
         adopted = true;
         // The full server's lifecycle owns SIGINT from here on.
@@ -212,6 +216,7 @@ export async function runHttpStatusServe(
     await inflight;
     if (adopted) { await recovered?.disconnect().catch(() => {}); return; }
     dropMarker();
+    await status.close();
     await new Promise<void>(resolve => {
       server.close(() => resolve());
       for (const s of sockets) s.destroy();

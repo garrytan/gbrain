@@ -12,9 +12,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
@@ -196,7 +195,7 @@ for (const kind of ['stdio', 'http'] as const) {
     }
 
     async function call(name: string, args: Record<string, unknown> = {}) {
-      const result = await client!.callTool({ name, arguments: args }, undefined, { timeout: 30_000 });
+      const result = await client!.callTool({ name, arguments: args }, { timeout: 30_000 });
       expect(result.isError, toolDiagnostic(name, result)).not.toBe(true);
       // The structured body is block zero; MCP may append advisory text.
       return { result, body: unpackToolResult<any>(result) };

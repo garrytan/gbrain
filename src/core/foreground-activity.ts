@@ -50,8 +50,8 @@ export function _resetForegroundActivityForTests(): void {
  * and a request aborts a run in flight; GET /mcp (a long-lived event stream) does not count. #9484: mounted after the
  * bearer check on POST /mcp, so a request refused there (401) never counts and cannot hold upkeep off.
  */
-export function mcpForegroundMiddleware(req: { method: string }, res: { once(event: 'finish' | 'close', fn: () => void): unknown }, next: () => void): void {
-  if (req.method === 'POST') {
+export function mcpForegroundMiddleware(req: { method: string; get?(header: string): string | undefined }, res: { once(event: 'finish' | 'close', fn: () => void): unknown }, next: () => void): void {
+  if (req.method === 'POST' && req.get?.('mcp-method')?.toLowerCase() !== 'subscriptions/listen') {
     const done = beginForegroundRequest();
     res.once('finish', done);
     res.once('close', done);

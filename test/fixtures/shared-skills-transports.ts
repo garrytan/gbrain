@@ -2,8 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
@@ -45,7 +44,7 @@ export interface TransportFixture {
 }
 
 export async function call<T = Record<string, unknown>>(client: Client, name: string, args: Record<string, unknown> = {}): Promise<T> {
-  const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 30_000 });
+  const result = await client.callTool({ name, arguments: args }, { timeout: 30_000 });
   const content = result.content as Array<{ type: string; text?: string }>;
   const payload = JSON.parse(content.find(item => item.type === 'text')?.text ?? 'null');
   if (result.isError) throw Object.assign(new Error(fixtureDiagnostic(name, JSON.stringify(payload))), { code: payload.error });

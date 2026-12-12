@@ -7,18 +7,19 @@
 import { createHash } from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { buildDefaultLimiters, type RateLimiter } from '../mcp/rate-limit.ts';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '@modelcontextprotocol/sdk/server/requestBody.js';
-import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
-import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
+import {
+  Server, createMcpHandler, DEFAULT_MAX_REQUEST_BODY_SIZE, ProtocolError, ProtocolErrorCode,
+  type CallToolRequest, type CallToolResult, type ServerContext, type Tool,
+} from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { requireBearerAuth } from '@modelcontextprotocol/server-legacy/auth';
 import { opAllowedForBoundClient } from '../core/operations.ts';
 import { authTransport } from '../core/ops/contract.ts';
 import type { AuthInfo, Operation } from '../core/operations.ts';
 import { disabledOpsForPublishGates } from '../mcp/publish-gates.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
-import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
+import { installCapabilitiesResource, mcpAdministrationGuidance, requestClientInfo } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';
 import { filterCallableOperations, resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import { ambientOptsFrom, writebackCaller, type WritebackConfig } from '../core/facts/writeback-config.ts';
@@ -54,7 +55,7 @@ import { ACTOR_HEADER, EXTERNAL_ID_RE, QM_AUDIENCE_HEADER } from '../core/access
 import { parseAgentLabel, AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { qmMemoryToolResult } from '../core/ops/qm-memory.ts';
 
-const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
+const actorResourceRefusal = () => new ProtocolError(ProtocolErrorCode.InvalidRequest,
   `actor_not_attested: resources are never read as an attested person, so nothing was read. Read resources without ${ACTOR_HEADER}.`,
   { code: 'actor_not_attested', reason: 'op_not_attested' });
 import { serializeError } from '../core/errors.ts';
@@ -69,6 +70,7 @@ import type { ServeHttpContext } from './serve-http.ts';
 interface McpRequestState {
   authInfo: AuthInfo;
   agentName: string;
+  clientName?: string;
   startTime: number;
   mcpOperations: Operation[];
   surface: McpSurface;
@@ -96,7 +98,7 @@ interface McpRequestState {
   agentLabel: string | undefined;
 }
 
-export function mountMcp(app: Express, ctx: ServeHttpContext): void {
+export function mountMcp(app: Express, ctx: ServeHttpContext) {
   const { engine, config, resourceVerifier, resourceMetadataUrl, mcpOperationsBase } = ctx;
   // ---------------------------------------------------------------------------
   // MCP tool calls (bearer auth + scope enforcement)
@@ -150,10 +152,12 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   // (not 404) so probing clients (claude.ai, etc.) recognize this as an MCP
   // endpoint, not a missing route. Without this, clients display "endpoint not
   // found" instead of "endpoint exists but no SSE channel."
-  app.get('/mcp', (_req: Request, res: Response) => {
-    res.set('Allow', 'POST, DELETE');
+  const methodNotAllowed = (_req: Request, res: Response) => {
+    res.set('Allow', 'POST');
     res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
-  });
+  };
+  app.get('/mcp', methodNotAllowed);
+  app.delete('/mcp', methodNotAllowed);
 
   // #5277: hint every scope a connector may need. Clients that request exactly
   // the hinted scope and never step up (claude.ai connectors) otherwise stay
@@ -164,16 +168,15 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const ipLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_IP', limiters.ip, req => req.ip ?? req.socket.remoteAddress ?? 'unknown', 'Too many requests');
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
     req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
-  app.post('/mcp', ipLimit, withBearerScopeHint(
-    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
-  ), mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));
-
   // #6721: one config snapshot serves every config read of one POST /mcp (the
   // surface, row-shape and writeback reads below, tools/list and a read op's
   // dispatch); dispatch reads live for a write op (config-snapshot.ts).
-  async function handleMcpPost(req: Request, res: Response): Promise<void> {
+  const bodyCap = mcpBodyCap();
+  const onerror = (error: Error) => console.error('MCP request handler error:', error.message);
+  const mcpHandler = createMcpHandler(async ({ authInfo: verified, requestInfo }) => {
     const startTime = Date.now();
-    const authInfo = (req as any).auth as AuthInfo;
+    const authInfo = verified as AuthInfo;
+    const header = (name: string) => requestInfo!.headers.get(name) ?? undefined;
 
     // Human-readable agent name is now threaded through AuthInfo by
     // verifyAccessToken (which JOINs oauth_clients in its existing token
@@ -206,22 +209,48 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     ]);
     // C1: gbrain's thin client keeps full rows. The header is unverified and
     // selects a row shape only; it never gates anything security-relevant.
-    const resultRows = resultRowsForRequest(req.get(GBRAIN_CLIENT_HEADER), hostResultRows);
+    const clientHeader = header(GBRAIN_CLIENT_HEADER);
+    const resultRows = resultRowsForRequest(clientHeader, hostResultRows);
     const grantedCompat = grantedCompatOpsForAuth(authInfo, surface, surfaceCeiling);
     const mcpOperations = filterOpsForSurface(mcpOperationsBase, surface, undefined, grantedCompat)
       .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
     authInfo.effectiveSurface = surface;
     const surfaceAllowedOps: ReadonlySet<string> | undefined =
       surface === 'full' && authInfo.allowedOperations == null ? undefined : new Set(mcpOperations.map(o => o.name));
-    const clientHeader = req.get(GBRAIN_CLIENT_HEADER);
     const thinClient = isGbrainThinClient(clientHeader);
     const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
     const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
-      onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
-      userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)) };
-    const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
-    await serveMcpRequest(server, req, res);
-  }
+      onBehalfOfHeader: header(ON_BEHALF_OF_HEADER), roomHeader: header(ROOM_HEADER), guestHeader: header(GUEST_HEADER), actorHeader: header(ACTOR_HEADER), audienceHeader: header(QM_AUDIENCE_HEADER),
+      userAgent: header('user-agent'), agentLabel: parseAgentLabel(header(AGENT_LABEL_HEADER)) };
+    return createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
+  }, { maxRequestBodySize: bodyCap, onerror });
+  const nodeHandler = toNodeHandler(mcpHandler, { maxRequestBodySize: bodyCap, onerror });
+  app.post('/mcp', ipLimit, withBearerScopeHint(
+    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
+  ), mcpForegroundMiddleware, tokenLimit, async (req: Request, res: Response) => {
+    const method = req.get('mcp-method')?.toLowerCase();
+    if (method === 'subscriptions/listen') {
+      if (req.get(QM_AUDIENCE_HEADER) !== undefined) {
+        const { rpc } = audienceRefusal(method, { auth: (req as any).auth as AuthInfo, transport: 'http' });
+        res.status(400).json({ jsonrpc: '2.0', error: rpc, id: null });
+        return;
+      }
+      if (req.get(ACTOR_HEADER) !== undefined) {
+        res.status(400).json({ jsonrpc: '2.0', id: null, error: {
+          code: ProtocolErrorCode.InvalidRequest, message: `actor_not_attested: subscriptions cannot be opened with ${ACTOR_HEADER}.`,
+          data: { code: 'actor_not_attested', reason: 'op_not_attested' },
+        } });
+        return;
+      }
+    }
+    try {
+      await withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => nodeHandler(req, res)));
+    } catch (e) {
+      onerror(e instanceof Error ? e : new Error(String(e)));
+      if (!res.headersSent) res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
+    }
+  });
+  return { close: () => mcpHandler.close() };
 }
 
 function createMcpRequestServer(
@@ -274,20 +303,27 @@ function createMcpRequestServer(
       allowedOps: surfaceAllowedOps, surface, surfaceCeiling };
   }));
   // GST-359 C1: resources are never read as an attested person, so a request naming one reads none.
-  if (state.actorHeader != null) server.setRequestHandler(ReadResourceRequestSchema, async () => { throw actorResourceRefusal(); });
+  if (state.actorHeader != null) server.setRequestHandler('resources/read', async () => { throw actorResourceRefusal(); });
   // GST-359 D: a request carrying x-qm-audience is refused before any work, on every method that reads or runs a tool.
   if (state.audienceHeader !== undefined) {
     const refusal = (op: string) => audienceRefusal(op, { auth: authInfo, transport: 'http' });
-    const rpcRefusal = (method: string) => { const { rpc } = refusal(method); return new McpError(ErrorCode.InvalidRequest, rpc.message, rpc.data); };
-    for (const [schema, method] of [[ListResourcesRequestSchema, 'resources/list'], [ReadResourceRequestSchema, 'resources/read'], [ListToolsRequestSchema, 'tools/list']] as const) {
-      server.setRequestHandler(schema, async () => { throw rpcRefusal(method); });
+    for (const method of ['resources/list', 'resources/read', 'tools/list'] as const) {
+      server.setRequestHandler(method, async () => {
+        const { rpc } = refusal(method);
+        throw new ProtocolError(ProtocolErrorCode.InvalidRequest, rpc.message, rpc.data);
+      });
     }
-    server.setRequestHandler(CallToolRequestSchema, async (request) => refusal(request.params.name).result);
+    server.setRequestHandler('tools/call', async (request) => refusal(request.params.name).result as CallToolResult);
     return server;
   }
-  server.setRequestHandler(ListToolsRequestSchema, async () => listMcpTools(ctx, state));
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => callMcpTool(ctx, state, request,
-    () => extra.sendNotification({ method: 'notifications/tools/list_changed' })));
+  const attributed = (extra: ServerContext) => {
+    const clientName = requestClientInfo(server, extra)?.name;
+    if (!clientName) return state;
+    return { ...state, clientName, agentName: authInfo.clientName ?? clientName };
+  };
+  server.setRequestHandler('tools/list', async (_request, extra) => listMcpTools(ctx, attributed(extra)));
+  server.setRequestHandler('tools/call', async (request, extra) => callMcpTool(ctx, attributed(extra), request,
+    () => extra.mcpReq.notify({ method: 'notifications/tools/list_changed' })) as Promise<CallToolResult>);
   return server;
 }
 
@@ -366,7 +402,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
     status: 'success',
     timestamp: new Date().toISOString(),
   });
-  return { tools };
+  return { tools: tools as Tool[] };
 }
 
 async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, request: CallToolRequest, notifyToolListChanged?: () => Promise<void>): Promise<ToolResult> {
@@ -485,7 +521,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       onBehalfOf: { header: state.onBehalfOfHeader, requestMeta: (request.params as { _meta?: unknown })._meta },
       room: { header: state.roomHeader, requestMeta: (request.params as { _meta?: unknown })._meta },
       guest: { header: state.guestHeader, requestMeta: (request.params as { _meta?: unknown })._meta },
-      mcpCaller: { client: authInfo.clientName, userAgent: state.userAgent, meta: (request.params as { _meta?: Record<string, unknown> })._meta },
+      mcpCaller: { client: authInfo.clientName ?? state.clientName, userAgent: state.userAgent, meta: (request.params as { _meta?: Record<string, unknown> })._meta },
       actor: { header: state.actorHeader, audience: state.audienceHeader },
       ...(state.agentLabel ? { agentLabel: state.agentLabel } : {}),
       takesHoldersAllowList: tokenAllowList,
@@ -729,25 +765,4 @@ function rateLimitStep(envName: string, limiter: RateLimiter, key: (req: Request
     if (check.allowed) return next();
     res.set('Retry-After', String(check.retryAfter ?? 60)).status(429).json({ error: 'rate_limited', message });
   };
-}
-
-async function serveMcpRequest(server: Server, req: Request, res: Response): Promise<void> {
-  // F14: wrap transport setup + handleRequest in try/catch. Without this,
-  // an SDK-level throw (e.g., schema parse failure on a malformed request)
-  // propagates to express's default error handler, which renders an HTML
-  // error page — clients expecting JSON-RPC envelopes break. On
-  // !res.headersSent we emit a minimal JSON 500 so the client at least
-  // gets parseable JSON back.
-  try {
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: mcpBodyCap() });
-    // #2844: per-request teardown (SDK stateless pattern) — without it every POST /mcp leaks the transport+Server pair (~3GB/day RSS). Registered BEFORE connect/handleRequest so early disconnects and handleRequest throws still clean up; best-effort catches so cleanup never surfaces an unhandledRejection.
-    res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
-  } catch (e) {
-    console.error('MCP request handler error:', e instanceof Error ? e.message : e);
-    if (!res.headersSent) {
-      res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
-    }
-  }
 }

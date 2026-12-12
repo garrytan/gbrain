@@ -137,19 +137,19 @@ async function runConformanceCommand(args: string[]): Promise<void> {
   const tokenIdx = args.indexOf('--token');
   const token = tokenIdx >= 0 ? args[tokenIdx + 1] : null;
 
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { Client } = await import('@modelcontextprotocol/client');
   const client = new Client({ name: 'gbrain-conformance', version: '1.0.0' }, { capabilities: {} });
 
   let transport: { close(): Promise<void> };
   if (target && /^https?:\/\//.test(target)) {
-    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
     const t = new StreamableHTTPClientTransport(new URL(target), {
       ...(token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : {}),
     });
     await client.connect(t);
     transport = t;
   } else {
-    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+    const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
     let command: string;
     let cmdArgs: string[];
     if (target) {

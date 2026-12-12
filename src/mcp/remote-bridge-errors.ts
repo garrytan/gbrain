@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolErrorCode, ProtocolError } from '@modelcontextprotocol/server';
 import { buildEnvelope, toolErrorResult, type Action, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
@@ -173,14 +173,14 @@ function listStage(e: RemoteMcpError): string {
 }
 
 /** A `tools/list` failure: a JSON-RPC error whose `data` is the v1 envelope plus its stage and bounded recovery, and the same line for stderr. */
-export function bridgeListFailure(e: RemoteMcpError, ctx: BridgeErrorContext): { error: McpError; line: string } {
+export function bridgeListFailure(e: RemoteMcpError, ctx: BridgeErrorContext): { error: ProtocolError; line: string } {
   const row = reasonFix(e, { clientId: ctx.clientId, timeoutMs: ctx.timeoutMs, read: true });
   const stage = listStage(e);
   const recovery = row.retryable ? `Retry tools/list up to ${BRIDGE_RETRY.tries} times, ${BRIDGE_RETRY.delay_s} s apart, then run the fix.` : row.recovery;
   const data = envelope(e, { ...row, recovery }, { stage, side_effects: 'none' }, ctx, e.message);
   const fix = (data.fix as { command?: string } | undefined)?.command;
   const message = stripUrlSecrets(`gbrain bridge could not list tools from ${endpointLabel(ctx.mcpUrl)}: ${row.code} (${e.reason}); ${fix ? `fix: ${fix}` : row.suggestion}`);
-  return { error: new McpError(ErrorCode.InternalError, message, data), line: `${BRIDGE_LOG_PREFIX} code=${row.code} reason=${e.reason} stage=${stage} ${message}` };
+  return { error: new ProtocolError(ProtocolErrorCode.InternalError, message, data), line: `${BRIDGE_LOG_PREFIX} code=${row.code} reason=${e.reason} stage=${stage} ${message}` };
 }
 
 /** Write a redacted compact trace to a 0600 file under the gbrain home and return its id and path (null when it cannot be written). */

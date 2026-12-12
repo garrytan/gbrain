@@ -34,7 +34,7 @@
     },
     {
       "handlers": [
-        "cors(corsOAuthOptions)"
+        "cors(corsMcpOptions)"
       ],
       "method": "use",
       "path": "/mcp",
@@ -719,9 +719,17 @@
     },
     {
       "handlers": [
-        "<inline>"
+        "methodNotAllowed"
       ],
       "method": "get",
+      "path": "/mcp",
+      "when": []
+    },
+    {
+      "handlers": [
+        "methodNotAllowed"
+      ],
+      "method": "delete",
       "path": "/mcp",
       "when": []
     },

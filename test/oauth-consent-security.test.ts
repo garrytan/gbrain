@@ -4,7 +4,7 @@ import { vector } from '@electric-sql/pglite/vector';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import express from 'express';
 import cookieParser from 'cookie-parser';
-import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { mcpAuthRouter } from '@modelcontextprotocol/server-legacy/auth';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { OAuthGrants } from '../src/core/oauth-grants.ts';
 import type { SqlQuery } from '../src/core/sql-query.ts';
