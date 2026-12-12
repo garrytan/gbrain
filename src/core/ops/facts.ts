@@ -818,7 +818,7 @@ const context_pack: Operation = {
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
     const { loadCoreBlock } = await import('../core-memory.ts');
-    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : (await import('./context.ts')).previewSourceIds(ctx);
+    const allowed = (await import('./core-sources.ts')).coreBlockSources(ctx, named, sourceId);
     const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) })
       .catch(() => null);
     const coreText = core?.text ?? '';
