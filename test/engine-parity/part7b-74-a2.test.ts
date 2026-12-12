@@ -28,6 +28,23 @@ async function strict<T>(backend: string, member: string, body: () => Promise<T>
 afterAll(() => { for (const backend of selected()) for (const member of MEMBERS) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 
 const EXTRACTOR = 'cli:extract-conversation-facts';
+/**
+ * Fingerprints captured once from master's own SQL functions (`gbrain_fact_fingerprint`, `gbrain_fact_fingerprint_v1`
+ * from FACT_FINGERPRINT_FUNCTION_STATEMENTS, run on a fresh Postgres 16 database), never from an engine under test. Every
+ * arm must read these exact digests: an engine that agrees only with itself (a same-length wrong digest it also accepts as
+ * a lookup key) fails. The second and fourth claims differ from the first and third only in whitespace, case and
+ * punctuation, so they share the current fingerprint and keep a legacy one of their own.
+ */
+const REFERENCE: Record<string, { fp: string; fp_v1: string }> = {
+  'Dup claim one': { fp: '4fb4febdad83a2e872ac27c8701a9a557057482a65771c6517887fd6919305fd', fp_v1: '4fb4febdad83a2e872ac27c8701a9a557057482a65771c6517887fd6919305fd' },
+  ' DUP\tclaim,  one. ': { fp: '4fb4febdad83a2e872ac27c8701a9a557057482a65771c6517887fd6919305fd', fp_v1: 'd1cc2c98bbee49fa05b4387135cb13769cd0e917bf814c8cae9ff70896c43e5c' },
+  'Live dup claim': { fp: 'e8a362ef502916a797afb38f364278a1aead9c96e102622a65d0814f9bc817f2', fp_v1: 'e8a362ef502916a797afb38f364278a1aead9c96e102622a65d0814f9bc817f2' },
+  '  LIVE dup   claim.': { fp: 'e8a362ef502916a797afb38f364278a1aead9c96e102622a65d0814f9bc817f2', fp_v1: '10eab03503c5b68865f4212a13aa1387d994f604b696b02877722966a186827d' },
+  'Expired extractor claim': { fp: 'b6042c02536e01e211e1ad5c2ef1fc8c1b8c4494b92d8ea4e3c663070e652400', fp_v1: 'b6042c02536e01e211e1ad5c2ef1fc8c1b8c4494b92d8ea4e3c663070e652400' },
+  'Expired elsewhere claim': { fp: 'b34ef7d1d16c4861a01eff4b2238eebe4f788f12acaf963098c788e35eee5b94', fp_v1: 'b34ef7d1d16c4861a01eff4b2238eebe4f788f12acaf963098c788e35eee5b94' },
+  'Retired by the fence': { fp: '43649bdf74b11c72b9691f7936383d4b4fe633d58b13dedf95f9148028b0d127', fp_v1: '43649bdf74b11c72b9691f7936383d4b4fe633d58b13dedf95f9148028b0d127' },
+};
+const ref = (claim: string) => REFERENCE[claim] ?? (() => { throw new Error(`no reference fingerprint for ${JSON.stringify(claim)}`); })();
 const fact = (text: string, extra: Partial<NewFact> & Record<string, unknown> = {}): NewFact =>
   ({ fact: text, entity_slug: 'people/a2', source: 'a2', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
 const page = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: 'body', timeline: '' });
@@ -45,14 +62,15 @@ const insert = async (e: BrainEngine, rows: NewFact[]): Promise<number[]> => {
 
 parityTest('listDuplicateFactRows lists same-claim active facts in group order and leaves unique, expired and excluded-source facts out', { methods: ['listDuplicateFactRows', 'expireFactsByIds'] }, async (e, b) => strict(b, 'listDuplicateFactRows', async () => {
   const ids = await insert(e, [fact('Dup claim one'), fact('Dup claim one'), fact('Unique claim'), fact('Dup claim one', { source: 'excluded-src' }),
-    fact('Expired twin claim'), fact('Expired twin claim')]);
+    fact('Expired twin claim'), fact('Expired twin claim'), fact(' DUP\tclaim,  one. ')]);
   await e.expireFactsByIds('default', [ids[5]!]);
   const rows = await e.listDuplicateFactRows(['default'], ['excluded-src']);
-  expect(rows.map(r => Number(r.id))).toEqual([ids[0]!, ids[1]!]);
-  expect(await e.listDuplicateFactRows(['default'], [])).toHaveLength(3);
+  expect(rows.map(r => Number(r.id))).toEqual([ids[0]!, ids[1]!, ids[6]!]); // whitespace, case and punctuation fold into one claim
+  expect(rows.map(r => r.fp)).toEqual([ref('Dup claim one').fp, ref('Dup claim one').fp, ref(' DUP\tclaim,  one. ').fp]);
+  expect(await e.listDuplicateFactRows(['default'], [])).toHaveLength(4);
   expect(await e.listDuplicateFactRows(['elsewhere'], [])).toEqual([]);
   const at = label(ids);
-  return rows.map(r => ({ ...r, id: at(Number(r.id)), fp: r.fp.length }));
+  return rows.map(r => ({ ...r, id: at(Number(r.id)) }));
 }));
 
 parityTest('listFactsOnValidDay lists the active facts that start on a UTC day, with the day their validity ends', { methods: ['listFactsOnValidDay', 'expireFactsByIds'] }, async (e, b) => strict(b, 'listFactsOnValidDay', async () => {
@@ -103,12 +121,17 @@ parityTest('listFactsOnValidDay rejects a day that is not on the calendar as the
 }));
 
 parityTest('listLiveDuplicateRows keeps the named facts that still state the claim, and drops a moved-on or retired copy', { methods: ['listDuplicateFactRows', 'listLiveDuplicateRows', 'expireFactsByIds'] }, async (e, b) => strict(b, 'listLiveDuplicateRows', async () => {
-  const ids = await insert(e, [fact('Live dup claim'), fact('Live dup claim'), fact('Other claim')]);
-  const [{ fp }] = await e.listDuplicateFactRows(['default'], []);
+  const ids = await insert(e, [fact('Live dup claim'), fact('  LIVE dup   claim.'), fact('Other claim')]);
+  // The lookup key comes from the reference, not from this engine's own listDuplicateFactRows: an engine that writes and
+  // accepts the same wrong digest agrees with itself and still fails here.
+  const fp = ref('Live dup claim').fp;
+  expect((await e.listDuplicateFactRows(['default'], [])).map(r => r.fp)).toEqual([fp, fp]);
   const both = await e.listLiveDuplicateRows('default', ids, 'world', fp);
   expect(both.map(r => r.id)).toEqual([ids[0]!, ids[1]!]);
   expect(await e.listLiveDuplicateRows('default', ids, 'private', fp)).toEqual([]);
   expect(await e.listLiveDuplicateRows('default', ids, 'world', 'not-the-fingerprint')).toEqual([]);
+  expect(await e.listLiveDuplicateRows('default', ids, 'world', fp.toUpperCase())).toEqual([]); // the hex is compared as stored
+  expect(await e.listLiveDuplicateRows('default', ids, 'world', ref('  LIVE dup   claim.').fp_v1)).toEqual([]); // the legacy form is no key
   expect(await e.listLiveDuplicateRows('default', [], 'world', fp)).toEqual([]);
   await e.expireFactsByIds('default', [ids[1]!]);
   const one = await e.listLiveDuplicateRows('default', ids, 'world', fp);
@@ -203,8 +226,9 @@ parityTest('listExtractorFactsForClassification lists expired fenceless extracto
   expect(all[1]).toMatchObject({ page_id: null, page_deleted: false, fence_history: false });
   expect(await e.listExtractorFactsForClassification(['default'], 'conv/a2-nothing')).toEqual([]);
   expect(await e.listExtractorFactsForClassification(['elsewhere'], null)).toEqual([]);
+  expect(all.map(r => r.fingerprint)).toEqual([ref('Expired extractor claim').fp, ref('Expired elsewhere claim').fp]);
   const at = label(ids);
-  const shape = (r: (typeof all)[number]) => ({ ...r, id: at(Number(r.id)), expired_at: '<expired>', page_id: r.page_id === null ? null : 'page-id', fingerprint: r.fingerprint.length });
+  const shape = (r: (typeof all)[number]) => ({ ...r, id: at(Number(r.id)), expired_at: '<expired>', page_id: r.page_id === null ? null : 'page-id' });
   return { all: all.map(shape), one: one.map(shape) };
 }));
 
@@ -276,7 +300,8 @@ parityTest('listUnwithdrawnFacts lists an expired unnumbered fact a fence genera
   expect(await e.listUnwithdrawnFacts(['default'], 'notes/a2-other', 'fact_fence')).toEqual([]);
   expect(await e.listUnwithdrawnFacts(['default'], 'notes/a2-fenced', 'take_fence')).toEqual([]);
   expect(await e.listUnwithdrawnFacts(['elsewhere'], null, 'fact_fence')).toEqual([]);
+  expect(rows.map(r => r.fingerprint)).toEqual([ref('Retired by the fence').fp]);
   const at = label(ids);
   return rows.map(r => ({ ...r, id: at(Number(r.id)), generation_id: 'generation', retired_at: '<now>', expired_at: '<now>', page_id: r.page_id === null ? null : 'page-id',
-    preimage: { ...r.preimage, id: at(r.preimage.id) }, fingerprint: r.fingerprint.length, generation: Number(r.generation) }));
+    preimage: { ...r.preimage, id: at(r.preimage.id) }, generation: Number(r.generation) }));
 }));
