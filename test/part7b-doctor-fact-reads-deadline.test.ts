@@ -1,5 +1,5 @@
 /**
- * Part 7b: the doctor's label-fact, session/captured-fact, unwithdrawn-fact, lost-caller-write, uncommitted-deletion and fence-repair checks read through the
+ * Part 7b: the doctor's label-fact, session/captured-fact, unwithdrawn-fact, lost-caller-write, uncommitted-deletion, fence-repair, extract-health, fact-vector, unfenced-fact, bulk-day, facts-home and fence-hold checks read through the
  * doctor's deadline-bound `executeRaw` on master. The typed members that replaced those reads must end at the same deadline:
  * on Postgres each member, run inside `withStatementDeadline` through `deadlineBoundEngine`, rejects near the deadline
  * while its table is locked, marks the scope expired and leaves no backend waiting on the lock. PGLite has one connection
@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { BULK_DAY_RULE } from '../src/core/facts/bulk-days.ts';
 import { countLabelFacts } from '../src/core/repair/conversation-labels.ts';
 import { StatementDeadlineError, deadlineBoundEngine, deadlineFailure, withStatementDeadline, type StatementDeadline } from '../src/core/statement-deadline.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -33,6 +34,17 @@ const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) 
   { member: 'listRequestStatesByIds', table: 'persistence_requests', call: (e) => e.listRequestStatesByIds(['00000000-0000-0000-0000-000000000001']) },
   { member: 'listFileTombstones', table: 'pages', call: (e) => e.listFileTombstones('default', { before: null, limit: 10 }) },
   { member: 'readLastFinishedJobAt', table: 'minion_jobs', call: (e) => e.readLastFinishedJobAt('autopilot-global-maintenance') },
+  { member: 'listFactsReconcileBacklog', table: 'page_facts_reconcile', call: (e) => e.listFactsReconcileBacklog() },
+  { member: 'listOversizedStaleFacts', table: 'facts', call: (e) => e.listOversizedStaleFacts({ model: 'text-embedding-3-large', dims: 1536, maxTokens: 100 }) },
+  { member: 'countUnfencedFactGroups', table: 'facts', call: (e) => e.countUnfencedFactGroups({}) },
+  { member: 'listUnfencedFactRows', table: 'facts', call: (e) => e.listUnfencedFactRows({ fenceableSourceIds: ['default'] }) },
+  { member: 'findBulkFactDays', table: 'facts', call: (e) => e.findBulkFactDays(['default'], BULK_DAY_RULE) },
+  { member: 'listHeldHomeRows', table: 'facts', call: (e) => e.listHeldHomeRows('default', 30) },
+  { member: 'listOrphanedFenceRows', table: 'facts', call: (e) => e.listOrphanedFenceRows('default') },
+  { member: 'listFenceRowClaims', table: 'facts', call: (e) => e.listFenceRowClaims('default', 'people/a') },
+  { member: 'listHeldFenceFactRows', table: 'facts', call: (e) => e.listHeldFenceFactRows('default', 'people/a') },
+  { member: 'listOrphanedFenceHoldRows', table: 'derived_generations', call: (e) => e.listOrphanedFenceHoldRows(['default'], ['facts_fence']) },
+  { member: 'readFenceHoldFiles', table: 'pages', call: (e) => e.readFenceHoldFiles(['default'], ['people/a']) },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
