@@ -26,7 +26,7 @@ import { grantedWriteSource, writeGrantRefusal } from '../persistence/write-gran
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import { normalizeReaders, readersAllow } from '../access/principals.ts';
-import { callerAccessRecord, callerIdentities, currentCallerAccess, isPrivatePageForCaller, OWNER_MEMBER_KEY, withoutCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerAccessRecord, callerIdentities, currentCallerAccess, isPrivatePageForCaller, OWNER_MEMBER_KEY, withoutCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import { remotePageAccessWithMemberAccess } from '../persistence/page-visibility.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -740,7 +740,7 @@ function actionNotFound(what: string): OperationError {
  * action exists. A call still being written answers write_pending: retry the read, never the outside action.
  */
 export async function getLedgerAction(ctx: OperationContext, q: { action_id?: string; request_id?: string }): Promise<LedgerEntry> {
-  const remote = ctx.remote !== false;
+  const remote = appliesHiddenCitationPolicy(ctx);
   const reader = ledgerReader(remote, ctx);
   let slug = q.action_id;
   if (!slug && q.request_id) {

@@ -28,6 +28,7 @@
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
 import { gateVoice, type VoiceGateGenerator, type VoiceGateJudge } from '../calibration/voice-gate.ts';
@@ -357,7 +358,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     const resolvedOwner = await resolveOwnerHolders(engine, {
       override: opts.holder,
       configValue: await engine.getConfig('emotional_weight.user_holder'),
-      remote: ctx.remote !== false,
+      remote: appliesHiddenCitationPolicy(ctx),
     });
     const holder = resolvedOwner.canonical;
     const holders = resolvedOwner.holders;
@@ -412,7 +413,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
 
     // Cold-brain branch: distinguish unresolved/undated takes from an unmapped holder.
     if (scorecard.resolved < 5) {
-      return buildColdStartCalibrationResult(engine, { holder, holders, scope, scorecard, result, remote: ctx.remote !== false });
+      return buildColdStartCalibrationResult(engine, { holder, holders, scope, scorecard, result, remote: appliesHiddenCitationPolicy(ctx) });
     }
 
     // The profile is a function of the scorecard and the model: when neither

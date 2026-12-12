@@ -24,6 +24,7 @@ import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
+import { appliesHiddenCitationPolicy } from '../core/search/private-visibility.ts';
 
 export interface CalibrationProfileRow {
   /** BIGSERIAL → string (postgres.js int8 wire shape; never Number() — int8
@@ -253,7 +254,7 @@ export async function getCalibrationProfileOp(
   const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
     override: params.holder ?? undefined,
     configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
-    remote: ctx.remote !== false,
+    remote: appliesHiddenCitationPolicy(ctx),
   });
   const scope = sourceScopeOpts(ctx);
   return getLatestProfile(ctx.engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders, ...scope });
