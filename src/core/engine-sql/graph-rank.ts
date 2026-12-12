@@ -99,13 +99,16 @@ function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 're
       AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = vp.source_id AND NOT rank_source.archived)`;
 }
 
+/** `rankCoverageStatement`'s input: the source, the caller's privacy rule, the extraction version cut-off and the entity types owing a mention pass. */
+export interface RankCoverageStatementOpts { sourceId: string; excludePrivate: boolean; versionTs: string; mentionTypes?: string[] }
+
 /**
  * A remote caller's coverage for one source, over the pages it may read (the
  * same readable predicate as the ranking): does any readable page still owe
  * link extraction, and (with mentionTypes) a mention pass? Pages the caller
  * cannot read never move the state.
  */
-export function rankCoverageStatement(opts: { sourceId: string; excludePrivate: boolean; versionTs: string; mentionTypes?: string[] }): { text: string; params: unknown[] } {
+export function rankCoverageStatement(opts: RankCoverageStatementOpts): { text: string; params: unknown[] } {
   const readable = readablePageSql({ sourceIds: [opts.sourceId], remote: { excludePrivate: opts.excludePrivate } });
   const mentionDue = opts.mentionTypes
     ? sqlFragment`EXISTS (SELECT 1 FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id

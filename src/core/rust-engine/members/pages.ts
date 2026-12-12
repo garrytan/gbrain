@@ -30,6 +30,7 @@ export const PAGES_MEMBERS = {
   filterPagesAtRevision: 'pages',
   listAttendanceMatches: 'pages',
   listExtractionPendingPages: 'pages',
+  listExactIdentityCandidates: 'pages',
   readPageRevisionForShare: 'pages',
   readExplainPage: 'pages',
   readExplainScanPage: 'pages',

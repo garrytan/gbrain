@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1456/1635
+# covered: 1459/1638
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -239,7 +239,7 @@
 # connect_gate: 0/2
 # projection_rebuild: 0/14
 # facts_cycle_sites: 0/1
-# cli_reads_ops: 3/3
+# cli_reads_ops: 6/6
 # link_reads: 0/2
 # calibration_profiles: 3/3
 # trust: 6/10
@@ -1207,6 +1207,9 @@ renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 releaseDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 queuePageProjectionJob	projection_rebuild	no	0	no	-	-	-
 readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
+listExactIdentityCandidates	cli_reads_ops	yes	7	no	yes	yes	serves
+rankEntities	cli_reads_ops	yes	4	no	yes	yes	serves
+readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	yes	1	no	yes	yes	serves
 readFenceOverlayRows	cli_reads_ops	yes	1	no	yes	yes	serves
 listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
@@ -1372,13 +1375,13 @@ getPage	pages	yes	115	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	491	yes	yes	yes	serves
+putPage	pages	yes	493	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	143	yes	yes	yes	serves
+softDeletePage	pages	yes	144	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1469,7 +1472,7 @@ hasUnsealedPages	chunks	yes	1	no	yes	yes	serves
 getChunksWithEmbeddings	chunks	yes	2	no	yes	yes	serves
 countStalePagesForExtraction	extraction	yes	4	yes	yes	yes	serves
 listStalePagesForExtraction	extraction	yes	3	yes	yes	yes	serves
-markPagesExtractedBatch	extraction	yes	4	yes	yes	yes	serves
+markPagesExtractedBatch	extraction	yes	5	yes	yes	yes	serves
 markPagesAttendanceBlocked	extraction	yes	1	no	yes	yes	serves
 countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
@@ -1482,7 +1485,7 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	45	yes	yes	yes	serves
+addLink	links	yes	46	yes	yes	yes	serves
 addLinksBatch	links	yes	6	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	16	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	9	no	yes	yes	serves
@@ -1659,13 +1662,13 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	14	no	yes	yes	serves
-replaceDerivedAliases	sync_aliases	yes	9	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	15	no	yes	yes	serves
+replaceDerivedAliases	sync_aliases	yes	10	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	13	no	yes	yes	serves
-setConfig	config	yes	36	no	yes	yes	serves
+getConfig	config	yes	14	no	yes	yes	serves
+setConfig	config	yes	37	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
