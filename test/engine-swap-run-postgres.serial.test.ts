@@ -1,6 +1,6 @@
 /**
  * The engine swap run, end to end, on a real Postgres 17 primary whose text sorts in an ICU locale (en-US), with the
- * real Rust store and addon: swap, write on Rust, fail back (src/core/engine-swap/run.ts, failback.ts).
+ * real Rust store and addon: swap, write on Rust, fail back (src/commands/engine-swap-world/run.ts, failback.ts).
  *
  * Authoring gate (docs/TESTING.md): (1) protects a Postgres brain moving to the Rust engine and back: every write
  * acknowledged before the fence reaches the Rust store, including one in flight while the fence lands; no write is
@@ -25,11 +25,11 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
-import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord } from '../src/core/engine-swap/record.ts';
+import { runSwapStates, startRecord, type SwapRunDeps } from '../src/commands/engine-swap-world/run.ts';
+import { readSwapRecord } from '../src/commands/engine-swap-world/record.ts';
 import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedRunGate } from '../src/core/engine-swap/plan.ts';
-import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
+import { SYSTEM_PG_TOOLS } from '../src/commands/engine-swap-world/pg-checkpoint.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { graduationFenceStatus, readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';

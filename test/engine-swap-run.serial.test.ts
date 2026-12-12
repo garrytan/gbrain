@@ -1,5 +1,5 @@
 /**
- * The engine swap run (PR S5b, src/core/engine-swap/run.ts) on a real PGLite primary and a real seeded Rust store.
+ * The engine swap run (PR S5b, src/commands/engine-swap-world/run.ts) on a real PGLite primary and a real seeded Rust store.
  *
  * Authoring gate (docs/TESTING.md): (1) protects a brain moving to the Rust engine: every acknowledged write reaches
  * the Rust store, the old engine is fenced, and authority never points at an engine that was not verified. (2) Fails
@@ -18,9 +18,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
-import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
-import { switchAuthority } from '../src/core/engine-swap/route.ts';
+import { runSwapStates, startRecord, type SwapRunDeps } from '../src/commands/engine-swap-world/run.ts';
+import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapFs, type SwapState } from '../src/commands/engine-swap-world/record.ts';
+import { switchAuthority } from '../src/commands/engine-swap-world/route.ts';
 import { DrainBlockedError, fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { MANAGED_MODE_RELATIONS, managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
@@ -296,7 +296,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
 
   test('a route override found before the switch refuses it and changes nothing', async () => {
     const w = await open();
-    const { routeOverrideRefusal } = await import('../src/core/engine-swap/route.ts');
+    const { routeOverrideRefusal } = await import('../src/commands/engine-swap-world/route.ts');
     w.deps.routeCheck = () => routeOverrideRefusal(['DATABASE_URL'], []);
     await inHome(w, async () => expectRefused(runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps), 'route_override'));
     expect(readSwapRecord(w.deps.recordPath)!.state).toBe('verified');

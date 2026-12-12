@@ -6,14 +6,15 @@
  * Each gate reads only, and names what it found without values (rule ids, token names and secrets are never read
  * out). A table an older schema lacks counts as empty.
  */
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BrainEngine } from '../engine.ts';
-import type { EngineCapabilities } from '../engine-capabilities.ts';
-import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
-import { swapRefusal } from './refusals.ts';
-import type { OperationError } from '../ops/contract.ts';
+import type { BrainEngine } from '../../core/engine.ts';
+import { readAccessRuleCount, readActiveAccessTokenCount, readOauthClientCount, readSourceLocalPaths } from '../../core/engine-sql/engine-swap.ts';
+import type { EngineCapabilities } from '../../core/engine-capabilities.ts';
+import { servedCapabilities } from '../../core/rust-engine/store-capabilities.ts';
+import { swapRefusal } from '../../core/engine-swap/refusals.ts';
+import type { OperationError } from '../../core/ops/contract.ts';
 
 export interface SwapBlocker {
   reason: 'folder_rules_unserved' | 'remote_access_unserved';
@@ -21,10 +22,9 @@ export interface SwapBlocker {
   detail: string;
 }
 
-async function count(engine: BrainEngine, sql: string): Promise<number> {
+async function count(read: () => Promise<number | undefined>): Promise<number> {
   try {
-    const [row] = await engine.executeRaw<{ n: number }>(sql);
-    return Number(row?.n ?? 0);
+    return Number((await read()) ?? 0);
   } catch (error) {
     rethrowCapabilityRefusal(error);
     if (/does not exist/i.test(String((error as Error)?.message ?? error))) return 0;
@@ -35,8 +35,7 @@ async function count(engine: BrainEngine, sql: string): Promise<number> {
 /** The local paths of this brain's sources (where `.gbrain/access.yml` would be). */
 async function sourceRoots(engine: BrainEngine): Promise<string[]> {
   try {
-    const rows = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL ORDER BY id COLLATE "C"');
-    return rows.map(r => r.local_path!).filter(Boolean);
+    return (await readSourceLocalPaths(engine)).map(p => p!).filter(Boolean);
   } catch (error) {
     rethrowCapabilityRefusal(error);
     if (/does not exist/i.test(String((error as Error)?.message ?? error))) return [];
@@ -53,13 +52,13 @@ export async function swapBlockers(
   // Folder rules lift once the Rust member table serves every access_control member (rule add, rm, revert and
   // import included); rust-engine/access-serves-rust f9e6f6876f is the first head where it does.
   const rulesServed = (opts.rustServes ?? servedCapabilities()).has('access_control');
-  const rules = await count(engine, 'SELECT count(*)::int AS n FROM access_rules');
+  const rules = await count(() => readAccessRuleCount(engine));
   const files = (await sourceRoots(engine)).filter(root => existsSync(join(root, '.gbrain', 'access.yml')));
   if (!rulesServed && (rules > 0 || files.length > 0)) {
     out.push({ reason: 'folder_rules_unserved', detail: `${rules} access rule row(s); ${files.length} source(s) with .gbrain/access.yml` });
   }
-  const tokens = await count(engine, 'SELECT count(*)::int AS n FROM access_tokens WHERE revoked_at IS NULL');
-  const clients = await count(engine, 'SELECT count(*)::int AS n FROM oauth_clients');
+  const tokens = await count(() => readActiveAccessTokenCount(engine));
+  const clients = await count(() => readOauthClientCount(engine));
   if (tokens > 0 || clients > 0 || opts.remoteMcpConfigured) {
     out.push({ reason: 'remote_access_unserved', detail: `${tokens} active access token(s); ${clients} OAuth client(s); remote MCP ${opts.remoteMcpConfigured ? 'configured' : 'not configured'}` });
   }

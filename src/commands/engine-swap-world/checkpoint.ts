@@ -9,23 +9,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import type { BrainEngine } from '../engine.ts';
-import { getEmbeddedPgliteOptions } from '../pglite-embedded-assets.ts';
+import type { BrainEngine } from '../../core/engine.ts';
+import { getEmbeddedPgliteOptions } from '../../core/pglite-embedded-assets.ts';
+import { swapTableCounts, swapTableCountsOnPglite } from '../../core/engine-sql/engine-swap.ts';
 import { REAL_FS, type SwapFs } from './record.ts';
 
 export interface Checkpoint { path: string; sha256: string; bytes: number; tables: Record<string, number> }
-
-const TABLES_SQL = `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname COLLATE "C"`;
-
-async function tableCounts(query: (sql: string) => Promise<Array<Record<string, unknown>>>): Promise<Record<string, number>> {
-  const out: Record<string, number> = {};
-  for (const { name } of await query(TABLES_SQL) as Array<{ name: string }>) {
-    const [row] = await query(`SELECT count(*)::int AS n FROM "${name.replace(/"/g, '""')}"`);
-    out[name] = Number(row?.n ?? 0);
-  }
-  return out;
-}
 
 function sha256(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -35,7 +24,7 @@ function sha256(bytes: Uint8Array): string {
 async function loadedCounts(bytes: Uint8Array): Promise<Record<string, number>> {
   const db = await PGlite.create({ loadDataDir: new Blob([new Uint8Array(bytes)]), ...(await getEmbeddedPgliteOptions()) });
   try {
-    return await tableCounts(async sql => (await db.query<Record<string, unknown>>(sql)).rows);
+    return await swapTableCountsOnPglite(db);
   } finally {
     await db.close();
   }
@@ -46,7 +35,7 @@ export async function writeCheckpoint(primary: BrainEngine, path: string, fs: Sw
   if (existsSync(path)) throw new Error(`the checkpoint path already exists: ${path}`);
   const db = (primary as unknown as { db?: { dumpDataDir(c: 'none'): Promise<Blob> } }).db;
   if (!db || typeof db.dumpDataDir !== 'function') throw new Error('a swap checkpoint needs a PGLite primary');
-  const tables = await tableCounts(sql => primary.executeRaw(sql));
+  const tables = await swapTableCounts(primary);
   const bytes = new Uint8Array(await (await db.dumpDataDir('none')).arrayBuffer());
   const fd = fs.open(path);
   try {

@@ -24,9 +24,9 @@ import { loadConfigFileOnly } from '../config.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { dropGraduationFence, readGraduationRow, setSourceState, withGraduationRun } from '../persistence/graduation-schema.ts';
 import { hasFingerprintFunctions, probeOnPrimary } from '../../shadow/fingerprints.ts';
-import { readSwapRecord, REAL_FS, writeSwapRecord, type FailbackState, type SwapFs, type SwapRecord } from './record.ts';
+import { readSwapRecord, REAL_FS, writeSwapRecord, type FailbackState, type SwapFs, type SwapRecord } from '../../commands/engine-swap-world/record.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
-import { restoreAuthority, switchAuthority, type RouteProber, type RouteProbe } from './route.ts';
+import { restoreAuthority, switchAuthority, type RouteProber, type RouteProbe } from '../../commands/engine-swap-world/route.ts';
 import { copyBack, diffBrains, mismatchesOf, type FailbackDiff, type Mismatch } from './failback-copy.ts';
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
 

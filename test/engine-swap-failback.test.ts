@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, writeSwapRecord } from '../src/commands/engine-swap-world/record.ts';
 import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import {

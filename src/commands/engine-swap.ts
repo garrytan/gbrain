@@ -3,7 +3,7 @@
  *
  *   --plan [--json]            read only: the verdict, every criterion, the policy, the capability report, the write
  *                              pause, routes, disk and the plan hash (S5a);
- *   --yes --expect <hash>      runs the persisted states (src/core/engine-swap/run.ts) when the plan for the same brain
+ *   --yes --expect <hash>      runs the persisted states (src/commands/engine-swap-world/run.ts) when the plan for the same brain
  *                              state has that hash and nothing refuses;
  *   --resume [--expect <hash>] continues the recorded run from its last state; --expect approves the current managed plan
  *                              for a run approved before the brain used managed storage;
@@ -17,7 +17,7 @@
  * topology decision, a mounted brain (`team_brain`), managed storage (`managed_storage`) or no shadow (`no_shadow`). `--json` prints one document on stdout; progress goes to stderr.
  */
 import { swapSourceKind } from '../core/engine-swap/source.ts';
-import { postgresCheckpointUnavailable, postgresSessionsInUse, type PgTools } from '../core/engine-swap/pg-checkpoint.ts';
+import { postgresCheckpointUnavailable, postgresSessionsInUse, type PgTools } from './engine-swap-world/pg-checkpoint.ts';
 import { existsSync, readdirSync, readFileSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeCliError } from '../cli/cli-error.ts';
@@ -30,10 +30,10 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import type { SwapFenceMarker } from '../core/rust-engine/store.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
-import { blockerRefusal } from '../core/engine-swap/gates.ts';
-import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from '../core/engine-swap/record.ts';
-import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber } from '../core/engine-swap/route.ts';
-import { recordedPrevious, runSwapStates, startRecord, type RustSide, type SwapRunDeps } from '../core/engine-swap/run.ts';
+import { blockerRefusal } from './engine-swap-world/gates.ts';
+import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from './engine-swap-world/record.ts';
+import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber } from './engine-swap-world/route.ts';
+import { recordedPrevious, runSwapStates, startRecord, type RustSide, type SwapRunDeps } from './engine-swap-world/run.ts';
 import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import { freshGapEvidence, type GapEvidenceReader } from '../core/engine-swap/seed-gap-recheck.ts';

@@ -23,21 +23,21 @@ import { verifyPostgresCheckpoint, writePostgresCheckpoint, type PgTools } from 
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BrainEngine } from '../engine.ts';
-import type { GBrainConfig } from '../config.ts';
-import { opError, OperationError } from '../ops/contract.ts';
+import type { BrainEngine } from '../../core/engine.ts';
+import type { GBrainConfig } from '../../core/config.ts';
+import { opError, OperationError } from '../../core/ops/contract.ts';
 import { verifyCheckpoint, writeCheckpoint } from './checkpoint.ts';
-import { DrainBlockedError, fencePrimary, markPrimaryCutover, primaryFenced } from './fence.ts';
+import { DrainBlockedError, fencePrimary, markPrimaryCutover, primaryFenced } from '../../core/engine-swap/fence.ts';
 import {
   readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapRecord, type SwapState,
 } from './record.ts';
-import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
-import { managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from './plan.ts';
+import { swapRefusal, type SwapRefusalReason } from '../../core/engine-swap/refusals.ts';
+import { managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from '../../core/engine-swap/plan.ts';
 import {
   configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
-import type { SwapFenceMarker } from '../rust-engine/store.ts';
-import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
+import type { SwapFenceMarker } from '../../core/rust-engine/store.ts';
+import { SwapVerifyError, verifyEngines, type Rpc } from '../../core/engine-swap/verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 
 /** The Rust side of state 3: the shadow store's RPC and a read source on the primary. */
@@ -129,7 +129,7 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
   const at = (deps.now?.() ?? new Date()).toISOString();
   const record: SwapRecord = {
     version: 1, run_id: randomUUID(), plan_hash: planHash, policy_hash: policyHash,
-    brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
+    brain: { key: deps.brainKey, engine: deps.primary.kind, database_path: String(deps.config.database_path ?? '') },
     rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, managed, error: null,
     ...(seedPlanDigest ? { seed_plan_digest: seedPlanDigest } : {}),
   };

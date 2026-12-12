@@ -1,6 +1,6 @@
 /**
  * An engine swap whose process is killed (SIGKILL) mid-run, then restarted with `--resume`
- * (src/core/engine-swap/run.ts, test/fixtures/engine-swap-kill/child.ts).
+ * (src/commands/engine-swap-world/run.ts, test/fixtures/engine-swap-kill/child.ts).
  *
  * Authoring gate (docs/TESTING.md): (1) protects the user's brain across a crash during the swap: after the kill the
  * config names exactly one engine, the old primary is fenced exactly when the run recorded the fence, and no page is
@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import type { SwapState } from '../src/core/engine-swap/record.ts';
+import type { SwapState } from '../src/commands/engine-swap-world/record.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 
 const TARGET = detectAddonTarget();

@@ -12,7 +12,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { fencePrimary, markPrimaryCutover } from '../../src/core/engine-swap/fence.ts';
-import { writeSwapRecord, type SwapRecord } from '../../src/core/engine-swap/record.ts';
+import { writeSwapRecord, type SwapRecord } from '../../src/commands/engine-swap-world/record.ts';
 import { verifyFailback, type FailbackDeps } from '../../src/core/engine-swap/failback.ts';
 
 export const RUN = '00000000-0000-4000-8000-00000000fb01';

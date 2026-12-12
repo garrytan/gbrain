@@ -10,8 +10,9 @@
 import type { PreviousAuthority } from './route.ts';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { configDir } from '../config.ts';
-import { flushDirectory } from '../fs-durable.ts';
+import { configDir } from '../../core/config.ts';
+import { flushDirectory } from '../../core/fs-durable.ts';
+import type { SwapSourceKind } from '../../core/engine-swap/source.ts';
 
 export const SWAP_RECORD_VERSION = 1;
 
@@ -24,7 +25,7 @@ export interface SwapRecord {
   run_id: string;
   plan_hash: string;
   policy_hash: string;
-  brain: { key: string; engine: string; database_path: string };
+  brain: { key: string; engine: SwapSourceKind; database_path: string };
   rust_store: string;
   shadow_dir: string;
   state: SwapState;

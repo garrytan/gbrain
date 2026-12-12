@@ -8,15 +8,15 @@
  * store, opened and answering. If it does not, the config is put back at once, so authority never points at an
  * unverified engine.
  */
-import { spawnSync } from '../spawn.ts';
+import { spawnSync } from '../../core/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
-import { resolveServeGbrainCommand } from '../serve-service.ts';
-import type { ServiceDefinition } from './plan.ts';
-import { swapRefusal } from './refusals.ts';
-import { swapSourceKind } from './source.ts';
-import type { OperationError } from '../ops/contract.ts';
+import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
+import { resolveServeGbrainCommand } from '../../core/serve-service.ts';
+import type { ServiceDefinition } from '../../core/engine-swap/plan.ts';
+import { swapRefusal } from '../../core/engine-swap/refusals.ts';
+import { swapSourceKind, type SwapSourceKind } from '../../core/engine-swap/source.ts';
+import type { OperationError } from '../../core/ops/contract.ts';
 
 export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean }
 
@@ -48,7 +48,7 @@ export function routeOverrideRefusal(envNames: readonly string[], services: read
 
 /** The previous engine the switch replaced. A `database_url` the config file held is never in it: it is kept beside
  * the run record (`previous-route-<run>.json`, 0600, under the gbrain home) and `database_url_saved` says so. */
-export interface PreviousAuthority { engine: string; database_path: string; database_url_saved?: boolean }
+export interface PreviousAuthority { engine: SwapSourceKind; database_path: string; database_url_saved?: boolean }
 
 /** Where the switch keeps the config file's database_url for one run (never printed, never in the run record). */
 export interface SavedRoute { runDir: string; runId: string }

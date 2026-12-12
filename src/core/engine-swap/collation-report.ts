@@ -14,6 +14,7 @@
  * text sort an agent or user reads that is not pinned to byte order. Sites the audit could not trace to their output are
  * listed as `untraced`, never left out.
  */
+import type { BrainEngine } from '../engine.ts';
 
 export type CollationClass = 'reordered' | 'capped' | 'untraced';
 
@@ -74,12 +75,25 @@ function byteOrder(c: SourceCollation): boolean | null {
   return collation === 'c' || collation === 'posix';
 }
 
-export function collationReport(engine: string, collation: SourceCollation | null | undefined): CollationReport {
+/** True for an engine whose text sorts in byte order whatever the source collation says; only Postgres sorts by collation. */
+function sortsInByteOrder(kind: BrainEngine['kind']): boolean {
+  switch (kind) {
+    case 'postgres': return false;
+    case 'pglite':
+    case 'rust': return true;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+export function collationReport(engine: BrainEngine['kind'], collation: SourceCollation | null | undefined): CollationReport {
   const source = { engine, collation: collation?.collation ?? null, provider: collation?.locale_provider ?? null, locale: collation?.locale ?? null };
   const by = (k: CollationClass) => COLLATION_SITES.filter(s => s.class === k);
   const sites = { reordered: by('reordered'), capped: by('capped'), untraced: by('untraced'), unchanged: UNCHANGED_SITE_COUNT };
   const none = { reordered: [], capped: [], untraced: [], unchanged: UNCHANGED_SITE_COUNT };
-  if (engine !== 'postgres') {
+  if (sortsInByteOrder(engine)) {
     return { reason: 'collation_order_differs', applies: false, source, why: `a ${engine} brain sorts text in byte order, as the Rust engine does`, sites: none, lines: [] };
   }
   const bytes = collation ? byteOrder(collation) : null;

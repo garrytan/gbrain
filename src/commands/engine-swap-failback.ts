@@ -15,10 +15,10 @@ import { noBrainError } from '../core/engine-connect.ts';
 import { opError } from '../core/ops/contract.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
-import { postgresSessionsInUse } from '../core/engine-swap/pg-checkpoint.ts';
-import { findSwapRecordPath, readSwapRecord, swapRunDir, type SwapRecord } from '../core/engine-swap/record.ts';
+import { postgresSessionsInUse } from './engine-swap-world/pg-checkpoint.ts';
+import { findSwapRecordPath, readSwapRecord, swapRunDir, type SwapRecord } from './engine-swap-world/record.ts';
 import { swapRefusal } from '../core/engine-swap/refusals.ts';
-import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, type RouteProber } from '../core/engine-swap/route.ts';
+import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, type RouteProber } from './engine-swap-world/route.ts';
 import { FINGERPRINT_RULE_TEXT, planFailback, runFailback, type FailbackDeps, type FailbackPlan } from '../core/engine-swap/failback.ts';
 import { shadowBrainKey } from '../shadow/state.ts';
 import type { ServiceDefinition } from '../core/engine-swap/plan.ts';
@@ -73,12 +73,22 @@ async function defaultOpenRust(record: SwapRecord): Promise<BrainEngine> {
 
 async function defaultPrimaryInUse(record: SwapRecord, primary: BrainEngine): Promise<string | null> {
   const previous = record.switch!.previous;
-  if (previous.engine === 'postgres') {
-    const n = await postgresSessionsInUse(primary);
-    return n > 0 ? `${n} other gbrain session(s) are connected to the old primary's database` : null;
+  const kind = previous.engine;
+  switch (kind) {
+    case 'postgres': {
+      const n = await postgresSessionsInUse(primary);
+      return n > 0 ? `${n} other gbrain session(s) are connected to the old primary's database` : null;
+    }
+    case 'pglite':
+    case 'rust': {
+      const holder = inspectLockHolder(previous.database_path);
+      return holder.held && holder.pid !== undefined && holder.pid !== process.pid ? `process ${holder.pid} holds the old primary` : null;
+    }
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
   }
-  const holder = inspectLockHolder(previous.database_path);
-  return holder.held && holder.pid !== undefined && holder.pid !== process.pid ? `process ${holder.pid} holds the old primary` : null;
 }
 
 /** Another writer of either engine, or null: a second owner of the Rust store, clients of ours, or users of the old primary. */

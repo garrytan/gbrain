@@ -16,12 +16,13 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { execFile } from '../spawn.ts';
-import { configDir } from '../config.ts';
-import { gbrainApplicationName } from '../db.ts';
-import type { BrainEngine } from '../engine.ts';
-import type { OperationError } from '../ops/contract.ts';
-import { swapRefusal } from './refusals.ts';
+import { execFile } from '../../core/spawn.ts';
+import { configDir } from '../../core/config.ts';
+import { gbrainApplicationName } from '../../core/db.ts';
+import { listSwapTables, readDatabaseSize, readOtherGbrainSessionCount, readServerVersionNum } from '../../core/engine-sql/engine-swap.ts';
+import type { BrainEngine } from '../../core/engine.ts';
+import type { OperationError } from '../../core/ops/contract.ts';
+import { swapRefusal } from '../../core/engine-swap/refusals.ts';
 
 const run = promisify(execFile);
 
@@ -60,9 +61,6 @@ export const SYSTEM_PG_TOOLS: PgTools = {
     return String(stdout);
   },
 };
-
-const TABLES_SQL = `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname COLLATE "C"`;
 
 function gbrainRoot(home?: string): string {
   return resolve(home ? join(home, '.gbrain') : configDir());
@@ -115,14 +113,12 @@ export async function postgresCheckpointUnavailable(
     return unavailable('pg_dump is not installed, so the recovery checkpoint cannot be taken.',
       'Install the PostgreSQL client tools (pg_dump and pg_restore) at the server\'s major version or newer, then run the swap again.');
   }
-  const [v] = await primary.executeRaw<{ n: number | string }>(`SELECT current_setting('server_version_num')::int AS n`);
-  const serverMajor = Math.floor(Number(v?.n ?? 0) / 10000);
+  const serverMajor = Math.floor(Number((await readServerVersionNum(primary)) ?? 0) / 10000);
   if (toolMajor < serverMajor) {
     return unavailable(`pg_dump ${toolMajor} is older than the server (PostgreSQL ${serverMajor}), so its dump may not restore.`,
       `Install pg_dump ${serverMajor} or newer, then run the swap again.`);
   }
-  const [s] = await primary.executeRaw<{ n: number | string }>('SELECT pg_database_size(current_database())::bigint AS n');
-  const needed = Number(s?.n ?? 0);
+  const needed = Number((await readDatabaseSize(primary)) ?? 0);
   const free = (opts.freeBytes ?? defaultFreeBytes)(dir);
   if (free === null || free < needed) {
     return unavailable(`the recovery checkpoint needs about ${human(needed)} free under the gbrain home${free === null ? ' and the free space could not be read' : `, and ${human(free)} is free`}.`,
@@ -133,11 +129,7 @@ export async function postgresCheckpointUnavailable(
 
 /** Other gbrain sessions on this database (by application_name), not counting this process's own pools. */
 export async function postgresSessionsInUse(primary: BrainEngine): Promise<number> {
-  const [row] = await primary.executeRaw<{ n: number | string }>(
-    `SELECT count(*)::int AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND pid <> pg_backend_pid()
-        AND application_name LIKE 'gbrain %' AND application_name <> $1`, [gbrainApplicationName()]);
-  return Number(row?.n ?? 0);
+  return Number((await readOtherGbrainSessionCount(primary, gbrainApplicationName())) ?? 0);
 }
 
 /** pg_dump's arguments for `url` (no password) and the child-only environment that carries the password. */
@@ -160,7 +152,7 @@ export async function writePostgresCheckpoint(
   // The file exists 0600 before pg_dump writes into it, so the dump is never readable by others, even for a moment.
   closeSync(openSync(path, 'wx', 0o600));
   const tables: Record<string, number> = {};
-  for (const { name } of await primary.executeRaw<{ name: string }>(TABLES_SQL)) tables[name] = 0;
+  for (const name of await listSwapTables(primary)) tables[name] = 0;
   const target = dumpTarget(opts.url);
   try {
     await tools.dump(['--format', 'custom', '--no-owner', '--file', path, '--dbname', target.dbname], target.env);

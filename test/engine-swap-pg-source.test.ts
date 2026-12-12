@@ -22,8 +22,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import {
   postgresCheckpointUnavailable, postgresSessionsInUse, SYSTEM_PG_TOOLS, verifyPostgresCheckpoint, writePostgresCheckpoint,
   type PgTools,
-} from '../src/core/engine-swap/pg-checkpoint.ts';
-import { restoreAuthority, switchAuthority } from '../src/core/engine-swap/route.ts';
+} from '../src/commands/engine-swap-world/pg-checkpoint.ts';
+import { restoreAuthority, switchAuthority } from '../src/commands/engine-swap-world/route.ts';
 import { swapSourceKind } from '../src/core/engine-swap/source.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';

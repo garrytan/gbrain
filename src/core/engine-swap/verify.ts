@@ -15,7 +15,7 @@ import { hasFingerprintFunctions, probeOnPrimary } from '../../shadow/fingerprin
 import type { ReadSource } from '../../shadow/read-pool.ts';
 import { Reconciler } from '../../shadow/reconcile.ts';
 import { relationRead } from '../../shadow/seed.ts';
-import type { SwapRecord } from './record.ts';
+import type { SwapRecord } from '../../commands/engine-swap-world/record.ts';
 import { gapSummary, recountSeedGaps, seedPlanDigest } from './seed-gap-recheck.ts';
 
 export type Rpc = <T>(method: string, args?: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
