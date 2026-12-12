@@ -178,6 +178,27 @@ for (const arm of arms) {
       expect(await w.primary.getPage('companies/widget-co', gone)).toBeNull();
     }, 180_000);
 
+    scenario('a page that exists on Rust only as a soft delete is listed and carried, with no primary row before', undefined, async w => {
+      const gone = { sourceId: 'default', includeDeleted: true };
+      // Made after the swap and deleted before failback: the old primary never had it.
+      await w.rust.putPage('notes/made-then-deleted', { type: 'note', title: 'notes/made-then-deleted', compiled_truth: 'Made and removed on Rust.', timeline: '', frontmatter: { tags: [] } });
+      await w.rust.softDeletePage('notes/made-then-deleted', { sourceId: 'default' });
+      const deletedAt = (await w.rust.getPage('notes/made-then-deleted', gone))!.deleted_at;
+      expect(deletedAt).toBeTruthy();
+      expect(await w.primary.getPage('notes/made-then-deleted', gone)).toBeNull();
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      const row = await w.primary.getPage('notes/made-then-deleted', gone);
+      expect(row).not.toBeNull();
+      expect(new Date(row!.deleted_at as never).getTime()).toBe(new Date(deletedAt as never).getTime());
+      expect(await w.primary.getPage('notes/made-then-deleted', { sourceId: 'default' })).toBeNull();
+      // Undoable on the old primary, like a page that was there before the swap.
+      expect(await w.primary.restorePage('notes/made-then-deleted', { sourceId: 'default' })).toBe(true);
+      expect((await w.primary.getPage('notes/made-then-deleted', { sourceId: 'default' }))!.compiled_truth).toBe('Made and removed on Rust.');
+    }, 180_000);
+
     scenario('raw JSON with a __proto__ member is compared, copied back and verified as own data', undefined, async w => {
       const special = JSON.parse('{"__proto__":"example","n":1,"nested":{"__proto__":{"deep":true},"constructor":"c","toString":"t"}}');
       await w.rust.putRawData('people/alice-example', 'test-feed', special);
