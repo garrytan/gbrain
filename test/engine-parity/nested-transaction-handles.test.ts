@@ -116,3 +116,42 @@ describe('engine parity: a nested transaction handle that ended', () => {
     return { seen, timeline: (await engine.getTimeline(SEED)).length, config: await engine.getConfig('nested.retained') };
   });
 });
+
+describe('engine parity: work a rolled-back nested callback left behind', () => {
+  parityTest('a continuation of a rolled-back nested callback writes nothing into the open parent', {
+    methods: ['transaction', 'setConfig', 'getConfig'],
+  }, async (engine) => {
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let continuation!: Promise<string>;
+      seen.child = await outcome(() => tx.transaction(async () => {
+        continuation = gate.then(() => outcome(() => tx.setConfig('audit.late', 'yes')));
+        throw new Error('drop the nested transaction');
+      }));
+      await pause();
+      release();
+      seen.late = await continuation;
+    });
+    return { seen, late: await engine.getConfig('audit.late') };
+  });
+
+  parityTest('a continuation of a nested callback that was kept still writes into the open parent', {
+    methods: ['transaction', 'setConfig', 'getConfig'],
+  }, async (engine) => {
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let continuation!: Promise<string>;
+      seen.child = await outcome(() => tx.transaction(async () => {
+        continuation = gate.then(() => outcome(() => tx.setConfig('audit.kept', 'yes')));
+      }));
+      await pause();
+      release();
+      seen.late = await continuation;
+    });
+    return { seen, late: await engine.getConfig('audit.kept') };
+  });
+});
