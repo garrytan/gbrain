@@ -54,7 +54,11 @@ describe('#7338: broadScopeCheck SQL shape and single-evaluation CTE', () => {
       { sourceId: 'bench', types: ['note'], excludePrivate: true },
     ] as SearchOpts[]) {
       const countStmt = buildKeywordCountStatement('budget', opts)!;
-      expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL)');
+      if (opts.types) {
+        expect(countStmt.sql).not.toContain('NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL)');
+      } else {
+        expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL)');
+      }
       expect(countStmt.sql).toContain('NOT EXISTS (SELECT 1 FROM sources ls');
       expect(countStmt.sql).toContain("pg_catalog.row_security_active('pages')");
       expect(countStmt.sql).toContain("current_setting('app.scopes', true)");
@@ -289,6 +293,61 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
     } finally {
       await engine.executeRaw("DELETE FROM pages WHERE source_id = 'side-gen' OR slug IN ('bench/gen-future', 'bench/gen-mixed', 'bench/ov-a', 'bench/ov-b', 'bench/ov-c')");
       await engine.executeRaw("DELETE FROM sources WHERE id = 'side-gen'");
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
+    }
+  });
+
+  test('one tombstone preserves live type-share broad path and narrow multi-chunk pagesStatement collapses per page and generation', async () => {
+    try {
+      // (a) Single tombstone in sole populated source must NOT defeat sourceId+types broad typeBroad (>1000 live notes).
+      await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE slug = 'bench/p-1'");
+      await engine.executeRaw('ANALYZE pages');
+      const oneTombOpts: SearchOpts = { sourceId: 'bench', types: ['note'], excludePrivate: true, requireSafeChunks: true };
+      const oneTombCountStmt = buildKeywordCountStatement('commonbench', oneTombOpts)!;
+      const oneTombCountExec = await explainExecuted(oneTombCountStmt.sql, oneTombCountStmt.params);
+      expect(oneTombCountExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(true);
+      expect(await engine.countKeywordPages('cobaltquartz', oneTombOpts)).toBe(1);
+
+      // (b) True narrow multi-chunk scope: 5 pages x 20 matching chunks (= 100 chunks) + 1 future-gen chunk on page 1.
+      // Positive-boost narrow pagesStatement must collapse candidates per (page_id, body_generation) before CROSS JOIN LATERAL
+      // so visibility page lookups scale with distinct (page_id, body_generation) pairs, never total matching chunks (100).
+      await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side-multi', 'Side Multi', false) ON CONFLICT (id) DO NOTHING");
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
+        SELECT 'side-multi/p-' || i, 'side-multi', 'note', 'Multi ' || i, 'x',
+          '00000000-0000-4000-8000-000000000001'::uuid,
+          '00000000-0000-4000-8000-000000000001'::uuid, 4, 1
+        FROM generate_series(1, 5) i`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+        SELECT p.id, c, 'narrowmultichunk7338 ' || repeat('narrowmultichunk7338 ', c % 3) || p.slug, 'compiled_truth', 1
+        FROM pages p CROSS JOIN generate_series(0, 19) c WHERE p.source_id = 'side-multi'`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+        SELECT p.id, 99, 'narrowmultichunk7338 narrowmultichunk7338 narrowmultichunk7338 future', 'compiled_truth', 5
+        FROM pages p WHERE p.slug = 'side-multi/p-1'`);
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
+
+      const narrowOpts: SearchOpts = { sourceId: 'side-multi', excludePrivate: true, requireSafeChunks: true };
+      const narrowPagesStmt = buildKeywordPagesStatement('narrowmultichunk7338', narrowOpts, { limit: 3, offset: 0 })!;
+      const narrowExec = await explainExecuted(narrowPagesStmt.sql, narrowPagesStmt.params);
+      const pagesIndexLookups = narrowExec
+        .filter(n => n['Relation Name'] === 'pages' && n['Node Type'].includes('Index'))
+        .reduce((sum, n) => sum + (n['Actual Loops'] ?? 0), 0);
+      // 5 live pages + 1 future-gen pair = 6 distinct (page_id, body_generation) rows, plus <= 3 final output reads; far below 101 raw chunks.
+      expect(pagesIndexLookups).toBeLessThanOrEqual(20);
+
+      const p1 = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 3, offset: 0 });
+      const p2 = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 3, offset: 3 });
+      expect([...p1, ...p2].map(r => r.slug).sort()).toEqual(['side-multi/p-1', 'side-multi/p-2', 'side-multi/p-3', 'side-multi/p-4', 'side-multi/p-5']);
+      expect(await engine.countKeywordPages('narrowmultichunk7338', narrowOpts)).toBe(5);
+    } finally {
+      await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE slug = 'bench/p-1'");
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'bench/p-1'");
+      await engine.executeRaw("DELETE FROM needs_rederive WHERE derived_table = 'pages'");
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'side-multi'");
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'side-multi'");
       await engine.executeRaw('ANALYZE pages');
       await engine.executeRaw('ANALYZE content_chunks');
       await engine.executeRaw('ANALYZE sources');

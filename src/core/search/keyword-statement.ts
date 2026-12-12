@@ -195,10 +195,10 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   const pageFiltered = selectivePageFilters.length > 0;
   const sourceFiltered = sourceFilter.length > 0;
   const solePopulatedSource = (notEq: string) =>
-    `(NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM sources ls WHERE ${notEq} AND (pg_catalog.row_security_active('pages') OR COALESCE(NULLIF(current_setting('app.scopes', true), ''), '*') <> '*' OR (SELECT lps.slug FROM pages lps WHERE lps.source_id = ls.id ORDER BY lps.source_id, lps.slug LIMIT 1) IS NOT NULL)))`;
+    `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${notEq} AND (pg_catalog.row_security_active('pages') OR COALESCE(NULLIF(current_setting('app.scopes', true), ''), '*') <> '*' OR (SELECT lps.slug FROM pages lps WHERE lps.source_id = ls.id ORDER BY lps.source_id, lps.slug LIMIT 1) IS NOT NULL))`;
   let broadScopeCheck: string | undefined;
   if (!pageFiltered && sourceScope) {
-    broadScopeCheck = `${solePopulatedSource(sourceScope.notEq)} OR ${broadScopeShareSql(sourceScope.eq, sourceScope.sampleEq)}`;
+    broadScopeCheck = `(NOT EXISTS (SELECT 1 FROM pages pd WHERE pd.deleted_at IS NOT NULL) AND ${solePopulatedSource(sourceScope.notEq)}) OR ${broadScopeShareSql(sourceScope.eq, sourceScope.sampleEq)}`;
   } else if (!otherSelective && typeScope) {
     const typeBroad = broadScopeShareSql(typeScope.eq, typeScope.sampleEq);
     broadScopeCheck = sourceScope
@@ -423,15 +423,26 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
       : `SELECT cc.page_id, cc.id AS chunk_id, cc.body_generation, (${m.rawRank})::float8 AS raw_score
         FROM (${fencedChunks}) cc
         WHERE (SELECT is_broad FROM scope_check)`;
+    const narrowCandidates = m.allPositiveBoosts
+      ? `SELECT cc.page_id, cc.chunk_id, cc.body_generation, cc.raw_score FROM (
+          -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+          SELECT DISTINCT ON (cc.page_id, cc.body_generation)
+            cc.page_id, cc.id AS chunk_id, cc.body_generation,
+            (${m.rawRank})::float8 AS raw_score
+          FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+          WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
+          ORDER BY cc.page_id, cc.body_generation, raw_score DESC, cc.id ASC
+        ) cc`
+      : `-- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+        SELECT cc.page_id, cc.id AS chunk_id, cc.body_generation, (${m.rawRank})::float8 AS raw_score
+        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL`;
     leadingCtes = `scope_check AS MATERIALIZED (
         SELECT (${m.broadScopeCheck}) AS is_broad
       ), raw_candidates AS (
         ${broadCandidates}
         UNION ALL
-        -- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
-        SELECT cc.page_id, cc.id AS chunk_id, cc.body_generation, (${m.rawRank})::float8 AS raw_score
-        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-        WHERE NOT (SELECT is_broad FROM scope_check) AND ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}${m.scopeFilter} AND p.deleted_at IS NULL
+        ${narrowCandidates}
       ), `;
     arms = [
       `-- chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied once in the LATERAL page probe
