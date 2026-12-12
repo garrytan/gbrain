@@ -1,7 +1,7 @@
 /**
  * GST-6435 (GBEV-267): regression & security tests for all 5 measured findings:
  *  1. P0 MCP Clause 5 simple-lookup stop rule (src/mcp/instructions.ts)
- *  2. P1 transcript-quote scalar frontmatter exemption + compact search/query envelope
+ *  2. P1 transcript-quote scalar frontmatter exemption with per-row search/query fences
  *  3. P1 verified caller-visible soft-delete check before page_not_found include_deleted retry
  *  4. P1 keyword-only weak_keyword evidence label + low-score noise cutoff / compact snippet cap
  *  5. P2 isCallable filtering on static tool cross-references in buildToolDefs
@@ -27,6 +27,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import type { SearchResult } from '../src/core/types.ts';
 import { asOwner } from './helpers/owner-tier.ts';
+import { beliefBrain, beliefPage } from './helpers/belief-ledger.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -508,6 +509,13 @@ for (const backend of testBackends()) {
       }, remoteFull);
       await engine.softDeletePage('notes/deleted-agent-example');
 
+      await asOwner(engine, tx => tx.putPage('notes/deleted-hidden-example', {
+        type: 'note', title: 'Deleted Hidden', compiled_truth: 'Hidden tombstone.', timeline: '', frontmatter: { visibility: 'world' },
+      }));
+      await engine.softDeletePage('notes/deleted-hidden-example');
+      await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason)
+        SELECT 'pages', id::text, source_id, 'page purge' FROM pages WHERE source_id = 'default' AND slug = 'notes/deleted-hidden-example'`);
+
       // Fix 4 fixtures: 16 bulky pages (~2,400 chars each) sharing generic word "quarterly" so an off-topic multi-word query triggers OR-relaxed noise.
       const filler = 'Generic archive paragraph about routine logistics and scheduling details across departments. '.repeat(26);
       for (let i = 1; i <= 16; i++) {
@@ -560,7 +568,7 @@ for (const backend of testBackends()) {
       expect(ext.title).toContain(EXCERPT_MARKER);
       expect(ext.frontmatter.date).toBe('2026-06-01T00:00:00.000Z');
 
-      // search/query: compact top-level envelope on quoted arrays, untrusted title & prose fenced, conversation neutralized.
+      // search/query: untrusted title & prose stay fenced with quoted:"transcript" and without adding extra content blocks.
       const searchRes = await dispatchToolCall(engine, 'search', { query: 'gbev267-entity-body' }, remoteFull);
       const searchRows = JSON.parse(searchRes.content[0]!.text) as Array<{ slug: string; title: string; chunk_text: string; quoted?: string }>;
       const alice = searchRows.find(r => r.slug === 'people/alice-example')!;
@@ -568,7 +576,7 @@ for (const backend of testBackends()) {
       expect(alice.title).toContain(EXCERPT_MARKER);
       expect(alice.title).toContain('Alice Example');
       expect(alice.chunk_text).toContain(EXCERPT_MARKER);
-      expect(searchRes.content.slice(1).some(b => b.text.includes('[gbrain quoted_sources]'))).toBe(true);
+      expect(searchRes.content.slice(1).some(b => b.text.includes('[gbrain quoted_sources]'))).toBe(false);
 
       // Adversarial title in search MUST stay fenced!
       const evilSearch = await dispatchToolCall(engine, 'search', { query: 'gbev267-evil-title' }, remoteFull);
@@ -582,10 +590,68 @@ for (const backend of testBackends()) {
       expect(chatRow.chunk_text).toContain('[tool call: Bash, arguments omitted]');
       expect(chatRow.chunk_text).not.toContain('echo pwned');
 
-      // Owner-tier clean search emits NO quoted_sources envelope!
+      // Owner-tier clean search stays unquoted!
       const ownerSearch = await dispatchToolCall(engine, 'search', { query: 'zebra-owner-clean-solo' }, remoteFull);
+      const ownerRows = JSON.parse(ownerSearch.content[0]!.text) as Array<{ slug: string; quoted?: string }>;
+      expect(ownerRows.find(r => r.slug === 'notes/owner-clean')!.quoted).toBeUndefined();
       expect(ownerSearch.content.slice(1).some(b => b.text.includes('[gbrain quoted_sources]'))).toBe(false);
     }, 120_000);
+
+    test('Fix 3: mixed-case retry reads the verified page and never points at inaccessible tombstones', async () => {
+      const slug = 'People/Deleted-World-Example';
+      const args = { slug, min_trust: 'operator_curated', body: 'full' };
+      const miss = await dispatchToolCall(engine, 'get_page', args, remoteFull);
+      expect(miss.isError).toBe(true);
+      const error = JSON.parse(miss.content[0]!.text);
+      expect(error).toMatchObject({
+        code: 'page_not_found', message: `Page not found: ${slug}`,
+        fix: { next: 'run', mcp: { tool: 'get_page', arguments: { ...args, include_deleted: true } } },
+      });
+      expect(error.fix.argv.slice(0, 8)).toEqual(['gbrain', 'get', slug, '--include-deleted', '--min-trust', args.min_trust, '--body', args.body]);
+      expect(error.fix.argv.slice(-2)).toEqual(['--source', 'default']);
+      const retry = await dispatchToolCall(engine, 'get_page', error.fix.mcp.arguments, remoteFull);
+      expect(retry.isError).not.toBe(true);
+      const page = JSON.parse(retry.content[0]!.text);
+      expect(page.slug).toBe(slug.toLowerCase());
+      expect(page.compiled_truth).toContain('World tombstone.');
+      for (const name of [slug, 'People/Never-Existed-Example', 'Notes/Deleted-Private-Example', 'Notes/Deleted-Source-B', 'Notes/Deleted-Agent-Example', 'Notes/Deleted-Hidden-Example']) {
+        const denied = await dispatchToolCall(engine, 'get_page', name === slug ? { slug } : { ...args, slug: name }, name === slug ? remoteStarter : remoteFull);
+        expect(denied.isError).toBe(true);
+        const env = JSON.parse(denied.content[0]!.text);
+        expect(env).toMatchObject({ code: 'page_not_found', message: `Page not found: ${name}` });
+        expect(env.fix).toBeUndefined();
+        expect(denied.content[0]!.text).not.toMatch(/include_deleted|soft-deleted/);
+      }
+      for (const name of [slug, 'People/Never-Existed-Example']) {
+        const entity = await dispatchToolCall(engine, 'entity', { name }, remoteFull);
+        expect(JSON.parse(entity.content[0]!.text)).toMatchObject({ found: false, protocol_version: 1 });
+        expect(entity.content[0]!.text).not.toMatch(/include_deleted|soft-deleted|World tombstone/);
+      }
+    }, 120_000);
+
+    test('Fix 3: mixed-case known_as_of retries retain the recorded interval and caller spelling', () => beliefBrain(async b => {
+      const slug = 'Companies/Archived-Example';
+      await b.put(slug.toLowerCase(), beliefPage({ prose: 'Recorded draft.' }));
+      const [row] = await b.engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2', [b.sourceId, slug.toLowerCase()]);
+      await b.op('delete_page', { slug: slug.toLowerCase(), expected_revision: row!.revision });
+      const [clock] = await b.engine.executeRaw<{ t: string }>('SELECT clock_timestamp() AS t');
+      const args = { slug, known_as_of: new Date(clock!.t).toISOString(), body: 'full', source_id: b.sourceId };
+      const opts = { remote: false as const, sourceId: b.sourceId };
+      const miss = await dispatchToolCall(b.engine, 'get_page', args, opts);
+      const error = JSON.parse(miss.content[0]!.text);
+      expect(error).toMatchObject({
+        code: 'page_not_found', message: `Page not found: ${slug}`,
+        fix: { next: 'run', mcp: { tool: 'get_page', arguments: { ...args, include_deleted: true } } },
+      });
+      expect(error.fix.argv).toContain(slug);
+      const retry = await dispatchToolCall(b.engine, 'get_page', error.fix.mcp.arguments, opts);
+      const page = JSON.parse(retry.content[0]!.text);
+      expect(page).toMatchObject({ deleted: true, slug: slug.toLowerCase(), event: 'page.deleted' });
+      expect(page.compiled_truth).toContain('Recorded draft.');
+      const remote = await dispatchToolCall(b.engine, 'get_page', args, { ...remoteFull, sourceId: b.sourceId });
+      expect(JSON.parse(remote.content[0]!.text).code).toBe('page_not_found');
+      expect(remote.content[0]!.text).not.toMatch(/include_deleted|soft-deleted|Recorded draft/);
+    }, { databaseUrl }), 120_000);
 
     test('Fix 3: page_not_found emits include_deleted retry ONLY when a caller-visible soft-deleted row exists', async () => {
       // Never-existed slug: NO fix.next: "run" suggesting include_deleted!

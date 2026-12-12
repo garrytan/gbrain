@@ -100,7 +100,10 @@ export function pageNotFoundError(
   }
   // #9669 / GST-6435: only suggest include_deleted when a caller-visible soft-deleted row
   // actually exists AND the caller's surface admits include_deleted (plus any preserved read params).
+  const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
+  const retrySource = opts.sourceIdParam === ALL_SOURCES ? opts.softDeletedSource : explicit;
   const preserved = {
+    ...(retrySource ? { source_id: retrySource } : {}),
     ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     ...(opts.minTrust ? { min_trust: opts.minTrust } : {}),
     ...(opts.body ? { body: opts.body } : {}),
@@ -112,8 +115,6 @@ export function pageNotFoundError(
   const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
   const retry = deleted ? `Page is soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to read it` : check;
   const where = opts.elsewhereSource;
-  const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
-  const retrySource = opts.sourceIdParam === ALL_SOURCES ? opts.softDeletedSource : explicit;
   return opError('page_not_found', `Page not found: ${slug}`,
     where !== undefined ? `Page exists in source '${where}' — pass ${paramUse(ctx, 'source', where)}. ${retry}` : retry,
     withFix(where !== undefined

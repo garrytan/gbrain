@@ -187,10 +187,7 @@ which kind: `date`, `published` or `filename` is a document date,
 `event_date` an event date, and `created` or `fallback` only when the page
 was created or imported. It is never a contract's effective or validity
 date; that date is in the text. Every reply with dated rows adds one line
-after the rows that says so (`[gbrain dates] ...`), and any `search` or
-`query` reply carrying `quoted: "transcript"` rows adds a compact top-level
-notice (`[gbrain quoted_sources] ...`) framing all quoted rows as untrusted
-data.
+after the rows that says so (`[gbrain dates] ...`).
 
 ```json
 {"query": "acme-example renewal terms"}
