@@ -1,3 +1,5 @@
+| Item | test -> fix | file | red (pass/fail) | green | revert | arms |
+|---|---|---|---|---|---|---|
 | A1 ladder | a2b0efb0ee -> 43a9b09cc6 | as-preview-source-ladder | 3/9 | 12/0 | 3/9 | pglite, pg |
 | A1 readers | a349cbf0b4 -> 14d1ba27ee | as-preview-source-readers | 4/2 | 6/0 | 4/2 | pglite, pg |
 | A1 names | faeeb39986 -> 00b28f4bcd | as-preview-known-names-scope | 1/2 | 3/0 | 1/2 | pglite, pg |
@@ -63,3 +65,4 @@
 | Astra M17 | fc9f845238 -> f996f88cfb | rust-arm-harness | 4 new cases fail | 45/1 (the 1 is a date case red at base) | 4 fail | pglite |
 | Astra M18 | 71a80b3a35 -> 46be66e8f3 | rust-multiuser-selfcheck-triggers | 2/3 | 5/0 | 2/3 (by hand, .github) | script |
 | Astra M19 | 2b9c01a6de -> 688fe9bc58 | engine-parity/transaction-page-lock-scope | 2/1 | 3/0 | 2/1 | embedded, served, config (pglite, pg 3/0) |
+| Regression: member context_pack on served | served-arg-reads-entity (present at base, green there) -> 855f306f6a | engine-parity/served-arg-reads-entity | 1/1 served, config at b2b0697c5e (pglite, pg, embedded 2/0) | 2/0 x5 | 1/1 served, config (pglite, pg, embedded 2/0) | pglite, pg, embedded, served, config |

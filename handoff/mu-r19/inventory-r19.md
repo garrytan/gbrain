@@ -1,6 +1,6 @@
 # Round 19 inventory: every caller-flag read in src and plugins (supersedes inventory-r18.md)
 
-Branch `vorflux/mu-unitB`, head `b2b0697c5e` (fast-forward from `060865e1b3`). Ruling EMBER-mu-r18-split-1, tag EMBER-mu-r19.
+Branch `vorflux/mu-unitB`, head `855f306f6a` (fast-forward from `060865e1b3`). Ruling EMBER-mu-r18-split-1, tag EMBER-mu-r19.
 All commit SHAs below are the SHAs on `vorflux/mu-unitB`. Worker branch SHAs were mapped by `git patch-id`.
 
 TL;DR. We learned that a `--as` preview runs with `ctx.remote === false` but `applyRemoteReadPolicy: true`, so every
@@ -123,6 +123,10 @@ READ-VISIBILITY-CONVERTED via `readerSourceIds` (fix 52885b4433). Now: READ-VISI
 shared default and loses only another member's personal source; a `--as` preview keeps a shared default. Why: carbon M2
 showed the r18 conversion covered only `--as`: a member-bound stdio server and a no-grant remote caller still packed
 another member's core page. Test `as-preview-pack-core-sources`: 1/4 at 060865e1b3, 5/0 at head (pglite, pg).
+855f306f6a reads the source owners outside the remote mark and the caller record (the way the dispatch preamble reads
+a floor): on a served brain the remote-marked read was refused (`unavailable`), so a member's whole context_pack failed
+(served-arg-reads-entity 1/1 on served and config at b2b0697c5e, 2/0 on all 5 arms at 855f306f6a). The rows only narrow
+the caller's sources; no row reaches the caller. No `ctx.remote` read was added.
 
 ## Behaviour changes to note
 
