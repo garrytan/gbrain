@@ -35,7 +35,7 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
       ...(options.attributeFallback ? { attribute_fallback: true } : {}),
       ...(options.requestedAt ? { requested_at: options.requestedAt.toISOString() } : {}),
       facts: group.map(f => [f.fact, f.kind, f.source, f.notability, f.confidence ?? 1, f.validFrom?.toISOString() ?? null,
-        f.validUntil?.toISOString() ?? null, f.sessionId, f.context ?? null]) }, group[0].sessionId);
+        f.validUntil?.toISOString() ?? null, f.sessionId, f.context ?? null, ...(f.originalSubject ? [f.originalSubject] : [])]) }, group[0].sessionId);
     const session = (await prepareManagedFactsSession(ctx, { turnText: '' }, options.derivation))!;
     let result = await resumeManagedFacts(engine, session);
     if (!result) {
@@ -45,8 +45,10 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
         notability: f.notability, source: f.source, context: f.context ?? null, confidence: f.confidence ?? 1,
         valid_from: f.validFrom, valid_until: f.validUntil ?? null, source_session: f.sessionId,
         embedding: signature && f.embedding_model === signature.model && f.embedding?.length === signature.dimensions ? f.embedding : null }));
+      const originalSubjects = new Map<ExtractedFact, string>();
+      group.forEach((f, i) => { if (f.originalSubject) originalSubjects.set(extracted[i], f.originalSubject); });
       result = await publishManagedFacts(engine, session, ctx, extracted, visibility, undefined,
-        { supersede: options.supersede, explicitContext: true, attributeFallback: options.attributeFallback });
+        { supersede: options.supersede, explicitContext: true, attributeFallback: options.attributeFallback, originalSubjects });
     }
     out.inserted += result.inserted;
     out.duplicate += result.duplicate;

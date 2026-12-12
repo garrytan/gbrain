@@ -297,6 +297,13 @@ export async function isFactWithdrawn(
   return rows.length > 0;
 }
 
+export async function isBoundFactWithdrawn(
+  engine: BrainEngine, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, originalSubject?: string | null,
+): Promise<boolean> {
+  if (await isFactWithdrawn(engine, sourceId, visibility, claim, entitySlug)) return true;
+  return originalSubject != null && originalSubject !== entitySlug && isFactWithdrawn(engine, sourceId, visibility, claim, originalSubject);
+}
+
 /** #5575: the claim matches a purge tombstone (the facts guard raises the same typed code on insert). */
 export async function isFactPurged(engine: BrainEngine, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
   return engine.isFactPurged(sourceId, visibility, claim, entitySlug);
