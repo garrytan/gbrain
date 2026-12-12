@@ -233,11 +233,25 @@ export type SupervisorPidLockResult =
   | { status: 'held'; pid: number | null }
   | { status: 'unwritable'; phase: 'mkdir' | 'write'; error: unknown };
 
+const IN_FLIGHT_EMPTY_PID_GRACE_MS = 1_000;
+
 function openPidFileExclusive(pidFile: string): number | null {
   try {
     return openSync(pidFile, 'wx');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw error;
+  }
+}
+
+function tryLinkExclusivePidFile(tmpFile: string, pidFile: string): 'linked' | 'exists' | 'unsupported' {
+  try {
+    linkSync(tmpFile, pidFile);
+    return 'linked';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return 'exists';
+    if (code === 'ENOTSUP' || code === 'EPERM' || code === 'EXDEV') return 'unsupported';
     throw error;
   }
 }
@@ -250,29 +264,56 @@ function unlinkPidFileIfPresent(pidFile: string): void {
   }
 }
 
-function tryAtomicCreatePidFile(pidFile: string): SupervisorPidLockResult {
+function cleanStaleFallbackPidFile(pidFile: string, guardFreshEmpty: boolean): { status: 'cleared' } | { status: 'held'; pid: number | null } {
+  const before = lstatSync(pidFile, { throwIfNoEntry: false });
+  if (!before) return { status: 'cleared' };
+  if (!before.isFile()) throw new Error('PID path is not a regular file');
+  if (guardFreshEmpty && before.size === 0 && Date.now() - before.mtimeMs < IN_FLIGHT_EMPTY_PID_GRACE_MS) {
+    return { status: 'held', pid: null };
+  }
+  const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true });
+  if (existing.running) return { status: 'held', pid: existing.pid };
+  const current = lstatSync(pidFile, { throwIfNoEntry: false });
+  if (current) {
+    if (before.dev !== current.dev || before.ino !== current.ino) return { status: 'held', pid: null };
+    unlinkPidFileIfPresent(pidFile);
+  }
+  return { status: 'cleared' };
+}
+
+function tryOpenExclusivePidFile(pidFile: string, body: string): SupervisorPidLockResult {
   let fd = openPidFileExclusive(pidFile);
   if (fd === null) {
-    const before = lstatSync(pidFile, { throwIfNoEntry: false });
-    if (before) {
-      if (!before.isFile()) throw new Error('PID path is not a regular file');
-      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true });
-      if (existing.running) return { status: 'held', pid: existing.pid };
-      const current = lstatSync(pidFile, { throwIfNoEntry: false });
-      if (current) {
-        if (before.dev !== current.dev || before.ino !== current.ino) return { status: 'held', pid: null };
-        unlinkPidFileIfPresent(pidFile);
-      }
-    }
+    const cleared = cleanStaleFallbackPidFile(pidFile, true);
+    if (cleared.status === 'held') return cleared;
     fd = openPidFileExclusive(pidFile);
     if (fd === null) return { status: 'held', pid: null };
   }
   try {
-    writeFileSync(fd, pidFileContents());
+    writeFileSync(fd, body);
   } finally {
     closeSync(fd);
   }
   return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
+}
+
+function tryAtomicCreatePidFile(pidFile: string): SupervisorPidLockResult {
+  const body = pidFileContents();
+  const tmp = `${pidFile}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, body, { flag: 'wx', mode: 0o644 });
+  try {
+    const first = tryLinkExclusivePidFile(tmp, pidFile);
+    if (first === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
+    if (first === 'unsupported') return tryOpenExclusivePidFile(pidFile, body);
+    const cleared = cleanStaleFallbackPidFile(pidFile, false);
+    if (cleared.status === 'held') return cleared;
+    const second = tryLinkExclusivePidFile(tmp, pidFile);
+    if (second === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
+    if (second === 'unsupported') return tryOpenExclusivePidFile(pidFile, body);
+    return { status: 'held', pid: null };
+  } finally {
+    try { unlinkSync(tmp); } catch { /* temporary file already cleaned up */ }
+  }
 }
 
 export function acquireSupervisorPidLock(pidFile: string): SupervisorPidLockResult {

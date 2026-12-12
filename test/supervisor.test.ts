@@ -298,12 +298,16 @@ describe('MinionSupervisor', () => {
       }
     });
 
-    for (const initial of ['missing', 'previous boot']) {
+    for (const initial of ['missing', 'previous boot', 'fallback symlink lock']) {
       it(`elects one real supervisor when racing on a ${initial} PID file`, async () => {
         const h = makeHarness('pid-race', 'exit 1');
         const runners: ReturnType<typeof spawnSupervisor>[] = [];
         try {
           if (initial === 'previous boot') preBootFile(h.pidFile, process.pid);
+          if (initial === 'fallback symlink lock') {
+            writeFileSync(h.envOutFile, 'untouched');
+            symlinkSync(h.envOutFile, supervisorPidLockPath(h.pidFile));
+          }
           for (let i = 0; i < 2; i++) {
             runners.push(spawnSupervisor(h, { SUP_MAX_CRASHES: '100', SUP_BACKOFF_FLOOR_MS: '8000' }));
           }
