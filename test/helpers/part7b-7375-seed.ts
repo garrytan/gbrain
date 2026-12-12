@@ -71,7 +71,7 @@ const SEED_ID = 'part7b-7375-r partial attribution';
 const PARTIAL_PRINCIPAL = 'part7b-r-importer';
 
 /** The Rust arm's database import (its one door for a row a writer would not produce), with the fingerprint context a facts import needs. */
-async function importRow(e: BrainEngine, relation: 'facts' | 'pages', row: Record<string, string>): Promise<void> {
+async function importRow(e: BrainEngine, relation: 'facts' | 'pages' | 'trust_proposals', row: Record<string, string>): Promise<void> {
   const store = brainOf(e);
   await store.configureSeedFingerprintContext(SEED_ID, 'en-us-v1');
   await store.importRelation(SEED_ID, relation, [row]);
@@ -103,4 +103,25 @@ export async function seedPartialPage(e: BrainEngine, b: ParityBackend, spec: { 
   }
   await e.putPage(spec.slug, { type: 'note', title: spec.title, compiled_truth: 'body', timeline: '' }, { sourceId: spec.sourceId });
   await e.executeRaw('UPDATE pages SET revision_principal_id = $3 WHERE source_id = $1 AND slug = $2', [spec.sourceId, spec.slug, PARTIAL_PRINCIPAL]);
+}
+
+/**
+ * A page with a pending proposal to forget it, the proposal moved to a chosen id (an id past 2^53 cannot come from a sequence), as the
+ * text of its id; resolves the page's `knowledge_revision`. The SQL arms write both through the engine and update the proposal row;
+ * the Rust arm imports both rows, the page first (an import needs a new store, and the proposal writer is not a BrainEngine member there yet).
+ */
+export async function seedProposalOnPage(e: BrainEngine, b: ParityBackend, spec: { sourceId: string; slug: string; title: string; id: string }): Promise<string> {
+  if (b === 'rust') {
+    const at = '2026-01-01 00:00:00+00';
+    const pageId = '900000003';
+    const revision = randomUUID();
+    await importRow(e, 'pages', { id: pageId, source_id: spec.sourceId, slug: spec.slug, type: 'note', title: spec.title, knowledge_revision: revision, created_at: at, updated_at: at });
+    await importRow(e, 'trust_proposals', { id: spec.id, action: 'forget', source_id: spec.sourceId, target_table: 'pages', target_id: pageId,
+      before_state: '{}', after_state: '{}', proposer: 'parity', status: 'pending', created_at: at, updated_at: at });
+    return revision;
+  }
+  const page = await e.putPage(spec.slug, { type: 'note', title: spec.title, compiled_truth: 'body', timeline: '' }, { sourceId: spec.sourceId });
+  const made = await e.insertTrustProposal({ action: 'forget', sourceId: spec.sourceId, target: { table: 'pages', id: Number(page.id) }, before: {}, proposer: 'parity' });
+  await e.executeRaw('UPDATE trust_proposals SET id = $2::bigint WHERE id = $1', [made.id, spec.id]);
+  return page.knowledge_revision as string;
 }
