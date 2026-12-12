@@ -889,8 +889,8 @@ export async function importFromContent(
       const msg = err instanceof Error ? err.message : String(err);
       if (/expected \d+ dimensions, not \d+/.test(msg)) {
         try {
-          const { resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
-          activeColName = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+          const { resolveWriteEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
+          activeColName = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
         } catch { /* keep the plane-agnostic wording */ }
       }
       throw decorateEmbeddingDimError(err, slug, activeColName);

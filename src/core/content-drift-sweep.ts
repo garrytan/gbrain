@@ -20,7 +20,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { CONTENT_DRIFT_BATCH_ROWS, invalidateContentDriftBatch, type ContentDriftBatch } from './engine-sql/chunks.ts';
-import { resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { resolveWriteEmbeddingColumnFromEngine } from './search/embedding-column.ts';
 import { isMissingSchemaObject } from './utils.ts';
 
 export const CONTENT_DRIFT_SWEEP_KEY_PREFIX = 'embed.content_drift_sweep.';
@@ -128,7 +128,7 @@ export async function runContentDriftSweep(engine: BrainEngine, opts: ContentDri
   };
   let key: string | null = null;
   try {
-    const column = (await resolveActiveEmbeddingColumnFromEngine(engine)).name;
+    const column = (await resolveWriteEmbeddingColumnFromEngine(engine)).name;
     status.column = column;
     const stateKey = contentDriftSweepKey(column, opts.sourceId);
     key = stateKey;

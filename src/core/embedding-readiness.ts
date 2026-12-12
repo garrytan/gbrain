@@ -1,6 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import { readProjectionSnapshot, queuePageProjection, preparePageProjection, installPageProjection } from './page-state/projections.ts';
-import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { quoteIdentifier, resolveWriteEmbeddingColumnFromEngine } from './search/embedding-column.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from './quarantine.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { buildSegmentedProjection } from './page-body/projection.ts';
@@ -9,7 +9,7 @@ import { buildSegmentedProjection } from './page-body/projection.ts';
 const SEGMENTED_BODY = `(p.body_storage = 'segmented' AND p.body_bytes > 0)`;
 
 export async function countArchivedEmbeddingWork(engine: BrainEngine, opts: { sourceId?: string; signature?: string; includeNullSignature?: boolean; includeUnsealed?: boolean } = {}, activeColumn?: string | null): Promise<number> {
-  const column = activeColumn === undefined ? (await resolveActiveEmbeddingColumnFromEngine(engine)).name : activeColumn;
+  const column = activeColumn === undefined ? (await resolveWriteEmbeddingColumnFromEngine(engine)).name : activeColumn;
   const vector = column === null ? 'NULL::vector' : `c.${quoteIdentifier(column)}`;
   const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages p
     JOIN sources s ON s.id=p.source_id WHERE s.archived AND p.deleted_at IS NULL
@@ -33,7 +33,7 @@ async function pendingProjectionWhere(engine: BrainEngine, opts: ProjectionScope
   const params: unknown[] = [opts.sourceId ?? null, opts.existingChunksOnly ?? false];
   let eligible = '';
   if (opts.stale) {
-    const column = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine)).name);
+    const column = quoteIdentifier((await resolveWriteEmbeddingColumnFromEngine(engine)).name);
     params.push(opts.stale.signature ?? null, opts.stale.includeNullSignature ?? false);
     eligible = `AND (${SEGMENTED_BODY} OR EXISTS(SELECT 1 FROM content_chunks c WHERE c.page_id=p.id AND (
       c.${column} IS NULL OR c.embedded_text_hash <> md5(c.chunk_text)

@@ -25,7 +25,17 @@ import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { entityLookupFault, FAULT_MESSAGE } from '../helpers/entity-lookup-fault.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/shadow/write-map.ts';
-import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { readDeadline, ReadDeadlineError, withReadDeadline } from '../../src/core/read-deadline.ts';
+import { StatementDeadlineError } from '../../src/core/statement-deadline.ts';
+import { resolveActiveEmbeddingColumnFromEngine, resolveWriteEmbeddingColumnFromEngine } from '../../src/core/search/embedding-column.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { installFixtureChunks } from '../helpers/page-projection.ts';
+import { clearFalseStampedSignatures, countFalseStampedChunks, hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, measureRestampOnlyChunks } from '../../src/core/embedding-invalidation.ts';
+import { runContentDriftSweep } from '../../src/core/content-drift-sweep.ts';
+import { restampCurrentSpaceSignatures } from '../../src/core/embedding-restamp.ts';
+import { embedStalePages, resolveProvenanceStamp } from '../../src/core/embed-stale.ts';
+import { readEmbedBacklog } from '../../src/core/sync-pending.ts';
+import { countArchivedEmbeddingWork, prepareEmbeddingProjections } from '../../src/core/embedding-readiness.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 
@@ -222,3 +232,141 @@ describe('engine parity: raw_sql (Postgres read routes)', () => {
   }, 60_000);
 });
 
+
+/**
+ * Postgres arm only: the active embedding column a write path resolves. The resolver read config through the typed
+ * keyed read, which under a read deadline runs on preparationRead and ends at the deadline; its catch then answered the
+ * legacy column, so a write path sent its statements against `embedding` on a brain whose registry routes elsewhere.
+ * Master read the rows through executeRaw, which no read deadline bounds. Each case holds the config table (ACCESS
+ * EXCLUSIVE, from another connection) past a short read deadline and records every statement the path sends and the
+ * column it reports: none names the legacy column. A path may still end on a later read at the deadline; that is loud.
+ *
+ * Two paths were never wrong: clearFalseStampedSignatures and invalidateStaleSignatureEmbeddingsGuarded resolve the
+ * column inside their transaction, where the read deadline does not apply. restampCurrentSpaceSignatures names no column
+ * under the deadline: its next read (the restamp cursor) ends at the deadline and the run records a failed heal before
+ * it writes; its per-page resolve runs inside a transaction.
+ */
+describe('engine parity: raw_sql (a write path resolves its embedding column under a read deadline)', () => {
+  const COLUMN = 'embedding_wdl8';
+  const MODEL = 'fixture-provider:embedding-v1';
+  const SIGNATURE = `${MODEL}:8`;
+  const VEC = new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]);
+  type Case = [string, (engine: BrainEngine) => Promise<unknown>];
+  const CASES: Case[] = [
+    ['countFalseStampedChunks', e => countFalseStampedChunks(e, MODEL, 8)],
+    ['clearFalseStampedSignatures', e => clearFalseStampedSignatures(e, MODEL, 8)],
+    ['measureRestampOnlyChunks', e => measureRestampOnlyChunks(e, { signature: SIGNATURE })],
+    ['invalidateStaleSignatureEmbeddingsGuarded', e => invalidateStaleSignatureEmbeddingsGuarded(e, { signature: 'other:model:8', includeNullSignature: true })],
+    ['hasSignatureDrift', e => hasSignatureDrift(e, { signature: SIGNATURE, includeNullSignature: true })],
+    ['runContentDriftSweep', e => runContentDriftSweep(e, { batchRows: 10 })],
+    ['restampCurrentSpaceSignatures', e => restampCurrentSpaceSignatures(e, SIGNATURE)],
+    ['resolveProvenanceStamp', e => resolveProvenanceStamp(e, SIGNATURE)],
+    ['embedStalePages', e => embedStalePages(e, ['notes/wdl'], 'default', { embedFn: async texts => texts.map(() => VEC), embeddingSignature: SIGNATURE })],
+    ['readEmbedBacklog', e => readEmbedBacklog(e, ['default'])],
+    ['prepareEmbeddingProjections', e => prepareEmbeddingProjections(e, { stale: { signature: SIGNATURE, includeNullSignature: true } })],
+    ['countArchivedEmbeddingWork', e => countArchivedEmbeddingWork(e, { signature: SIGNATURE })],
+  ];
+  test('the write resolver ignores a read deadline and throws when a deadline ends its config read', async () => {
+    const rows = [{ key: 'embedding_columns', value: JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }) },
+      { key: 'search_embedding_column', value: COLUMN }];
+    let seen: number | undefined = -1;
+    const live = { executeRaw: async () => [], getConfigValues: async () => { seen = readDeadline(); return rows; } };
+    const name = (engine: typeof live, write: boolean) => withReadDeadline(Date.now() + 60_000,
+      () => (write ? resolveWriteEmbeddingColumnFromEngine : resolveActiveEmbeddingColumnFromEngine)(engine)).then(c => c.name);
+    expect(await name(live, true)).toBe(COLUMN);
+    expect(seen).toBeUndefined();
+    expect(await name(live, false)).toBe(COLUMN);
+    expect(seen).toBeNumber();
+    for (const error of [new StatementDeadlineError(5), new ReadDeadlineError(), Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })]) {
+      const ended = { executeRaw: async () => [], getConfigValues: async () => { throw error; } };
+      await expect(name(ended, true)).rejects.toBe(error);
+      expect(await name(ended, false)).toBe('embedding');
+    }
+    const missing = { executeRaw: async () => [], getConfigValues: async () => { throw Object.assign(new Error('relation "config" does not exist'), { code: '42P01' }); } };
+    expect(await name(missing, true)).toBe('embedding');
+  });
+  const LEGACY = /"embedding"|:\\"embedding\\"|\b(?:cc|c|content_chunks)\.embedding\b(?!_)/;
+  postgresTest('no write path names the legacy column when the read deadline ends its config read', async () => {
+    const arm = arms().find(a => a.backend === 'postgres');
+    expect(arm).toBeDefined();
+    const engine = arm!.engine;
+    const proto = PostgresEngine.prototype as unknown as { runUnsafe: (...args: unknown[]) => Promise<unknown> };
+    const original = proto.runUnsafe;
+    let sent: string[] | null = null;
+    // When armed, the first keyed config read of the embedding keys waits until another connection holds the config
+    // table, so the read itself (and only from there on) waits on the lock while its read deadline runs.
+    let hold: (() => Promise<string>) | null = null;
+    let held = 'not reached';
+    proto.runUnsafe = function (this: unknown, ...args: unknown[]) {
+      const text = typeof args[1] === 'string' ? args[1] : '';
+      const params = JSON.stringify(args[2] ?? null);
+      sent?.push(`${text} -- ${params}`);
+      if (hold && /FROM config WHERE key = ANY/.test(text) && params.includes('embedding_columns')) {
+        const take = hold;
+        hold = null;
+        return take().then(outcome => { held = outcome; return original.apply(this, args); });
+      }
+      return original.apply(this, args);
+    };
+    await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS ${COLUMN} vector(8)`);
+    await engine.setConfig('embedding_columns', JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }));
+    await engine.setConfig('search_embedding_column', COLUMN);
+    try {
+      await engine.putPage('notes/wdl', PAGE('Deadline', 'deadline body'));
+      await installFixtureChunks(engine, 'notes/wdl', [{ chunk_index: 0, chunk_text: 'deadline body', chunk_source: 'compiled_truth', embedding: VEC, model: MODEL }]);
+      await engine.putPage('notes/wdl-stale', PAGE('Stale', 'stale body'));
+      await installFixtureChunks(engine, 'notes/wdl-stale', [{ chunk_index: 0, chunk_text: 'stale body', chunk_source: 'compiled_truth' }]);
+      const observed: Record<string, unknown> = {};
+      for (const [name, run] of CASES) {
+        for (const deadline of [false, true]) {
+          sent = [];
+          held = 'not reached';
+          let release!: () => void;
+          const gate = new Promise<void>(r => { release = r; });
+          let lock: Promise<unknown> = Promise.resolve();
+          hold = deadline ? () => new Promise<string>(taken => {
+            lock = engine.transaction(async tx => {
+              try { await tx.executeRaw('LOCK TABLE config IN ACCESS EXCLUSIVE MODE NOWAIT'); }
+              catch (error) { taken(`lock refused: ${String((error as { code?: unknown }).code)}`); return; }
+              taken('held');
+              await gate;
+            });
+            setTimeout(release, 2_000);
+          }) : null;
+          const result = await (deadline ? withReadDeadline(Date.now() + 1_000, () => run(engine)) : run(engine))
+            .then(value => ({ value }), (error: { code?: unknown; message?: unknown }) => ({ error: String(error?.code ?? error?.message ?? error) }));
+          hold = null;
+          release();
+          await lock;
+          const statements = sent.filter(s => !s.startsWith('LOCK TABLE'));
+          sent = null;
+          observed[`${name}${deadline ? ' (deadline)' : ''}`] = {
+            held: deadline ? held : undefined,
+            legacy: statements.some(s => LEGACY.test(s)) || JSON.stringify(result).includes('\\"embedding\\"') || JSON.stringify(result).includes('"embedding"'),
+            active: statements.some(s => s.includes(COLUMN)) || JSON.stringify(result).includes(COLUMN),
+            result: JSON.stringify(result).slice(0, 160),
+          };
+        }
+      }
+      // Each control run keys on the registry column and never names the legacy one. Each deadline run reached its
+      // config read with the table held, waited it out as master's executeRaw read did, and keyed on the registry
+      // column; restampCurrentSpaceSignatures names no column there (see above).
+      type Seen = { held: string | undefined; legacy: boolean; active: boolean };
+      const expected: Record<string, Seen> = {};
+      for (const [name] of CASES) {
+        expected[name] = { held: undefined, legacy: false, active: true };
+        expected[`${name} (deadline)`] = { held: 'held', legacy: false, active: name !== 'restampCurrentSpaceSignatures' };
+      }
+      const got = Object.fromEntries(Object.entries(observed).map(([key, o]) => {
+        const { held: h, legacy, active } = o as Seen;
+        return [key, { held: h, legacy, active }];
+      }));
+      expect(got, JSON.stringify(observed, null, 1)).toEqual(expected);
+    } finally {
+      proto.runUnsafe = original;
+      await engine.unsetConfig('search_embedding_column');
+      await engine.unsetConfig('embedding_columns');
+      await engine.executeRaw(`ALTER TABLE content_chunks DROP COLUMN IF EXISTS ${COLUMN}`);
+    }
+  }, 120_000);
+});

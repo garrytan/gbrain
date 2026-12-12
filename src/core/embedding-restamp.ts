@@ -29,7 +29,7 @@
  * `embed.restamp.enabled=false` turns it off.
  */
 import type { BrainEngine } from './engine.ts';
-import { resolveActiveEmbeddingColumnFromEngine, quoteIdentifier } from './search/embedding-column.ts';
+import { resolveWriteEmbeddingColumnFromEngine, quoteIdentifier } from './search/embedding-column.ts';
 import { pageBudgetLimitedFilter } from './page-size-policy.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { currentSpaceChunkPredicate, splitEmbeddingSignature } from './embedding-invalidation.ts';
@@ -142,7 +142,7 @@ export async function restampCurrentSpaceSignatures(engine: BrainEngine, signatu
   };
   if (maxPages === 0) return result;
   try {
-    const colName = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+    const colName = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
     const colId = quoteIdentifier(colName);
     const saved = parseSavedCursor(await engine.getConfig(EMBEDDING_RESTAMP_CURSOR_KEY), signature, colName);
     let hasStoredRow = saved.hasStoredRow;
@@ -197,7 +197,7 @@ export async function restampCurrentSpaceSignatures(engine: BrainEngine, signatu
         await beforeStampForTests?.(page.id);
         const stamped = await engine.transaction(async tx => {
           await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
-          const active = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(tx, { fallbackToLegacy: true })).name);
+          const active = quoteIdentifier((await resolveWriteEmbeddingColumnFromEngine(tx, { fallbackToLegacy: true })).name);
           if (active !== colId) return false;
           const rows = await tx.executeRaw<{ id: number }>(
             `UPDATE pages p SET embedding_signature = $1

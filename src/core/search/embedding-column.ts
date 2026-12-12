@@ -71,6 +71,7 @@ import type {
 import type { GBrainConfig } from '../config.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from '../ai/defaults.ts';
 import { readConfigRows } from '../config-values.ts';
+import { deadlineFailure } from '../statement-deadline.ts';
 
 // ---- Constants ---------------------------------------------------------
 
@@ -698,15 +699,36 @@ export async function resolveActiveEmbeddingColumnFromEngine(
   engine: RawQueryEngine,
   opts?: { fallbackToLegacy?: boolean },
 ): Promise<ResolvedColumn> {
+  return resolveFromEngine(engine, opts, false);
+}
+
+/**
+ * The active column for a path that writes, deletes or selects rows to write by it (invalidation, restamp, drift
+ * sweep, stale embedding, projection preparation). Unlike the read form above, its config read ignores the read
+ * deadline of the work it runs for (config-values.ts `outsideReadDeadline`), as the executeRaw read it replaced did, and
+ * a read a deadline ends throws instead of naming the legacy column: a write keyed on the wrong column re-embeds or
+ * clears the wrong rows. An unreadable config table still names the legacy column.
+ */
+export async function resolveWriteEmbeddingColumnFromEngine(
+  engine: RawQueryEngine,
+  opts?: { fallbackToLegacy?: boolean },
+): Promise<ResolvedColumn> {
+  return resolveFromEngine(engine, opts, true);
+}
+
+async function resolveFromEngine(engine: RawQueryEngine, opts: { fallbackToLegacy?: boolean } | undefined,
+  write: boolean): Promise<ResolvedColumn> {
   let searchEmbeddingColumn: string | null = null;
   let embeddingColumnsJson: string | null = null;
   try {
-    const rows = await readConfigRows(engine, ['embedding_columns', 'search_embedding_column']);
+    const rows = await readConfigRows(engine, ['embedding_columns', 'search_embedding_column'], { outsideReadDeadline: write });
     for (const r of rows) {
       if (r.key === 'search_embedding_column') searchEmbeddingColumn = r.value;
       else if (r.key === 'embedding_columns') embeddingColumnsJson = r.value;
     }
-  } catch {
+  } catch (err) {
+    // A deadline ended the read: the config is unknown, not absent, so a write must not guess the legacy column.
+    if (write && (deadlineFailure(err) || (err as { code?: unknown } | null)?.code === 'read_deadline')) throw err;
     // config table unreadable — legacy column via the resolver default.
   }
   try {

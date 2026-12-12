@@ -162,8 +162,8 @@ export async function readEmbedBacklog(engine: BrainEngine, sourceIds: string[],
     for (const id of sourceIds) out.set(id, { source_id: id, state: 'disabled', pending_chunks: 0, oldest_pending_since: null, age_seconds: null });
     return out;
   }
-  const { resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
-  const column = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+  const { resolveWriteEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
+  const column = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
   const rows = await engine.readEmbedBacklogRows(column, sourceIds);
   const byId = new Map(rows.map(row => [row.source_id, row]));
   for (const id of sourceIds) {

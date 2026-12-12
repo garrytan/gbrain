@@ -18,7 +18,7 @@
  * A handle without the typed read (a narrow `executeRaw`-only wrapper) runs the typed read's own statement.
  */
 import type { BrainEngine } from './engine.ts';
-import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
+import { ReadDeadlineError, withoutReadDeadline, withReadDeadline } from './read-deadline.ts';
 import { currentStatementDeadline, deadlineFailure, StatementDeadlineError } from './statement-deadline.ts';
 
 /** The statement `getConfigValues` runs on PGLite and Postgres (engine-sql/config.ts), for a handle without it. */
@@ -26,10 +26,17 @@ const CONFIG_VALUES_SQL = 'SELECT key, value FROM config WHERE key = ANY($1::tex
 
 export type ConfigReader = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'getConfigValues'>>;
 
-/** The stored `{ key, value }` rows for `keys`, ordered by key; a key with no row is absent. */
+/**
+ * The stored `{ key, value }` rows for `keys`, ordered by key; a key with no row is absent.
+ *
+ * `outsideReadDeadline`: the read ignores a read deadline (read-deadline.ts) of the work it runs for, as the executeRaw it
+ * replaced did. A write path that reads config to decide what to write sets it: a read the deadline ends must not make
+ * the write fall back to a default. A statement deadline still bounds the read.
+ */
 export async function readConfigRows(engine: ConfigReader | Pick<BrainEngine, 'getConfigValues'>, keys: readonly string[],
-  opts: { signal?: AbortSignal } = {}): Promise<Array<{ key: string; value: string }>> {
-  return readKeyedConfig(engine, 'getConfigValues', CONFIG_VALUES_SQL, keys, opts);
+  opts: { signal?: AbortSignal; outsideReadDeadline?: boolean } = {}): Promise<Array<{ key: string; value: string }>> {
+  const read = () => readKeyedConfig(engine, 'getConfigValues', CONFIG_VALUES_SQL, keys, { signal: opts.signal });
+  return opts.outsideReadDeadline ? withoutReadDeadline(read) : read();
 }
 
 /** The keyed config reads an engine serves as a typed member, each with the statement it runs on PGLite and Postgres. */
