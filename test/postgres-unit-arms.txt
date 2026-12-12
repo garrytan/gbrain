@@ -82,6 +82,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
+test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-last-seen-source-mention.test.ts
 test/cjk-or-offset-paging-4037.test.ts
