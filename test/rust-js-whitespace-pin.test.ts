@@ -18,6 +18,7 @@ const SOURCE = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'sr
 
 /** The `(low, high)` rows of the `JS_WHITESPACE` table, as inclusive code point ranges. */
 function tableRanges(): Array<[number, number]> {
+  // test-reads-source-ok[structural]: the Rust table is a hand-written constant, so its rows are read from the source they must equal.
   const text = readFileSync(SOURCE, 'utf8');
   const start = text.indexOf('const JS_WHITESPACE');
   const end = text.indexOf('];', start);

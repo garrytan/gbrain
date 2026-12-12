@@ -35,6 +35,9 @@ const RUST_FILE = 'rust/crates/gbrain-store/src/facts/privacy.rs';
 // test-reads-source-ok[structural]: the Rust policy is hand-written beside the SQL rendering, so its constants are read from the source they must equal.
 const RUST = readFileSync(join(import.meta.dir, '..', RUST_FILE), 'utf8');
 // The owner-only rule itself (flag, kinds, the fact and page tests) lives in owner_only.rs, which privacy.rs calls.
+const JS_TEXT_FILE = 'rust/crates/gbrain-store/src/js_text.rs';
+// test-reads-source-ok[structural]: the whitespace table is a hand-written Rust constant, so it is read from the source it must equal.
+const JS_TEXT = readFileSync(join(import.meta.dir, '..', JS_TEXT_FILE), 'utf8');
 const OWNER_ONLY_RUST_FILE = 'rust/crates/gbrain-store/src/owner_only.rs';
 // test-reads-source-ok[structural]: the Rust owner-only rule is hand-written beside the SQL rendering, so its constants are read from the source they must equal.
 const OWNER_ONLY_RUST = readFileSync(join(import.meta.dir, '..', OWNER_ONLY_RUST_FILE), 'utf8');
@@ -120,12 +123,17 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
   });
 
   test('the edge whitespace is the same set on both sides', () => {
-    const block = RUST.match(/const EDGE_SPACE:[^=]*=\s*&\[([\s\S]*?)\];/);
-    expect(block, `privacy.rs has no EDGE_SPACE list. ${HOW}`).not.toBeNull();
-    const escapes: Record<string, number> = { t: 9, n: 10, r: 13 };
-    const rust = [...block![1]!.matchAll(/'(\\u\{([0-9A-Fa-f]+)\}|\\([tnr])|.)'/g)].map(m => (m[2] ? parseInt(m[2], 16) : m[3] ? escapes[m[3]]! : m[1]!.codePointAt(0)!));
+    // privacy.rs trims with the shared `js_trim`; its table is the one set Rust uses for JavaScript's `trim`.
+    expect(RUST, `privacy.rs no longer trims with js_trim. ${HOW}`).toContain('js_trim(');
+    const start = JS_TEXT.indexOf('const JS_WHITESPACE');
+    const end = JS_TEXT.indexOf('];', start);
+    expect(start, `js_text.rs has no JS_WHITESPACE table. ${HOW}`).toBeGreaterThanOrEqual(0);
+    const rust: number[] = [];
+    for (const row of JS_TEXT.slice(start, end).matchAll(/\(\s*0x([0-9A-Fa-f]+)\s*,\s*0x([0-9A-Fa-f]+)\s*\)/g)) {
+      for (let cp = parseInt(row[1]!, 16); cp <= parseInt(row[2]!, 16); cp++) rust.push(cp);
+    }
     const ts = [...EDGE_WHITESPACE].map(c => c.codePointAt(0)!);
-    expect(rust.sort((a, b) => a - b), `EDGE_WHITESPACE differs from ${RUST_FILE}. ${HOW}`).toEqual(ts.sort((a, b) => a - b));
+    expect(rust.sort((a, b) => a - b), `EDGE_WHITESPACE differs from ${JS_TEXT_FILE}. ${HOW}`).toEqual(ts.sort((a, b) => a - b));
   });
 
   test('the owner-only source flag and kinds are the ones privacy.rs reads', () => {

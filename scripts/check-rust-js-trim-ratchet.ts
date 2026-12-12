@@ -88,11 +88,13 @@ export function withoutTestItems(text: string): string {
     while (j < text.length) {
       const ch = text[j]!;
       if (ch === '(' || ch === '[') nest++;
-      else if (ch === ')' || ch === ']') nest--;
-      else if (isItem ? ch === '{' || ch === ';' : nest <= 0 && (ch === '{' || ch === ';' || ch === ',' || ch === '}')) break;
+      else if (ch === ')' || ch === ']') {
+        // The closer of the enclosing parameter list or array ends a last argument or field; it stays.
+        if (--nest < 0) break;
+      } else if (nest <= 0 && (isItem ? ch === '{' || ch === ';' : ch === '{' || ch === ';' || ch === ',' || ch === '}')) break;
       j++;
     }
-    if (text[j] === '}') j--;
+    if (text[j] === '}' || text[j] === ')' || text[j] === ']') j--;
     else if (text[j] === '{') {
       let depth = 0;
       for (; j < text.length; j++) {

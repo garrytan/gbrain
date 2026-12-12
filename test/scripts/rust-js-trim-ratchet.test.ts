@@ -90,6 +90,13 @@ describe('check-rust-js-trim-ratchet.ts: what counts', () => {
     expect(c).toEqual({ trim: 1, whitespace: 0 });
   });
 
+  test('a last cfg(test) parameter and an array length inside a cfg(test) item keep the boundaries right', () => {
+    const last = countFile('fn f(s: &str, #[cfg(test)] flag: bool) -> &str { s.trim() }');
+    expect(last).toEqual({ trim: 1, whitespace: 0 });
+    const array = countFile(['#[cfg(test)]', 'fn t(k: [u8; 32]) { "x".trim(); }', 'fn g(s: &str) -> &str { s.trim() }'].join('\n'));
+    expect(array).toEqual({ trim: 1, whitespace: 0 });
+  });
+
   test('js_trim and trim_matches are not raw trims', () => {
     expect(countFile('fn f(s: &str) { js_trim(s); s.trim_matches(is_js_whitespace); s.trim_start_matches(\'x\'); }'))
       .toEqual({ trim: 0, whitespace: 0 });
