@@ -471,10 +471,10 @@ describe('a dirty pass for facts that fails is retried by itself', () => {
 });
 
 describe('a failed allocator check is on disk before it is acknowledged', () => {
-  /** A store whose allocator check passes until `fail` is set. */
+  /** A store whose allocator check and allocator advance pass until `fail` is set. */
   const allocators = (): { st: FollowStore; fail: () => void } => {
     let ok = true;
-    return { st: { ...store(), allocatorCheck: async () => [{ ok }] as never }, fail: () => { ok = false; } };
+    return { st: { ...store(), allocatorCheck: async () => [{ ok }] as never, allocatorAdvance: async () => [{ ok }] as never }, fail: () => { ok = false; } };
   };
 
   test('a worker killed right after acknowledging a failed allocator check does not leave the earlier verified check on disk', async () => {
@@ -491,6 +491,39 @@ describe('a failed allocator check is on disk before it is acknowledged', () => 
     // Killed here: no tick, no close.
     expect(readFollowerFile(dir)!.allocators.verified).toBe(false);
     expect(criterion7Row(dir)).toEqual({ state: 'fail', detail: 'allocator verification has not passed' });
+  });
+
+  test('a worker killed right after acknowledging a failed allocator advance does not leave the earlier verified check on disk', async () => {
+    const dir = brain();
+    const { st, fail } = allocators();
+    const a = session(dir, () => true, st);
+    await a.ask('watermark', { valid: true, since: 1_500 });
+    await a.ask('allocatorAdvance', { primaryFloor: {} });
+    await a.ask('probe', probe(SAME));
+    await a.ask('factCheck', factCheck(SAME));
+    expect(criterion7(dir)).toBe('pass');
+    fail();
+    expect((await a.send('allocatorAdvance', { primaryFloor: {} })).ok).toBe(true);
+    // Killed here: no tick, no close.
+    expect(readFollowerFile(dir)!.allocators.verified).toBe(false);
+    expect(criterion7Row(dir)).toEqual({ state: 'fail', detail: 'allocator verification has not passed' });
+  });
+
+  test('a failed allocator advance is written durably, and a failed write refuses it', async () => {
+    const dir = brain();
+    const { st, fail } = allocators();
+    const s = session(dir, () => true, st);
+    await s.ask('watermark', { valid: true, since: 1_500 });
+    fail();
+    const { events, spy } = recorder();
+    try {
+      expect((await s.send('allocatorAdvance', { primaryFloor: {} })).ok).toBe(true);
+      expect(events).toEqual(['write:true']);
+      spy.mockImplementation(ENOSPC);
+      const refused = await s.send('allocatorAdvance', { primaryFloor: {} });
+      expect(refused.ok).toBe(false);
+      expect(refused.error?.code).toBe('fingerprint_unrecorded');
+    } finally { spy.mockRestore(); }
   });
 
   test('a failed allocator check is written durably, a failed write refuses it, and later writes stay durable', async () => {
