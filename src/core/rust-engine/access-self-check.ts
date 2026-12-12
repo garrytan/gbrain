@@ -24,8 +24,8 @@ import { memberCapability } from './store-members/common.ts';
 
 /** What a helper asks the store to derive (`DeriveRequest` in access_derive.rs). */
 export type AccessDeriveRequest =
-  | { mode: 'page_text'; fragment: 'caller' | 'floor' | 'plain'; callerReaders?: boolean; noReaders?: boolean; renderedIn?: { record: unknown } }
-  | { mode: 'fact'; excludePrivate: boolean; fragment: 'under_policy' | 'for_caller' | 'for_reader'; callerReaders?: boolean }
+  | { mode: 'page_text'; fragment: 'caller' | 'floor' | 'plain'; callerReaders?: boolean; noReaders?: boolean; renderedIn?: { record: unknown }; audience?: boolean }
+  | { mode: 'fact'; excludePrivate: boolean; fragment: 'under_policy' | 'for_caller' | 'for_reader'; callerReaders?: boolean; audience?: boolean }
   | { mode: 'floor_policy' }
   | { mode: 'member_read'; owner: boolean; identity: string[]; satisfied: string[] }
   | { mode: 'member_access' }

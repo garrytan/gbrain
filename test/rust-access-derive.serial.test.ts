@@ -114,6 +114,16 @@ const EDGE_PATCHES: Array<Partial<CallerAccess> | null> = [
   { identity: ['member:alice-example'], privateFactSources: ['wiki'] },
   { identity: ['member:alice-example'], privateReadableSources: ['wiki'], satisfiedRuleIds: ['wiki:team'], folderCoverage: [{ source_id: 'wiki', prefix: 'p/' }] },
   { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']] },
+  // GBRA-231: an audience of several identities, served by a member that opts in (`audience`), with its grants and folders.
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], labelledOnly: true },
+  { identity: [], audience: ['member:alice-example', 'group:team-a'], audienceIdentities: [['member:alice-example'], ['group:team-a', 'member:bob-example']], privateReadableSources: ['wiki'], satisfiedRuleIds: ['wiki:team'], folderCoverage: [{ source_id: 'wiki', prefix: 'p/' }] },
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], restricted: false },
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], remotePolicy: { privacyRelaxed: false, restricted: true, schemaVersion: 330 } },
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], hidePrivate: false },
+  // Not served as an audience: an owner read, an attested actor and a bad entry.
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], owner: true },
+  { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], actor: { system: 'chat', external_id: 'u1', member: 'alice-example' } },
+  { identity: [], audience: ['Bad Entry', 'member:bob-example'], audienceIdentities: [['Bad Entry'], ['member:bob-example']] },
   { restricted: false },
   { restricted: false, identity: ['member:alice-example'], privateFactSources: ['wiki'] },
   { hidePrivate: false },
@@ -189,6 +199,13 @@ function cases(): Case[] {
           run: () => storePrivacyPolicy('m', excludePrivate, FACT_THUNKS[fragment], { callerReaders, fragment }) });
       }
     }
+  }
+  // GBRA-231: a member that judges the policy through `PrivacyPolicy.audience` opts in, and an audience of several identities is served.
+  out.push({ request: { mode: 'page_text', fragment: 'caller', callerReaders: true, audience: true },
+    run: () => storePageTextPolicy('m', PAGE_THUNKS.caller, { callerReaders: true, fragment: 'caller', audience: true }) });
+  for (const fragment of ['under_policy', 'for_caller'] as const) {
+    out.push({ request: { mode: 'fact', excludePrivate: true, fragment, callerReaders: true, audience: true },
+      run: () => storePrivacyPolicy('m', true, FACT_THUNKS[fragment], { callerReaders: true, fragment, audience: true }) });
   }
   out.push({ request: { mode: 'floor_policy' }, run: () => storeFloorPolicy('m') });
   out.push({ request: { mode: 'remote_floor' }, run: () => storeRemoteFloor('m') });
@@ -398,6 +415,25 @@ describe('store access derivation equals the TypeScript policy helpers', () => {
     }
     expect(seen.get('fact')?.has('none')).toBe(true);
   }, 300_000);
+
+  test('an audience of several identities is served on the members that opt in, and refused on the others', async () => {
+    await setHonorAliases(true);
+    const audience = { identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']] };
+    const served = (request: AccessDeriveRequest) => withCallerAccess(audience, () => storeOutcome(request)) as Record<string, unknown>;
+    const page = served({ mode: 'page_text', fragment: 'caller', callerReaders: true, audience: true });
+    expect(page.$refuse).toBeUndefined();
+    expect(page.audience).toEqual([['member:alice-example'], ['member:bob-example']]);
+    expect(page.identity).toEqual([]);
+    const fact = served({ mode: 'fact', excludePrivate: true, fragment: 'under_policy', callerReaders: true, audience: true });
+    expect(fact.$refuse).toBeUndefined();
+    expect(fact.audience).toEqual([['member:alice-example'], ['member:bob-example']]);
+    // Without the opt-in the same caller still refuses (the member does not judge an audience).
+    expect(served({ mode: 'page_text', fragment: 'caller', callerReaders: true }).$refuse).toBe(true);
+    expect(served({ mode: 'fact', excludePrivate: true, fragment: 'under_policy', callerReaders: true }).$refuse).toBe(true);
+    // A labelled-only audience's terms hold the union of the entries and no member.
+    const labelled = withCallerAccess({ ...audience, labelledOnly: true }, () => storeOutcome({ mode: 'fact', excludePrivate: true, fragment: 'under_policy', callerReaders: true, audience: true })) as Record<string, unknown>;
+    expect(labelled.labelledOnly).toEqual({ identity: ['member:alice-example', 'member:bob-example'], satisfiedRuleIds: [] });
+  });
 
   test('the corpus is not trivial: each mode reaches many distinct served answers', async () => {
     await setHonorAliases(true);
