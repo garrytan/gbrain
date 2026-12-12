@@ -53,6 +53,24 @@ describe('engine parity: a refused transaction setting', () => {
     return { seen, stored: await stored(engine, ['notes/failed-root-a', 'notes/failed-root-b']) };
   });
 
+  // A store object obtained before the refusal (chronicleStore) runs its statements on the same transaction, so they
+  // refuse too: a SQL engine's executor sends them on the aborted connection.
+  parityTest('a chronicle store obtained before a caught refusal refuses its later statements', {
+    methods: ['transaction', 'applyTransactionSettings', 'chronicleStore', 'putPage', 'getPage'],
+  }, async (engine) => {
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      await tx.putPage('notes/failed-store-a', note('Store A'));
+      const store = await tx.chronicleStore();
+      seen.before = await outcome(() => store.campaignSpentUsd('failed-store-campaign'));
+      seen.refusal = await outcome(() => tx.applyTransactionSettings([PLANNER], ['bogus_mode']), true);
+      seen.read = await outcome(() => store.campaignSpentUsd('failed-store-campaign'));
+      seen.write = await outcome(() => store.supersedeStaleRows());
+      seen.page = await outcome(() => tx.getPage('notes/failed-store-a'));
+    }).catch(() => undefined);
+    return { seen, stored: await stored(engine, ['notes/failed-store-a']) };
+  });
+
   parityTest('a refusal thrown out of a savepoint rolls only the savepoint back', {
     methods: ['transaction', 'applyTransactionSettings', 'readTransactionSettings', 'putPage', 'getPage'],
   }, async (engine) => {
