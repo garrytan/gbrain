@@ -62,8 +62,16 @@ export async function upsertRowsById(
   // Only forward: a sequence that already issued ids above the surviving rows keeps its value. A setval does not roll back
   // with the transaction, so a rewind here would outlive a failed replay and hand the same ids out twice
   // (the swap's allocator advance keeps the greater mark the same way, engine-swap/verify.ts).
-  await exec.executeRaw(`SELECT setval(q.s, GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${name}), COALESCE(pg_sequence_last_value(q.s), 0), 1))
-    FROM (SELECT pg_get_serial_sequence('${name}', 'id')::regclass AS s) q`);
+  // The position comes from the sequence itself (last_value and is_called; pg_sequence_last_value is NULL while is_called is
+  // false, which would read an uncalled sequence at 100 as never used). The next id it issues is last_value, or last_value + 1
+  // once called; it is moved only when a surviving id reaches that, and then with the three-argument setval so the next id is
+  // max(id) + 1 and an uncalled sequence above the rows stays exactly where it was.
+  await exec.executeRaw(`DO $failback_seq$ DECLARE s regclass := pg_get_serial_sequence('${name}', 'id')::regclass; lv bigint; ic boolean; m bigint;
+    BEGIN
+      EXECUTE format('SELECT last_value, is_called FROM %s', s) INTO lv, ic;
+      SELECT COALESCE(MAX(id), 0) INTO m FROM ${name};
+      IF m > lv OR (m = lv AND NOT ic) THEN PERFORM setval(s, m, true); END IF;
+    END $failback_seq$`);
 }
 
 const DELETE_TAGS_SQL = 'DELETE FROM tags WHERE page_id = $1';
