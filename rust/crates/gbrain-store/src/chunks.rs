@@ -1611,7 +1611,7 @@ impl Store {
     pub fn delete_chunks(&self, slug: &str, source_id: Option<&str>) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            if let Some(mut page) = read_page(&*tx, source, &slug.to_lowercase())? {
+            if let Some(mut page) = read_page(&*tx, source, slug)? {
                 // PGLite: removing chunks voids the seal that certified them (#8502).
                 let had_chunks = !read_chunks(&*tx, page.id)?.is_empty();
                 clear_chunks(tx, page.id)?;
@@ -2067,6 +2067,59 @@ mod segment_tests {
             )
             .unwrap();
         assert_eq!(texts(&store), vec!["first", "other"]);
+    }
+
+    /// `deleteChunks` matches the slug it is given (`WHERE slug = $1`): two pages whose slugs differ only
+    /// in case are two pages, and a delete by one spelling leaves the other's chunks and seal alone. A
+    /// page stored before slugs were lowercased keeps its capitals (the TypeScript engine's
+    /// `withStoredSlug`); the typed members cannot create one, so the record is written directly.
+    #[test]
+    fn delete_chunks_matches_the_slug_exactly() {
+        let store = crate::test_support::store();
+        let lower = page(&store);
+        let upper = store
+            .write(|tx| {
+                let mut twin = read_page(&*tx, "default", "a")?.unwrap();
+                twin.id = lower + 100;
+                twin.slug = "A".into();
+                write_page(tx, &twin)?;
+                replace_chunks(tx, &mut twin, &[at(0, "capital zero")], true, true, false)?;
+                write_page(tx, &twin)?;
+                Ok(twin.id)
+            })
+            .unwrap();
+        let read = store.read().unwrap();
+        let seal = |slug: &str| {
+            read_page(&*store.read().unwrap(), "default", slug)
+                .unwrap()
+                .unwrap()
+                .text_projection_revision
+        };
+        let counts = |store: &Store| {
+            let read = store.read().unwrap();
+            (
+                read_chunks(&*read, lower).unwrap().len(),
+                read_chunks(&*read, upper).unwrap().len(),
+            )
+        };
+        drop(read);
+        assert_eq!(counts(&store), (1, 1));
+        let (lower_seal, upper_seal) = (seal("a"), seal("A"));
+        assert!(lower_seal.is_some() && upper_seal.is_some());
+
+        // The capital spelling is its own page: the lowercase page keeps its chunk and its seal.
+        store.delete_chunks("A", None).unwrap();
+        assert_eq!(counts(&store), (1, 0));
+        assert_eq!(seal("a"), lower_seal);
+        assert_eq!(seal("A"), None);
+
+        // A spelling that names no stored page removes nothing.
+        store.delete_chunks("aa", None).unwrap();
+        assert_eq!(counts(&store), (1, 0));
+        assert_eq!(seal("a"), lower_seal);
+
+        store.delete_chunks("a", None).unwrap();
+        assert_eq!(counts(&store), (0, 0));
     }
 }
 
