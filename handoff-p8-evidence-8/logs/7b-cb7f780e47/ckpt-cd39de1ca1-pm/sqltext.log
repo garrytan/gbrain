@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [5.75ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [1.03ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [39.96ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [33.39ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [5.55ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [3.66ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [1.79ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.79ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [17.05ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [9.47ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [5.80ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [4.50ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [3.00ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [5.21ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [32.15ms]
+
+ 15 pass
+ 0 fail
+ 43 expect() calls
+Ran 15 tests across 1 file. [362.00ms]

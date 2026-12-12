@@ -1,0 +1,2 @@
+$ bun scripts/check-postgres-lane-coverage.ts
+postgres-lane-coverage: 1779 test files with a DATABASE_URL-gated arm; 1778 run in a Postgres lane, 1 allowlisted.
