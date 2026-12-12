@@ -40,6 +40,7 @@ export class Part881PostgresFacade {
     listSynthesisPageBodies(sourceId: string, slugs: string[]) { return dreamCycleImpl.listSynthesisPageBodies(this.executeRaw.bind(this), sourceId, slugs); }
     activateGenerationRows(key: generationsImpl.GenerationRowKey, liveId: number | null, row: generationsImpl.GenerationActivationRow, items: readonly generationsImpl.GenerationLedgerRow[]) { return generationsImpl.activateGenerationRows(this.executeRaw.bind(this), key, liveId, row, items); }
     heldGenerationRowsForInput(key: generationsImpl.GenerationRowKey, pin: string) { return generationsImpl.heldGenerationRowsForInput(this.executeRaw.bind(this), key, pin); }
+    listHeldGenerationInputRows(kind: string) { return generationsImpl.listHeldGenerationInputRows(this.executeRaw.bind(this), kind); }
     readHeldGenerationContext(key: generationsImpl.GenerationRowKey, holdId: string) { return generationsImpl.readHeldGenerationContext(this.executeRaw.bind(this), key, holdId); }
     liveGenerationForOperation(operationId: string) { return generationsImpl.liveGenerationForOperation(this.executeRaw.bind(this), operationId); }
     countGenerationAttempt(key: generationsImpl.GenerationRowKey, holdId: string, code: string) { return generationsImpl.countGenerationAttempt(this.executeRaw.bind(this), key, holdId, code); }
@@ -106,6 +107,7 @@ export type Part881PostgresFacadeName =
   | 'listExtractionPendingPages'
   | 'listFrontmatterAliasNorms'
   | 'listGenerationOrphanCandidates'
+  | 'listHeldGenerationInputRows'
   | 'listGenerationSourceIncarnations'
   | 'listPendingGenerationMembers'
   | 'listRejectedDeclarationPages'

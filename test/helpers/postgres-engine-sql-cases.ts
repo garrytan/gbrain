@@ -630,6 +630,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listGuardedTakeRows': OOS.part5_trust_fence,
   'listHandoverPrefixPages': OOS.part5_handover_reads,
   'listHandoverReaderPages': OOS.part5_handover_reads,
+  'listHeldGenerationInputRows': OOS.part5_derived_generations,
   'listHeldGenerationRows': OOS.part5_generation_repair,
   'listHeldRows': OOS.part5_trust_fence,
   'listHostConsumerRows': OOS.part5_persistence_claims,

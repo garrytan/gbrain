@@ -51,6 +51,7 @@ export const PERSISTENCE_MEMBERS = {
   listHeldGenerationRows: 'persistence_journal',
   activateGenerationRows: 'persistence_journal',
   heldGenerationRowsForInput: 'persistence_journal',
+  listHeldGenerationInputRows: 'persistence_journal',
   readHeldGenerationContext: 'persistence_journal',
   liveGenerationForOperation: 'persistence_journal',
   countGenerationAttempt: 'persistence_journal',

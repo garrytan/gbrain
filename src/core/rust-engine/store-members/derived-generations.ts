@@ -1,6 +1,6 @@
 import type { GenerationRowKey, LiveGenerationRow } from '../../engine-sql/derived-generations.ts';
 import { checkedRepairFilter, type GenerationRepairFilter, type HeldGenerationListRow } from '../../engine-sql/generation-repair.ts';
-import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationValveRow, HeldInputRow } from '../../engine-sql/derived-generations.ts';
+import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationValveRow, HeldGenerationInputRow, HeldInputRow } from '../../engine-sql/derived-generations.ts';
 import { checkGenerationJsonNumbers } from '../../engine-sql/derived-generations.ts';
 import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
 import { checkActivationId, type GenerationActivationRecord, type GenerationActivationState, type GenerationOrphanRow, type PendingGenerationMemberRow } from '../../engine-sql/generation-activations.ts';
@@ -39,6 +39,10 @@ export const activateGenerationRows: StoreMember<[key: GenerationRowKey, liveId:
 /** The held rows of `key` for the input pinned `pin`. */
 export const heldGenerationRowsForInput: StoreMember<[key: GenerationRowKey, pin: string], HeldInputRow[]> = async (brain, key, pin) =>
   storeCall({ member: 'heldGenerationRowsForInput', sourceId: key.sourceId }, () => brain.heldGenerationRowsForInput(key, pin));
+
+/** The held rows of `kind` of every source that name an input pin, from one read of the store. */
+export const listHeldGenerationInputRows: StoreMember<[kind: string], HeldGenerationInputRow[]> = async (brain, kind) =>
+  storeCall({ member: 'listHeldGenerationInputRows' }, () => brain.listHeldGenerationInputRows(kind));
 
 /** The context of the held row `holdId` of `key`, or null. */
 export const readHeldGenerationContext: StoreMember<[key: GenerationRowKey, holdId: string], { held_context: Record<string, unknown> | null } | null> =

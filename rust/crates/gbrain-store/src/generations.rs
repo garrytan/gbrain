@@ -1012,6 +1012,60 @@ impl Store {
         Ok(Value::Array(rows))
     }
 
+    /// `listHeldGenerationInputRows(kind)`: the held rows of `kind` of every source that name an
+    /// input pin, as `{ source_id, owner_key, input_pin, hold_id, item_set_hash, held_reason }` in
+    /// `source_id, owner_key` byte order (`COLLATE "C"`), from one read of the store.
+    pub fn list_held_generation_input_rows(&self, kind: &str) -> Result<Value> {
+        const OP: &str = "listHeldGenerationInputRows";
+        no_nul(OP, &[("kind", kind)])?;
+        let read = self.read()?;
+        let mut held = Vec::new();
+        let mut failure = None;
+        scan_prefix(
+            &*read,
+            &[keys::DERIVED_GENERATION, RECORD],
+            false,
+            &mut |_, v| {
+                match serde_json::from_slice::<GenerationRecord>(v) {
+                    Ok(record)
+                        if record.kind == kind
+                            && record.state == "held"
+                            && record.input_pin.is_some() =>
+                    {
+                        held.push(record)
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        failure = Some(StoreError::from(e));
+                        return false;
+                    }
+                }
+                true
+            },
+        )?;
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        held.sort_by(|a, b| {
+            (a.source_id.as_bytes(), a.owner_key.as_bytes())
+                .cmp(&(b.source_id.as_bytes(), b.owner_key.as_bytes()))
+        });
+        Ok(Value::Array(
+            held.into_iter()
+                .map(|record| {
+                    json!({
+                        "source_id": record.source_id,
+                        "owner_key": record.owner_key,
+                        "input_pin": record.input_pin,
+                        "hold_id": record.hold_id,
+                        "item_set_hash": record.item_set_hash,
+                        "held_reason": record.held_reason,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
     /// `readHeldGenerationContext(key, holdId)`: `{ held_context }` of the key's held row when its
     /// `hold_id` is `hold_id`, or null.
     pub fn read_held_generation_context(
@@ -2317,6 +2371,51 @@ mod tests {
             vec![false, false, true, true]
         );
         assert!(kept(&proof));
+    }
+
+    #[test]
+    fn held_input_rows_list_one_kind_with_a_pin_in_byte_order() {
+        let store = store();
+        let pinned = |hold: &str, pin: Option<&str>| {
+            let mut row = held(hold, "no_proof");
+            row.input_pin = pin.map(String::from);
+            row
+        };
+        let rows = [
+            ("default", "atom", "page:b", "h-b", Some("p1")),
+            ("default", "atom", "page:B", "h-upper", Some("p2")),
+            ("default", "atom", "page:unpinned", "h-none", None),
+            ("default", "other", "page:a", "h-other", Some("p3")),
+            ("default", "atom", "page:a", "h-a", Some("p4")),
+        ];
+        for (source, kind, owner, hold, pin) in rows {
+            store
+                .record_held_generation_row(&consolidation(source, kind, owner), &pinned(hold, pin))
+                .unwrap();
+        }
+        let listed = store.list_held_generation_input_rows("atom").unwrap();
+        let holds: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["hold_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(holds, vec!["h-upper", "h-a", "h-b"]);
+        assert_eq!(
+            listed[1],
+            json!({
+                "source_id": "default",
+                "owner_key": "page:a",
+                "input_pin": "p4",
+                "hold_id": "h-a",
+                "item_set_hash": "set",
+                "held_reason": "no_proof",
+            })
+        );
+        assert_eq!(
+            store.list_held_generation_input_rows("missing").unwrap(),
+            json!([])
+        );
     }
 
     #[test]

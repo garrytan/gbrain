@@ -77,6 +77,11 @@ export interface HeldGenerationRow {
 /** A held row of one input (`heldGenerationRowsForInput`). */
 export interface HeldInputRow { hold_id: string; item_set_hash: string; held_reason: string }
 
+/** A held row of a kind that has an input pin (`listHeldGenerationInputRows`), with what `heldForInput` matches its hold id against. */
+export interface HeldGenerationInputRow {
+  source_id: string; owner_key: string; input_pin: string; hold_id: string; item_set_hash: string; held_reason: string;
+}
+
 /** One hold's terminal failure count and its error codes, oldest first (`countGenerationAttempt`). */
 export interface GenerationAttemptCount { attempts: number; codes: string[] }
 
@@ -113,6 +118,9 @@ const INSERT_HELD_SQL = `INSERT INTO derived_generations (source_id, kind, owner
      VALUES ($1,$2,$3,0,'held',$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb,$12::text::jsonb,$13,1)`;
 
 /** The held rows of one input: $1 source, $2 kind, $3 owner key, $4 the input pin. */
+/** The held rows of kind $1 that name an input pin, one statement (`currentHoldIds`); text keys in byte order, so every engine answers alike. */
+const HELD_INPUT_ROWS_SQL = `SELECT source_id, owner_key, input_pin, hold_id, item_set_hash, held_reason FROM derived_generations
+     WHERE kind=$1 AND state='held' AND input_pin IS NOT NULL ORDER BY source_id COLLATE "C", owner_key COLLATE "C"`;
 const HELD_FOR_INPUT_SQL = `SELECT hold_id, item_set_hash, held_reason FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND input_pin=$4`;
 /** Counts one terminal failure of the hold $1 with error code $5 and returns the count and the codes. */
 const ATTEMPT_UPSERT_SQL = `INSERT INTO derived_generation_attempts (hold_id, source_id, kind, owner_key, attempts, codes) VALUES ($1,$2,$3,$4,1,jsonb_build_array($5::text))
@@ -195,6 +203,11 @@ export async function recordHeldGenerationRow(raw: EngineRawRead, key: Generatio
 /** The held rows of `key` for the input pinned `pin`. */
 export async function heldGenerationRowsForInput(raw: EngineRawRead, key: GenerationRowKey, pin: string): Promise<HeldInputRow[]> {
   return raw<HeldInputRow>(HELD_FOR_INPUT_SQL, [key.sourceId, key.kind, key.ownerKey, pin]);
+}
+
+/** The held rows of `kind` of every source that name an input pin, in one read. */
+export async function listHeldGenerationInputRows(raw: EngineRawRead, kind: string): Promise<HeldGenerationInputRow[]> {
+  return raw<HeldGenerationInputRow>(HELD_INPUT_ROWS_SQL, [kind]);
 }
 
 /** The `held_context` of the held row `holdId` of `key`, or null when the key holds no such row. */

@@ -263,7 +263,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
   // The derived generation ledger members of generations/publish.ts, managed.ts and ledger-scrub.ts (part 8.1; parity in
   // engine-parity/generation-ledger-members.test.ts).
-  'activateGenerationRows', 'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt',
+  'activateGenerationRows', 'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt',
   'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows',
   'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember',
   'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
