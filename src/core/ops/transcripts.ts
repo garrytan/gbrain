@@ -8,6 +8,7 @@
 
 import type { Operation } from './contract.ts';
 import { hostOnlyError } from './op-fix.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { GET_RECENT_TRANSCRIPTS_DESCRIPTION } from '../operations-descriptions.ts';
 
 const get_recent_transcripts: Operation = {
@@ -19,7 +20,7 @@ const get_recent_transcripts: Operation = {
   scope: 'read',
   // Local-only: rejects HTTP-borne MCP traffic at tool-list time
   // (serve-http.ts filters on `localOnly`) AND at runtime via the in-handler
-  // ctx.remote check. Defense in depth: hidden + rejected.
+  // read-policy check. Defense in depth: hidden + rejected.
   localOnly: true, cliOnly: { argv: ['gbrain', 'transcripts', 'recent'] },
   params: {
     days: { type: 'number', description: 'Window in days. Default 7.' },
@@ -35,7 +36,7 @@ const get_recent_transcripts: Operation = {
     // dream cycle pass through. This op is intentionally NOT in the subagent
     // allow-list (subagents always run with remote=true; they would always be
     // rejected, which is a footgun if the op is visible).
-    if (ctx.remote === true) {
+    if (appliesHiddenCitationPolicy(ctx)) {
       const n = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? String(v) : undefined);
       const days = n(p.days);
       const limit = n(p.limit);

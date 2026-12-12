@@ -1,7 +1,7 @@
 import { prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
 /**
  * A job as op output. The submission authority is dropped; the two capability tokens keep their keys and show
@@ -21,14 +21,14 @@ function publicJob(job: MinionJob) {
 async function visibleJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   if (owner === null) return jobs.map(publicJob);
   const { describeJobs, withFencedCounts } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesHiddenCitationPolicy(ctx) });
   return jobs.map(job => withFencedCounts(publicJob(job), insight.get(job.id)));
 }
 
 /** #7241: public jobs with submitted_by, blocked_by, liveness and spend (job-insight.ts), fenced like the row read. */
 async function insightJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   const { describeJobs, withInsight } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesHiddenCitationPolicy(ctx) });
   return jobs.map(job => withInsight(publicJob(job), insight.get(job.id)));
 }
 
@@ -87,7 +87,8 @@ import {
  * get_job_progress, cancel_job, pause_job, resume_job, retry_job, replay_job, send_job_message, watch_job). Returns
  * the JobOwner to fence on, or null when the caller is unfenced (the whole queue):
  *
- *   - trusted local CLI (ctx.remote === false): unfenced
+ *   - trusted local CLI: unfenced for the control ops (agentOwnerFence); the read ops (readOwnerFence) fence a `--as` preview
+ *     like the member's own key, so a preview with no credential identity is refused
  *   - stdio MCP with no per-token auth: unfenced (the local pipe is the host operator)
  *   - an admin credential bound to the brain owner (config access.owner_member, CallerAccess.owner) speaking for
  *     itself: unfenced, the operator's whole-queue view
@@ -98,7 +99,18 @@ import {
  *     No credential identity → permission_denied (fail closed).
  */
 export function agentOwnerFence(ctx: OperationContext, opName: string): JobOwner | null {
+  // The control ops keep the raw local trust (the operator's own steering).
   if (ctx.remote === false) return null;
+  return remoteOwnerFence(ctx, opName);
+}
+
+/** The fence for the read ops (get_job, wait_job, list_jobs, get_job_progress, get_job_stats): a `--as` preview is fenced as the member's key is. */
+function readOwnerFence(ctx: OperationContext, opName: string): JobOwner | null {
+  if (!appliesHiddenCitationPolicy(ctx)) return null;
+  return remoteOwnerFence(ctx, opName);
+}
+
+function remoteOwnerFence(ctx: OperationContext, opName: string): JobOwner | null {
   if (!ctx.auth && ctx.transport === 'stdio') return null;
   const access = currentCallerAccess();
   if (hasScope(ctx.auth?.scopes ?? [], 'admin') && access.owner && !access.actor && !access.audience?.length) return null;
@@ -667,7 +679,7 @@ const get_job: Operation = {
   scope: 'admin',
   agentCallable: true,
   handler: async (ctx, p) => {
-    const owner = agentOwnerFence(ctx, 'get_job');
+    const owner = readOwnerFence(ctx, 'get_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
     const { MinionQueue } = await import('../minions/queue.ts');
     const queue = new MinionQueue(ctx.engine);
@@ -695,7 +707,7 @@ const wait_job: Operation = {
   scope: 'admin',
   agentCallable: true,
   handler: async (ctx, p) => {
-    const owner = agentOwnerFence(ctx, 'wait_job');
+    const owner = readOwnerFence(ctx, 'wait_job');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
     const { MinionQueue } = await import('../minions/queue.ts');
     const { waitForCompletion, TimeoutError, isTerminalJobStatus } = await import('../minions/wait-for-completion.ts');
@@ -736,7 +748,7 @@ const list_jobs: Operation = {
   agentCallable: true,
   handler: async (ctx, p) => {
     const fields = parseJobFields(p.fields);
-    const owner = agentOwnerFence(ctx, 'list_jobs');
+    const owner = readOwnerFence(ctx, 'list_jobs');
     const project = async (jobs: MinionJob[]) => {
       const visible = !fields || fields.some(f => (INSIGHT_JOB_FIELDS as readonly string[]).includes(f)) ? await insightJobs(ctx, jobs, owner) : await visibleJobs(ctx, jobs, owner);
       return fields ? visible.map(j => Object.fromEntries(fields.map(f => [f, (j as Record<string, unknown>)[f]]))) : visible;
@@ -843,7 +855,7 @@ const get_job_progress: Operation = {
   scope: 'admin',
   agentCallable: true,
   handler: async (ctx, p) => {
-    const owner = agentOwnerFence(ctx, 'get_job_progress');
+    const owner = readOwnerFence(ctx, 'get_job_progress');
     if (owner !== null) await assertJobOwned(ctx, p.id as number, owner);
     const { MinionQueue } = await import('../minions/queue.ts');
     const queue = new MinionQueue(ctx.engine);
@@ -1027,7 +1039,7 @@ const get_job_stats: Operation = {
       const hours = Math.max(1, Math.min(720, rawHours));
       // N6: a fenced admin reads only its own counts, names and queues (job-stats-fence.ts folds the
       // same statistics from the owner-scoped reads); the unfenced caller keeps the global rollup.
-      const owner = agentOwnerFence(ctx, 'get_job_stats');
+      const owner = readOwnerFence(ctx, 'get_job_stats');
       const queueName = typeof p.queue === 'string' && p.queue.length > 0 ? p.queue : 'default';
       const stats = owner === null
         ? await new MinionQueue(ctx.engine).getStats({ since: new Date(Date.now() - hours * 3_600_000), queue: queueName })

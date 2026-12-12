@@ -12,6 +12,7 @@ import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
 import { federatedSearchScope, readPolicyOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { readFix } from './op-fix.ts';
 import { cliOnlyRefusal } from './callable.ts';
 import type { PageReadScope } from '../types.ts';
@@ -41,7 +42,7 @@ async function shelfExists(ctx: OperationContext): Promise<boolean> {
 /** The read policy for the shelf: the caller's grant must allow the storage source (federatedSearchScope refuses otherwise). */
 async function shelfPolicy(ctx: OperationContext): Promise<PageReadScope | undefined> {
   const scope = federatedSearchScope(ctx, STORAGE_SOURCE_ID);
-  return ctx.remote === false && !ctx.applyRemoteReadPolicy ? scope : await readPolicyOpts(ctx, scope);
+  return !appliesHiddenCitationPolicy(ctx) ? scope : await readPolicyOpts(ctx, scope);
 }
 
 function filtersOf(p: Record<string, unknown>): CardFilters {

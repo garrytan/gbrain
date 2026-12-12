@@ -31,6 +31,7 @@ const put_raw_data: Operation = {
     // v0.31.8 (D7 + D21): thread ctx.sourceId.
     const sourceOpts = ctx.sourceId ? { sourceId: ctx.sourceId } : {};
     // GBRA-218: a remote caller's missing and member-hidden targets get the same page_not_found (no existence oracle).
+    // Write admission: a --as preview keeps the local caller's write trust.
     if (ctx.remote !== false) await requireWritablePage(ctx, p.slug as string, 'put_raw_data', 'page');
     await refuseGuestSourceWrite(ctx.engine, ctx.sourceId || 'default', () => requestPrincipalForContext(ctx), 'put_raw_data');
     await ctx.engine.putRawData(p.slug as string, p.source as string, p.data as object, sourceOpts);

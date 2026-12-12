@@ -15,6 +15,7 @@ import { isQuarantined } from '../quarantine.ts';
 import type { Operation } from './contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { invalidParam } from './op-fix.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
 import { readerVisibleBody } from './reader-body.ts';
 
@@ -42,7 +43,7 @@ const check_claims: Operation = {
     const sourceIdParam = parseSourceIdParam(p.source_id, 'check_claims', { allowAll: true });
     const scope = federatedSearchScope(ctx, sourceIdParam);
     await assertExplicitSourceLive(ctx, sourceIdParam);
-    const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+    const policy = appliesHiddenCitationPolicy(ctx) ? await readPolicyOpts(ctx, scope) : undefined;
     const pages = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({ type: 'facts' as never, where: { claims: ['allowed'] }, limit: MAX_ALLOWED_PAGES, excludePrivate: policy?.excludePrivate, ...scope });
     const lines: AllowedLine[] = [];
     const skipped: Array<{ slug: string; source_id: string; reason: SkipReason }> = [];

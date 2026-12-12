@@ -65,7 +65,7 @@ const code_callers: Operation = {
     const { resolveCodeReadiness } = await import('../code-graph-readiness.ts');
     // #4352: thread trust — the out_of_scope brain-wide rerun is local-only.
     const readiness = await resolveCodeReadiness(ctx.engine, {
-      kind: 'edge', count: edges.length, sourceId, allSources, remote: ctx.remote,
+      kind: 'edge', count: edges.length, sourceId, allSources, remote: appliesHiddenCitationPolicy(ctx),
     });
     return {
       symbol, count: edges.length, status: readiness.status, ready: readiness.ready,
@@ -106,7 +106,7 @@ const code_callees: Operation = {
     const { resolveCodeReadiness } = await import('../code-graph-readiness.ts');
     // #4352: thread trust — see code_callers.
     const readiness = await resolveCodeReadiness(ctx.engine, {
-      kind: 'edge', count: edges.length, sourceId, allSources, remote: ctx.remote,
+      kind: 'edge', count: edges.length, sourceId, allSources, remote: appliesHiddenCitationPolicy(ctx),
     });
     return {
       symbol, count: edges.length, status: readiness.status, ready: readiness.ready,
@@ -139,7 +139,7 @@ const code_def: Operation = {
       language: (p.lang as string) || undefined,
     });
     const { resolveCodeReadiness, readinessHint } = await import('../code-graph-readiness.ts');
-    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: ctx.remote, kind: 'symbol', count: defs.length });
+    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: appliesHiddenCitationPolicy(ctx), kind: 'symbol', count: defs.length });
     return { symbol: p.symbol as string, count: defs.length, status: readiness.status, ready: readiness.ready, hint: readinessHint(readiness), defs };
   },
   cliHints: { name: 'code_def', hidden: true },
@@ -166,7 +166,7 @@ const code_refs: Operation = {
       language: (p.lang as string) || undefined,
     });
     const { resolveCodeReadiness, readinessHint } = await import('../code-graph-readiness.ts');
-    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: ctx.remote, kind: 'symbol', count: refs.length });
+    const readiness = await resolveCodeReadiness(ctx.engine, { ...policy, remote: appliesHiddenCitationPolicy(ctx), kind: 'symbol', count: refs.length });
     return { symbol: p.symbol as string, count: refs.length, status: readiness.status, ready: readiness.ready, hint: readinessHint(readiness), refs };
   },
   cliHints: { name: 'code_refs', hidden: true },
@@ -192,7 +192,7 @@ async function attachWalkReadiness(ctx: OperationContext, walk: WalkResult, sour
   // not_found = the seed symbol never resolved → symbol grain; anything else
   // is about edge resolution → edge grain. Trust threaded like the siblings.
   const readiness = await resolveCodeReadiness(ctx.engine, {
-    kind: walk.result === 'not_found' ? 'symbol' : 'edge', count, sourceId, remote: ctx.remote,
+    kind: walk.result === 'not_found' ? 'symbol' : 'edge', count, sourceId, remote: appliesHiddenCitationPolicy(ctx),
   });
   return {
     ...walk,
@@ -339,7 +339,7 @@ const codeReadOperations: Operation[] = [
 
 // Raw code fragments and cached traversals do not yet support the complete
 // remote read policy. Mark localOnly so remote MCP catalogs and discovery never
-// advertise suspended tools, and keep the fail-closed in-handler ctx.remote
+// advertise suspended tools, and keep the fail-closed in-handler read-policy
 // guard as defense in depth before touching storage.
 export const codeIntelOperations: Operation[] = [
   ...codeReadOperations.map((op): Operation => ({

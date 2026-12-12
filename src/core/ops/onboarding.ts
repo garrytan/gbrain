@@ -7,16 +7,21 @@
  * The CLI front door is `gbrain onboarding status|off` (src/commands/onboarding.ts); these ops are hidden there.
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
-/** True when the caller is the bound install's owner (see the header). */
-export async function callerIsInstallOwner(ctx: OperationContext): Promise<boolean> {
-  if (ctx.remote === false) return true;
+/**
+ * True when the caller is the bound install's owner (see the header). `asReader` is the read answer (propose_jobs): a
+ * `--as` preview is the member it previews, so it is the owner only when that member is. The write path keeps the
+ * trusted local caller as the owner.
+ */
+export async function callerIsInstallOwner(ctx: OperationContext, asReader = false): Promise<boolean> {
+  if (asReader ? !appliesHiddenCitationPolicy(ctx) : ctx.remote === false) return true;
   const { memberIdentityFor } = await import('../access/caller.ts');
   const { ownerMemberId } = await import('../access/owner.ts');
   const localStdio = ctx.transport === 'stdio' && !ctx.auth?.principal && ctx.auth?.member === undefined;
   let identity: string[];
   try {
-    identity = await memberIdentityFor(ctx.engine, {
+    identity = asReader && ctx.applyRemoteReadPolicy === true ? currentCallerAccess().identity : await memberIdentityFor(ctx.engine, {
       ...(ctx.auth?.member !== undefined ? { member: ctx.auth.member } : {}),
       ...(ctx.auth?.principal ? { principal: ctx.auth.principal } : localStdio ? { principal: { kind: 'local_stdio', id: 'local' } } : {}),
       ...(ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
@@ -32,7 +37,7 @@ export async function callerIsInstallOwner(ctx: OperationContext): Promise<boole
 
 /** The local hook's newest startup outcome; only for a caller on this machine (CLI or stdio), never over HTTP. */
 async function lastSession(ctx: OperationContext) {
-  if (ctx.remote !== false && ctx.transport !== 'stdio') return undefined;
+  if (appliesHiddenCitationPolicy(ctx) && ctx.transport !== 'stdio') return undefined;
   const { readFirstSessionOutcomes } = await import('../context/session-start-sections.ts');
   return readFirstSessionOutcomes().at(-1) ?? null;
 }

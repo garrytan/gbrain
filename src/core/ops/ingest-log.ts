@@ -8,7 +8,7 @@
 
 import type { Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
-import { federatedSearchScope, linkReadScopeOpts } from './context.ts';
+import { linkReadScopeOpts, readerSourceScope } from './context.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 
@@ -76,7 +76,7 @@ const get_ingest_log: Operation = {
     // can carry another source's private context, so an unscoped read by a
     // member is a cross-source leak.
     const restricted = appliesHiddenCitationPolicy(ctx);
-    const scope = !restricted ? {} : ctx.remote === false ? federatedSearchScope(ctx) : linkReadScopeOpts(ctx);
+    const scope = !restricted ? {} : linkReadScopeOpts(ctx, readerSourceScope(ctx));
     const rows = await ctx.engine.getIngestLog({
       limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),

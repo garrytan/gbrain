@@ -1,8 +1,8 @@
 import { normalizeSlug } from '../utils.ts';
 import { OperationError, type OperationContext } from './contract.ts';
-import { federatedSearchScope } from './context.ts';
+import { federatedSearchScope, readPolicyOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -33,7 +33,7 @@ export async function findMatchingRevisionSource(
   try {
     // The live page at this slug in every other unarchived source, in byte order of source id.
     const others = (await ctx.engine.listAllSources()).map(s => s.id).filter(id => id !== writeSource);
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = (await readPolicyOpts(ctx, {})).excludePrivate;
     const candidates = others.length === 0 ? [] : (await ctx.engine.readTextMentionPages(others, [slug], { excludePrivate }))
       .map(r => ({ source_id: r.source_id }))
       .sort((a, b) => Buffer.compare(Buffer.from(a.source_id), Buffer.from(b.source_id)));

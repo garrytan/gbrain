@@ -11,6 +11,7 @@ import { invalidParam } from './op-fix.ts';
 import { parseLimit, type PolicyLimit } from '../policy/fence.ts';
 import { callerScopes, checkPolicy, describePolicy } from '../policy/check.ts';
 import { ledgerReader, usageLookup } from '../ledger/store.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /** The ops a skill asks about when it names none: the agent-platform verbs. */
 export const AGENT_PLATFORM_OPS = ['policy_check', 'agent_policy', 'capabilities'] as const;
@@ -46,7 +47,7 @@ const policy_check: Operation = {
     if (!isAgentVerb(p.verb)) throw invalidParam(ctx, 'policy_check', 'verb', `verb must be one of ${AGENT_VERBS.join(', ')}.`, { choices: AGENT_VERBS });
     if (p.to !== undefined && !isRecipientClass(p.to)) throw invalidParam(ctx, 'policy_check', 'to', 'to must be self, household, known or new.', { choices: RECIPIENT_CLASSES });
     const merchant = typeof p.merchant === 'string' && p.merchant.trim() ? p.merchant.trim().slice(0, 200) : undefined;
-    const remote = ctx.remote !== false;
+    const remote = appliesHiddenCitationPolicy(ctx);
     return checkPolicy(ctx.engine, { verb: p.verb, amount: amountParam(ctx, p), merchant, to: p.to as never }, callerScopes(remote), { usage: usageLookup(ctx.engine, ledgerReader(remote, ctx), new Date()) });
   },
 };
@@ -61,7 +62,7 @@ const agent_policy: Operation = {
   outputRedaction: { exempt: 'the owner-approved rules written for agents to read, as rows; never the page' },
   cliHints: { name: 'agent-policy', hidden: true },
   annotations: { title: 'agent_policy', readOnlyHint: true },
-  handler: async (ctx: OperationContext) => describePolicy(ctx.engine, callerScopes(ctx.remote !== false)),
+  handler: async (ctx: OperationContext) => describePolicy(ctx.engine, callerScopes(appliesHiddenCitationPolicy(ctx))),
 };
 
 const policy_snapshot: Operation = {
@@ -75,7 +76,7 @@ const policy_snapshot: Operation = {
   cliHints: { name: 'policy-snapshot', hidden: true },
   annotations: { title: 'policy_snapshot', readOnlyHint: true },
   // R2-F: projected before it leaves the host, so a member's copy never carries the owner's rules.
-  handler: async (ctx: OperationContext) => (await import('../policy/served.ts')).buildServedSnapshot(ctx.engine, { scopes: callerScopes(ctx.remote !== false) }),
+  handler: async (ctx: OperationContext) => (await import('../policy/served.ts')).buildServedSnapshot(ctx.engine, { scopes: callerScopes(appliesHiddenCitationPolicy(ctx)) }),
 };
 
 type CapabilityReason = 'unsupported_build' | 'hidden_listing' | 'surface_ceiling' | 'blocked_grant';

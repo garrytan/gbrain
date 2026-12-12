@@ -211,7 +211,7 @@ function rowTarget(ctx: OperationContext, pageId: number, slug: string, sourceId
   ids: { fact?: number; take?: number; timeline?: number }, excludePrivate: boolean): RowTarget | undefined {
   if (ids.fact !== undefined) {
     return { kind: 'fact', label: `fact #${ids.fact}`, list: { tool: 'recall', arguments: { entity: slug } },
-      target: { kind: 'fact', id: ids.fact, sourceId, slug, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate } };
+      target: { kind: 'fact', id: ids.fact, sourceId, slug, worldOnly: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)), excludePrivate } };
   }
   if (ids.take !== undefined) {
     const holders = readHolders(ctx);

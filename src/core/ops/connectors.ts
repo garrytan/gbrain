@@ -4,7 +4,7 @@
  * Both ops are `localOnly: true`: connector credentials reach the operator's
  * filesystem and provider accounts, so they dispatch only on the local stdio
  * pipe (HTTP/remote callers get the unknown-tool envelope) AND fail-closed at
- * runtime via `ctx.remote`. `connectors_status` never returns a raw secret —
+ * runtime in the handler. `connectors_status` never returns a raw secret —
  * only provenance/expiry. Auth itself is CLI-only (interactive/loopback), so it
  * is not an op.
  *
@@ -14,6 +14,7 @@
 
 import type { Operation } from './contract.ts';
 import { hostOnlyError, invalidParam } from './op-fix.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { connectorProviders } from '../connectors/registry.ts';
 import { credentialMode, resolveCredential } from '../connectors/credentials.ts';
 import {
@@ -44,7 +45,7 @@ const connectors_status: Operation = {
     },
   },
   handler: async (ctx, p) => {
-    if (ctx.remote === true) {
+    if (appliesHiddenCitationPolicy(ctx)) {
       throw hostOnlyError(ctx, 'permission_denied', 'connectors_status is local-only — call via the gbrain CLI.',
         ['gbrain', 'connectors', 'status', ...(p.provider === 'chatgpt' || p.provider === 'claude' ? [p.provider] : [])],
         'Connector credentials live on the brain host, so only its CLI reads their status.');

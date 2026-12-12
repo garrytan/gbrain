@@ -19,11 +19,11 @@
 import { createHash } from 'node:crypto';
 import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
-import { federatedSearchScope, parseSourceIdParam } from './context.ts';
+import { federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
-import { appliesHiddenCitationPolicy, currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess, withCallerAccess } from '../search/private-visibility.ts';
 import { withoutHiddenCitationFacts } from '../search/saved-fact-citations.ts';
 import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
 import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
@@ -157,7 +157,7 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
 
 async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
   const remote = appliesHiddenCitationPolicy(ctx); // a --as preview ranks and redacts as the member's remote key does
-  const read: ReadPolicy = { excludePrivate: asScope && remote ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote), eligibility: await resolveReadEligibility(ctx, {}) };
+  const read: ReadPolicy = { excludePrivate: asScope && remote ? true : (await readPolicyOpts(ctx, {})).excludePrivate, eligibility: await resolveReadEligibility(ctx, {}) };
   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
   const ranked = query && sources.length ? (await rankFactsByQuestion(ctx, {
@@ -298,14 +298,14 @@ const memory_write: Operation = {
     const { assertFactNotWithdrawn } = await import('../facts/single-prepare.ts');
     const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
     const { getWriteRequest } = await import('../persistence/journal.ts');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = (await readPolicyOpts(ctx, {})).excludePrivate;
     const principal = await requestPrincipalForContext(ctx);
     for (const [index, item] of parsed.entries()) {
       if (await getWriteRequest(ctx.engine, principal, items[index]!.request_id)) continue;
       const intent = scopeSource === undefined
         ? { fact: item.fact as string, kind: (item.kind ?? 'fact') as never, visibility: 'private' as const, entity_slug: null, page_slug: memberPageSlug(actor.member) }
         : { fact: item.fact as string, kind: (item.kind ?? 'fact') as never, visibility: 'world' as const, entity_slug: null, page_slug: SCOPE_PAGE_SLUG };
-      try { await assertFactNotWithdrawn(ctx.engine, writeCtx.sourceId ?? 'default', intent, { excludePrivate, remote: ctx.remote !== false }); } catch (e) {
+      try { await assertFactNotWithdrawn(ctx.engine, writeCtx.sourceId ?? 'default', intent, { excludePrivate, remote: appliesHiddenCitationPolicy(ctx) }); } catch (e) {
         if (e instanceof OperationError) e.message = `facts[${index}]: ${e.message} Nothing was saved.`;
         throw e;
       }
