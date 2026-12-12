@@ -261,7 +261,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const replacedOnRead = ctx.remote === false && !scopePage && p.replaces !== undefined && p.replaces !== null && Number.isSafeInteger(Number(p.replaces))
     ? (await readForgetTarget(ctx.engine, Number(p.replaces), sourceId, false, false))?.source_markdown_slug ?? null : null;
   // A `--as` preview replaces a fact on another member's page no more than that member's key does: it is not found there.
-  const replacedOn = appliesHiddenCitationPolicy(ctx) && replacedOnRead !== null && replacedOnRead !== memberPageSlug(callerMember()) && replacedOnRead.startsWith(MEMBER_PAGE_PREFIX) ? null : replacedOnRead;
+  const previewMember = callerMember();
+  const replacedOn = appliesHiddenCitationPolicy(ctx) && replacedOnRead !== null && replacedOnRead !== (previewMember ? memberPageSlug(previewMember) : null) && replacedOnRead.startsWith(MEMBER_PAGE_PREFIX) ? null : replacedOnRead;
   const ownPage = scopePage ? null : memberFactPage(ctx) ?? (replacedOn?.startsWith(MEMBER_PAGE_PREFIX) ? replacedOn : null);
   // GST-2346 D1: the brain owner speaking for itself saves as a caller with no member page does, unless it asks for private.
   const ownerShares = ownPage !== null && p.share !== true && ownerSpeaksForItself(ctx) && (opts.visibilityDefaulted === true

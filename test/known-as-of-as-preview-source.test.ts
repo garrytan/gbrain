@@ -61,7 +61,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     const local = (slug: string) => refusal({ remote: false }, slug);
     const as = async (slug: string) => {
       const preview = await openAsPreview(engine, MEMBER, 'get_page', true);
-      return preview.run(() => refusal(preview.context({ remote: false }) as Partial<OperationContext>, slug));
+      const local: Partial<OperationContext> = { remote: false };
+      return preview.run(() => refusal(preview.context(local), slug));
     };
     // A page the member can read, in the `default` source, that no ledger has recorded.
     await engine.putPage(PLAIN, { type: 'company', title: 'Plain source page', compiled_truth: 'Readable.', timeline: '' }, { sourceId: 'default' });

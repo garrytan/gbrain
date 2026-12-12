@@ -483,6 +483,7 @@ test('retention preserves active heads, tombstones, delivery, explicit pins and 
     callerIntent: { fixture: 'pending retention reference' }, intent: { expected_revision: pendingRevision.revision, affected: [{ name: 'alpha', revision: pendingRevision.revision }] } });
   const pruned = await pruneSharedSkillRevisions(f.local);
   expect(pruned.pruned_revisions).toBe(2);
+  if (!('protected_heads' in pruned)) throw new Error('a trusted local prune reports the retention counts');
   expect(pruned.protected_heads).toBe(1); expect(pruned.protected_tombstones).toBe(1);
   expect(pruned.protected_leases).toBe(2); expect(pruned.protected_publications).toBe(1);
   for (const revision of [original.revision, pinned.revision, pendingRevision.revision, latest.revision]) {
