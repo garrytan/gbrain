@@ -1,9 +1,10 @@
 /**
  * C1 journal parity: the journal reads a `remember` write makes before it admits (persistence/journal.ts
  * `getWriteRequest`, the replay lookup, and `assertPageRequestIdentity`, the lifecycle id check), the admission
- * itself (`admitWrite`: limits, declaration, source lock, graduation and schema gates, request row), and the write
- * wait's progress poll (`getWriteRequestProgress`, which `remember` and `put_pages` wait on), on every arm
- * (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
+ * itself (`admitWrite`: limits, declaration, source lock, graduation and schema gates, request row), the write
+ * wait's progress poll (`getWriteRequestProgress`, which `remember` and `put_pages` wait on), and the forget check
+ * every fact writer runs before it saves a claim (facts/withdrawal.ts `isFactWithdrawn`, `isBoundFactWithdrawn`),
+ * on every arm (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each helper returns the same answer on every arm: the admitted request for its own principal and
@@ -12,14 +13,17 @@
  *    counters once, and refuses a lifecycle id, a changed intent and a replaced source without charging them; the
  *    request row it writes and the counters match on every arm. `readJournalLimitRows` returns the limit config rows,
  *    then the largest segmented page body in bytes. `getWriteRequestProgress` returns the same nine progress columns
- *    of a queued request, and null for an unknown id. The graduation gate is the one fork: it refuses on a PGLite or
+ *    of a queued request, and null for an unknown id. `isFactWithdrawn` matches a forgotten claim on its source, at its
+ *    visibility (or any when none is given), and on its entity or a member page; `isBoundFactWithdrawn` also matches the
+ *    claim's original subject. The graduation gate is the one fork: it refuses on a PGLite or
  *    Postgres graduation target in progress, and a Rust brain (which cannot hold a custody record) never reaches it.
  *  - Regression: on a Rust brain these helpers sent raw SQL through `executeRaw`, which the Rust engine never serves,
  *    so `gbrain remember` (CLI and MCP) stopped before it admitted anything. The progress poll did the same once a
- *    write was admitted, so the wait polled a refusal until its deadline.
+ *    write was admitted, so the wait polled a refusal until its deadline. The forget check also sent raw SQL, so
+ *    `remember` on a Rust brain stopped at it even before admission.
  *  - Why existing coverage misses it: the member parity files cover `readWriteRequest` and `readTopologyChange`
- *    themselves (persistence.test.ts covers `readWriteRequestProgress`), not the journal helpers that a write calls,
- *    and those helpers still sent their own statements.
+ *    themselves (persistence.test.ts covers `readWriteRequestProgress`, withdrawal-match-direct.test.ts covers
+ *    `isFactWithdrawn`), not the helpers that a write calls, and those helpers still sent their own statements.
  *  - Seam: none. Real engines; the helpers run as a write calls them. Generated ids, sequences and times are left out.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
@@ -37,6 +41,8 @@ import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
+import { isBoundFactWithdrawn, isFactWithdrawn } from '../../src/core/facts/withdrawal.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 
@@ -142,6 +148,35 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     expect(answers.queued).toMatchObject({ state: 'queued', errorCode: null, completed: false });
     expect(answers.queued?.columns).toEqual(['blocked_reason', 'completed_at', 'deferred_import_from', 'deferred_refresh_id', 'error_code', 'error_message', 'outcome', 'state', 'updated_at']);
     expect(answers.unknown).toBeNull();
+    return answers;
+  });
+
+  parityTest('isFactWithdrawn, remember\'s forget check, matches a forgotten claim by source, visibility and subject', {
+    methods: ['isFactWithdrawn'],
+  }, async (engine, backend) => {
+    const claim = 'Alice-example prefers green tea';
+    const seed = (visibility: string, subject: string) => backend === 'rust'
+      ? (engine as RustEngine).openStore('isFactWithdrawn').brain.insertFactWithdrawal('default', visibility, claim, subject, null)
+      : engine.insertFactWithdrawal('default', visibility, claim, subject, null);
+    const check = (sourceId: string, visibility: string | null, entity: string | null, member: string | null = null) =>
+      strictly(() => isFactWithdrawn(engine, sourceId, visibility, claim, entity, member));
+    const before = await check('default', 'private', 'people/alice-example');
+    await seed('private', 'people/alice-example');
+    await seed('world', 'notes/member-example');
+    const answers = {
+      before,
+      entity: await check('default', 'private', 'people/alice-example'),
+      anyVisibility: await check('default', null, 'people/alice-example'),
+      otherVisibility: await check('default', 'world', 'people/alice-example'),
+      otherSource: await check('other', 'private', 'people/alice-example'),
+      otherEntity: await check('default', 'private', 'people/bob-example'),
+      memberPage: await check('default', 'world', 'people/bob-example', 'notes/member-example'),
+      otherClaim: await strictly(() => isFactWithdrawn(engine, 'default', 'private', 'Alice-example prefers coffee', 'people/alice-example')),
+      boundOriginal: await strictly(() => isBoundFactWithdrawn(engine, 'default', 'private', claim, 'people/bob-example', 'people/alice-example')),
+      boundNeither: await strictly(() => isBoundFactWithdrawn(engine, 'default', 'private', claim, 'people/bob-example', 'people/carol-example')),
+    };
+    expect(answers).toEqual({ before: false, entity: true, anyVisibility: true, otherVisibility: false, otherSource: false,
+      otherEntity: false, memberPage: true, otherClaim: false, boundOriginal: true, boundNeither: false });
     return answers;
   });
   parityTest('readJournalLimitRows reads the limit keys, then the largest page stored in segments', {
@@ -273,5 +308,5 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
 });
