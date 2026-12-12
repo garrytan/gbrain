@@ -3,9 +3,12 @@ import { checkedRepairFilter, type GenerationRepairFilter } from '../../engine-s
 import { checkMaintenanceJob, checkSyncHoldCode, type GenerationRepairItemRow, type HeldGenerationProposalRow, type MAINTENANCE_JOB, type RestorableGenerationRow, type SyncHoldCode, type UnmatchedGenerationRow } from '../../engine-sql/part7b-74-c1.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { listSourceCheckpointRecords } from './fence-repair-records.ts';
+import { checkPgIntegerList } from './pg-integer.ts';
 
-export const readGenerationItemsByIds: StoreMember<[generationIds: readonly number[]], GenerationRepairItemRow[]> = async (brain, generationIds) =>
-  storeCall({ member: 'readGenerationItemsByIds' }, () => brain.readGenerationItemsByIds([...generationIds]));
+export const readGenerationItemsByIds: StoreMember<[generationIds: readonly number[]], GenerationRepairItemRow[]> = async (brain, generationIds) => {
+  checkPgIntegerList('int8', generationIds);
+  return storeCall({ member: 'readGenerationItemsByIds' }, () => brain.readGenerationItemsByIds([...generationIds]));
+};
 
 export const listUnmatchedGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], UnmatchedGenerationRow[]> =
   async (brain, sourceIds, kind, filter) => {

@@ -371,6 +371,23 @@ parityTest('listPurgeTombstoneMatches reads positions past a shorter array as NU
   return { rows };
 }));
 
+parityTest('listPurgeTombstoneMatches drops a position whose claim and source both read as NULL, as the SQL outcome-row test does', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
+  const slug = 'conversations/p71a-null-claim';
+  // `NOT (source IN (...) AND fact IN (...))` keeps a position only when one side is known to be outside its list:
+  // a NULL claim with a NULL source is NULL, so the row is dropped; a known claim or a known non-audit source keeps it.
+  // A claim reads as NULL past the end of a shorter facts array (the type has no NULL claim).
+  const ords = async (claims: Parameters<BrainEngine['listPurgeTombstoneMatches']>[2]) =>
+    (await e.listPurgeTombstoneMatches('default', slug, claims)).map(r => Number(r.ord));
+  const shapes = {
+    factsEndFirst: await ords({ facts: [], visibilities: ['private'], entitySlugs: [], sources: [null], validFroms: [] }),
+    nullClaimAfterKnown: await ords({ facts: ['one'], visibilities: ['private'], entitySlugs: [], sources: [], validFroms: [null, null] }),
+    nullClaimKnownSource: await ords({ facts: [], visibilities: ['private', 'private'], entitySlugs: [], sources: [CONV, 'cli:extract-conversation-facts:terminal'], validFroms: [] }),
+    markerUnknownSource: await ords({ facts: ['EXTRACTION_COMPLETE'], visibilities: ['private'], entitySlugs: [], sources: [null], validFroms: [] }),
+  };
+  expect(shapes).toEqual({ factsEndFirst: [], nullClaimAfterKnown: [1], nullClaimKnownSource: [1], markerUnknownSource: [] });
+  return shapes;
+}));
+
 /** What the page reads as after a publication replaced it: the numbers each set holds and the active conversation rows left. */
 const outcomeOf = async (e: BrainEngine, slug: string, r: { deleted: number; inserted: number; ids: number[]; purged: Set<number>; superseded: Set<number> }) => ({
   deleted: r.deleted, inserted: r.inserted, ids: r.ids.length, purged: [...r.purged].sort((x, y) => x - y), superseded: [...r.superseded].sort((x, y) => x - y), active: await e.countPageConversationFacts('default', slug),

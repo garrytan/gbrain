@@ -722,8 +722,19 @@ impl Store {
             .max(c.entity_slugs.len())
             .max(c.sources.len())
             .max(c.valid_froms.len());
-        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold.
+        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold, and the claim
+        // arrays are text parameters too: a NUL in any element is refused before a timestamp is cast.
         no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
+        for list in [
+            &c.facts,
+            &c.visibilities,
+            &c.entity_slugs,
+            &c.sources,
+            &c.valid_froms,
+        ] {
+            let texts: Vec<&str> = list.iter().flatten().map(String::as_str).collect();
+            no_nul_pg(&texts)?;
+        }
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
         // `$7::timestamptz[]`: every element is parsed before any row is answered, as the array cast does.
         let valid_froms = (0..len)
@@ -747,15 +758,16 @@ impl Store {
             let fact = at(&c.facts, i);
             let visibility = at(&c.visibilities, i);
             let source = at(&c.sources, i);
-            // `NOT (source IN (...) AND fact IN (...))`: a NULL source makes a marker's test NULL,
-            // which drops the claim as a true test does.
-            if fact
+            // `NOT (source IN (...) AND fact IN (...))` keeps a claim only when the test is true:
+            // the source is known to be outside the audit sources, or the claim is known not to be
+            // an outcome marker. A NULL on the other side makes the test NULL, which drops the claim.
+            let keep = source
                 .as_deref()
-                .is_some_and(|f| OUTCOME_MARKERS.contains(&f))
-                && source
+                .is_some_and(|s| !AUDIT_ROW_SOURCES.contains(&s))
+                || fact
                     .as_deref()
-                    .is_none_or(|s| AUDIT_ROW_SOURCES.contains(&s))
-            {
+                    .is_some_and(|f| !OUTCOME_MARKERS.contains(&f));
+            if !keep {
                 continue;
             }
             let entity = at(&c.entity_slugs, i);

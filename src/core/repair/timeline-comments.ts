@@ -50,12 +50,20 @@ async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; 
   const run = async (tx: BrainEngine) => {
     await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
     let fixed = 0;
-    for (const row of await tx.listTimelineMarkupRows({ pageId: page.id })) {
+    const markup = await tx.listTimelineMarkupRows({ pageId: page.id });
+    // The page's own rows, read once under the page lock and kept current as each row is deleted or rewritten, so the
+    // twin test sees what a fresh `(date, source, summary)` lookup would without reading the whole timeline per row.
+    const stored = markup.length ? new Map((await tx.listStoredTimelineRowsOrdered(page.id)).map(r => [Number(r.id), { date: r.date, source: r.source, summary: r.summary }])) : new Map();
+    for (const row of markup) {
       const next = { source: clean(row.source), summary: clean(row.summary), detail: clean(row.detail ?? '') };
-      const twin = next.summary && (await tx.listStoredTimelineRowsOrdered(page.id))
-        .some(other => other.id !== row.id && other.date === row.date && other.source === next.source && other.summary === next.summary);
-      if (!next.summary || twin) await tx.removeTimelineRows(page.id, [{ id: row.id, date: row.date, source: row.source, summary: row.summary, detail: row.detail, removed: false }]);
-      else await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+      const twin = next.summary && [...stored].some(([id, other]) => id !== Number(row.id) && other.date === row.date && other.source === next.source && other.summary === next.summary);
+      if (!next.summary || twin) {
+        await tx.removeTimelineRows(page.id, [{ id: row.id, date: row.date, source: row.source, summary: row.summary, detail: row.detail, removed: false }]);
+        stored.delete(Number(row.id));
+      } else {
+        await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+        if (stored.has(Number(row.id))) stored.set(Number(row.id), { date: row.date, source: next.source, summary: next.summary });
+      }
       fixed++;
     }
     return fixed;

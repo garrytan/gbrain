@@ -1,3 +1,4 @@
+import { flat as quoteAwareFlat } from './helpers/part7b-74-same-statements.ts';
 import { expect, test } from 'bun:test';
 import * as sql72 from '../src/core/engine-sql/part7b-72.ts';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
@@ -30,8 +31,8 @@ function recorder(rows: unknown[][] = []): { raw: EngineRawRead; calls: Call[] }
   const raw = (async (text: string, params: unknown[] = []) => { calls.push({ text, params }); return rows.shift() ?? []; }) as unknown as EngineRawRead;
   return { raw, calls };
 }
-/** A statement with each `$n` replaced by the value bound there and whitespace collapsed: two statements that agree after this send the same SQL, whatever the bind numbering. */
-const flat = (call: Call): string => call.text.replace(/\$(\d+)/g, (_match, n: string) => JSON.stringify(call.params[Number(n) - 1])).replace(/\s+/g, ' ').trim();
+/** A statement with each `$n` replaced by the value bound there: two statements that agree after this send the same SQL, whatever the bind numbering. Quote-aware (test/helpers/part7b-74-same-statements.ts): layout is normalized, a quoted literal or an inlined bind value is kept byte for byte. */
+const flat = (call: Call): string => quoteAwareFlat(call);
 const master = (key: string, params: unknown[]): Call => ({ text: callers[key]!.text, params });
 
 test('the fixture names a master caller line for every pinned statement', () => {

@@ -105,3 +105,33 @@ test('preview counts junk rows and bullets; apply cleans them; a second apply is
     }
   }
 }, 120_000);
+
+test('two rows that clean to the same tuple keep one: the first is rewritten, the second is then its twin and is deleted', async () => {
+  const twinA = { date: '2026-10-06', source: 'Slack import', summary: 'Met bob-example. <!-- a -->' };
+  const twinB = { date: '2026-10-06', source: 'Slack import', summary: 'Met bob-example. <!-- b -->' };
+  for (const engine of engines) {
+    const dir = mkdtempSync(join(dataDir, 'twin-'));
+    const root = join(dir, 'brain'); mkdirSync(root);
+    const sourceId = `twins-${randomUUID().slice(0, 8)}`;
+    const ctx = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger } as never;
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => {
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+        await claimWorktree(engine, sourceId, root);
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug, content: '---\ntype: person\ntitle: Alice Example\n---\nBody.\n', request_id: randomUUID() } });
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
+          for (const row of [twinA, twinB]) await tx.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail)
+            SELECT id,$3::date,$4,$5,'' FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug, row.date, row.source, row.summary]);
+        }, TEST_WRITE_ATTRIBUTION));
+        const rows = async () => (await engine.executeRaw<{ d: string }>(`SELECT t.date::text || ' ' || t.source || ' — ' || t.summary AS d FROM timeline_entries t
+          JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND p.slug=$2 AND t.event_page_id IS NULL ORDER BY 1`, [sourceId, slug])).map(r => r.d);
+        const scope = await resolveRepairScope(engine, sourceId);
+        const applied = await (await repairRunner(engine, { apply: true, logger })).run('timeline-comments', scope, { explicit: true, sourceFlag: sourceId });
+        expect(applied).toMatchObject({ applied: 1, complete: true });
+        expect(await rows()).toEqual(['2026-10-06 Slack import — Met bob-example.']);
+      });
+    } finally {
+      await disposePersistenceConsumer(engine);
+    }
+  }
+}, 120_000);

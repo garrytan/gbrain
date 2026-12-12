@@ -11,7 +11,7 @@ import { rejectionOf } from '../helpers/parity-rejections.ts';
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasCoverageBeliefEvent',
-  'readConversationSlotValueHash', 'findSameClaimFenceRow', 'findOntologyTwin'] as const;
+  'readConversationSlotValueHash', 'findSameClaimFenceRow', 'findOntologyTwin', 'listPurgeTombstoneMatches'] as const;
 
 /** Runs one call: its value, or the rejection as `{ code, message }` (a panic, a typed refusal or a JavaScript runtime error fails the case). */
 async function settle<T>(b: ParityBackend, member: (typeof MEMBERS)[number], run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
@@ -130,5 +130,24 @@ parityTest('findSameClaimFenceRow refuses a NUL byte in any of its four texts, a
   expect(out.claimCleanNoSource).toEqual({ value: null });
   expect(out.twinClean).toEqual({ value: null });
   nulFirst(out, ['claimClean', 'claimCleanNoSource', 'twinClean']);
+  return out;
+});
+
+parityTest('listPurgeTombstoneMatches refuses a NUL byte in any claim text, even with no row to match', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => {
+  type Claims = Parameters<typeof e.listPurgeTombstoneMatches>[2];
+  const base: Claims = { facts: ['one'], visibilities: ['private'], entitySlugs: [null], sources: ['cli:extract-conversation-facts'], validFroms: [null] };
+  // `ord` is a bigint on Postgres and a number elsewhere, so a row reads as its numeric position.
+  const ask = (claims: Partial<Claims>) => settle(b, 'listPurgeTombstoneMatches', async () =>
+    (await e.listPurgeTombstoneMatches('default', 'conversations/nul-claims', { ...base, ...claims })).map(r => ({ ...r, ord: Number(r.ord) })));
+  const out = {
+    clean: await ask({}),
+    nulFact: await ask({ facts: ['o' + NUL + 'ne'] }),
+    nulVisibility: await ask({ visibilities: ['pri' + NUL] }),
+    nulEntity: await ask({ entitySlugs: ['people/' + NUL] }),
+    nulSource: await ask({ sources: ['cli' + NUL] }),
+    nulLaterFact: await ask({ facts: ['one', 'two' + NUL], visibilities: ['private', 'private'] }),
+  };
+  expect(out.clean).toEqual({ value: [{ ord: 1, is_purged: false, is_superseded: false }] });
+  nulFirst(out, ['clean']);
   return out;
 });

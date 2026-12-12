@@ -7,7 +7,7 @@ import type { Part7b71aMembers } from '../../engine-members/part7b-71a.ts';
 import { RELINK_REASONS } from '../../facts/relink-reasons.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList, checkPgIntegers } from './pg-integer.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b71aMembers> = Part7b71aMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -66,7 +66,7 @@ export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (bra
     ...(opts.activeScope ? { activeScope: opts.activeScope.kind === 'windows'
       ? { kind: 'windows', replace: [...opts.activeScope.replace], live: opts.activeScope.live ? [...opts.activeScope.live] : null } : { kind: opts.activeScope.kind } } : {}) })));
 export const countEmbeddedFactsAmong: Member<'countEmbeddedFactsAmong'> = (brain, sourceId, ids) => {
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return guarded(() => storeCall({ member: 'countEmbeddedFactsAmong', sourceId }, () => brain.countEmbeddedFactsAmong({ sourceId, ids })));
 };
 export const listConversationRelinkPages: Member<'listConversationRelinkPages'> = (brain, sourceId, q) =>
@@ -92,7 +92,7 @@ export const upsertFactRelinkAttempt: Member<'upsertFactRelinkAttempt'> = (brain
   }));
 };
 export const listFactRelinkOutcomes: Member<'listFactRelinkOutcomes'> = (brain, sourceId, factIds, outcomes) => {
-  checkPgIntegers('int8', ...factIds);
+  checkPgIntegerList('int8', factIds);
   return guarded(() => storeCall({ member: 'listFactRelinkOutcomes', sourceId }, () => brain.listFactRelinkOutcomes(sourceId, factIds, outcomes)));
 };
 export const deleteFactRelinkMemos: Member<'deleteFactRelinkMemos'> = (brain, sourceId, tier, targetSlug) =>
