@@ -1769,7 +1769,14 @@ mod tests {
         ] {
             assert_eq!(int8("op", "id", value).unwrap(), want, "{value}");
         }
-        for value in [1.5, f64::NAN, f64::INFINITY, 9_223_372_036_854_775_808.0, 1e20, -1e20] {
+        for value in [
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            9_223_372_036_854_775_808.0,
+            1e20,
+            -1e20,
+        ] {
             assert!(int8("op", "id", value).is_err(), "{value}");
         }
     }

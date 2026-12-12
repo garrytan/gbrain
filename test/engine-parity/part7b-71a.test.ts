@@ -164,6 +164,35 @@ parityTest('the persistence reads find a spent batch request, list its pending m
     counters: counters && { outstanding: Number(counters.outstanding_count), bytes: Number(counters.terminal_bytes), lifetime: Number(counters.lifetime_ids) }, noCounters };
 }));
 
+parityTest('listConversationBatchRequests reads an attempt as the int4 Postgres reads, spellings and refusals included', { methods: ['listConversationBatchRequests'] }, async (e, b) => strict(b, ['listConversationBatchRequests'], async () => {
+  let incarnation: string;
+  const counterKey = 'p71a-attempt-counter';
+  if (b === 'rust') {
+    const { brain } = (e as RustEngine).openStore('insertWriteRequestGroup');
+    incarnation = (await brain.readSourceState('default')).incarnation; await brain.lockPersistenceCounters([counterKey]);
+  } else { incarnation = (await e.readSourceMembership('default'))!.incarnation; await e.lockPersistenceCounters([counterKey]); }
+  const admit = (n: number, slug: string, attempts: unknown[]) => e.insertWriteRequestGroup({ principalKind: 'local_cli', principalId: 'p71a-attempt', operation: 'submit_job', sourceId: 'default', sourceIncarnation: incarnation,
+    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'p71a' }, admitterVersion: 'p71a', admitterHostId: null, counterKeys: [counterKey],
+    items: [{ requestId: `71a00000-0000-4000-8000-0000000000${n}`, pageId: null, slug, digest: `dig-${n}`, intent: { kind: 'conversation_facts', pages: attempts.map((attempt, i) => ({ generation: `gen-${i}`, attempt, rows: [] })) },
+      intentBytes: 40, terminalReservation: 1000, clientRequestId: null }] });
+  const spellings = [' 7 ', '1_000', '0x10', '\u000b5', '+3', '-2147483648', '2147483647', 4, 5.0];
+  await admit(10, '.maintenance/attempt-ok', spellings);
+  const read = async (slug: string) => { try { return { rows: (await e.listConversationBatchRequests('local_cli', 'p71a-attempt', 'default', slug)).map(r => r.members) }; } catch (error) { const { code, message } = error as { code?: unknown; message?: unknown }; return { code, message }; } };
+  const ok = await read('.maintenance/attempt-ok');
+  expect(ok).toEqual({ rows: [[{ generation: 'gen-0', attempt: 7 }, { generation: 'gen-1', attempt: 1000 }, { generation: 'gen-2', attempt: 16 }, { generation: 'gen-3', attempt: 5 }, { generation: 'gen-4', attempt: 3 },
+    { generation: 'gen-5', attempt: -2147483648 }, { generation: 'gen-6', attempt: 2147483647 }, { generation: 'gen-7', attempt: 4 }, { generation: 'gen-8', attempt: 5 }]] });
+  const refused: Record<string, unknown> = {};
+  let n = 20;
+  for (const attempt of ['2147483648', '-2147483649', '1.5', 'x1', '1__0', '_1', '0x', '1 2']) {
+    const slug = `.maintenance/attempt-${n}`;
+    await admit(n++, slug, [attempt]);
+    refused[attempt] = await read(slug);
+  }
+  expect(refused['2147483648']).toEqual({ code: '22003', message: 'value "2147483648" is out of range for type integer' });
+  expect(refused['1.5']).toEqual({ code: '22P02', message: 'invalid input syntax for type integer: "1.5"' });
+  return { ok, refused };
+}));
+
 parityTest('listClearedRelinkedFacts returns the prior relinked rows of the asked claims, with the carried flag the active scope decides', { methods: ['listClearedRelinkedFacts'] }, async (e, b) => strict(b, ['listClearedRelinkedFacts'], async () => {
   const slug = 'conversations/p71a-cleared';
   await page(e, 'people/p71a-linked');
