@@ -291,6 +291,39 @@ parityTest('restoreUnwithdrawnFact fails with the integer overflow error, and ch
 /** An ordinary rejection as its SQLSTATE and the exact message the SQL engines give (the strict F13 oracle refuses a panic or a refusal). */
 const rejectionText = (error: unknown) => ({ ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) });
 
+parityTest('listLivePageIdsBySlugs and listLiveSlugSources refuse a NUL byte in a source id or a slug with the error the SQL engines give, even when no page matches', { methods: ['listLivePageIdsBySlugs', 'listLiveSlugSources', 'putPage'] }, async (e, b) =>
+  strict(b, ['listLivePageIdsBySlugs', 'listLiveSlugSources'], async () => {
+    const NUL = '\u0000';
+    await page(e, 'notes/d-nul-live');
+    const settle = async <T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> => {
+      try { return { value: await run() }; } catch (error) { return rejectionText(error); }
+    };
+    const ids = (sources: string[], slugs: string[]) => settle(() => e.listLivePageIdsBySlugs(sources, slugs));
+    const sourcesOf = (slug: string, sources: string[]) => settle(() => e.listLiveSlugSources(slug, sources));
+    const out = {
+      idsClean: await ids(['default'], ['notes/d-nul-live']),
+      idsMissing: await ids(['default'], ['notes/d-nul-never']),
+      idsNulSource: await ids(['de' + NUL + 'fault'], ['notes/d-nul-live']),
+      idsNulSlug: await ids(['default'], ['notes/d-nul-live' + NUL]),
+      idsNulSourceNoSlugs: await ids(['de' + NUL + 'fault'], []),
+      idsNulSlugNoSources: await ids([], ['notes/d-nul' + NUL]),
+      idsNulAfterClean: await ids(['default', 'x' + NUL], ['notes/d-nul-live']),
+      sourcesClean: await sourcesOf('notes/d-nul-live', ['default']),
+      sourcesMissing: await sourcesOf('notes/d-nul-never', ['default']),
+      sourcesNulSource: await sourcesOf('notes/d-nul-live', ['de' + NUL + 'fault']),
+      sourcesNulSlug: await sourcesOf('notes/d-nul-live' + NUL, ['default']),
+      sourcesNulSlugNoSources: await sourcesOf('notes/d-nul' + NUL, []),
+      sourcesNulAfterClean: await sourcesOf('notes/d-nul-live', ['default', 'x' + NUL]),
+    };
+    const NUL_ERROR = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+    expect(out.idsMissing).toEqual({ value: [] });
+    expect(out.sourcesClean).toEqual({ value: ['default'] });
+    expect(out.sourcesMissing).toEqual({ value: [] });
+    expect('value' in out.idsClean && out.idsClean.value.map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:notes/d-nul-live']);
+    for (const key of Object.keys(out).filter(k => k.includes('Nul'))) expect(out[key as keyof typeof out], key).toEqual(NUL_ERROR);
+    return { ...out, idsClean: 'value' in out.idsClean ? out.idsClean.value.map(r => `${r.source_id}:${r.slug}`) : out.idsClean };
+  }));
+
 parityTest('restoreUnwithdrawnFact reads each recorded lifecycle id from its text as the SQL casts do, and a spelling the casts refuse changes nothing', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
   strict(b, ['restoreUnwithdrawnFact'], async () => {
     const slug = 'notes/d-spelling';
