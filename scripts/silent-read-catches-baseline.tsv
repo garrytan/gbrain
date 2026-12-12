@@ -1246,8 +1246,6 @@ src/core/minions/spend-authorization.ts#pressureRenewals	catch_empty	1
 src/core/minions/spend-authorization.ts#recordRefusal	capability_refusal_swallowed	1
 src/core/minions/spend-authorization.ts#recordRefusal	promise_catch_empty	1
 src/core/minions/supervisor-pid.ts#readSupervisorBuild	catch_empty	1
-src/core/minions/supervisor.ts#MinionSupervisor.start<anon@1>	catch_empty	1
-src/core/minions/supervisor.ts#MinionSupervisor.tryAtomicCreate	catch_empty	1
 src/core/minions/sync-queue-wake.ts#startSyncQueueWake	capability_refusal_swallowed	1
 src/core/minions/terminal-hook.ts#terminalHookNotifier>onJobSettled	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/minions/watchdog-attribution.ts#markWatchdogSuspect	capability_refusal_swallowed	1
