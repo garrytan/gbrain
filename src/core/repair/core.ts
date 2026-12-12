@@ -35,6 +35,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
+import { nullUnlessCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { digest } from '../persistence/digest.ts';
 import { readJournalLimits, journalLimitKey } from '../persistence/limits.ts';
 import { isTerminal, principalKey } from '../persistence/model.ts';
@@ -288,7 +289,7 @@ const SAMPLE = 10;
 
 /** Default: every active source. `--source` narrows to one active source. */
 export async function resolveRepairScope(engine: BrainEngine, source?: string): Promise<RepairScope> {
-  const brainId = await engine.readPersistenceBrainId().catch(() => null);
+  const brainId = await engine.readPersistenceBrainId().catch(nullUnlessCapabilityRefusal);
   const rows = (await engine.listActiveSourceConfigs()).filter(row => !source || row.id === source);
   if (source && !rows.length) throw new OperationError('invalid_params', `Source '${source}' does not exist or is archived.`, 'Run `gbrain sources list` and pass an active source id.');
   return { brain_id: brainId ?? 'host', source_ids: rows.map(row => row.id) };

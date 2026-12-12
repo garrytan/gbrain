@@ -54,6 +54,7 @@ import { claudeCliSelfSessions } from '../ai/providers/claude-cli-scratch.ts';
 import { claudeProjectsDir, codexArchivedSessionsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
 import { corpusFileSessionId, corpusTextForExtraction } from '../context/corpus-segments.ts';
 import { pruneDir } from '../sync.ts';
+import { nullUnlessCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 
@@ -254,7 +255,7 @@ export const capturedFactsRepair: RepairHandler = {
     const command = previewCommand(scope, await activeSources(engine), includeAmbiguous);
     if (!opts?.apply) {
       const { candidates, unclassifiable, not_suspect, unreadable_corpus_files } = await classifyCapturedFacts(engine, scope.source_ids);
-      const brainId = await engine.readRepairBrainId().catch(() => null);
+      const brainId = await engine.readRepairBrainId().catch(nullUnlessCapabilityRefusal);
       const hash = previewHash(['captured-facts-v1', brainId ?? 'host', scope.source_ids, includeAmbiguous,
         candidates.map(c => [c.id, c.class, c.reason, c.fact_hash])]);
       const pages = new Map<string, CapturedFactsPage>();
@@ -283,7 +284,7 @@ export const capturedFactsRepair: RepairHandler = {
     }
     const approved = await loadApprovedSet<CapturedFactsPage>(engine, { command: 'captured-facts', hash: opts.expect, previewCommand: command,
       emptyHash: async () => {
-        const brainId = await engine.readRepairBrainId().catch(() => null);
+        const brainId = await engine.readRepairBrainId().catch(nullUnlessCapabilityRefusal);
         return previewHash(['captured-facts-v1', brainId ?? 'host', scope.source_ids, includeAmbiguous, []]);
       } });
     const scopeKey = JSON.stringify(scope.source_ids);

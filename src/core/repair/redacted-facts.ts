@@ -64,6 +64,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { INJECTION_PATTERNS, LEGACY_EVAL_SHELL, restoreNeutralized } from '../think/sanitize.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { nullUnlessCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { readBodyRange } from '../page-body/read-range.ts';
 
@@ -219,7 +220,7 @@ async function activeSources(engine: BrainEngine): Promise<string[]> {
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, facts: RedactedFactCandidate[]) {
-  const brainId = await engine.readPersistenceBrainId().catch(() => null);
+  const brainId = await engine.readPersistenceBrainId().catch(nullUnlessCapabilityRefusal);
   return ['redacted-facts-v1', brainId ?? 'host', scope.source_ids, facts.map(f => [f.id, f.class, f.reason, f.fact_hash, f.restored, f.route])];
 }
 
