@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "ec594cba239c3361290e7b53691ecf5ddfc20be5c3b4d73b0da9c6d0c0ba1ec9"],
+  ["members.ts", "a78a02823f203067aeb3d48628686da6821221081c70835bc91e77ec92f6ff9b"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -62,6 +62,10 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/belief-purge-ledger.ts", "61c94aab7241d6b4a298a0479c65e226618122263f34c476c55996a86408a3cb"],
 
   ["store-members/belief-purge.ts", "fe3fc95d40a91a2e36ccbfe9c7fcfa63763aaf2d04c9836cde701cfb418210f8"],
+
+  ["store-members/c1-carry-common.ts", "952e6defb7feec7bc5c7d09fc3fb7e1570f04b3593787599b18ff521f45c80fa"],
+
+  ["store-members/c1-carry-reads.ts", "51f69d31f3ec997cdc6a9ed2c52d0d72fd3af1d236c4546313c3b4c575649fe4"],
 
   ["store-members/c1-count.ts", "e7082260ff8808fd77ce7403e333230a5dd1b36597d7da3fcff682c0468c56e2"],
 
@@ -193,7 +197,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "04dbce004ce257d34f60502cb513170685e6720d1eeea1e3a904a1fdb36eefcd"],
+  ["store-members/index.ts", "a2641a421cdeb8b1e3bbd8c579e2f3c369a7951f8afcd4c7e4955debfe15e188"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -433,7 +437,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-guards.ts", "bdf4f2d964ab76a5105145c9e4d3d16655f16cbf67c8071fd20d25349456de75"],
 
-  ["store-members/write-misc.ts", "67fd493e0b6617c053f7841cec1e7794865f8f8b829a90c2f9e43cfbc7c92624"],
+  ["store-members/write-misc.ts", "53afa3498457d42d1fb4651907410f4a26ce2db267bdad4fece336e9eb335be0"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 

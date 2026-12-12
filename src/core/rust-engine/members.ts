@@ -57,7 +57,7 @@ export const RUST_ENGINE_MEMBERS = {
   // Creates and reads the SQL delete triggers behind owner_only_marks (migration v322). The Rust store has no SQL
   // triggers and no owner-only sources, and every caller reaches it through a migration run or a raw-SQL source write,
   // so it refuses with raw_sql and `schema` stays served.
-  ownerOnlyMarkTriggers: 'raw_sql',
+  ownerOnlyMarkTriggers: 'schema',
   // transactions
   readTransactionSettings: 'transactions',
   applyTransactionSettings: 'transactions',
@@ -368,7 +368,7 @@ export const RUST_ENGINE_MEMBERS = {
   readEntityAliasRows: 'raw_sql',
   readPageAliasRows: 'raw_sql',
   readPageTitle: 'raw_sql',
-  resolveCaseSensitiveAliases: 'raw_sql',
+  resolveCaseSensitiveAliases: 'pages',
   listAccessPolicySourceIds: 'raw_sql',
   listExportPageKeys: 'raw_sql',
   listExportWithdrawals: 'raw_sql',
@@ -410,7 +410,7 @@ export const RUST_ENGINE_MEMBERS = {
   getWorktreeBinding: 'raw_sql',
   readIgnoredPrivacyLabelPages: 'pages',
   readLivePageFrontmatter: 'pages',
-  hasExtractedEvents: 'raw_sql',
+  hasExtractedEvents: 'pages',
   insertDecideCalibration: 'eval_capture',
   insertDecideProposal: 'eval_capture',
   insertDecideReceipts: 'eval_capture',

@@ -1,0 +1,104 @@
+/**
+ * The Rust store adapters for the reads and seals a C1 brain reaches on import, search, get and recall: page trust
+ * rows, the case-sensitive alias rows, the notifier coverage probe, the unsealed-page probe, the cycle lock rows, the
+ * owner-only trigger state, the import seal, the extracted-events probe and the held fence cells. The native store
+ * and N-API members were already here; these adapters expose them. Carried by hand from the store members of the
+ * earlier part 8 branch (914f9cfd1b).
+ *
+ * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves: index.ts
+ * spreads the whole module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
+ */
+import type { CycleLockFilter, CycleLockRow, PageTrustLookup, PageTrustRow } from '../../engine.ts';
+import type { CaseSensitiveAliasRow } from '../../engine-sql/alias-fanout-reads.ts';
+import type { UnsealedPageScope } from '../../engine-sql/chunk-reads.ts';
+import type { HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ImportedPageSeal } from '../../engine-sql/write-guards.ts';
+import type { OwnerOnlyTriggerState } from '../../access/owner-only-marks.ts';
+import { TrustFloorError } from '../../engine-errors.ts';
+import { withDates } from '../store-codec.ts';
+import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { storeCall, takeOptions, type StoreMember } from './common.ts';
+import { heldCaller } from './c1-carry-common.ts';
+
+/** Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). */
+export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
+    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
+  }));
+
+/** The case-sensitive alias rows of the aliases in the sources, by source, slug, alias. */
+export const resolveCaseSensitiveAliases: StoreMember<[aliasNorms: readonly string[], sourceIds: readonly string[]], CaseSensitiveAliasRow[]> =
+  async (brain, aliasNorms, sourceIds) => {
+    if (!aliasNorms.length || !sourceIds.length) return [];
+    return storeCall({ member: 'resolveCaseSensitiveAliases' }, () => brain.resolveCaseSensitiveAliases([...aliasNorms], [...sourceIds]));
+  };
+
+/** Whether some source has a coverage record. */
+export const hasNotifierCoverage: StoreMember<[], boolean> = (brain) =>
+  storeCall({ member: 'hasNotifierCoverage' }, () => brain.hasNotifierCoverage());
+
+/**
+ * Search's safe-index probe: a live page in scope below the chunker-version fence, under the type list and the
+ * hard-excluded slug prefixes. `pageReadFilter` reads no `allSources` or safe-chunk key, so neither does the store.
+ */
+export const hasUnsealedPages: StoreMember<[scope: UnsealedPageScope], boolean> = async (brain, scope) => {
+  const o = takeOptions('hasUnsealedPages', scope,
+    ['sourceId', 'sourceIds', 'excludePrivate', 'minTrust', 'suppressFlagged', 'types', 'excludeSlugPrefixes'],
+    ['allSources', 'requireSafeChunks', 'takesHoldersAllowList']) as UnsealedPageScope;
+  // `sourceIds: []` names no source: the SQL engines answer false before they read anything else.
+  if (Array.isArray(o.sourceIds) && o.sourceIds.length === 0) return false;
+  if (o.minTrust && typeof o.minTrust !== 'string') throw new TrustFloorError(o.minTrust);
+  const excludePrivate = await storePagePolicy(brain, 'hasUnsealedPages', o.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'hasUnsealedPages', excludePrivate as StorePrivacyPolicy | undefined);
+  const input = {
+    scope: {
+      sourceId: o.sourceId, sourceIds: o.sourceIds,
+      excludePrivate: excludePrivate ?? null,
+      minTrust: o.minTrust || null, suppressFlagged: o.suppressFlagged === true,
+    },
+    types: o.types ?? null,
+    excludeSlugPrefixes: o.excludeSlugPrefixes ?? [],
+  };
+  return !!(await storeCall({ member: 'hasUnsealedPages' }, () => brain.hasUnsealedPages(input)));
+};
+
+const LOCK_DATES = ['acquired_at', 'ttl_expires_at', 'last_refreshed_at', 'db_now'] as const;
+
+/** The lease rows `filter` names (by id, by ids, the stale ones, or all), with their timestamps as dates. */
+export const readCycleLocks: StoreMember<[filter: CycleLockFilter], CycleLockRow[]> = async (brain, filter) => {
+  const rows: CycleLockRow[] = await storeCall({ member: 'readCycleLocks' }, () => brain.readCycleLocks(filter));
+  return rows.map(r => withDates(r, LOCK_DATES));
+};
+
+/**
+ * The owner-only trigger state. The store has no SQL triggers (every delete path marks in code), so none is missing
+ * and `ensure` has nothing to create; it has no row-level security or database logins, and its marks need no held
+ * flag. It reports its closed, row-security and held marks and its closed logins. `role` is the role PGLite reports.
+ */
+export const ownerOnlyMarkTriggers: StoreMember<[opts?: { ensure?: boolean; installing?: boolean }], OwnerOnlyTriggerState> =
+  async brain => {
+    const state = await storeCall({ member: 'ownerOnlyMarkTriggers' }, () => brain.ownerOnlyMarkState()) as
+      { closed: boolean; rowSecurity: boolean; held: boolean; closedLogins: OwnerOnlyTriggerState['closedLogins'] };
+    return { missing: [], role: 'postgres', closed: state.closed, rowSecurity: state.rowSecurity, held: state.held,
+      unflagged: false, deniedLogins: [], closedLogins: state.closedLogins };
+  };
+
+/** An import's closing seal: the chunker version always, the text seal when the page is at `seal.revision`. */
+export const sealImportedPage: StoreMember<[slug: string, seal: ImportedPageSeal], { id: number } | null> = async (brain, slug, seal) => {
+  const row = await storeCall({ member: 'sealImportedPage', slug, sourceId: seal.sourceId }, () => brain.sealImportedPage(slug, {
+    sourceId: seal.sourceId, revision: seal.revision ?? null, timelineText: seal.timelineText, chunkerVersion: seal.chunkerVersion,
+  })) as { id: number } | null;
+  return row && { id: Number(row.id) };
+};
+
+/** An extracted chronicle row of the page carries event hashes (rust/docs/store/chronicle-ledger.md). */
+export const hasExtractedEvents: StoreMember<[sourceId: string, pageId: number], boolean> = (brain, sourceId, pageId) =>
+  storeCall({ member: 'hasExtractedEvents', sourceId }, () => brain.hasExtractedEvents(sourceId, pageId));
+
+/** The fence cells among `keys` held from the current world-only fact reader, one row per distinct held cell. */
+export const listHeldFenceCells: StoreMember<[keys: readonly HeldFenceCellKey[]], HeldFenceCellRow[]> = async (brain, keys) => {
+  if (!keys.length) return [];
+  const input = { keys, ...(await heldCaller(brain, 'listHeldFenceCells')) };
+  const rows = await storeCall({ member: 'listHeldFenceCells' }, () => brain.listHeldFenceCells(input)) as HeldFenceCellRow[];
+  return rows.map((row) => ({ ...row, row_num: Number(row.row_num) }));
+};

@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1432/1633
+# covered: 1439/1633
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -239,13 +239,13 @@
 # connect_gate: 0/2
 # projection_rebuild: 0/14
 # facts_cycle_sites: 0/1
-# cli_reads_ops: 1/3
+# cli_reads_ops: 2/3
 # link_reads: 0/2
 # calibration_profiles: 3/3
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 29/45
+# persistence_journal: 30/45
 # facts_recall: 2/2
 # facts_trust: 2/7
 # purge_plan: 0/3
@@ -254,14 +254,14 @@
 # trust_proposals: 2/3
 # remote_links: 0/5
 # page_visibility: 0/2
-# write_guards: 0/3
+# write_guards: 1/3
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
 # pages: 41/48
 # search: 7/7
 # search_reads: 11/11
-# chunks: 23/33
+# chunks: 24/33
 # extraction: 15/15
 # links: 35/35
 # tags: 5/5
@@ -297,7 +297,7 @@
 # belief_reads: 0/1
 # search_vector: 0/1
 # open_loops: 5/7
-# write_misc: 8/42
+# write_misc: 11/42
 # doctor_search: 1/1
 # doctor_derived: 1/1
 # entity_reads: 3/3
@@ -1206,7 +1206,7 @@ renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 releaseDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 queuePageProjectionJob	projection_rebuild	no	0	no	-	-	-
 readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
-listHeldFenceCells	cli_reads_ops	no	0	no	-	-	-
+listHeldFenceCells	cli_reads_ops	yes	1	no	yes	yes	serves
 readFenceOverlayRows	cli_reads_ops	no	0	no	-	-	-
 listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
 readLinkContextMatches	link_reads	no	0	no	-	-	-
@@ -1233,7 +1233,7 @@ endBeliefLifetime	belief_ledger	no	0	no	-	-	-
 readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
-hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
+hasNotifierCoverage	persistence_journal	yes	1	no	yes	yes	serves
 recordHeldGenerationRow	persistence_journal	yes	7	no	yes	yes	serves
 writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
@@ -1344,7 +1344,7 @@ rearmLinksEffects	remote_links	no	0	no	-	-	-
 readWriteVisibilityProbe	page_visibility	no	0	no	-	-	-
 readWriterSlugFence	page_visibility	no	0	no	-	-	-
 readPageOrigin	write_guards	no	0	no	-	-	-
-sealImportedPage	write_guards	no	0	no	-	-	-
+sealImportedPage	write_guards	yes	1	no	yes	yes	serves
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
 listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
@@ -1352,7 +1352,7 @@ readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	5	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
 listGuestSourceIds	cli_reads_import	yes	1	no	yes	yes	refuses:pages
-readPageTrustRows	cli_reads_import	yes	5	no	yes	yes	refuses:pages
+readPageTrustRows	cli_reads_import	yes	6	no	yes	yes	serves
 readRowTrustRows	cli_reads_import	yes	11	no	yes	yes	refuses:timeline
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
 listLinkPageMetadata	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1371,13 +1371,13 @@ getPage	pages	yes	112	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	475	yes	yes	yes	serves
+putPage	pages	yes	479	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	139	yes	yes	yes	serves
+softDeletePage	pages	yes	140	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1464,7 +1464,7 @@ readEmbeddingCompletion	chunks	no	0	no	-	-	-
 lockEffectClaimRow	chunks	no	0	no	-	-	-
 lockEmbeddingSwitch	chunks	no	0	no	-	-	-
 installChunkEmbeddings	chunks	no	0	no	-	-	-
-hasUnsealedPages	chunks	no	0	no	-	-	-
+hasUnsealedPages	chunks	yes	1	no	yes	yes	serves
 getChunksWithEmbeddings	chunks	yes	2	no	yes	yes	serves
 countStalePagesForExtraction	extraction	yes	4	yes	yes	yes	serves
 listStalePagesForExtraction	extraction	yes	3	yes	yes	yes	serves
@@ -1613,9 +1613,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	59	yes	yes	yes	serves
-insertFacts	facts	yes	80	no	yes	yes	serves
+insertFacts	facts	yes	81	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	20	no	yes	yes	serves
+expireFact	facts	yes	21	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
@@ -1658,7 +1658,7 @@ resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
 setPageAliases	sync_aliases	yes	13	no	yes	yes	serves
-replaceDerivedAliases	sync_aliases	yes	7	no	yes	yes	serves
+replaceDerivedAliases	sync_aliases	yes	8	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
@@ -1684,10 +1684,10 @@ readLedgerSource	import_guards	yes	14	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
 setWriteContext	import_guards	no	0	no	-	-	-
-acquireCycleLock	cycle_locks	yes	8	no	yes	yes	serves
+acquireCycleLock	cycle_locks	yes	9	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	1	no	yes	yes	serves
 releaseCycleLock	cycle_locks	yes	1	no	yes	yes	serves
-readCycleLocks	cycle_locks	yes	8	no	yes	yes	refuses:minion_queue
+readCycleLocks	cycle_locks	yes	9	no	yes	yes	serves
 deleteCycleLock	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 deleteCycleLockIfStale	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 takePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
@@ -1752,7 +1752,7 @@ storeDecideQualification	decide_store	yes	3	no	yes	yes	serves
 listDecideCalibrations	decide_store	yes	7	no	yes	yes	serves
 getDecideCalibration	decide_store	yes	6	no	yes	yes	serves
 setDecideCalibrationRetired	decide_store	yes	4	no	yes	yes	serves
-resolveCaseSensitiveAliases	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
+resolveCaseSensitiveAliases	alias_fanout_reads	yes	4	no	yes	yes	serves
 readPageTitle	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 readPageAliasRows	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
 readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
@@ -1817,10 +1817,10 @@ worktreeClaimStore	write_misc	no	0	no	-	-	-
 readWriterAdminState	write_misc	no	0	no	-	-	-
 readWorktreeManifest	write_misc	no	0	no	-	-	-
 writerAdminStore	write_misc	no	0	no	-	-	-
-chronicleStore	write_misc	no	0	no	-	-	-
+chronicleStore	write_misc	yes	1	no	yes	yes	serves
 publicationJournalStore	write_misc	no	0	no	-	-	-
-hasExtractedEvents	write_misc	no	0	no	-	-	-
-upsertChronicleRow	write_misc	no	0	no	-	-	-
+hasExtractedEvents	write_misc	yes	1	no	yes	yes	serves
+upsertChronicleRow	write_misc	yes	1	no	yes	yes	serves
 readChronicleRow	write_misc	no	0	no	-	-	-
 hasPendingAutoChronicleRow	write_misc	no	0	no	-	-	-
 countRecentChronicleReservations	write_misc	no	0	no	-	-	-
@@ -1855,7 +1855,7 @@ readExtractKindRollup7d	doctor_derived	yes	1	no	yes	yes	serves
 readIgnoredPrivacyLabelPages	entity_reads	yes	3	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	1	no	yes	yes	serves
 readExtractionLagCounts	entity_reads	yes	1	no	yes	yes	serves
-ownerOnlyMarkTriggers	owner_only	yes	2	no	yes	yes	refuses:raw_sql
+ownerOnlyMarkTriggers	owner_only	yes	3	no	yes	yes	serves
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes	refuses:links
 replaceWantedLinkRows	wanted_links	yes	4	no	yes	yes	refuses:links
 batchLoadEmotionalInputs	salience_enrich	yes	1	no	yes	yes	serves
