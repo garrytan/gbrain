@@ -13,7 +13,9 @@ import { readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../..
 import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap/uninstall.ts';
 import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
-import { isManagedFilesystemPath } from '../../core/persistence/filesystem-guard.ts';
+import { isManagedFilesystemPath, managedFilesystemRootFor } from '../../core/persistence/filesystem-guard.ts';
+import { getWorktreeBinding } from '../../core/persistence/ownership.ts';
+import { gitDurabilityPolicy } from '../../core/persistence/git-durability-policy.ts';
 import { withoutPhysicalRootMetadata } from '../../core/persistence/root-metadata.ts';
 import { agentFix } from './check-fix.ts';
 import type { PushStatusEntry } from '../../core/workspace-push.ts';
@@ -71,6 +73,22 @@ function pushHealthCheck(root: string | null | undefined, status: 'warn' | 'fail
     fix: agentFix(['gbrain', 'sources', 'writer', 'status', '--probe', '--json'],
       'A managed canonical worktree is published by its persistence owner, not by a workspace push; the probe shows whether that owner is running and publishing, and changes nothing.',
       'bootstrap_push_health'),
+  };
+}
+
+/** `bootstrap_durability_job` on a managed canonical worktree: the owner's Git durability is the persistence that was consented to. */
+async function managedDurabilityCheck(engine: BrainEngine, root: string, sourceId: string): Promise<Check> {
+  const name = 'bootstrap_durability_job';
+  const binding = await getWorktreeBinding(engine, sourceId);
+  const { durable } = await gitDurabilityPolicy(binding, binding?.local_path ?? root);
+  if (durable) {
+    return { name, status: 'ok', message: `${root} is a managed canonical worktree with Git durability on: its owner commits and pushes page writes, so no pull job is expected` };
+  }
+  const argv = ['gbrain', 'sources', 'writer', 'git-durability', sourceId, '--enable', '--dry-run'];
+  return {
+    name, status: 'warn',
+    message: `background persistence was consented (PERSIST_CRON=yes) and ${root} is a managed canonical worktree, which takes no pull job; its Git durability is not on, so page writes are not committed or pushed — preview with \`${argv.join(' ')}\``,
+    fix: agentFix(argv, 'Previews enabling Git durability for this source, its checkout checks and the skipped Git effects it would re-queue; changes nothing.', name),
   };
 }
 
@@ -435,7 +453,13 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
         const iv = readInterviewState(ws);
         consented = iv.ok && (iv.state.answers['PERSIST_CRON']?.value ?? '').toLowerCase() === 'yes';
       } catch { consented = false; }
-      if (!consented) {
+      // #5182: a managed canonical worktree takes no cron or hook (`sources harden` refuses it); its owner
+      // commits and pushes page writes when Git durability is on, so no pull job is expected there.
+      const managed = managedFilesystemRootFor(ws);
+      if (managed) {
+        const check = consented && engine ? await managedDurabilityCheck(engine, ws, managed.sourceId ?? sourceId) : null;
+        if (check) checks.push(check);
+      } else if (!consented) {
         if (js.kind !== 'none') {
           checks.push({ name: 'bootstrap_durability_job', status: 'ok', message: `${js.kind} pull job present (not required by consent — fine)` });
         }
