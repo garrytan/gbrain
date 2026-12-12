@@ -63,7 +63,8 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<{ result: Orchestra
         if (!catalog.keyspaces.some(k => k.family === 'jobs' && k.records === 'jobs')) {
           return { result: { name: 'schema', status: 'failed', detail: 'the store\'s catalog lists no jobs keyspace' }, engine: opened };
         }
-        return { result: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' }, engine: opened };
+        // The SQL arm's exact detail, so every engine reports one result.
+        return { result: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' }, engine: opened };
       }
     }
     // Only a default below 3 is raised: schema migration v15 later set 5,

@@ -103,20 +103,20 @@ async function runArm(arm: Arm, catalog?: 'no-jobs' | 'sql'): Promise<{ status?:
   }
 }
 
+/** One result on every engine: the Rust phase reports the SQL phase's exact detail. */
+const SKIPPED = { status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } };
+
 describe('v0.14.0 schema phase on each engine', () => {
   test('a fresh PGLite brain skips: the default is already 5', async () => {
-    expect(await runArm('pglite')).toEqual({ status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } });
+    expect(await runArm('pglite')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!BACKENDS.includes('postgres'))('a Postgres brain skips: the default is already 5', async () => {
-    expect(await runArm('postgres')).toEqual({ status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } });
+    expect(await runArm('postgres')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!HAVE_ADDON)('a Rust brain skips by its typed catalog: the jobs keyspace defaults to 5, with no raw_sql refusal', async () => {
-    expect(await runArm('rust')).toEqual({
-      status: 'complete',
-      schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' },
-    });
+    expect(await runArm('rust')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!HAVE_ADDON)('a Rust brain whose catalog lists no jobs keyspace fails the phase, never skips it', async () => {
