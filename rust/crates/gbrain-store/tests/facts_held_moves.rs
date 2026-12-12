@@ -362,18 +362,15 @@ fn the_facts_home_scans_report_page_flags_age_and_missing_pages() {
     assert!(age("40").iter().all(|r| r["old"] == json!(false)));
     assert!(age("1.5").iter().all(|r| r["old"] == json!(true)));
     assert_eq!(young[0]["held_since"], age("30")[0]["held_since"]);
-    // Postgres refuses these texts as intervals once ' days' is appended.
-    for bad in [""] {
-        assert_eq!(
-            b.list_held_fact_rows(&args::<HeldAgeArgs>(
-                json!({ "sourceId": "default", "days": bad })
-            ))
-            .unwrap_err()
-            .code,
-            "invalid_datetime_format",
-            "{bad}"
-        );
-    }
+    // Postgres refuses an empty text as an interval once ' days' is appended.
+    assert_eq!(
+        b.list_held_fact_rows(&args::<HeldAgeArgs>(
+            json!({ "sourceId": "default", "days": "" })
+        ))
+        .unwrap_err()
+        .code,
+        "invalid_datetime_format"
+    );
     // A letter may start a unit: Postgres reads '1 hour days' as an hour and '30 days days' as 30 days, and refuses
     // '1e2 days'. The store does not model units in the text, so it stops by name rather than guess which.
     for unmodeled in ["1 hour", "1e2", "30 days"] {

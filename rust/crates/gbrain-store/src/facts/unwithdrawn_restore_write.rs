@@ -315,7 +315,7 @@ mod tests {
         for (text, bits, name) in [
             ("1\0", 64, "bigint"),
             ("\0", 32, "integer"),
-            ("4\02", 64, "bigint"),
+            ("4\u{0}2", 64, "bigint"),
         ] {
             let (code, message) = read(text, bits).expect_err("a NUL byte");
             assert_eq!(
