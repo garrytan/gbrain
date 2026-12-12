@@ -7,8 +7,12 @@
  *    hidden) gets the same rows as on PGLite, with a matching private page kept hidden, from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
  *    the keyword-path reads of `query` on a brain with no embeddings, and from searchVector, its vector arm. MCP stdio
  *    `query`, plain `search` and keyword `search` answer the same on PGLite and Postgres and record the returned pages'
- *    last_retrieved_at; on the Rust engine, which has no raw SQL for their coverage reads, each refuses up front with a
- *    typed raw_sql refusal: no member refusal swallowed, no bumpPageRetrievals call, no last_retrieved_at change.
+ *    last_retrieved_at. On the Rust engine, which has no raw SQL for their ranking and coverage reads, each refuses
+ *    with a typed raw_sql refusal before its first write: no bumpPageRetrievals call, no eval capture, no
+ *    last_retrieved_at change, and only the pinned member refusals caught on the way (never one of the five reads).
+ *    With embeddings off, stdio `query` and plain `search` for a term no page holds, or an alias, answer the same on
+ *    PGLite and Postgres and refuse on Rust as on master. The empty answers Rust keeps (keyword `search`, and a trusted
+ *    local caller's reads) catch member refusals, so they are pinned against master in rust-empty-keyless-read.test.ts.
  *  - Regression: on the Rust engine those five members built their store page policy without the caller tiers that
  *    searchKeywordPages passes, so the stdio caller record (member-access short form, private pages hidden) matched no
  *    callerless baseline and the read refused with "<member> (excludePrivate for a caller whose member pages, grants or
@@ -16,7 +20,8 @@
  *    refusal, so the aliases were lost silently. MCP `search` refused too, except with match "keyword", which reads
  *    through searchKeywordPages. Once those reads served, MCP `query` and `search` on Rust recorded last_retrieved_at
  *    for the returned pages, swallowed member refusals (the remaining ranking and coverage reads) and then stopped on
- *    countEmbeddingHeldPages, so a failed call wrote; they now refuse before any read or write.
+ *    countEmbeddingHeldPages, so a failed call wrote. A later fix refused both up front on Rust, which lost the empty
+ *    answers master gave (keyword `search` for a term no page holds); they now refuse just before the first write.
  *  - Why existing coverage misses it: the keyword and alias parity cases call the engine without a caller record in
  *    scope, and the MCP dispatch cases run as a trusted local caller or never reach searchKeyword.
  *  - Seam: the pages and chunks `gbrain import <dir> --no-embed` writes are seeded with putPage and sealChunks, because
@@ -34,6 +39,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { awaitPendingLastRetrievedWrites } from '../../src/core/last-retrieved.ts';
+import { awaitPendingEvalCaptures } from '../../src/core/eval-capture.ts';
 import { basisEmbedding, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -80,6 +86,12 @@ async function asStdioCaller<T>(engine: BrainEngine, member: string, read: () =>
 /** The stdio server's dispatch options (src/mcp/server.ts) without the session plumbing a bare dispatch does not need. */
 function stdioOpts(backend: ParityBackend) {
   return { remote: true, admissionOrigin: 'interactive', transport: 'stdio' as const, takesHoldersAllowList: ['world'], sourceId: 'default', config: { engine: backend } };
+}
+
+/** The stdio options with eval capture on, so a capture written before a refusal shows as a logEvalCandidate call. */
+function capturingStdioOpts(backend: ParityBackend) {
+  const opts = stdioOpts(backend);
+  return { ...opts, config: { ...opts.config, eval: { capture: true } } };
 }
 
 /**
@@ -169,18 +181,30 @@ async function retrieved(engine: BrainEngine): Promise<Record<string, boolean>> 
   return Object.fromEntries(rows.map(r => [r.slug, r.last_retrieved_at !== null]));
 }
 
-/** The engine, recording each `bumpPageRetrievals` call and each typed refusal a member raised (caught ones too). */
-function watched(engine: BrainEngine, bumps: number[][], refusals: string[]): BrainEngine {
+/** `member <- caller`: the first gbrain function outside the Rust engine that called the refusing member. */
+function callSite(member: string, stack: string): string {
+  const frames = stack.split('\n').map(line => /at (?:async )?(?:(\S+) \()?.*?\/(src\/[^:]+):\d+/.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null && !m[2]!.startsWith('src/core/rust-engine/'));
+  const named = frames.find(m => m[2] === frames[0]?.[2] && m[1] && m[1] !== '<anonymous>') ?? frames[0];
+  return `${member} <- ${named?.[1] ?? '?'}`;
+}
+
+/**
+ * The engine, recording each `bumpPageRetrievals` and eval capture write (`writes`) and each typed refusal a member
+ * raised, caught ones too, by its call site (`refusals`).
+ */
+function watched(engine: BrainEngine, writes: string[], refusals: string[]): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (typeof value !== 'function' || typeof prop !== 'string') return value;
       return (...args: unknown[]) => {
-        if (prop === 'bumpPageRetrievals') bumps.push([...(args[0] as number[])]);
+        const stack = new Error().stack ?? '';
+        if (prop === 'bumpPageRetrievals' || prop === 'logEvalCandidate' || prop === 'logEvalCaptureFailure') writes.push(prop);
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (!(result instanceof Promise)) return result;
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(`${prop}: ${(error as Error).message}`);
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(callSite(prop, stack));
           throw error;
         });
       };
@@ -188,40 +212,120 @@ function watched(engine: BrainEngine, bumps: number[][], refusals: string[]): Br
   });
 }
 
+/** The five reads this file fixes: on the stdio caller none of them may refuse, caught or not. */
+const FIXED_READS = ['searchKeyword', 'searchTitles', 'resolveAliases', 'aliasCanonicalRefs', 'searchVector'];
+
+/** Dispatches `tool` as the stdio caller with eval capture on and returns what it answered, wrote and caught. */
+async function dispatchWatched(engine: BrainEngine, backend: ParityBackend, tool: string, args: object) {
+  const writes: string[] = [];
+  const refusals: string[] = [];
+  const result = await dispatchToolCall(watched(engine, writes, refusals), tool, args as never, capturingStdioOpts(backend) as never);
+  await awaitPendingLastRetrievedWrites();
+  expect(await awaitPendingEvalCaptures()).toEqual({ unfinished: 0 });
+  return { result, writes, refusals: [...new Set(refusals)].sort() };
+}
+
+/** Checks the Rust engine's typed raw_sql refusal for `tool`, then throws it so the harness counts the typed stop. */
+function expectRustRefusal(result: unknown, tool: string): never {
+  const { isError, content } = result as { isError?: boolean; content: Array<{ text: string }> };
+  expect(isError).toBe(true);
+  const envelope = JSON.parse(content[0]!.text) as { code?: string; reason?: string; message?: string };
+  expect({ code: envelope.code, reason: envelope.reason, message: envelope.message })
+    .toEqual({ code: 'engine_capability_missing', reason: 'raw_sql', message: capabilityMissing('raw_sql', tool).message });
+  // The harness counts a typed refusal by its error; the envelope above is the one dispatch returned.
+  throw capabilityMissing('raw_sql', tool);
+}
+
+/**
+ * The member refusals the Rust engine catches before it refuses each read below (reads with no raw SQL behind them,
+ * which master swallows the same way). A new or a missing one fails the case.
+ */
+const RUST_CAUGHT: Record<string, string[]> = {
+  'query {"query":"sprockets","expand":false}': ['executeRaw <- namedEntity', 'getAdjacencyBoosts <- startRead', 'getBacklinkCounts <- startRead', 'getContentFlagsByPageIds <- stampContentFlags',
+    'getUnverifiedExtractionPageIds <- stampUnverifiedExtractions', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"sprockets"}': ['getAdjacencyBoosts <- startRead', 'getBacklinkCounts <- startRead', 'getContentFlagsByPageIds <- stampContentFlags', 'getUnverifiedExtractionPageIds <- stampUnverifiedExtractions',
+    'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"sprockets","match":"keyword"}': ['getContentFlagsByPageIds <- stampContentFlags', 'getUnverifiedExtractionPageIds <- stampUnverifiedExtractions', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+};
+
 for (const [tool, args] of MCP_READS) {
-  parityTest(`MCP stdio ${tool} ${JSON.stringify(args)} answers a no-grant stdio caller; on Rust it refuses before it reads or writes`, {
+  parityTest(`MCP stdio ${tool} ${JSON.stringify(args)} answers a no-grant stdio caller; on Rust it refuses before it writes`, {
     methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'listPrefixSampledPages'], requires: 'raw_sql',
   }, async (engine, backend) => {
     return inHome(async () => {
       await seedNotes(engine);
       const before = await retrieved(engine);
       expect(before).toEqual({ 'notes/gears': false, 'notes/widgets': false });
-      const bumps: number[][] = [];
-      const refusals: string[] = [];
-      const result = await dispatchToolCall(watched(engine, bumps, refusals), tool, args as never, stdioOpts(backend) as never);
-      await awaitPendingLastRetrievedWrites();
+      const { result, writes, refusals } = await dispatchWatched(engine, backend, tool, args);
       const after = await retrieved(engine);
-      const text = JSON.stringify(result);
-      // No member refusal may be swallowed on the way (the alias hop's catch once hid the resolveAliases refusal).
-      expect(refusals).toEqual([]);
+      // None of the five reads may refuse the stdio caller, caught or not (the alias hop's catch once hid one).
+      expect(refusals.filter(r => FIXED_READS.includes(r.split(' ')[0]!))).toEqual([]);
       if (backend === 'rust') {
-        // The Rust engine has no raw SQL, which the answer's coverage reads need: the call refuses before any read or
-        // write, so no page's last_retrieved_at moves.
-        const { isError, content } = result as { isError?: boolean; content: Array<{ text: string }> };
-        expect(isError).toBe(true);
-        const envelope = JSON.parse(content[0]!.text) as { code?: string; reason?: string; message?: string };
-        expect({ code: envelope.code, reason: envelope.reason }).toEqual({ code: 'engine_capability_missing', reason: 'raw_sql' });
-        expect(envelope.message).toBe(capabilityMissing('raw_sql', tool).message);
-        expect(bumps).toEqual([]);
+        // No raw SQL for the answer's ranking and coverage reads: the call refuses before its first write, so no
+        // page's last_retrieved_at moves and no eval capture is written.
+        expect(refusals).toEqual(RUST_CAUGHT[`${tool} ${JSON.stringify(args)}`]!);
+        expect(writes).toEqual([]);
         expect(after).toEqual(before);
-        // The harness counts a typed refusal by its error; the envelope above is the one dispatch returned.
-        throw capabilityMissing('raw_sql', tool);
+        expectRustRefusal(result, tool);
       }
+      expect(refusals).toEqual([]);
+      const text = JSON.stringify(result);
       expect(text).not.toContain('engine_capability_missing');
       expect(text).toContain('notes/widgets');
       expect(text).not.toContain(PRIVATE);
-      expect(bumps.length).toBeGreaterThan(0);
+      expect(writes).toContain('bumpPageRetrievals');
       expect(after).toEqual({ 'notes/gears': true, 'notes/widgets': true });
+      return comparable(result);
+    });
+  });
+}
+
+/**
+ * With embeddings off, stdio `query` and plain `search` for a term no page holds, a frontmatter alias, and a
+ * case-sensitive declared alias in both cases. Keyword `search` and the trusted local caller's reads answer on Rust as
+ * on master, with member refusals caught on the way, so they are pinned in rust-empty-keyless-read.test.ts instead.
+ */
+const KEYLESS_READS = ['zzyzxqat', 'sprocketworks', 'marko', 'Marko'].flatMap(q => [
+  ['query', { query: q, expand: false }],
+  ['search', { query: q }],
+] as const);
+
+/** The member refusals the Rust engine catches before it refuses each keyless read below; rows add the content flags. */
+const RUST_KEYLESS_CAUGHT: Record<string, string[]> = {
+  'query {"query":"zzyzxqat","expand":false}': ['executeRaw <- namedEntity', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"zzyzxqat"}': ['resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'query {"query":"sprocketworks","expand":false}': ['executeRaw <- namedEntity', 'getContentFlagsByPageIds <- stampContentFlags', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"sprocketworks"}': ['getContentFlagsByPageIds <- stampContentFlags', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'query {"query":"marko","expand":false}': ['executeRaw <- namedEntity', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"marko"}': ['resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'query {"query":"Marko","expand":false}': ['executeRaw <- namedEntity', 'resolveCaseSensitiveAliases <- resolveQueryEntities'],
+  'search {"query":"Marko"}': ['resolveCaseSensitiveAliases <- resolveQueryEntities'],
+};
+
+for (const [tool, args] of KEYLESS_READS) {
+  parityTest(`MCP stdio ${tool} ${JSON.stringify(args)} with embeddings off answers as on PGLite; on Rust it refuses as on master and writes nothing`, {
+    methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'replaceDerivedAliases', 'setConfig', 'listPrefixSampledPages'], requires: 'raw_sql',
+  }, async (engine, backend) => {
+    return inHome(async () => {
+      await seedNotes(engine);
+      // The Rust store cannot hold a derived alias row (replaceDerivedAliases needs the pages capability); the Rust
+      // arm refuses before it reads, so only the SQL arms need the row.
+      if (backend !== 'rust') {
+        await engine.replaceDerivedAliases('notes/gears', 'default', [{ alias_norm: 'marko', alias_text: 'Marko', origin: 'declared', case_sensitive: true }] as never);
+      }
+      await engine.setConfig('embedding_disabled', 'true');
+      const before = await retrieved(engine);
+      const { result, writes, refusals } = await dispatchWatched(engine, backend, tool, args);
+      expect(refusals.filter(r => FIXED_READS.includes(r.split(' ')[0]!))).toEqual([]);
+      if (backend === 'rust') {
+        // Master refused these on searchKeyword (the store page policy without the caller tiers).
+        expect(refusals).toEqual(RUST_KEYLESS_CAUGHT[`${tool} ${JSON.stringify(args)}`]!);
+        expect(writes).toEqual([]);
+        expect(await retrieved(engine)).toEqual(before);
+        expectRustRefusal(result, tool);
+      }
+      expect(refusals).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain('engine_capability_missing');
       return comparable(result);
     });
   });
