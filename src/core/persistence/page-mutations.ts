@@ -65,6 +65,7 @@ import { perCallWriteSource } from '../access/attest-sources.ts';
 import type { GuestSource } from '../guests/sources.ts';
 import { admitGuestOperation, assertGuestFrontmatter, assertGuestReaders, GUEST_NOTE_INTENT_KEY, guestPageImmutable, guestSourcesUnreadable, refuseRemoteGuestDelete, schemaBehindGuests } from '../guests/admission.ts';
 import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
+import { stampReplyHiddenSources, stampReplyReads } from './page-reply-policy.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
@@ -624,6 +625,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     () => ctx.engine.getConfig('sync.write_through'),
     async () => !source.local_path && sourceId === 'default' ? ctx.engine.getConfig('sync.repo_path') : null,
   ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null];
+  await stampReplyReads(ctx, intent, authority.remote, sourceId);
   // A put by a page's exact decomposed spelling is refused, never written to a composed twin (legacy-slug-put.ts).
   if (input.operation === 'put_page' && input.managedFileImport !== true) await refuseLegacySpelling(ctx, sourceId, p.slug, slug);
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
@@ -658,6 +660,7 @@ export async function preparePageAdmission(ctx: OperationContext,
         at => remoteTargetHidden(ctx.engine, true, sourceId, at)) : undefined;
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, readsAsMember, target.edits, target.within, undefined, undefined, hiddenSources);
       else applyPageSectionEdit(snapshot.page, snapshot.tags, readsAsMember, target.section, undefined, undefined, hiddenSources);
+      stampReplyHiddenSources(intent, hiddenSources);
     } else {
       // D3/D7: a segmented body's citation blocks can cross segment boundaries, so a remote edit refuses (named
       // reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it.

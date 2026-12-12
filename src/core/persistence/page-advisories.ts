@@ -1,5 +1,5 @@
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
-import { remoteTargetHidden, storedWriterCannotRead } from './page-visibility.ts';
+import { remoteTargetHidden } from './page-visibility.ts';
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -28,8 +28,7 @@ import { findSimilarPages } from '../similar-pages.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { readFix } from '../ops/op-fix.ts';
 import {
-  currentCallerAccess,
-  isPrivatePageForCaller,
+  appliesHiddenCitationPolicy, currentCallerAccess, isPrivatePageForCaller,
   ownerFenceView,
   requestRemotePolicy,
   resolveExcludePrivatePages,
@@ -53,6 +52,7 @@ import type { WriterReadPolicy } from '../engine-sql/remote-links.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { MEMORY_CONFIRM_SCOPE } from '../trust/confirm.ts';
 import { hasScope } from '../scope.ts';
+import { replyCannotRead, replyExcludesPrivate, replyReadsAsMember } from './page-reply-policy.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { normalizeSlug } from '../utils.ts';
@@ -975,9 +975,9 @@ async function scanDanglingLinksForCommittedWrite(
         // takes/private-facts fences + heldRowsForCaller omitRows) before scanning links.
         let visibleTruth = committedPage.compiled_truth;
         let visibleTimeline = committedPage.timeline ?? '';
-        if (ctx.remote !== false) {
+        if (appliesHiddenCitationPolicy(ctx)) {
           const fenceOwner = ownerFenceView(readHolders(ctx));
-          const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, {
+          const omitRows = await heldRowsForCaller(ctx.engine, true, {
             sourceId: committedPage.source_id,
             slug: committedPage.slug,
             compiled_truth: committedPage.compiled_truth,
@@ -1382,7 +1382,7 @@ async function similarPagesAdvisory(engine: BrainEngine, row: WriteRequest, page
   // #6276: off by default, so the default path sends no statement; on Postgres the check runs with JIT off (its
   // correlated visibility subplans cross the JIT cost threshold on larger brains and compile on every call).
   if (!/^(true|1|yes|on)$/i.test((await engine.getConfig('put_page.similar_pages').catch(() => null))?.trim() ?? '')) return undefined;
-  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', excludePrivate: row.authority.excludePrivate ?? row.authority.remote };
+  const input = { sourceId: row.source_id, slug: row.slug, title: page.title ?? '', excludePrivate: replyExcludesPrivate(row) };
   const found = engine.kind === 'postgres'
     ? await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL jit = off'); return findSimilarPages(tx, input); })
     : await findSimilarPages(engine, input);
@@ -1460,11 +1460,11 @@ export function pageNoopAdvisories(row: WriteRequest): Record<string, unknown> {
 }
 /** Optional lint reads are outside publication locks; its bounded result is retained in the receipt. */
 export async function preparePageAdvisories(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null) {
-  const visible = row.authority.remote ? { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth),
+  const asMember = replyReadsAsMember(row);
+  const visible = asMember ? { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth),
     timeline: sanitizeRemoteBody(page.timeline ?? '') } : page;
-  if (row.authority.remote) for (const column of ['compiled_truth', 'timeline'] as const) {
-    visible[column] = await filterSourceBlocks(engine, row.source_id, visible[column] ?? '',
-      at => storedWriterCannotRead(engine, row.authority, row.source_id, at, row.authority.ownerReads ?? !!row.authority.ownerWrite));
+  if (asMember) for (const column of ['compiled_truth', 'timeline'] as const) {
+    visible[column] = await filterSourceBlocks(engine, row.source_id, visible[column] ?? '', at => replyCannotRead(engine, row, at));
   }
   // Remote writes never persist caller-dependent DB link-existence verdicts into persistence_requests.outcome:
   // live dangling_links enforces the caller's full read policy (minTrust, needs_rederive, memberFloorScope).
@@ -1473,10 +1473,10 @@ export async function preparePageAdvisories(engine: BrainEngine, row: WriteReque
     sourceId: row.source_id,
     noLog: true,
     page: visible,
-    excludePrivate: row.authority.excludePrivate ?? row.authority.remote,
-    canReadQuarantined: !row.authority.remote || hasScope(row.authority.scopes, 'admin') || hasScope(row.authority.scopes, MEMORY_CONFIRM_SCOPE),
-    skipTargetLookup: row.authority.remote === true,
-    ...(!row.authority.remote
+    excludePrivate: replyExcludesPrivate(row),
+    canReadQuarantined: !asMember || (row.authority.remote === true && (hasScope(row.authority.scopes, 'admin') || hasScope(row.authority.scopes, MEMORY_CONFIRM_SCOPE))),
+    skipTargetLookup: asMember,
+    ...(!asMember
       ? {
           isTargetAvailable: async (slug: string, explicitSourceId?: string): Promise<boolean> => {
             const target = await engine.getPage(slug, { sourceId: explicitSourceId ?? row.source_id });
