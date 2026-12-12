@@ -21,6 +21,33 @@ export interface CaseRecord {
   notCompared: readonly string[];
   /** The capability the case declared with `requires`, when the Rust arm lacks it: the documented unsupported option. */
   unsupportedOption?: string;
+  /** The capabilities that name the refusal a `refused` case ended on (the members it called that Rust does not serve, and `requires`). */
+  refusedBy?: readonly string[];
+}
+
+/** What one file's cases prove about the members the store serves. */
+export interface MethodProof {
+  /** Served members a case called and whose Rust result was compared with the reference. */
+  credited: string[];
+  /** Served members called only in a case that ended on a named typed refusal: refused, not passed. */
+  refused: string[];
+  /** Served members a case declares that are neither credited nor refused. */
+  unproven: string[];
+}
+
+/** The proof of one file's cases (the rule of `methodsWithoutProof`, until the stricter rule replaces it). */
+export function methodProof(cases: readonly CaseRecord[], isServed: (method: string) => boolean = (m) => rustRefusal(m) === null): MethodProof {
+  const credited = new Set<string>();
+  for (const c of cases) {
+    if (c.outcome === 'refused') {
+      if (c.unsupportedOption === undefined) continue;
+      const called = new Set(c.called);
+      for (const method of c.declared) if (called.has(method)) credited.add(method);
+      continue;
+    }
+    for (const method of c.declared) credited.add(method);
+  }
+  return { credited: [...credited].filter(isServed).sort(), refused: [], unproven: methodsWithoutProof(cases, isServed) };
 }
 
 /**
