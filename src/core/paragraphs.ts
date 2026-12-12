@@ -798,7 +798,8 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
         const next = cSeq[end + 1];
         const right = numeric && next && !next.value && !next.entity && !STOP.has(next.lower) && !TEMPORAL_ADVERBS.has(next.lower) ? next.lower : null;
         const hasRightAttr = right !== null && (ATTR_ACRONYMS.has(right) || (right.length >= 3 && !STOP.has(right)));
-        const headingPossessiveUnit = hasRightAttr && ctx.some(t => t.lower === 'has' || t.lower === 'have' || t.lower === 'had');
+        const headingPossessiveUnit = hasRightAttr && ctx.length >= 2 && (ctx[1]!.lower === 'has' || ctx[1]!.lower === 'have' || ctx[1]!.lower === 'had')
+          && ctx.slice(2).every(t => t.lower === 'about' || t.lower === 'over' || t.lower === 'under' || t.lower === 'only' || t.lower === 'just');
         if (headingAnchored && !headingPossessiveUnit && ctx.length > 0 && ctx[0]!.entity && ctx.every(t => t.entity || STOP.has(t.lower))) continue;
         const hasAttrWord = ctx.some(t => !t.entity && (t.attrWord || ATTR_ACRONYMS.has(t.lower) || (t.lower.length >= 3 && !STOP.has(t.lower))))
           || hasRightAttr;

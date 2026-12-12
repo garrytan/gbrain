@@ -692,5 +692,11 @@ describe('#10298 targeted Japanese punctuation and fullwidth ASCII grounding', (
     expect(normForGrounding('café').includes(normForGrounding('cafe'))).toBe(false);
     expect([...numericFacts('2020、2021年に売上は増えた')].sort()).toEqual(['2020', '2021']);
     expect([...numericFacts('100､200の試料と３，９９１ V')].sort()).toEqual(['100', '200', '3991']);
+    expect([...numericFacts('結果は10。50人が参加した。')].sort()).toEqual(['10', '50']);
+    expect([...numericFacts('値は１０。５０と１００、５００だった。')].sort()).toEqual(['10', '100', '50', '500']);
+    // Substring fallback in unsupportedNumericClaims must not assemble amounts across Japanese list commas or sentence stops.
+    expect(unsupportedNumericClaims('The budget was 100,500.', [groundSource('/t/ja.md', 'user: 予算は100、500ドルだった。')])).toEqual(['100,500']);
+    expect(unsupportedNumericClaims('The amount was $10.50.', [groundSource('/t/ja.md', 'user: 結果は10。50人が参加した。')])).toEqual(['$10.50']);
+    expect(unsupportedNumericClaims('The value was $3,991.', [groundSource('/t/ja.md', 'user: 測定値は３，９９１ Vであった。')])).toEqual([]);
   });
 });

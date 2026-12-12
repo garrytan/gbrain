@@ -321,6 +321,8 @@ describe('extract_atoms persists provenance, not claims (#4706)', () => {
 
     // Rejection controls: stops vs commas, exponents, diacritics, voiced kana, dropped math/markup, and twins stay refused.
     expect(locateQuote('測定値は3.991 V。', '測定値は3,991 V。')).toBeNull();
+    expect(locateQuote('結果は10。50人が参加した。', '結果は10.50人が参加した。')).toBeNull();
+    expect(locateQuote('予算は100、500ドルだった。', '予算は100,500ドルだった。')).toBeNull();
     expect(locateQuote('測定値は３，９９１ V．', '測定値は3.991 V。')).toBeNull();
     expect(locateQuote('値は10²である。', '値は102である。')).toBeNull();
     expect(locateQuote('指数は10⁻¹である。', '指数は10-1である。')).toBeNull();

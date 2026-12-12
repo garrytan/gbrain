@@ -348,6 +348,8 @@ describe('textClaims', () => {
     expect(textClaims('It is 36.', cobalt, { headingEntity: true })).toEqual([]);
     expect(textClaims('It has 36 employees.', cobalt, { headingEntity: false })).toEqual([]);
     expect(textClaims('It was 3 days ago.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It has been 3 days.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It had been 2 weeks.', cobalt, { headingEntity: true })).toEqual([]);
     expect(textClaims('It is 100% clear.', cobalt, { headingEntity: true })).toEqual([]);
     expect(textClaims('Beta Corp has 36 employees.', cobalt, { headingEntity: true })).toEqual([]);
   });

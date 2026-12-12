@@ -240,8 +240,7 @@ function foldForGrounding(s: string, withMap: boolean, tolerant = false, markup 
     else if (ch === '‘' || ch === '’' || ch === 'ʼ') ch = "'";
     else if (ch === '“' || ch === '”') ch = '"';
     else if (ch === '–' || ch === '—' || ch === '−') ch = '-';
-    else if (ch === '。' || ch === '｡') ch = '.';
-    else if (ch === '、' || ch === '､') ch = ',';
+    else if ((ch === '。' || ch === '｡' || ch === '、' || ch === '､') && !(out.length > 0 && /[0-9]/.test(out[out.length - 1]!) && /[0-9\uff10-\uff19]/.test(s[idx] ?? ''))) ch = ch === '。' || ch === '｡' ? '.' : ',';
     else if (ch === '･') ch = '・';
     // #4706: models render '…' as three dots; every emitted unit maps to its original index.
     else if (ch === '…') ch = '...';
@@ -573,7 +572,7 @@ function canonNumber(n: number): string {
  */
 export function numericFacts(text: string): Set<string> {
   const out = new Set<string>();
-  const s = normForGrounding(text.replace(/[、､]/g, ' '));
+  const s = normForGrounding(text);
   for (const m of s.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(k|mm|m|bn|b|thousand|million|billion)?(?![a-z])/g)) {
     const base = Number.parseFloat(m[1].replace(/,/g, ''));
     if (!Number.isFinite(base)) continue;
