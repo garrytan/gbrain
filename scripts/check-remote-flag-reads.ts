@@ -422,7 +422,7 @@ function isValueUse(id: ts.Identifier): boolean {
   if (ts.isVariableDeclaration(p)) return p.name !== id;
   if (ts.isBindingElement(p)) return p.name !== id && p.propertyName !== id;
   if (ts.isPropertyAssignment(p)) return p.name !== id;
-  if (ts.isPropertyAccessExpression(p)) return p.name === id;
+  if (ts.isPropertyAccessExpression(p)) return p.name === id || (p.expression === id && ['call', 'apply', 'bind'].includes(p.name.text)); // isRemoteCaller.call(null, ctx) is a use of the function
   return true;
 }
 
