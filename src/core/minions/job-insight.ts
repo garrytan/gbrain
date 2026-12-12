@@ -145,6 +145,10 @@ export async function describeJobs(engine: BrainEngine, jobs: MinionJob[], opts:
   if (jobs.length === 0) return out;
   const owner = opts.owner ?? null;
   const ids = jobs.map(j => j.id);
+  // readDatabaseClock reads clock_timestamp(), where master read now(). Outside a transaction the two agree; inside
+  // one, now() is the transaction start and clock_timestamp() is the wall clock. No caller runs this in a
+  // transaction (commands/jobs list.ts, get.ts printJob via get.ts and wait.ts, ops/jobs.ts on ctx.engine); a
+  // caller that adds one reads ages from the wall clock, not the transaction start.
   const now = new Date(await engine.readDatabaseClock()).getTime();
 
   const waiting = jobs.filter(j => j.status === 'waiting');
