@@ -728,7 +728,6 @@ src/core/brain-repo-durability.ts#resolveFilingRules	catch_empty	2
 src/core/brain-resolver.ts#brainRoutingArgs	catch_empty	1
 src/core/brain-resolver.ts#readDotfileWalk	catch_empty	1
 src/core/brain-score-recommendations.ts#computeRecommendations	catch_empty	1
-src/core/brain-writer.ts#listSources	capability_refusal_swallowed	1
 src/core/brainstorm/checkpoint.ts#gcStaleCheckpoints	catch_empty	1
 src/core/brainstorm/checkpoint.ts#listRuns	catch_empty	1
 src/core/brainstorm/orchestrator.ts#loadCalibrationContext	capability_refusal_swallowed	1

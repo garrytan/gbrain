@@ -1171,7 +1171,7 @@ readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	3	no	yes	yes	serves
-readDoctorSources	sources	yes	5	no	yes	yes	serves
+readDoctorSources	sources	yes	6	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
 listPendingRoster	sources	yes	3	no	yes	yes	serves
@@ -1668,7 +1668,7 @@ replaceDerivedAliases	sync_aliases	yes	10	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	14	no	yes	yes	serves
+getConfig	config	yes	15	no	yes	yes	serves
 setConfig	config	yes	37	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves

@@ -186,6 +186,7 @@ test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-carry-journal.test.ts
+test/engine-parity/c1-carry-migrations.test.ts
 test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
