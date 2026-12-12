@@ -92,12 +92,12 @@ export interface WithdrawalDateRow { row_num: number; withdrawn_at: Date }
 export async function listFactWithdrawalDates(exec: LegacyUnscopedRead, sourceId: string, claims: readonly WithdrawalClaimRow[], subject: string | null): Promise<WithdrawalDateRow[]> {
   if (!claims.length) return [];
   const rows = await exec.executeRaw<{ row_num: number; withdrawn_at: Date | string }>(
-    `WITH incoming AS MATERIALIZED (SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v2(i.claim) AS fp_v2,
+    `WITH incoming AS MATERIALIZED (SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp,
         gbrain_fact_fingerprint_v1(i.claim) AS fp_v1, i.row_num
         FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
       SELECT incoming.row_num, min(w.withdrawn_at) AS withdrawn_at FROM incoming
       JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
-        AND w.fact_hash IN (incoming.fp,incoming.fp_v2,incoming.fp_v1)
+        AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
         AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
       GROUP BY incoming.row_num`,
     [sourceId, JSON.stringify(claims.map(c => ({ row_num: c.row_num, claim: c.claim, visibility: c.visibility }))), subject],
