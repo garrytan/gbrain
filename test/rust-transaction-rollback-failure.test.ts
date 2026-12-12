@@ -22,6 +22,10 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { openRustEngine, type RustEngine, type RustTransactionScope } from '../src/core/rust-engine.ts';
 import { endOptimisticTransactions, runOptimisticTransaction } from '../src/core/rust-engine/optimistic-transaction.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
+import { listenServed } from '../src/core/rust-engine/served/listener.ts';
+import { connectServedEngine } from '../src/core/rust-engine/served/engine.ts';
+import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { loadRustArmAddon, removeBrainDir, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath());
@@ -189,6 +193,74 @@ describe('the single-writer transaction: a failed rollback', () => {
       expect(await brain.transaction(async () => 'next')).toBe('next');
     } finally {
       state.fail = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+});
+
+// Round 23, mu-172: a savepoint the store could not roll back left the nested call ending with the callback's own error, which
+// reads as a clean rollback, and over the wire the client's rollback was answered ok.
+describe('a nested transaction whose savepoint rollback failed', () => {
+  async function open() {
+    const addon = await loadRustArmAddon();
+    const state = { fail: false };
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class FailingBrain extends Real {}
+    Object.defineProperty(FailingBrain.prototype, 'rollbackSavepoint', {
+      async value(this: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) {
+        await (Real.prototype as Record<string, (...a: unknown[]) => Promise<unknown>>).rollbackSavepoint!.apply(this, args);
+        if (state.fail) throw rollbackFailure();
+      },
+    });
+    const engine = openRustEngine({ addon: Object.create(addon, { Brain: { value: FailingBrain } }), databasePath: mkdtempSync(join(tmpdir(), 'gbrain-savepoint-failure-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    return { engine, brain: engine as unknown as BrainEngine, state };
+  }
+
+  /** Runs one nested transaction that throws `boom` inside an outer one, and reports how the nested call and the outer one ended. */
+  async function nestedFailure(brain: BrainEngine, state: { fail: boolean }, boom: Error) {
+    let nested: unknown;
+    const outer = await failure(() => brain.transaction(async (tx) => {
+      state.fail = true;
+      nested = (await failure(() => tx.transaction(async () => { throw boom; }))).error;
+      state.fail = false;
+    }));
+    return { nested: nested as { code?: string; cause?: unknown; message?: string }, outer: outer.error as { code?: string } };
+  }
+
+  test.skipIf(!HAVE_ADDON)('in process: the nested call ends with the rollback failure, the callback error as its cause, and nothing commits', async () => {
+    const { engine, brain, state } = await open();
+    try {
+      const boom = new Error('the nested callback failed');
+      const { nested, outer } = await nestedFailure(brain, state, boom);
+      expect({ code: nested.code, cause: nested.cause === boom, outer: outer.code }).toEqual({ code: 'rust_store_unreadable', cause: true, outer: 'internal_error' });
+    } finally {
+      state.fail = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+
+  test.skipIf(!HAVE_ADDON)('over the wire: the client\'s nested call ends with the rollback failure, not a clean rollback', async () => {
+    const { engine, brain, state } = await open();
+    const TOKEN = 'gbrain_savepoint_failure_owner_token';
+    await brain.setConfig(OWNER_TOKEN_IDS_CONFIG_KEY, JSON.stringify(['tok-1']));
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-savepoint-failure-sock-'));
+    const owner = { principal: { kind: 'legacy_token', id: 'tok-1' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null, attest: null };
+    const server = (await serveOwnerEngine(brain, join(dir, 'owner.sock'), { served: { verify: { verify: async (_e: unknown, token: string) => { if (token === TOKEN) return { ...owner }; throw new Error('Invalid token'); } }, transactions: () => true, log: () => {} } as never }))!;
+    const listener = await listenServed(server, { host: '127.0.0.1', port: 0 });
+    const client = { kind: 'rust', capabilities: new Set<string>() };
+    const undo = await connectServedEngine(client, { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN });
+    try {
+      const boom = new Error('the nested callback failed');
+      const { nested } = await nestedFailure(client as unknown as BrainEngine, state, boom);
+      expect({ code: nested.code, cause: nested.cause === boom }).toEqual({ code: 'rust_store_unreadable', cause: true });
+    } finally {
+      state.fail = false;
+      undo();
+      await listener.close();
+      await server.close();
       await engine.disconnect();
       removeBrainDir(engine.databasePath);
     }
