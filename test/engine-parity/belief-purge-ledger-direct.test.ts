@@ -176,3 +176,74 @@ parityTest('belief purge reaches events recorded under a purged claim\'s legacy 
   expect(carriersAfter).toEqual(['fact:control']);
   return { rewritten, beforePurge, marked, again, afterPurge, carriersAfter };
 }));
+// readLegacyClaimFingerprints: the claims among the input whose pre-v353 fingerprint (v2) differs from the current one and
+// names an event of the source whose stored `fact` (else `claim`) has the claim's current fingerprint, each as
+// `{ claim, fingerprint: v2 }`, in input order, a repeated claim repeated. Rust serves it with the purge path's matcher
+// (WithdrawalMatcher current / locale_v2, as redactPurgedBeliefKeys' legacyClaims). A refusal on Rust fails the case.
+async function served<T>(backend: string, run: () => Promise<T>): Promise<T> {
+  try { return await run(); } catch (error) {
+    if (backend === 'rust' && (error as { code?: string }).code === 'engine_capability_missing') {
+      throw new Error(`readLegacyClaimFingerprints must be served on Rust, got: ${(error as Error).message}`);
+    }
+    throw error;
+  }
+}
+parityTest('legacy claim fingerprints name each claim an event recorded under its pre-v353 fingerprint, in input order', {
+  methods: ['computeFactFingerprints', 'readLegacyClaimFingerprints'],
+}, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
+  const { current, legacy } = await claimFingerprints(engine, backend);
+  const value = (claim: string, key: 'fact' | 'claim') => JSON.stringify({ [key]: claim, context: 'old context' });
+  const [a85, e1680, g85] = LEGACY_CLAIMS as [string, string, string];
+  const [plainFp] = await engine.computeFactFingerprints(['Plain claim.']);
+  await seed(engine, backend, inc => [
+    event(inc, 1, { subject_key: 'fact:legacy-85', claim_fp: legacy[0], value: value(a85, 'fact'), value_hash: 'h1' }),
+    event(inc, 2, { subject_key: 'fact:legacy-1680', claim_fp: legacy[1], value: value(e1680, 'fact'), value_hash: 'h2' }),
+    event(inc, 3, { subject_kind: 'take', subject_key: 'take:legacy', event_type: 'take.asserted', claim_fp: legacy[2], value: value(g85, 'claim'), value_hash: 'h3' }),
+    // an ASCII claim's v2 is its current fingerprint: never named, whatever its events
+    event(inc, 4, { subject_key: 'fact:plain', claim_fp: plainFp, value: value('Plain claim.', 'fact'), value_hash: 'h4' }),
+  ]);
+  const read = (claims: string[]) => served(backend, () => engine.readLegacyClaimFingerprints('default', claims));
+  const rows = await read([g85, a85, 'Plain claim.', a85, e1680]);
+  if (backend === 'pglite') {
+    // PGLite's C.UTF-8 fold is its current fingerprint: no claim has a legacy one, so nothing is named.
+    expect(legacy).toEqual(current);
+    expect(rows).toEqual([]);
+  } else {
+    // Postgres (en_US.utf8) and Rust answer the same bytes: the pinned v2 of each claim, in input order.
+    expect(rows).toEqual([
+      { claim: g85, fingerprint: RUST_V2[g85]! },
+      { claim: a85, fingerprint: RUST_V2[a85]! },
+      { claim: a85, fingerprint: RUST_V2[a85]! },
+      { claim: e1680, fingerprint: RUST_V2[e1680]! },
+    ]);
+  }
+  // Every legacy-recorded event is reached by the claim's current fingerprint or a named legacy one, on every arm.
+  const reach = LEGACY_CLAIMS.map((claim, i) => [current[i], ...rows.filter(r => r.claim === claim).map(r => r.fingerprint)].includes(legacy[i]!));
+  const another = await served(backend, () => engine.readLegacyClaimFingerprints('missing', [a85, e1680, g85]));
+  const empty = await read([]);
+  const plain = await read(['Plain claim.', ' Plain claim. ']);
+  // Which claims are named depends on the arm's fold (above, pinned per arm); every named fingerprint is the claim's legacy one.
+  const namedAreLegacy = rows.every(r => r.fingerprint === legacy[LEGACY_CLAIMS.indexOf(r.claim)]);
+  return { reach, namedAreLegacy, another, empty, plain };
+}));
+parityTest('legacy claim fingerprints need the claim in the stored value, a stored value and the named source', {
+  methods: ['computeFactFingerprints', 'readLegacyClaimFingerprints'],
+}, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
+  const { legacy } = await claimFingerprints(engine, backend);
+  const value = (claim: string, key: 'fact' | 'claim') => JSON.stringify({ [key]: claim, context: 'old context' });
+  const [a85, e1680, g85] = LEGACY_CLAIMS as [string, string, string];
+  await createSource(engine, backend, 'other');
+  await seed(engine, backend, inc => [
+    // the v2 of A85, but the stored fact is another claim
+    event(inc, 1, { subject_key: 'fact:wrong-value', claim_fp: legacy[0], value: value('Unrelated claim.', 'fact'), value_hash: 'h1' }),
+    // the v2 of E1680 on an event with no stored value (a purged event)
+    event(inc, 2, { subject_key: 'fact:purged', claim_fp: legacy[1], value: null, value_hash: null, purged: true }),
+    // the v2 of G85 and its claim, but in another source
+  ]);
+  await seed(engine, backend, inc => [
+    event(inc, 3, { source_id: 'other', source_incarnation: inc, subject_kind: 'take', subject_key: 'take:other', event_type: 'take.asserted', claim_fp: legacy[2], value: value(g85, 'claim'), value_hash: 'h3' }),
+  ]);
+  const rows = await served(backend, () => engine.readLegacyClaimFingerprints('default', [a85, e1680, g85]));
+  expect(rows).toEqual([]);
+  return rows;
+}));

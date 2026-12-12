@@ -14,7 +14,11 @@
 //!   has the claim's current fingerprint, are matched too, with every fact and take event of their
 //!   subject keys (`legacySubjectKeysSql`). A Rust store holds such events when a shadow seed, shadow
 //!   follow or restore copies them from an upgraded Postgres brain (`insertBeliefEvents` keeps the
-//!   caller's `claim_fp`). `readLegacyClaimFingerprints` itself still answers none.
+//!   caller's `claim_fp`).
+//! - `readLegacyClaimFingerprints`: with the same matcher, each claim (input order, a repeated
+//!   claim repeated) whose v2 fingerprint differs from its current one and names an event of the
+//!   source with a value whose `fact` (else `claim`) has the claim's current fingerprint, as
+//!   `{ claim, fingerprint: v2 }` (engine-sql/belief-ledger.ts; any subject kind, as the SQL).
 //! - `listBeliefCarrierEvents`, `readBeliefEventValue`, `rewriteBeliefEventFields`,
 //!   `rechainBeliefPriorHash`: the carrying-field redaction's keyset read, value read, rewrite (the
 //!   prior hash stays only while an earlier event of the subject has it as value hash) and the
@@ -88,6 +92,14 @@ pub struct RedactPurgedKeys {
     pub claim_fps: Vec<String>,
     pub lifetimes: Vec<String>,
     pub legacy_claims: Vec<String>,
+}
+
+/// `readLegacyClaimFingerprints`' argument.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyClaimQuery {
+    pub source_id: String,
+    pub claims: Vec<String>,
 }
 
 /// `rewriteBeliefEventFields`' argument: `value` is canonical JSON text.
@@ -204,6 +216,50 @@ fn legacy_subject_keys(
         }
     }
     Ok(keys)
+}
+
+/// `readLegacyClaimFingerprints`: each claim, in input order, whose v2 fingerprint differs from its current one and is the
+/// `claim_fp` of an event of the source with a value whose `fact` (else `claim`) has the claim's current fingerprint, with
+/// that v2 fingerprint. Any subject kind counts, as in the SQL's `EXISTS`.
+fn legacy_claim_fingerprints(
+    read: &dyn KvRead,
+    events: &[(Vec<u8>, EventRecord)],
+    claims: &[String],
+) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    if claims.is_empty() {
+        return Ok(out);
+    }
+    let matcher = WithdrawalMatcher::load(read)?;
+    let folds: Vec<(String, String)> = claims
+        .iter()
+        .map(|claim| (matcher.current(claim), matcher.locale_v2(claim)))
+        .collect();
+    let wanted: BTreeSet<&str> = folds
+        .iter()
+        .filter(|(current, v2)| v2 != current)
+        .map(|(_, v2)| v2.as_str())
+        .collect();
+    // (v2, current fingerprint of the stored claim) of every event that can answer
+    let mut recorded: BTreeSet<(String, String)> = BTreeSet::new();
+    for (_, rec) in events {
+        let (Some(fp), Some(_)) = (rec.claim_fp.as_deref(), rec.value.as_ref()) else {
+            continue;
+        };
+        if !wanted.contains(fp) {
+            continue;
+        }
+        let text = field_text(&rec.value, "fact").or_else(|| field_text(&rec.value, "claim"));
+        if let Some(text) = text {
+            recorded.insert((fp.to_owned(), matcher.current(&text)));
+        }
+    }
+    for (claim, (current, v2)) in claims.iter().zip(folds) {
+        if v2 != current && recorded.contains(&(v2.clone(), current)) {
+            out.push(json!({ "claim": claim, "fingerprint": v2 }));
+        }
+    }
+    Ok(out)
 }
 
 /// The source's event with `id`, with its key.
@@ -683,6 +739,17 @@ impl Store {
         Ok(out)
     }
 
+    /// `readLegacyClaimFingerprints`: the claims recorded under their pre-v353 fingerprint in the source (see
+    /// [`legacy_claim_fingerprints`]).
+    pub fn read_legacy_claim_fingerprints(&self, q: &LegacyClaimQuery) -> Result<Vec<Value>> {
+        if q.claims.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = self.read()?;
+        let events = source_events(&*read, &q.source_id)?;
+        legacy_claim_fingerprints(&*read, &events, &q.claims)
+    }
+
     /// `listKnownBeliefSubjectKeys`: the keys among `keys` with an event in the source, in key order.
     pub fn list_known_belief_subject_keys(
         &self,
@@ -1106,6 +1173,83 @@ mod tests {
         assert!((1..=4).all(|id| !event(&store, id).purged));
         assert_eq!(redact(&store, &["Plain claim"], &[A85, "Plain claim"]), 1);
         assert!(purged(&store, 4) && !event(&store, 3).purged);
+    }
+
+    fn legacy_read(store: &Store, source: &str, claims: &[&str]) -> Vec<Value> {
+        store
+            .read_legacy_claim_fingerprints(&LegacyClaimQuery {
+                source_id: source.into(),
+                claims: claims.iter().map(|c| (*c).to_owned()).collect(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn legacy_claim_fingerprints_name_claims_in_input_order_with_the_purge_matcher() {
+        let store = store();
+        assert!(legacy_read(&store, "default", &[A85]).is_empty());
+        legacy(&store, 1, "fact", "f85", A85_V2, "fact", A85);
+        legacy(&store, 2, "take", "t85", G85_V2, "claim", G85);
+        // any subject kind answers, as the SQL's EXISTS (the purge itself redacts fact and take events only)
+        legacy(&store, 3, "link", "l1680", E1680_V2, "fact", E1680);
+        // A1680's v2 is A85's current fingerprint; an A85 value under it is not A1680's legacy event
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A1680_V2),
+                ..ev(4, "fact", "f85b", Some(&fact_value("fact", A85)))
+            },
+        );
+        let row = |claim: &str, fp: &str| json!({ "claim": claim, "fingerprint": fp });
+        assert_eq!(
+            legacy_read(
+                &store,
+                "default",
+                &[G85, A85, "Plain claim", A85, A1680, E1680]
+            ),
+            vec![
+                row(G85, G85_V2),
+                row(A85, A85_V2),
+                row(A85, A85_V2),
+                row(E1680, E1680_V2)
+            ]
+        );
+        assert!(legacy_read(&store, "default", &[]).is_empty());
+        assert!(legacy_read(&store, "other", &[A85, G85, E1680]).is_empty());
+    }
+
+    #[test]
+    fn legacy_claim_fingerprints_need_a_stored_value_with_the_claim_in_the_named_source() {
+        let store = store();
+        // the v2 of A85 over another claim, the v2 of E1680 with no value, the v2 of G85 in another source
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A85_V2),
+                ..ev(1, "fact", "wrong", Some(&fact_value("fact", "Unrelated")))
+            },
+        );
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(E1680_V2),
+                ..ev(2, "fact", "empty", None)
+            },
+        );
+        insert(
+            &store,
+            &Ev {
+                source: "other",
+                incarnation: INC2,
+                claim_fp: Some(G85_V2),
+                ..ev(3, "take", "t85", Some(&fact_value("claim", G85)))
+            },
+        );
+        assert!(legacy_read(&store, "default", &[A85, E1680, G85]).is_empty());
+        assert_eq!(
+            legacy_read(&store, "other", &[G85]),
+            vec![json!({ "claim": G85, "fingerprint": G85_V2 })]
+        );
     }
 
     #[test]
