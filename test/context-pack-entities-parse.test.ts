@@ -88,6 +88,20 @@ beforeAll(async () => {
     title: '[Draft] Q1',
     compiled_truth: 'Bracket-prefixed synthetic project page.',
   });
+  await engine.putPage('projects/quoted-q1-report', {
+    type: 'project',
+    title: '["Q1"] Report',
+    compiled_truth: 'Quoted bracket-tag synthetic project page.',
+  });
+  await engine.putPage('projects/todo-fix', {
+    type: 'project',
+    title: '[{TODO}] Fix',
+    compiled_truth: 'Braced bracket-tag synthetic project page.',
+  });
+  await engine.addTimelineEntry('companies/comma-inc', {
+    date: new Date().toISOString().slice(0, 10),
+    summary: 'Acme, Inc. quarterly kickoff completed.',
+  });
 });
 
 afterAll(async () => {
@@ -181,6 +195,34 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
     expect(wikiCsv.isError).toBe(false);
     expect(wikiCsv.body.entities).toEqual(['[[Alice Example]]', 'Acme Example']);
 
+    const quotedTag = await callMcp('context_pack', {
+      entities: '["Q1"] Report',
+    });
+    expect(quotedTag.isError).toBe(false);
+    expect(quotedTag.body.entities).toEqual(['["Q1"] Report']);
+    expect((quotedTag.body.cards as Array<{ slug: string }>).map(c => c.slug))
+      .toEqual(['projects/quoted-q1-report']);
+
+    const singleQuotedTagCsv = await callMcp('context_pack', {
+      entities: "['24] Budget, Acme Example",
+    });
+    expect(singleQuotedTagCsv.isError).toBe(false);
+    expect(singleQuotedTagCsv.body.entities).toEqual(["['24] Budget", 'Acme Example']);
+
+    const bracedTag = await callMcp('context_pack', {
+      entities: '[{TODO}] Fix',
+    });
+    expect(bracedTag.isError).toBe(false);
+    expect(bracedTag.body.entities).toEqual(['[{TODO}] Fix']);
+    expect((bracedTag.body.cards as Array<{ slug: string }>).map(c => c.slug))
+      .toEqual(['projects/todo-fix']);
+
+    const yearTagCsv = await callMcp('context_pack', {
+      entities: '[2025] Q1, Acme Example',
+    });
+    expect(yearTagCsv.isError).toBe(false);
+    expect(yearTagCsv.body.entities).toEqual(['[2025] Q1', 'Acme Example']);
+
     const nativeComma = await callMcp('context_pack', {
       entities: ['Acme, Inc.', 'people/alice-example'],
     });
@@ -197,10 +239,18 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
       `["${sentinel}",]`,
       `['${sentinel}', 'companies/acme-example']`,
       `["${sentinel}"], companies/acme-example`,
+      `["${sentinel}"] , companies/acme-example`,
+      `["${sentinel}"] ["companies/acme-example"]`,
       '[',
       ' [ ',
       '[123]',
       '[123, null]',
+      `[123,"${sentinel}"`,
+      `[null,"${sentinel}",]`,
+      `[,"${sentinel}"]`,
+      `[["${sentinel}"]`,
+      '[[123]',
+      '[[]',
       `["${sentinel}", null]`,
       `[{"slug":"${sentinel}"}]`,
       `[{"slug":"${sentinel}"`,
@@ -234,10 +284,13 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
     });
     expect(okDelta.isError).toBe(false);
     expect(validateAgainstSchema(okDelta.body, RESPONSE_SCHEMAS.delta)).toEqual([]);
+    expect((okDelta.body.threads as Array<{ slug?: string; text?: string }>).some(
+      t => t.slug === 'companies/comma-inc' && t.text?.includes('quarterly kickoff'),
+    )).toBe(true);
 
     const badDelta = await callMcp('delta', {
       since: '2000-01-01T00:00:00Z',
-      entities: '["people/alice-example"',
+      entities: '[null,"people/alice-example",]',
     });
     expect(badDelta.isError).toBe(true);
     expect(badDelta.body.error).toBe('invalid_params');
@@ -250,8 +303,16 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
     expect(parseOpArgs(op, ['--entities', '[Draft] Q1,Acme Example'])).toEqual({
       entities: '[Draft] Q1,Acme Example',
     });
-    expect(() => parseOpArgs(op, ['--entities', '[{"slug":"people/alice-example"'])).toThrow(
-      '--entities requires a comma-separated string or a JSON array of strings.',
-    );
+    expect(parseOpArgs(op, ['--entities', '["Q1"] Report'])).toEqual({
+      entities: '["Q1"] Report',
+    });
+    expect(parseOpArgs(op, ['--entities', "['24] Budget, Acme"])).toEqual({
+      entities: "['24] Budget, Acme",
+    });
+    for (const badCli of ['[{"slug":"people/alice-example"', '[null,"canary",]', '[123,"canary"', '[["canary"]', '[,"canary"]']) {
+      expect(() => parseOpArgs(op, ['--entities', badCli]), badCli).toThrow(
+        '--entities requires a comma-separated string or a JSON array of strings.',
+      );
+    }
   });
 });

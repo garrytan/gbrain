@@ -24,20 +24,26 @@ export type JsonStringArrayParse =
   | { kind: 'malformed' }
   | { kind: 'not_json_array' };
 
+const CLOSED_BRACKET_TAG_TITLE_RE = /^\[[^,\]]+\]\s+[^\s,\[\]]/;
+const MALFORMED_JSON_ARRAY_RE = /^\[\s*(?:["'{,]|(?:null|true|false|-?\d+(?:\.\d+)?)\s*,|\[\s*(?:["'{,]|(?:null|true|false|-?\d+(?:\.\d+)?)\s*[,\]])|\[\s*\])/;
+
 /**
  * Shared parser for parameters accepting `anyOf: [string[], string]` (CLI
  * `opStructuredValue` and MCP `parseEntityList`). Distinguishes valid JSON
  * string arrays (`'["a","b"]'`, `'[]'`), malformed or non-string JSON arrays
- * (`'["a"'`, `'[123]'`, `"['a']"`, `'['`, `'[{"slug":"a"'`), and literal
- * bracket-prefixed CSV strings (`'[Draft] Q1, Acme'`, `'[[Wiki]]'`).
+ * (`'["a"'`, `'[123]'`, `'[null,"a",]'`, `'[["a"]'`, `"['a']"`, `'['`), and
+ * literal bracket-tag titles or wikilinks (`'[Draft] Q1, Acme'`,
+ * `'["Q1"] Report'`, `"['24] Budget, Acme"`, `'[{TODO}] Fix'`, `'[[Wiki]]'`).
  */
 export function parseJsonStringArray(text: string): JsonStringArrayParse {
-  if (!text.trimStart().startsWith('[')) return { kind: 'not_json_array' };
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('[')) return { kind: 'not_json_array' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(trimmed);
   } catch {
-    if (/^\s*\[\s*["'{]/.test(text) || text.trim() === '[') return { kind: 'malformed' };
+    if (CLOSED_BRACKET_TAG_TITLE_RE.test(trimmed)) return { kind: 'not_json_array' };
+    if (trimmed === '[' || MALFORMED_JSON_ARRAY_RE.test(trimmed)) return { kind: 'malformed' };
     return { kind: 'not_json_array' };
   }
   if (!Array.isArray(parsed) || !parsed.every((v): v is string => typeof v === 'string')) {

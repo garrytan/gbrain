@@ -710,7 +710,7 @@ function parseEntityList(v: unknown, op = 'context_pack'): string[] {
   } else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
     return v.map((x) => x.trim()).filter(Boolean);
   }
-  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array or comma-separated string.');
+  throw verbError('invalid_params', `${op}: entities must be a string array, JSON array of strings, or comma-separated string.`, 'Pass entities as a native string array (["people/alice-example", "companies/acme-example"]), JSON string array, or comma-separated string.');
 }
 
 // #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
