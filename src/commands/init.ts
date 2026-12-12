@@ -114,7 +114,8 @@ async function runInitBranches(args: string[]) {
   // trigger env-detection / picker / fail-loud paths designed for fresh
   // installs.
   if (isMigrateOnly) {
-    assertHostDatabasePath(loadConfig()?.database_path, configPath());
+    const migrateCfg = loadConfig();
+    assertHostDatabasePath(migrateCfg?.database_path, configPath(), migrateCfg ?? undefined);
     return initMigrateOnly({ jsonOutput });
   }
 
@@ -190,7 +191,7 @@ async function runInitBranches(args: string[]) {
   const local = !isThinClient(existing) ? existing : null;
   let keptPglitePath: string | null = null;
   let keptPostgresUrl: string | null = null;
-  const keptEngine = local?.engine;
+  const keptEngine = local?.engine ?? (local?.database_url ? 'postgres' : local?.database_path ? 'pglite' : undefined);
   switch (keptEngine) {
     case 'pglite': if (isPGLite || !isNonInteractive || !effectiveEnvDatabaseUrl()) keptPglitePath = local?.database_path ?? gbrainPath('brain.pglite'); break;
     case 'postgres': if (!isSupabase) keptPostgresUrl = local?.database_url ?? null; break;

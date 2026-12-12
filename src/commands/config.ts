@@ -1,6 +1,6 @@
 import type { GBrainConfig } from '../core/config.ts';
 import { canonicalizeDatabasePath, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
-import { assertActiveSourceForSelection } from '../core/source-default-guard.ts';
+import { setDefaultSourceSafely } from '../core/source-default-guard.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, loadConfigWithEngine } from '../core/config.ts';
@@ -362,7 +362,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   } else {
     value = canonicalizeDatabasePath(value);
     cfg.database_path = value;
-    cfg.engine = 'pglite';
+    cfg.engine = priorEngine === 'rust' ? 'rust' : 'pglite';
     delete cfg.database_url;
   }
   saveConfig(cfg);
@@ -1370,13 +1370,16 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         );
         process.exit(1);
       }
-      try { await assertActiveSourceForSelection(engine, value, { target: 'default' }); }
+      try { await setDefaultSourceSafely(engine, value); }
       catch (error) {
         if (!(error instanceof OperationError)) throw error;
         const json = tail.includes('--json');
         if (!json) console.error(`Error [${error.code}]: ${error.message}\nFix: ${error.suggestion}`);
         (await import('../cli/cli-error.ts')).exitCliError(error, 'config', { json, stderr: json });
       }
+      if (tail.includes('--json')) console.log(JSON.stringify({ key, value }));
+      else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
+      return;
     }
 
     // v0.42.42.0 (#2139): validate spend.posture at set time so a typo

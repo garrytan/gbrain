@@ -16,7 +16,7 @@
  * Dependency-light on purpose: server.ts imports it on every boot.
  */
 import { existsSync } from 'node:fs';
-import { databasePathRelativeError, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../core/database-path.ts';
 import { renderAction, toAgentError, toolErrorResult, type Action, type Decision, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -72,7 +72,7 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   const cfg = loadConfig();
   const now = Date.now();
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
-  if (isLegacyRelativeDatabasePath(cfg.database_path)) return { reason: 'database_path_relative', config_path: cfgPath, brain_path: cfg.database_path, checked_at: now };
+  if (usesLocalDatabasePath(cfg) && isLegacyRelativeDatabasePath(cfg.database_path)) return { reason: 'database_path_relative', config_path: cfgPath, brain_path: cfg.database_path, checked_at: now };
   const dataDir = brainPathFor(cfg);
   if (!dataDir) return null;
   // A configured brain that is not there (unmounted drive, moved folder) is never recreated empty here.
@@ -148,8 +148,8 @@ function ownerPhrase(state: StatusModeState): string {
 }
 
 /** One sentence naming the cause plainly (lock owner, brain path, config path). */
-export function statusHeadline(state: StatusModeState): string {
-  if (state.reason === 'database_path_relative') return databasePathRelativeError({ brainId: 'host', storedPath: state.brain_path ?? '', configPath: state.config_path }).message;
+export function statusHeadline(state: StatusModeState, t: StatusTransport = 'stdio'): string {
+  if (state.reason === 'database_path_relative') return databasePathRelativeError({ brainId: 'host', storedPath: state.brain_path ?? '', configPath: state.config_path, remote: t === 'http' }).message;
   if (state.reason === 'lock_held') return `This brain (${state.brain_path ?? 'its data directory'}) is open in ${ownerPhrase(state)}, so this server cannot open it.${concurrentSession(state) ? ` ${CONCURRENT_OK}` : ''}`;
   if (state.reason === 'config_unreadable') return `The gbrain config at ${state.config_path} exists but cannot be read (invalid JSON or unreadable), so this server cannot open a brain.`;
   if (state.reason === 'brain_unopenable') return `The brain at ${state.brain_path ?? 'its configured path'} exists, but its writer lock file next to it cannot be opened (a read-only or unmounted drive, or permissions), so this server cannot open it.`;

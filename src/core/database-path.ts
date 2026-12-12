@@ -15,7 +15,22 @@ export function canonicalizeDatabasePath(rawPath: string, opts: { cwd?: string; 
 }
 
 export function isLegacyRelativeDatabasePath(storedPath: string | null | undefined, platform?: NodeJS.Platform): boolean {
-  return typeof storedPath === 'string' && storedPath.trim().length > 0 && !isHostAbsolutePath(storedPath.trim(), platform);
+  if (typeof storedPath !== 'string' || storedPath.length === 0) return false;
+  if (storedPath === 'memory://' || storedPath === ':memory:') return false;
+  if (storedPath.trim().length === 0) return true;
+  return !isHostAbsolutePath(storedPath, platform);
+}
+
+export function usesLocalDatabasePath(cfg: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null | undefined): boolean {
+  if (!cfg || cfg.database_url) return false;
+  const kind = cfg.engine;
+  switch (kind) {
+    case 'postgres': return false;
+    case 'pglite':
+    case 'rust':
+    case undefined: return true;
+    default: { const unreachable: never = kind; return unreachable; }
+  }
 }
 
 const verify = { argv: ['gbrain', 'doctor', '--only', 'database_path_relative', '--json'] };
@@ -36,7 +51,7 @@ export function databasePathRelativeError(opts: {
   if (opts.remote === true) return remoteDatabasePathRelativeError();
   const host = opts.brainId === 'host';
   const where = host ? opts.configPath ?? '~/.gbrain/config.json' : `mount "${opts.brainId}" in ${opts.mountsPath ?? '~/.gbrain/mounts.json'}`;
-  const kind = isForeignAbsolutePath(opts.storedPath.trim(), opts.platform) ? 'a foreign-OS path, absolute on another operating system but not on this host' : 'relative';
+  const kind = isForeignAbsolutePath(opts.storedPath, opts.platform) ? 'a foreign-OS path, absolute on another operating system but not on this host' : 'relative';
   const message = `The database_path "${opts.storedPath}" for ${where} is ${kind}. ${noEffects}`;
   const why = 'Resolving this path against the current directory could select the wrong database. Confirm the location of the existing store before changing it.';
   const absolutePath = { name: 'ABSOLUTE_PATH', how: 'Confirm the absolute path of the intended database directory on this host.' };
@@ -57,6 +72,7 @@ export function databasePathRelativeError(opts: {
   });
 }
 
-export function assertHostDatabasePath(storedPath: string | null | undefined, configPath: string): void {
+export function assertHostDatabasePath(storedPath: string | null | undefined, configPath: string, cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string }): void {
+  if (cfg && !usesLocalDatabasePath(cfg)) return;
   if (storedPath && isLegacyRelativeDatabasePath(storedPath)) throw databasePathRelativeError({ brainId: 'host', storedPath, configPath });
 }

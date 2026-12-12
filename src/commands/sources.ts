@@ -33,9 +33,9 @@
  *   - MCP tool-def regen for full source-scoping of all ops (part of Step 2+5)
  */
 
-import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'fs';
+import { readFileSync, statSync, writeFileSync, unlinkSync, existsSync } from 'fs';
 import { exitCliError } from '../cli/cli-error.ts';
-import { activeDefaultArchivedWarning, assertActiveSourceForSelection, readConfiguredDefaultSource } from '../core/source-default-guard.ts';
+import { activeDefaultArchivedWarning, assertActiveSourceForSelection, readConfiguredDefaultSource, setDefaultSourceSafely } from '../core/source-default-guard.ts';
 import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
@@ -924,12 +924,16 @@ export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise
   console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint(id));
 }
 
+function parseSourceIdArg(args: string[], usage: string, allowedFlags: readonly string[]): { id: string; json: boolean; dryRun: boolean } {
+  const unknown = args.find(a => a.startsWith('-') && !allowedFlags.includes(a));
+  if (unknown) { console.error(`Unknown flag: ${unknown}\nUsage: ${usage}`); process.exit(2); }
+  const id = args.find(a => !a.startsWith('-'));
+  if (!id) { console.error(`Usage: ${usage}`); process.exit(2); }
+  return { id, json: args.includes('--json'), dryRun: args.includes('--dry-run') };
+}
+
 async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args.find(a => !a.startsWith('-')), json = args.includes('--json');
-  if (!id) {
-    console.error('Usage: gbrain sources archive <id>');
-    process.exit(2);
-  }
+  const { id, json, dryRun } = parseSourceIdArg(args, 'gbrain sources archive <id> [--dry-run] [--json]', ['--json', '--dry-run']);
 
   if (id === 'default') {
     console.error('Error: cannot archive the "default" source.');
@@ -941,6 +945,14 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
   if (!impact) {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
+  }
+
+  if (dryRun) {
+    const warning = activeDefaultArchivedWarning(id, await readConfiguredDefaultSource(engine));
+    if (warning) console.error(`Warning: ${warning.message}`);
+    if (json) console.log(JSON.stringify({ id, dry_run: true, archived: false, ...impact, ...(warning ? { notices: [warning] } : {}) }));
+    else console.log(`[dry-run] Would archive source "${id}" (${impact.pageCount} page(s)); no changes made.`);
+    return;
   }
 
   const result = await softDeleteSource(engine, id);
@@ -1111,31 +1123,20 @@ async function runRename(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: default ─────────────────────────────────────
 
 async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args.find(a => !a.startsWith('-')), json = args.includes('--json');
-  if (!id) {
-    console.error('Usage: gbrain sources default <id>');
-    process.exit(2);
-  }
-  try { await assertActiveSourceForSelection(engine, id, { target: 'default' }); }
+  const { id, json } = parseSourceIdArg(args, 'gbrain sources default <id> [--json]', ['--json']);
+  try { await setDefaultSourceSafely(engine, id); }
   catch (error) { exitCliError(error, 'sources', { json }); }
-  // Stored in the config table (not sources.config, because it's a brain-
-  // level preference not a per-source setting).
-  await engine.setConfig('sources.default', id);
   console.log(json ? JSON.stringify({ source_id: id, default: id }) : `Default source set to "${id}".`);
 }
 
 // ── Subcommand: attach / detach (CWD dotfile) ──────────────
 
 async function runAttach(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args.find(a => a !== '--json'), json = args.includes('--json');
-  if (!id) {
-    console.error('Usage: gbrain sources attach <id>');
-    process.exit(2);
-  }
+  const { id, json } = parseSourceIdArg(args, 'gbrain sources attach <id> [--json]', ['--json']);
   validateSourceId(id);
   const cwd = process.cwd();
   const dotfile = join(cwd, '.gbrain-source');
-  const existingPin = existsSync(dotfile) ? readFileSync(dotfile, 'utf8').trim() : null;
+  const existingPin = existsSync(dotfile) && statSync(dotfile).isFile() ? readFileSync(dotfile, 'utf8').trim() : null;
   try { await assertActiveSourceForSelection(engine, id, { target: 'attach', existingPin }); }
   catch (error) { exitCliError(error, 'sources', { json }); }
   writeFileSync(dotfile, id + '\n', 'utf8');

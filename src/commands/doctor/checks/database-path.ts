@@ -1,6 +1,6 @@
 import { getMountsPath, loadMounts } from '../../../core/brain-registry.ts';
 import { configPath, loadConfigFileOnly } from '../../../core/config.ts';
-import { databasePathRelativeError, isLegacyRelativeDatabasePath } from '../../../core/database-path.ts';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../../../core/database-path.ts';
 import type { OperationError } from '../../../core/ops/contract.ts';
 import type { Check } from '../../doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
@@ -8,14 +8,15 @@ import type { DoctorContext, DoctorEntry } from '../context.ts';
 async function runDatabasePath({ remote }: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const failures: OperationError[] = [];
-  const storedPath = loadConfigFileOnly()?.database_path;
+  const fileConfig = loadConfigFileOnly();
+  const storedPath = usesLocalDatabasePath(fileConfig) ? fileConfig?.database_path : undefined;
   if (storedPath && isLegacyRelativeDatabasePath(storedPath)) {
     failures.push(databasePathRelativeError({ brainId: 'host', storedPath, configPath: configPath(), remote }));
   }
   let mountsUnreadable = false;
   try {
     for (const mount of loadMounts()) {
-      if (mount.enabled === false || !mount.database_path || !isLegacyRelativeDatabasePath(mount.database_path)) continue;
+      if (mount.enabled === false || !usesLocalDatabasePath(mount) || !mount.database_path || !isLegacyRelativeDatabasePath(mount.database_path)) continue;
       failures.push(databasePathRelativeError({ brainId: mount.id, storedPath: mount.database_path, mountPath: mount.path, mountsPath: getMountsPath(), remote }));
     }
   } catch {

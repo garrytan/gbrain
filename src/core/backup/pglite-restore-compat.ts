@@ -61,6 +61,12 @@ export async function preflightPgliteRestoreCompat(engine: BrainEngine, compat: 
     if (missing.length) pgliteRestoreUnsupported(opts, reason, missing);
   }
   requireSchema('schema_below_floor', CORE);
+  if (compat.hasTable('shared_skill_state')) {
+    const missing: string[] = [];
+    for (const col of ['execution_token', 'claim_expires_at']) if (!compat.hasCol('persistence_requests', col)) missing.push(`persistence_requests.${col}`);
+    for (const col of ['error_code', 'updated_at']) if (!compat.hasCol('persistence_effects', col)) missing.push(`persistence_effects.${col}`);
+    if (missing.length) pgliteRestoreUnsupported(opts, 'pending_effects_true_up_incompatible', missing);
+  }
   const work = await restoreWork(engine, compat);
   if (work.recovery) throw new AgentInstallError('restore_recovery_required', 'This backup contains unresolved file recovery. Preserve the archive and source installation; reconcile recovery with the current canonical owner and create a new backup before restoring.');
   if (work.requests) {
@@ -73,11 +79,12 @@ export async function preflightPgliteRestoreCompat(engine: BrainEngine, compat: 
   }
 
   const lines = opts.purgeMirrorLines ?? [];
-  const committed = new Set(lines.filter(l => l.kind === 'committed').map(l => l.request));
-  if (!committed.size) return;
-  const intents = lines.filter(l => l.kind === 'intent' && l.recorded_at > opts.archivedAt && committed.has(l.request));
-  if (!intents.length) return;
+  const newerIntents = lines.filter(l => l.kind === 'intent' && l.recorded_at > opts.archivedAt);
+  if (!newerIntents.length) return;
   if (!compat.hasCol('sources', 'incarnation')) pgliteRestoreUnsupported(opts, 'purge_replay_schema_incompatible', ['sources.incarnation']);
+  const committed = new Set(lines.filter(l => l.kind === 'committed').map(l => l.request));
+  const intents = newerIntents.filter(l => committed.has(l.request));
+  if (!intents.length) return;
   const matching = matchingPurgeIntents(intents, await restoreSources(engine));
   if (!matching.length) return;
   const tables = [...PURGES, ...SEGMENTS];

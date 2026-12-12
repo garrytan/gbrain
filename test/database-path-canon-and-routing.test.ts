@@ -25,7 +25,7 @@ import {
 } from '../src/core/database-path.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { statusModeErrorResult, statusPayload, type StatusModeState } from '../src/mcp/status-mode.ts';
+import { statusHeadline, statusModeErrorResult, statusPayload, type StatusModeState } from '../src/mcp/status-mode.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
@@ -210,7 +210,7 @@ describe('database-path unit contract and remote redaction', () => {
     expect(isLegacyRelativeDatabasePath('/var/lib/gbrain/brain.pglite', 'linux')).toBe(false);
     expect(isLegacyRelativeDatabasePath(null, 'linux')).toBe(false);
     expect(isLegacyRelativeDatabasePath(undefined, 'linux')).toBe(false);
-    expect(isLegacyRelativeDatabasePath('   ', 'linux')).toBe(false);
+    expect(isLegacyRelativeDatabasePath('   ', 'linux')).toBe(true);
 
     // Foreign Windows absolute path is NOT host-absolute on POSIX.
     const winPath = 'C:\\Users\\alice-example\\brain.pglite';
@@ -888,5 +888,82 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     );
     expect(escapeRes.exitCode).toBe(0);
     expect(readJsonFile<{ database_path: string }>(cfgPath).database_path).toBe(join(home, '.gbrain', 'brain.pglite'));
+  }, 120_000);
+
+  test('review hardening: direct openers, reinit-pglite, leading-space paths, rust engine preservation, file-only database_path, postgres leftover, and HTTP statusHeadline', async () => {
+    // 1. Leading-space and whitespace-only paths are refused (never trimmed before host-absolute check).
+    expect(isLegacyRelativeDatabasePath(' /srv/brain', 'linux')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('   ', 'linux')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('/srv/brain', 'linux')).toBe(false);
+    expect(isLegacyRelativeDatabasePath('memory://', 'linux')).toBe(false);
+
+    // 2. Direct openers (sources writer status, embeddings enable) and reinit-pglite refuse BEFORE opening/moving anything.
+    const home = makeTempDir('gbrain-w3a-direct-home-');
+    const workDir = makeTempDir('gbrain-w3a-direct-cwd-');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: './legacy.pglite' }));
+
+    const writerRes = await runCli(['sources', 'writer', 'status', '--json'], { home, cwd: workDir });
+    expect(writerRes.exitCode).toBe(3);
+    expect(writerRes.stdout + writerRes.stderr).toContain('database_path_relative');
+    expect(existsSync(join(workDir, 'legacy.pglite'))).toBe(false);
+
+    const embRes = await runCli(['embeddings', 'enable', '--embedding-model', 'openai:text-embedding-3-small', '--json'], { home, cwd: workDir });
+    expect(embRes.exitCode).toBe(3);
+    expect(embRes.stdout + embRes.stderr).toContain('database_path_relative');
+    expect(existsSync(join(workDir, 'legacy.pglite'))).toBe(false);
+
+    // Seed a folder at ./legacy.pglite to prove reinit-pglite refuses BEFORE moving it to .bak.
+    const existingStore = join(workDir, 'legacy.pglite');
+    mkdirSync(existingStore, { recursive: true });
+    writeFileSync(join(existingStore, 'marker.txt'), 'keep');
+    const reinitRes = await runCli(['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'], { home, cwd: workDir });
+    expect(reinitRes.exitCode).toBe(3);
+    expect(reinitRes.stdout + reinitRes.stderr).toContain('database_path_relative');
+    expect(existsSync(join(existingStore, 'marker.txt'))).toBe(true);
+    expect(existsSync(existingStore + '.bak')).toBe(false);
+
+    // 3. config set database_path preserves engine: 'rust'.
+    const rustHome = makeTempDir('gbrain-w3a-rust-cfg-');
+    const rustTarget = join(rustHome, 'store.rust');
+    mkdirSync(join(rustHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(rustHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: './legacy.rust' }));
+    const rustFix = await runCli(['config', 'set', 'database_path', rustTarget], { home: rustHome, cwd: workDir });
+    expect(rustFix.exitCode).toBe(0);
+    expect(readJsonFile<{ engine: string; database_path: string }>(join(rustHome, '.gbrain', 'config.json'))).toMatchObject({
+      engine: 'rust',
+      database_path: rustTarget,
+    });
+
+    // 4. File-only { database_path } without engine still retains custom path and refuses legacy relative path on init.
+    const inferredHome = makeTempDir('gbrain-w3a-inferred-home-');
+    mkdirSync(join(inferredHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(inferredHome, '.gbrain', 'config.json'), JSON.stringify({ database_path: './legacy.pglite' }));
+    const inferredRefuse = await runCli(['init', '--pglite', '--no-embedding', '--non-interactive', '--json'], { home: inferredHome, cwd: workDir });
+    expect(inferredRefuse.exitCode).toBe(3);
+    expect(inferredRefuse.stdout + inferredRefuse.stderr).toContain('database_path_relative');
+
+    // 5. Postgres config with a leftover relative database_path is NOT flagged by doctor database_path_relative.
+    const pgHome = makeTempDir('gbrain-w3a-pg-leftover-');
+    mkdirSync(join(pgHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(pgHome, '.gbrain', 'config.json'), JSON.stringify({
+      engine: 'postgres',
+      database_url: 'postgres://localhost:5432/gbrain',
+      database_path: './stale-pglite',
+    }));
+    const pgDoc = await runCli(['doctor', '--only', 'database_path_relative', '--json'], { home: pgHome, cwd: workDir });
+    const pgReport = JSON.parse(pgDoc.stdout) as { checks: Array<{ name: string; status: string }> };
+    expect(pgReport.checks.find(c => c.name === 'database_path_relative')?.status).toBe('ok');
+
+    // 6. statusHeadline(state, 'http') redacts host paths.
+    const httpHeadline = statusHeadline({
+      reason: 'database_path_relative',
+      config_path: '/secret/home/.gbrain/config.json',
+      brain_path: './secret-rel.pglite',
+      checked_at: Date.now(),
+      recovered: false,
+    }, 'http');
+    expect(httpHeadline).not.toContain('/secret/home');
+    expect(httpHeadline).not.toContain('./secret-rel.pglite');
   }, 120_000);
 });

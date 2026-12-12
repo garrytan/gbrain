@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { hookSessionCwd } from '../session-cwd.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { configDir, type GBrainConfig } from '../config.ts';
+import { configDir, configPath, type GBrainConfig } from '../config.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
-import { loadMounts, type MountEntry } from '../brain-registry.ts';
+import { getMountsPath, loadMounts, type MountEntry } from '../brain-registry.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../pglite-lock.ts';
-import { isLegacyRelativeDatabasePath } from '../database-path.ts';
+import { assertHostDatabasePath, databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../database-path.ts';
 import { resolveSourceIdEngineFree } from '../source-resolver.ts';
 import { opError, opOwnsSource, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
@@ -37,12 +37,18 @@ export function persistenceConfigForBrain(
   brainId: string,
   mounts: readonly MountEntry[],
 ): GBrainConfig | null {
-  if (brainId === 'host') return hostConfig;
+  if (brainId === 'host') {
+    if (hostConfig) assertHostDatabasePath(hostConfig.database_path, configPath(), hostConfig);
+    return hostConfig;
+  }
   const mount = mounts.find(candidate => candidate.id === brainId || candidate.alias === brainId);
   if (!mount || mount.enabled === false) {
     throw opError('invalid_params', `Brain '${brainId}' is not an enabled mount.`,
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
       { fix: readFix('Lists mounted brains with their ids, aliases and enabled state.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
+  }
+  if (usesLocalDatabasePath(mount) && isLegacyRelativeDatabasePath(mount.database_path)) {
+    throw databasePathRelativeError({ brainId: mount.id, storedPath: mount.database_path!, mountsPath: getMountsPath(), mountPath: mount.path });
   }
   return { engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url } as GBrainConfig;
 }

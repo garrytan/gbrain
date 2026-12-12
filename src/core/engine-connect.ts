@@ -674,7 +674,7 @@ export function takeStartupConfigSnapshot(engine: BrainEngine): RequestConfigSna
 export async function connectEngineForServe(hooks: EngineConnectHooks, opts: EngineConnectOptions = {}): Promise<BrainEngine> {
   const config = loadConfig();
   if (!config) throw noBrainError();
-  assertHostDatabasePath(config.database_path, configPath());
+  assertHostDatabasePath(config.database_path, configPath(), config);
   if (isThinClient(config) && !config.database_url) {
     throw opError('requires_local_engine', `This install is a thin client of ${config.remote_mcp!.mcp_url}; it has no local brain to open.`,
       'Run the server on the brain host, or connect this agent to the remote MCP URL.');

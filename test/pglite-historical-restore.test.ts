@@ -767,5 +767,45 @@ describe('PGLite historical backup restore compatibility (I1)', () => {
       }, { forRestore: true });
       await expect(restorePgliteBackup({ archive: arch267, into: into267 })).rejects.toMatchObject({ code: 'restore_target_exists' });
     }, 180_000);
+
+    test('purge_replay_schema_incompatible refuses uncommitted newer purge intent when sources.incarnation is missing', async () => {
+      const { root, dbPath } = await createSchemaHistoryRoot(267);
+      await withPglite(dbPath, async engine => {
+        await engine.executeRaw('ALTER TABLE sources DROP COLUMN incarnation CASCADE');
+      });
+      const outDir = makeTempDir('gbrain-i1-uncommitted-inc-');
+      const archive = join(outDir, 'no-incarnation.gbrain-backup');
+      await createPgliteBackup({ root, output: archive });
+      const archiveSha = hashFile(archive).sha256;
+      const mirrorPath = join(outDir, 'purge-mirror.jsonl');
+      // Only an intent line (no committed marker) recorded after the archive.
+      writeFileSync(
+        mirrorPath,
+        JSON.stringify({
+          kind: 'intent',
+          request: randomUUID(),
+          request_id: randomUUID(),
+          scope: 'fact',
+          source_id: 'acme-example',
+          source_incarnation: randomUUID(),
+          recorded_at: '2099-01-01T00:00:00.000Z',
+        }) + '\n',
+        { mode: 0o600 },
+      );
+
+      const into = join(outDir, 'restored');
+      let caught: unknown;
+      try {
+        await restorePgliteBackup({ archive, into, purgeMirror: mirrorPath });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).code).toBe('pglite_restore_step_unsupported');
+      expect((caught as OperationError).reason).toBe('purge_replay_schema_incompatible');
+      expect((caught as OperationError).message).toContain('sources.incarnation');
+      expect(hashFile(archive).sha256).toBe(archiveSha);
+      expect(existsSync(join(into, '.gbrain'))).toBe(false);
+    }, 120_000);
   });
 });

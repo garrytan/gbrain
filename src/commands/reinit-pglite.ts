@@ -19,7 +19,8 @@ import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-gua
 
 import { existsSync, statSync, rmSync } from 'fs';
 import { dirname } from 'path';
-import { loadConfig, loadConfigFileOnly, gbrainPath } from '../core/config.ts';
+import { configPath, loadConfig, loadConfigFileOnly, gbrainPath } from '../core/config.ts';
+import { assertHostDatabasePath, canonicalizeDatabasePath } from '../core/database-path.ts';
 import { computePlanHash, type PlanSelection } from '../core/consent.ts';
 import { consentGateOrExit } from '../core/consent-cli.ts';
 
@@ -48,10 +49,12 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     );
   }
 
+  // Refuse a legacy relative database_path before any backup move or sidecar removal.
+  if (!opts.customPath) assertHostDatabasePath(cfg.database_path, configPath(), cfg);
   // Resolve the active brain path. `--path` override > config > default.
   const dbPath = opts.customPath
-    || cfg.database_path
-    || gbrainPath('brain.pglite');
+    ? canonicalizeDatabasePath(opts.customPath)
+    : cfg.database_path || gbrainPath('brain.pglite');
 
   assertManagedFilesystemWrite(dbPath);
 

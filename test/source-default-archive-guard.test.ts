@@ -454,4 +454,25 @@ describe('source default & attach archive guard (K2)', () => {
     expect(JSON.parse(attachRes.stdout)).toEqual({ source_id: 'old', attached: attachDir });
     expect(readFileSync(join(attachDir, '.gbrain-source'), 'utf8').trim()).toBe('old');
   }, 120_000);
+
+  test('review hardening: unmanaged sources archive --dry-run does not mutate and sources attach tolerates a directory at .gbrain-source', async () => {
+    const { home, cwd } = cloneSeededBrain();
+    const dryRes = await runCli(['sources', 'archive', '--dry-run', 'beta', '--json'], { home, cwd });
+    expect(dryRes.exitCode).toBe(0);
+    const dryDoc = JSON.parse(dryRes.stdout) as { id: string; dry_run: boolean; archived: boolean; notices?: Array<{ code: string }> };
+    expect(dryDoc.id).toBe('beta');
+    expect(dryDoc.dry_run).toBe(true);
+    expect(dryDoc.archived).toBe(false);
+    expect(dryDoc.notices?.some(n => n.code === 'active_default_archived')).toBe(true);
+    // Confirm beta is still active (sources default beta still succeeds!).
+    const stillActive = await runCli(['sources', 'default', 'beta', '--json'], { home, cwd });
+    expect(stillActive.exitCode).toBe(0);
+
+    // If .gbrain-source is a directory, sources attach old still returns typed archived_source_default instead of EISDIR.
+    const dirDotfileCwd = makeTempDir('gbrain-k2-dir-dotfile-');
+    mkdirSync(join(dirDotfileCwd, '.gbrain-source'));
+    const attachDirErr = await runCli(['sources', 'attach', 'old', '--json'], { home, cwd: dirDotfileCwd });
+    expect(attachDirErr.exitCode).toBe(1);
+    expect(JSON.parse(attachDirErr.stdout)).toMatchObject({ code: 'archived_source_default' });
+  }, 120_000);
 });

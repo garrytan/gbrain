@@ -1,4 +1,4 @@
-import type { SqlExecutor } from './executor.ts';
+import type { RawQuery, SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import {renderFragment,sqlFragment,trustedSql} from './fragment.ts';
@@ -17,6 +17,14 @@ export async function archiveSource(exec: SqlExecutor, sourceId: string, ttlHour
      WHERE id = ${sourceId} AND archived = false
      RETURNING id, name, archived_at, archive_expires_at`);
   const rows = await exec.executeRaw<ArchivedSourceRow>(text, params);
+  return rows[0] ?? null;
+}
+
+export async function readSourceRowForShare(exec: RawQuery, sourceId: string): Promise<{ id: string; archived?: boolean } | null> {
+  const rows = await exec.executeRaw<{ id: string; archived?: boolean }>(
+    'SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived FROM sources WHERE id = $1 FOR SHARE',
+    [sourceId],
+  );
   return rows[0] ?? null;
 }
 

@@ -1,4 +1,6 @@
 import { isHostAbsolutePath } from './path-confine.ts';
+import { configPath } from './config.ts';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath } from './database-path.ts';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 
@@ -11,6 +13,9 @@ export async function constructEngine(config: EngineConfig): Promise<BrainEngine
   const engineType = config.engine || 'postgres';
   switch (engineType) {
     case 'pglite': {
+      if (isLegacyRelativeDatabasePath(config.database_path)) {
+        throw databasePathRelativeError({ brainId: 'host', storedPath: config.database_path!, configPath: configPath() });
+      }
       const { PGLiteEngine } = await import('./pglite-engine.ts');
       return new PGLiteEngine();
     }
