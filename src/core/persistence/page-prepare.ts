@@ -1081,7 +1081,7 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
 
 /** A remote caller's refusal names the line, never a key: keys can be private, and the receipt keeps the message. */
 const remoteSafeRefusal = (row: WriteRequest, refusal: ContentRefusal): ContentRefusal =>
-  row.authority.remote && refusal.code === 'invalid_frontmatter' ? { ...refusal, key: undefined, message: frontmatterHoldMessageWithoutKeys(refusal.message) } : refusal;
+  replyReadsAsMember(row) && refusal.code === 'invalid_frontmatter' ? { ...refusal, key: undefined, message: frontmatterHoldMessageWithoutKeys(refusal.message) } : refusal;
 
 const frontmatterRefusalError = (refusal: ContentRefusal) => contentRefusalError(refusal,
   `Correct ${refusal.line !== undefined ? `frontmatter line ${refusal.line}${refusal.key ? ` (key "${refusal.key}")` : ''}` : 'the frontmatter'}: one line per key with its whole value quoted, then submit the corrected content with a new request_id.`,
@@ -1346,9 +1346,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   ]) as [Awaited<ReturnType<typeof prepareCanonicalProjections>> | undefined, Record<string, unknown>,
     Awaited<ReturnType<typeof prepareAutomaticLinks>> | undefined, PreparedMutation['file'], Awaited<ReturnType<typeof prepareCoreGuard>> | null];
   // #6188 (D12): what Tier 1 rewrote; a remote caller is never told about the takes fence it cannot read (preserved verbatim).
-  const shownFixes = (ready.result.fences_normalized ?? []).filter(fix => !row.authority.remote || fix.fence !== 'takes');
+  const shownFixes = (ready.result.fences_normalized ?? []).filter(fix => !replyReadsAsMember(row) || fix.fence !== 'takes');
   const fencesNormalized = shownFixes.length ? { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: shownFixes,
-    writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: row.authority.remote }) } : {};
+    writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: replyReadsAsMember(row) }) } : {};
   const file = target && fenceRepair ? { ...target, commit: fenceRepairCommit(relative(target.root, target.path).split(sep).join('/'), fenceRepair.classes, fenceRepair.tier) } : target;
   enterClaimStep(clock, 'publication_mode', undefined, 'db');
   const [mintMode, databaseOnly] = await pipelined(together, [
