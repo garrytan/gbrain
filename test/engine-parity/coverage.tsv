@@ -909,7 +909,7 @@ readOAuthClientReceiptGrant	receipt_client_direct	yes	2	no	yes	yes	serves
 countPendingWakeForgets	wake_reads_direct	yes	3	no	yes	yes	serves
 listWakeWatches	wake_reads_direct	yes	4	no	yes	yes	serves
 deleteOauthRefreshToken	oauth_refresh_direct	yes	1	no	yes	yes	serves
-readOauthRefreshTokenForUpdate	oauth_refresh_direct	yes	2	no	yes	yes	serves
+readOauthRefreshTokenForUpdate	oauth_refresh_direct	yes	3	no	yes	yes	serves
 oauthClientHoldsAuthorization	oauth_authorization_direct	yes	2	no	yes	yes	serves
 listTimelineHistoryPages	timeline_history_direct	yes	2	no	yes	yes	serves
 setOauthClientReadSharedRevision	oauth_client_state_direct	yes	1	no	yes	yes	serves
@@ -1024,7 +1024,7 @@ readSyncAdmissionSettingRow	admission_setting_direct	yes	2	no	yes	yes	serves
 advanceSyncCheckpoint	source_checkpoint_direct	yes	2	no	yes	yes	serves
 listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
-listFenceHoldRows	fence_holds_direct	yes	7	no	yes	yes	serves
+listFenceHoldRows	fence_holds_direct	yes	9	no	yes	yes	serves
 lockGenerationKey	fence_holds_direct	yes	3	no	yes	yes	serves
 readFactPreimages	fact_preimages_direct	yes	8	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
@@ -1069,7 +1069,7 @@ listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readOpenPassWork	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	3	no	yes	yes	serves
-readLiveGenerationRow	generation_reads_direct	yes	5	no	yes	yes	serves
+readLiveGenerationRow	generation_reads_direct	yes	7	no	yes	yes	serves
 readGenerationRestored	generation_reads_direct	yes	2	no	yes	yes	serves
 clearTieHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
 listHeldGenerationRows	generation_reads_direct	yes	6	no	yes	yes	serves
@@ -1377,7 +1377,7 @@ readReflexLiveKeys	reflex_reads	yes	2	no	yes	yes	refuses:pages
 readReflexPages	reflex_reads	yes	3	no	yes	yes	refuses:pages
 insertTrustProposal	trust_proposals	yes	3	no	yes	yes	refuses:pages
 getTrustProposal	trust_proposals	no	0	no	-	-	-
-listTrustProposals	trust_proposals	yes	1	no	yes	yes	refuses:pages
+listTrustProposals	trust_proposals	yes	2	no	yes	yes	refuses:pages
 setEffectTransactionLimits	remote_links	no	0	no	-	-	-
 readOwnedLinks	remote_links	no	0	no	-	-	-
 deleteOwnedLinks	remote_links	no	0	no	-	-	-
@@ -1718,7 +1718,7 @@ hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
-readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
+readPersistenceBrainId	import_guards	yes	6	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	4	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
