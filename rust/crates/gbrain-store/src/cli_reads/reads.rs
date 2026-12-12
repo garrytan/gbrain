@@ -16,7 +16,6 @@ use super::pg_text::{
     btrim, fm_text, fm_value, is_pg_space, like_contains, pg_lower, regex_char_matches,
     timestamptz_text,
 };
-use crate::alias_fanout_reads::reject_nul;
 use crate::aliases::alias_row_slugs;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::chunks::{read_chunks, read_segment_view, segmented};
@@ -26,6 +25,7 @@ use crate::generations::page_marked;
 use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
+use crate::pg_input::no_nul_pg;
 use crate::sources::read_source;
 use crate::{Store, keys};
 use serde::{Deserialize, Serialize};
@@ -673,22 +673,17 @@ impl Store {
         &self,
         input: &ExactIdentityInput,
     ) -> Result<Vec<ExactIdentityRow>> {
-        const MEMBER: &str = "listExactIdentityCandidates";
-        let policy = private_policy(&input.remote, MEMBER)?;
+        let policy = private_policy(&input.remote, "listExactIdentityCandidates")?;
         let limit = row_count(input.limit, "LIMIT")?;
         let probes = &input.probes;
-        reject_nul(
-            MEMBER,
-            [&probes.title_raw]
-                .into_iter()
-                .chain(&probes.title_keys)
-                .chain(&probes.basenames)
-                .chain(&probes.alias_keys)
-                .chain(&probes.emails)
-                .chain(&probes.phones)
-                .chain(&input.source_ids)
-                .map(String::as_str),
-        )?;
+        std::iter::once(&probes.title_raw)
+            .chain(&probes.title_keys)
+            .chain(&probes.basenames)
+            .chain(&probes.alias_keys)
+            .chain(&probes.emails)
+            .chain(&probes.phones)
+            .chain(&input.source_ids)
+            .try_for_each(|text| no_nul_pg(&[text]))?;
         let read = self.read()?;
         let mut sources = Sources::new(&*read);
         let raw_key = pg_lower(&probes.title_raw);
