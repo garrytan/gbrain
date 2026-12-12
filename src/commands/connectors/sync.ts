@@ -24,6 +24,7 @@ import { connectorProviderNames, isConnectorProviderName } from '../../core/conn
 import { loadCredential } from '../../core/connectors/credentials.ts';
 import { autoSyncKey, connectorSourceKey, isTruthy, sourceIdKey } from '../../core/connectors/config-keys.ts';
 import { connectorTargetArgv } from '../../core/connectors/failed-ledger.ts';
+import { clearConfigKeyAtomically } from '../../core/engine-sql/config.ts';
 import { buildConnectorSyncJobPayload } from '../../core/connectors/job-payload.ts';
 import { MAX_CONNECTOR_REQUESTS_PER_RUN } from '../../core/connectors/client.ts';
 import { parseDurationSeconds } from '../../core/sync-concurrency.ts';
@@ -118,8 +119,9 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
     throw syncUsageError('Cancel a repair separately from a sync or preview.', { argv: ['gbrain', 'connectors', 'sync', '--help'], inputs: [] });
   }
   const sourceId = flags.source ?? ((await engine.getConfig(sourceIdKey())) || 'default');
-  const selectedBrain = getCliOptions().brain ?? dispatch.dbMarkerBrainId?.() ?? brainRoutingArgs()[1];
-  const brainId = selectedBrain === 'host' ? undefined : selectedBrain;
+  const explicitBrain = getCliOptions().brain ?? undefined;
+  const selectedBrain = explicitBrain ?? dispatch.dbMarkerBrainId?.() ?? brainRoutingArgs()[1];
+  const brainId = explicitBrain ?? (selectedBrain === 'host' ? undefined : selectedBrain);
 
   // Resolve the target provider set.
   let providers: ConnectorProviderName[];
@@ -156,14 +158,13 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
   for (const p of providers) {
     if (flags.cancelRepair) {
       const key = connectorSourceKey(p, sourceId, 'repair');
-      const cancelled = !!(await engine.getConfig(key));
-      if (cancelled) await engine.setConfig(key, '');
+      const cancelled = await clearConfigKeyAtomically(engine, key);
       results.push({ provider: p, source_id: sourceId, status: cancelled ? 'cancelled' : 'no_active_repair', cancelled, repair_active: false });
       if (!flags.json) console.log(`${p} (${sourceId}): ${cancelled ? 'Cancelled repair.' : 'No active repair.'}`);
       continue;
     }
     if (flags.background && !flags.dryRun) {
-      const submitted = await submitBackground(engine, p, sourceId, flags);
+      const submitted = await submitBackground(engine, p, sourceId, brainId, flags);
       if (submitted) {
         results.push(submitted);
         continue;
@@ -177,6 +178,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
         provider: p,
         sourceId,
         brainId,
+        explicit: !flags.all,
         full: flags.full,
         dryRun: flags.dryRun,
         limit: flags.limit,
@@ -207,6 +209,7 @@ async function submitBackground(
   engine: BrainEngine,
   provider: ConnectorProviderName,
   sourceId: string,
+  brainId: string | undefined,
   flags: SyncFlags,
 ) {
   if (engine.kind !== 'postgres') {
@@ -216,7 +219,7 @@ async function submitBackground(
   const { MinionQueue } = await import('../../core/minions/queue.ts');
   const { defaultTimeoutMsFor } = await import('../../core/minions/handler-timeouts.ts');
   const queue = new MinionQueue(engine);
-  const payload = buildConnectorSyncJobPayload({ ...flags, provider, sourceId, explicit: !flags.all });
+  const payload = buildConnectorSyncJobPayload({ ...flags, provider, sourceId, brainId, explicit: !flags.all });
   const job = await queue.add(
     'connector-sync',
     payload,

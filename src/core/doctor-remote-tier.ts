@@ -120,6 +120,13 @@ export function parseRequestedToolDefs(raw: unknown): { ok: true; tools: Map<str
   return { ok: true, tools: parsed };
 }
 
+const VALID_DOCTOR_STATUSES = new Set(['healthy', 'degraded', 'warnings', 'unhealthy']);
+
+function isValidDoctorReport(v: unknown): v is { status: string; checks: unknown[] } {
+  if (!isPlainRecord(v)) return false;
+  return typeof v.status === 'string' && VALID_DOCTOR_STATUSES.has(v.status) && Array.isArray(v.checks);
+}
+
 function isValidBandsResult(v: unknown): v is BandsResult {
   if (!isPlainRecord(v)) return false;
   if (!isPlainRecord(v.capacity) || !isPlainRecord(v.write_failures)) return false;
@@ -176,8 +183,14 @@ async function emitRemoteFailure(
   };
 
   if (err instanceof RemoteMcpError) {
-    if (err.reason === 'rate_limited') {
-      const waitS = err.detail?.retry_after_s;
+    const isRateLimited =
+      err.reason === 'rate_limited'
+      || (err.reason === 'network' && err.detail?.status === 429)
+      || (err.reason === 'tool_error' && (err.detail?.code === 'rate_limited' || err.detail?.code === 'too_many_requests'));
+    if (isRateLimited) {
+      const waitS = typeof err.detail?.retry_after_s === 'number' && Number.isFinite(err.detail.retry_after_s)
+        ? err.detail.retry_after_s
+        : undefined;
       const retryMs = waitS !== undefined ? Math.max(1, Math.round(waitS * 1000)) : undefined;
       const opErr = opError(
         'rate_limited',
@@ -367,16 +380,25 @@ export async function runScopedRemoteDoctor(config: GBrainConfig, req: { tier?: 
   }
 
   if (hasAdequateDoctor()) {
+    let rawReport: unknown;
+    let doctorDenied = false;
     try {
-      const report = unpackToolResult<{ status: string; checks: unknown[] }>(
+      rawReport = unpackToolResult<unknown>(
         await callRemoteTool(config, 'run_doctor', { ...(tier ? { tier } : {}), ...(only ? { only: [...only] } : {}) }),
       );
-      if (req.alert) return printAlert(report, json);
-      return print(report, json);
     } catch (e) {
-      if (!(e instanceof RemoteMcpError && isSurfaceOrScopeDenial(e))) {
+      if (e instanceof RemoteMcpError && isSurfaceOrScopeDenial(e)) {
+        doctorDenied = true;
+      } else {
         return emitRemoteFailure(e, 'run_doctor', req);
       }
+    }
+    if (!doctorDenied) {
+      if (!isValidDoctorReport(rawReport)) {
+        return emitMalformedReply('run_doctor', 'run_doctor reply is missing required status or checks fields', req);
+      }
+      if (req.alert) return printAlert(rawReport, json);
+      return print(rawReport, json);
     }
   }
 

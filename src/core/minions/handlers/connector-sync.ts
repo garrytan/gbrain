@@ -37,6 +37,7 @@ export function connectorSyncLockId(provider: string): string {
 interface ConnectorSyncJobParams {
   provider: ConnectorProviderName;
   sourceId: string;
+  brainId?: string;
   full?: boolean;
   embed: boolean;
   windowDays?: number;
@@ -56,9 +57,11 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     throw new Error(`connector-sync: invalid provider '${String(data.provider)}' (expected chatgpt|claude)`);
   }
   const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
+  const brainId = typeof data.brainId === 'string' && data.brainId ? data.brainId : undefined;
   return {
     provider,
     sourceId,
+    brainId,
     full: data.full === true,
     limit: positive(data.limit),
     embed: data.embed === true,
@@ -85,6 +88,7 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
       const result = await runConnectorSync(engine, {
         provider: params.provider,
         sourceId: params.sourceId,
+        brainId: params.brainId,
         full: params.full,
         explicit: params.explicit,
         windowDays: params.windowDays,

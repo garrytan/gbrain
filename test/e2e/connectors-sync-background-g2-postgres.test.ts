@@ -80,9 +80,9 @@ describe('GST-6559 G2: SQL admission fail-closed guard', () => {
   });
 
   test('buildConnectorSyncJobPayload preserves windowDays: 0 and embed booleans cleanly', () => {
-    const a = buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'src-a', windowDays: 30, embed: true, explicit: true });
+    const a = buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'src-a', brainId: 'host', windowDays: 30, embed: true, explicit: true });
     const b = buildConnectorSyncJobPayload({ provider: 'chatgpt', sourceId: 'src-b', windowDays: 0, embed: false, explicit: true });
-    expect(a).toEqual({ provider: 'chatgpt', sourceId: 'src-a', full: false, embed: true, explicit: true, windowDays: 30 });
+    expect(a).toEqual({ provider: 'chatgpt', sourceId: 'src-a', brainId: 'host', full: false, embed: true, explicit: true, windowDays: 30 });
     expect(b).toEqual({ provider: 'chatgpt', sourceId: 'src-b', full: false, embed: false, explicit: true, windowDays: 0 });
   });
 

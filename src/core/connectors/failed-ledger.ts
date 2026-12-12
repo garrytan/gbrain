@@ -125,13 +125,17 @@ export function planConnectorFetch(input: {
       }
       continue;
     }
-    if (stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     const entry = input.failed[stub.id];
-    if (entry && entry.updatedAt === (stub.updatedAt ?? '') && isQuarantined(entry)) {
-      if (isDue(entry, nowIso)) due.push({ stub, at: entry.nextRetryAt ?? '' });
-      else waiting.push(stub.id);
+    if (entry) {
+      if (entry.updatedAt === (stub.updatedAt ?? '') && isQuarantined(entry)) {
+        if (isDue(entry, nowIso)) due.push({ stub, at: entry.nextRetryAt ?? '' });
+        else waiting.push(stub.id);
+        continue;
+      }
+      listed.push(stub);
       continue;
     }
+    if (stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     listed.push(stub);
   }
   if (!input.full) {
@@ -166,7 +170,7 @@ export async function readFailedLedger(engine: BrainEngine, provider: ConnectorP
 }
 
 export const connectorTargetArgv = (sourceId: string, brainId?: string): string[] =>
-  ['--source', sourceId, ...(brainId && brainId !== 'host' ? ['--brain', brainId] : [])];
+  ['--source', sourceId, ...(brainId ? ['--brain', brainId] : [])];
 
 /** The full-repair command a held or pruned failure needs (it re-downloads the whole history; ask first). */
 export const fullSyncArgv = (provider: ConnectorProviderName, sourceId: string, brainId?: string): string[] =>

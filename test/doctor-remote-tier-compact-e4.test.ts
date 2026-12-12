@@ -24,7 +24,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 let server: Server;
 let port: number;
 let listed: Array<{ name: string; inputSchema: Record<string, unknown> }> = [];
-let toolResponder: (name: string, args: unknown) => { status?: number; headers?: Record<string, string>; body?: unknown; delayMs?: number } = () => ({ body: {} });
+let toolResponder: (name: string, args: unknown) => { status?: number; isError?: boolean; headers?: Record<string, string>; body?: unknown; delayMs?: number } = () => ({ body: {} });
 let listMode: 'ok' | 'rate_limit_token' | 'timeout' = 'ok';
 let calls: Array<{ name: string; args: unknown }> = [];
 
@@ -131,7 +131,7 @@ describe('GST-6559 E4: compact remote doctor discovery and distinct error handli
               return;
             }
             const text = typeof resp.body === 'string' ? resp.body : JSON.stringify(resp.body ?? {});
-            return reply({ content: [{ type: 'text', text }] });
+            return reply({ ...(resp.isError ? { isError: true } : {}), content: [{ type: 'text', text }] });
           };
           if (resp.delayMs) setTimeout(send, resp.delayMs);
           else send();
@@ -245,6 +245,37 @@ describe('GST-6559 E4: compact remote doctor discovery and distinct error handli
     expect(doc.code).not.toBe('doctor_tier_unavailable');
     expect(doc.detail).toContain('trace_id=');
     expect(doc.fix?.argv).toEqual(['gbrain', 'remote', 'doctor', '--json']);
+  });
+
+  test('run_doctor returning {} is rejected as malformed_response (exit 1, never silent exit 0)', async () => {
+    listed = [tool('run_doctor', ['tier', 'only'])];
+    toolResponder = () => ({ body: {} });
+    await runScopedRemoteDoctor(cfg(), { tier: 'ops', only: null, json: true, label: '--tier ops' });
+    expect(currentExitCode()).not.toBe(0);
+    const doc = JSON.parse(stdout);
+    expect(doc.code).toBe('internal_error');
+    expect(doc.detail).toContain('reason=malformed_response');
+    expect(doc.detail).toContain('trace_id=');
+  });
+
+  test('MCP tool_error with code=rate_limited AND HTTP 429 on /mcp both classify as rate_limited', async () => {
+    listed = [tool('run_doctor', ['tier', 'only'])];
+    toolResponder = () => ({ isError: true, body: { error: { code: 'rate_limited', message: 'slow down' } } });
+    await runScopedRemoteDoctor(cfg(), { tier: 'ops', only: null, json: true, label: '--tier ops' });
+    expect(currentExitCode()).not.toBe(0);
+    let doc = JSON.parse(stdout);
+    expect(doc.code).toBe('rate_limited');
+    expect(doc.detail).toContain('trace_id=');
+
+    stdout = '';
+    stderr = '';
+    _resetCliExitVerdictForTests();
+    toolResponder = () => ({ status: 429, headers: { 'Retry-After': '7' }, body: 'Too Many Requests' });
+    await runScopedRemoteDoctor(cfg(), { tier: 'ops', only: null, json: true, label: '--tier ops' });
+    expect(currentExitCode()).not.toBe(0);
+    doc = JSON.parse(stdout);
+    expect(doc.code).toBe('rate_limited');
+    expect(doc.detail).toContain('trace_id=');
   });
 
   test('429 rate limit stays rate_limited (not doctor_tier_unavailable) with trace_id', async () => {

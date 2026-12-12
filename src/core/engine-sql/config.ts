@@ -8,6 +8,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
  * Single keys stay on `getConfig` / `getAllConfig`, which honor the request config snapshot.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** The stored `{ key, value }` rows for the named keys, ordered by key; a key with no row is absent. Reads the table, never a request snapshot. */
 export async function getConfigValues(exec: LegacyUnscopedRead, keys: readonly string[]): Promise<Array<{ key: string; value: string }>> {
@@ -22,4 +23,51 @@ export async function getConfigValues(exec: LegacyUnscopedRead, keys: readonly s
 export async function readStoredConfigValue(raw: Pick<BrainEngine, 'executeRaw'>, key: string): Promise<string | null> {
   const [row] = await raw.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key=$1', [key]);
   return row?.value ?? null;
+}
+
+/**
+ * Atomically update a JSON config row only while its stored `field` still equals `expectedValue`.
+ * Serializes against concurrent updates/clears via `SELECT ... FOR UPDATE` inside a transaction on
+ * SQL engines, with a transactional `getConfig` fallback on non-SQL engines.
+ */
+export async function updateConfigIfFieldMatches(
+  engine: BrainEngine,
+  key: string,
+  field: string,
+  expectedValue: string,
+  nextValue: string,
+): Promise<boolean> {
+  return engine.transaction(async (tx) => {
+    let current: string | null = null;
+    try {
+      const [row] = await tx.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key=$1 FOR UPDATE', [key]);
+      current = row?.value ?? null;
+    } catch (err) {
+      if (!isEngineCapabilityRefusal(err)) throw err;
+      current = await tx.getConfig(key);
+    }
+    if (!current) return false;
+    let parsed: Record<string, unknown> | null = null;
+    try { parsed = JSON.parse(current) as Record<string, unknown>; } catch { parsed = null; }
+    if (!parsed || parsed[field] !== expectedValue) return false;
+    await tx.setConfig(key, nextValue);
+    return true;
+  });
+}
+
+/** Atomically clear a non-empty config key inside a transaction, returning whether a value existed. */
+export async function clearConfigKeyAtomically(engine: BrainEngine, key: string): Promise<boolean> {
+  return engine.transaction(async (tx) => {
+    let current: string | null = null;
+    try {
+      const [row] = await tx.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key=$1 FOR UPDATE', [key]);
+      current = row?.value ?? null;
+    } catch (err) {
+      if (!isEngineCapabilityRefusal(err)) throw err;
+      current = await tx.getConfig(key);
+    }
+    if (!current) return false;
+    await tx.setConfig(key, '');
+    return true;
+  });
 }

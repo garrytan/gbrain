@@ -22,6 +22,9 @@ import { runConnectorSync } from '../../src/core/connectors/sync.ts';
 import { runConnectorSyncCmd } from '../../src/commands/connectors/sync.ts';
 import { connectorSourceKey, sourceIdKey, writeConnectorState } from '../../src/core/connectors/config-keys.ts';
 import { saveCredential } from '../../src/core/connectors/credentials.ts';
+import { setCliOptions, parseGlobalFlags, _resetCliOptionsForTest } from '../../src/core/cli-options.ts';
+import { planConnectorFetch } from '../../src/core/connectors/failed-ledger.ts';
+import { updateConfigIfFieldMatches } from '../../src/core/engine-sql/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { chatgptHandler, newFixtureState, startFixture, type FixtureConversation } from '../fixtures/connectors/fixture-server.ts';
 
@@ -355,6 +358,95 @@ describe('GST-6559 G1: source-bound resumable full repair across restart (real P
     const res = await inFlight;
     expect(res.repair_active).toBe(false);
     expect(await engine.getConfig(connectorSourceKey('chatgpt', 'work-src', 'repair'))).toBe('');
+    // Verify atomic CAS refuses stale repairId and rejects replacement collisions.
+    await engine.setConfig(connectorSourceKey('chatgpt', 'work-src', 'repair'), JSON.stringify({ repairId: 'new-id' }));
+    expect(await updateConfigIfFieldMatches(engine, connectorSourceKey('chatgpt', 'work-src', 'repair'), 'repairId', 'old-id', '')).toBe(false);
+    expect(JSON.parse((await engine.getConfig(connectorSourceKey('chatgpt', 'work-src', 'repair')))!).repairId).toBe('new-id');
+    await engine.disconnect();
+  });
+
+  test('explicit --brain host is preserved in resume_command even when GBRAIN_BRAIN_ID=work; foreground --all honors stalled fallback; failed beats stale synced; pending-only exits 1', async () => {
+    const convs: FixtureConversation[] = [
+      { id: 'bh-1', title: 'BH 1', createTime: epoch('2026-10-01T00:00:00Z'), updateTime: epoch('2026-10-01T00:00:00Z'), turns: [{ role: 'user', text: 'u1' }, { role: 'assistant', text: 'a1' }] },
+      { id: 'bh-2', title: 'BH 2', createTime: epoch('2026-10-02T00:00:00Z'), updateTime: epoch('2026-10-02T00:00:00Z'), turns: [{ role: 'user', text: 'u2' }, { role: 'assistant', text: 'a2' }] },
+      { id: 'bh-3', title: 'BH 3', createTime: epoch('2026-10-03T00:00:00Z'), updateTime: epoch('2026-10-03T00:00:00Z'), turns: [{ role: 'user', text: 'u3' }, { role: 'assistant', text: 'a3' }] },
+    ];
+    srv = startFixture(chatgptHandler(newFixtureState(convs)));
+    saveCredential({ provider: 'chatgpt', strategy: 'browser-session', cookie: 'sessionKey=fixture-g1', savedAt: new Date(0).toISOString() });
+
+    // A) Failed ledger takes precedence over stale synced marker on incremental runs.
+    const plan = planConnectorFetch({
+      stubs: [{ id: 'stale-1', updatedAt: '2026-10-01T00:00:00Z' }],
+      synced: { 'stale-1': '2026-10-01T00:00:00Z' },
+      failed: { 'stale-1': { attempts: 1, updatedAt: '2026-10-01T00:00:00Z' } },
+      full: false,
+      nowMs: Date.parse('2026-10-02T00:00:00Z'),
+    });
+    expect(plan.listed.map(s => s.id)).toEqual(['stale-1']);
+    expect(plan.skippedUnchanged).toBe(0);
+
+    // B) Explicit --brain host with GBRAIN_BRAIN_ID=work emits --brain host in resume_command.
+    const engine = new PGLiteEngine();
+    await engine.connect({ database_path: join(tmp, 'brain-host-test') });
+    await engine.initSchema();
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('work-src', 'work-src', '{}'::jsonb) ON CONFLICT (id) DO NOTHING");
+    const prevEnvBrain = process.env.GBRAIN_BRAIN_ID;
+    process.env.GBRAIN_BRAIN_ID = 'work';
+    setCliOptions(parseGlobalFlags(['--brain', 'host']).cliOpts);
+    try {
+      const rHost = await runConnectorSync(engine, {
+        provider: 'chatgpt',
+        sourceId: 'work-src',
+        brainId: 'host',
+        full: true,
+        limit: 1,
+        deps: { baseUrlOverride: srv.baseUrl, sleep: async () => {} },
+      });
+      expect(rHost.resume_argv).toContain('--brain');
+      expect(rHost.resume_argv?.[rHost.resume_argv.indexOf('--brain') + 1]).toBe('host');
+      expect(rHost.resume_command).toContain('--brain host');
+    } finally {
+      _resetCliOptionsForTest();
+      if (prevEnvBrain === undefined) delete process.env.GBRAIN_BRAIN_ID;
+      else process.env.GBRAIN_BRAIN_ID = prevEnvBrain;
+    }
+
+    // C) Pending-only run (0 durable completions, pending write) sets no_progress: true and instructs waiting for publication.
+    const pendingRes = await runConnectorSync(engine, {
+      provider: 'chatgpt',
+      sourceId: 'work-src',
+      limit: 1,
+      deps: {
+        baseUrlOverride: srv.baseUrl,
+        sleep: async () => {},
+        runIngest: async (_eng, ingestOpts) => ({
+          files: [{ path: ingestOpts.paths[0], format: 'chatgpt', sessions: [{ sessionId: 'bh-2', pagesImported: 0, skipped: false, pending: true }], skippedLines: 0, truncated: false, drift: false }],
+          pages: { imported: 0, skipped: 0, errored: 0 },
+          redactions: 0, partsDeleted: 0, cleanScan: true, driftFiles: 0,
+        }) as never,
+      },
+    });
+    expect(pendingRes.pending).toEqual(['bh-2']);
+    expect(pendingRes.stopReason).toBe('limit');
+    expect(pendingRes.no_progress).toBe(true);
+    expect(pendingRes.hint).toContain('publishing');
+
+    // D) Inline foreground --all respects stalled-repair incremental fallback.
+    await engine.setConfig('connectors.chatgpt.auto_sync', 'true');
+    const stalledKey = connectorSourceKey('chatgpt', 'work-src', 'repair');
+    const stalledRaw = JSON.stringify({
+      version: 1, repairId: 'r-fg-stall', provider: 'chatgpt', sourceId: 'work-src', mode: 'full',
+      startedAt: new Date(0).toISOString(), completed: {}, failedInRepair: {}, bounds: { maxRequests: 1 }, consecutiveNoProgress: 2,
+    });
+    await engine.setConfig(stalledKey, stalledRaw);
+    const fgRes = await runConnectorSync(engine, {
+      provider: 'chatgpt',
+      sourceId: 'work-src',
+      explicit: false,
+      deps: { baseUrlOverride: srv.baseUrl, sleep: async () => {} },
+    });
+    expect(fgRes.repair_stalled).toBe(true);
+    expect(await engine.getConfig(stalledKey)).toBe(stalledRaw);
     await engine.disconnect();
   });
 });

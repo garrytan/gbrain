@@ -32,6 +32,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { updateConfigIfFieldMatches } from '../engine-sql/config.ts';
 import { shellQuote } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { runTranscriptsIngest } from '../transcripts/ingest.ts';
@@ -242,7 +243,8 @@ async function prepareRepair(engine: BrainEngine, input: ConnectorSyncOpts, sour
     try { repair = JSON.parse(raw) as ConnectorRepair; } catch { repair = undefined; }
     if (repair?.version !== 1 || repair.mode !== 'full' || repair.provider !== input.provider || repair.sourceId !== sourceId ||
         !repair.completed || !repair.bounds) throw new Error(`Invalid connector repair at ${key}; use --cancel-repair to discard it.`);
-    if (input.explicit === false && !input.full && (repair.consecutiveNoProgress ?? 0) >= SCHEDULED_REPAIR_STALL_THRESHOLD) {
+    const hasExplicitBounds = input.limit !== undefined || input.maxRequests !== undefined || input.deadlineSec !== undefined || input.deadlineAt !== undefined;
+    if (input.explicit === false && !input.full && !hasExplicitBounds && (repair.consecutiveNoProgress ?? 0) >= SCHEDULED_REPAIR_STALL_THRESHOLD) {
       // Do not starve scheduled incremental syncs on a stalled tight-bound repair; preserve the record for explicit CLI action.
       repair = undefined;
       existed = false;
@@ -270,18 +272,17 @@ async function prepareRepair(engine: BrainEngine, input: ConnectorSyncOpts, sour
   let cancelledExternally = false;
   async function saveRepair(clear = false): Promise<boolean> {
     if (!repair || input.dryRun || cancelledExternally) return false;
+    const nextValue = clear ? '' : JSON.stringify(repair);
     if (persisted) {
-      const currentRaw = await engine.getConfig(key);
-      let currentId: string | undefined;
-      if (currentRaw) {
-        try { currentId = (JSON.parse(currentRaw) as { repairId?: string }).repairId; } catch { currentId = undefined; }
-      }
-      if (currentId !== repair.repairId) {
+      const updated = await updateConfigIfFieldMatches(engine, key, 'repairId', repair.repairId, nextValue);
+      if (!updated) {
         cancelledExternally = true;
         return false;
       }
+      persisted = !clear;
+      return true;
     }
-    await engine.setConfig(key, clear ? '' : JSON.stringify(repair));
+    await engine.setConfig(key, nextValue);
     persisted = !clear;
     return true;
   }
@@ -303,7 +304,8 @@ function setResume(base: ConnectorSyncResult, opts: ConnectorSyncOpts, sourceId:
   base.resume_argv = argv;
   base.resume_command = shellQuote(argv);
   base.remaining_listed = remaining;
-  base.no_progress = base.noProgress = progress === 0 && base.fetched === 0 && base.pending.length === 0;
+  const durableCompletions = progress + (base.ingest?.imported ?? 0) + (base.ingest?.skipped ?? 0);
+  base.no_progress = base.noProgress = durableCompletions === 0;
 }
 
 async function listStubs(provider: ChatHistoryProvider, client: ConnectorClient, opts: ConnectorSyncOpts, stopBefore: string | undefined) {
@@ -538,6 +540,7 @@ export async function runConnectorSync(
      * listed history).
      */
     function recordFailure(stub: ConversationStub, code: string | null): number {
+      delete synced[stub.id];
       if (repair) {
         const counts = repair.failedInRepair ??= {};
         counts[stub.id] = (failed[stub.id]?.updatedAt === (stub.updatedAt ?? '') ? counts[stub.id] ?? 0 : 0) + 1;
@@ -619,6 +622,9 @@ export async function runConnectorSync(
   const clean = !listErrored && blockingFailures === 0 && !capped && !opts.signal?.aborted && !base.stopReason;
   const repairDone = clean && allBatchesClean && base.pending.length === 0;
   if (!opts.signal?.aborted) setResume(base, opts, sourceId, Math.max(0, plan.remaining + toFetch.length - fetched - fetchErrors), repairProgress);
+  if (base.pending.length > 0 && repairProgress === 0 && importedTotal === 0 && skippedTotal === 0) {
+    base.no_progress = base.noProgress = true;
+  }
 
   // Advance the watermark ONLY on a clean run.
   if (clean && maxUpdatedAt && maxUpdatedAt !== watermark) {
@@ -682,7 +688,9 @@ function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderNa
     const reason = base.stopReason === 'limit' ? '--limit' : base.stopReason;
     parts.push(`Stopped at ${reason}; ${base.remaining_listed} listed conversation(s) left${base.listComplete ? '' : ' (listing incomplete)'}. ` +
       (base.noProgress
-        ? `No progress. Raise --max-requests or --deadline before retrying \`${base.resume_command}\`.` +
+        ? (base.pending.length > 0
+            ? `No durable progress yet (${base.pending.length} write(s) still publishing); wait for publication before retrying \`${base.resume_command}\`.`
+            : `No progress. Raise --max-requests or --deadline before retrying \`${base.resume_command}\`.`) +
           (base.repair_active ? ` To cancel: \`${shellQuote(['gbrain', 'connectors', 'sync', provider, ...target, '--cancel-repair'])}\`.` : '')
         : `Resume with \`${base.resume_command}\`.`));
   }
