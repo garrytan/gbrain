@@ -26,8 +26,11 @@ const FENCED = 'notes/fencecite-fenced-seg';
 const CONTROL = 'notes/fencecite-plain-seg';
 const NBSP_FENCED = 'notes/fencecite-nbsp-seg';
 const BOM_FENCED = 'notes/fencecite-bom-seg';
+const NEL_FENCED = 'notes/fencecite-nel-seg';
+const NEL_INLINE = 'notes/fencecite-nel-inline';
 const NBSP_SECRET = 'canary-fencecite-after-nbsp-closer';
 const BOM_SECRET = 'canary-fencecite-after-bom-closer';
+const NEL_SECRET = 'canary-fencecite-after-nel-closer';
 const getPage = operations.find(o => o.name === 'get_page')!;
 
 // The segment metadata must name every source the inline-page scan (CitationScan) names, for any mix of fences and prose.
@@ -89,6 +92,20 @@ test('segment citation metadata covers the page-wide scan across LF and CRLF lin
     if (lost.length) missing.push(`${JSON.stringify(text)} lost ${lost.join(',')}`);
   }
   expect(missing).toEqual([]);
+});
+
+// U+0085 (next line) is not whitespace to JavaScript's trim() nor to CommonMark, so a fence line ending in it closes no
+// fence under either rule: the prose after it stays code, its [Source:] is not a citation, and the record must still
+// agree with the page-wide scan.
+test('a fence line ending in U+0085 closes no fence, and the segment record agrees with the page-wide scan', () => {
+  const text = ['Intro.', '', '```', 'code', '```\u0085', 'Prose [Source: notes/hidden, 2026-01-01]', '', 'tail', ''].join('\n');
+  const cites = (t: string) => segmentString(t, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' }).map(segment => segment.cite);
+  expect('```\u0085'.trim()).toBe('```\u0085');
+  expect([...unitSources(scanCitations(text).units)]).toEqual([]);
+  expect(cites(text)).toEqual([[]]);
+  const closed = text.replace('```\u0085', '```\u00a0');
+  expect([...unitSources(scanCitations(closed).units)]).toEqual(['notes/hidden']);
+  expect(cites(closed)).toEqual([['notes/hidden']]);
 });
 
 // The scan's fence state crosses segment cuts too: forced cuts at a long line, and a long line that may itself be a fence line.
@@ -166,6 +183,9 @@ for (const kind of testBackends()) {
     const closedBy = (closer: string, secret: string): string => ['Intro text.', '', '```', 'code line', closer, `Prose ${secret} was reported. [Source: ${HIDDEN}, 2026-01-01]`, '', 'public tail', '', prose].join('\n');
     await importSegmented(engine, NBSP_FENCED, pageContent(closedBy('``` ', NBSP_SECRET)));
     await importSegmented(engine, BOM_FENCED, pageContent(closedBy('```﻿', BOM_SECRET)));
+    // U+0085 closes no fence (see the pure test above); the same text as a small inline page is the parity reference.
+    await importSegmented(engine, NEL_FENCED, pageContent(closedBy('```\u0085', NEL_SECRET)));
+    await engine.putPage(NEL_INLINE, { type: 'note', title: 'Fencecite NEL inline', compiled_truth: closedBy('```\u0085', NEL_SECRET).replace(prose, ''), timeline: '' }, { sourceId: 'default' });
   }, 300_000);
 
   afterAll(async () => { await close?.(); });
@@ -216,5 +236,15 @@ for (const kind of testBackends()) {
     const out = await read(BOM_FENCED);
     expect(out.text.includes(BOM_SECRET)).toBe(false);
     expect(out.code).toBe('body_hidden_citation');
+  });
+
+  test(`a large page whose fence line ends in U+0085 reads remotely the same as an inline page with that text (${kind})`, async () => {
+    // U+0085 closes no fence, so the [Source:] after it is code for the scan, the segment record and the inline filter alike.
+    expect((await manifestCites(NEL_FENCED))[0]).toEqual([]);
+    const segmented = await read(NEL_FENCED);
+    const inline = await read(NEL_INLINE);
+    expect(inline.code).toBe('');
+    expect(segmented.code).toBe('');
+    expect(segmented.text.includes(NEL_SECRET)).toBe(inline.text.includes(NEL_SECRET));
   });
 }
