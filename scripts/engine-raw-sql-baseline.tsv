@@ -550,7 +550,6 @@ src/core/mentions/coverage.ts	execute_raw	4
 src/core/mentions/newer-mentions.ts	execute_raw	1
 src/core/mentions/pass.ts	execute_raw	34
 src/core/mentions/referrers.ts	execute_raw	11
-src/core/mentions/siblings.ts	execute_raw	4
 src/core/mentions/stale.ts	execute_raw	2
 src/core/migrate.ts	execute_raw	2
 src/core/migration-preludes.ts	execute_raw	12

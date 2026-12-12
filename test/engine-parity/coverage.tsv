@@ -368,7 +368,7 @@ listFactSourcePages	part7b_71b	yes	1	no	yes	yes	serves
 listTypedClaimFactsAtPages	part7b_71b	yes	1	no	yes	yes	serves
 listFactHoldingRefs	part7b_71b	yes	2	no	yes	yes	serves
 readFactWrittenDates	part7b_71b	yes	1	no	yes	yes	serves
-listReadablePageSlugs	part7b_71b	yes	1	no	yes	yes	serves
+listReadablePageSlugs	part7b_71b	yes	3	no	yes	yes	serves
 countRelinkCandidates	part7b_72	yes	1	no	yes	yes	serves
 countSegmentedFencePages	part7b_72	yes	1	no	yes	yes	serves
 countSegmentedVersionsOfPage	part7b_72	yes	1	no	yes	yes	serves
@@ -806,7 +806,7 @@ repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
 clearOntologySlots	ontology_writes_direct	yes	2	no	yes	yes	serves
 readSiblingGroupRows	sibling_reads_direct	yes	2	no	yes	yes	serves
 readIdentitySiblingCandidates	sibling_reads_direct	yes	2	no	yes	yes	serves
-findExactSlug	sibling_reads_direct	yes	2	no	yes	yes	serves
+findExactSlug	sibling_reads_direct	yes	4	no	yes	yes	serves
 readFeedbackStatus	access_diagnostics_direct	yes	1	no	yes	yes	serves
 listAccessMemberRows	access_diagnostics_direct	yes	1	no	yes	yes	serves
 isAccessStateUnreadable	access_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -1164,7 +1164,7 @@ completeEffectRow	persistence_journal	no	0	no	-	-	-
 failEffectRow	persistence_journal	no	0	no	-	-	-
 lockEffectGuard	persistence_journal	no	0	no	-	-	-
 readSegmentedGateEvidence	persistence_journal	no	0	no	-	-	-
-listSlotRows	facts_recall	yes	8	no	yes	yes	serves
+listSlotRows	facts_recall	yes	10	no	yes	yes	serves
 readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
 listDerivedRows	facts_trust	no	0	no	-	-	-
 readOntologyRival	facts_trust	yes	1	no	yes	yes	serves
@@ -1252,11 +1252,11 @@ transaction	lifecycle	yes	79	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	104	yes	yes	yes	serves
+getPage	pages	yes	106	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	418	yes	yes	yes	serves
+putPage	pages	yes	420	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
@@ -1498,10 +1498,10 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	53	yes	yes	yes	serves
-insertFacts	facts	yes	71	no	yes	yes	serves
+insertFacts	facts	yes	73	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	18	no	yes	yes	serves
-listFactsByEntity	facts	yes	34	yes	yes	yes	serves
+listFactsByEntity	facts	yes	36	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves

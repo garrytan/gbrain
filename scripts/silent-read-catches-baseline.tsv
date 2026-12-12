@@ -1160,13 +1160,8 @@ src/core/mentions/policy.ts#readPolicyKeys	catch_empty	1
 src/core/mentions/referrers.ts#readRecordMetadata	capability_refusal_swallowed	1
 src/core/mentions/referrers.ts#readRecordMetadata	promise_catch_empty	1
 src/core/mentions/referrers.ts#targetPages	catch_empty	1
-src/core/mentions/siblings.ts#factEntitySlugs	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#factEntitySlugs	promise_catch_empty	1
-src/core/mentions/siblings.ts#readIdentitySiblings	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#siblingCanonical	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	catch_empty	1
-src/core/mentions/siblings.ts#unclaimedBasename	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#unclaimedBasename	promise_catch_empty	1
 src/core/migrate.ts#getIdleBlockers	catch_empty	1
 src/core/migrate.ts#runMigrationSQL<anon@1>	catch_empty	1
 src/core/migrate.ts#tryRunPendingMigrations	catch_empty	1
