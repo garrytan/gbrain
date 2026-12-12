@@ -183,6 +183,7 @@ jobs:
           lane embedding-held-pages-refusal all:1 test/embedding-held-pages-refusal.test.ts "$r"
           lane rust-empty-keyless-read all:435 test/rust-empty-keyless-read.test.ts "$r"
           lane failed-search-writes-by-engine all:15 test/failed-search-writes-by-engine.test.ts "$pg $r"
+          lane decide-receipt-flush-by-engine all:12 test/decide-receipt-flush-by-engine.test.ts "$pg $r"
           lane part5-typed-belief-privacy all:24 test/typed-belief-privacy.test.ts "$pg $r"
           lane part5-jobs-product all:25 test/part5-refusal-jobs.test.ts "$pg env PART5_REFUSAL_JOBS_PRODUCT=1 $r"
           lane part5-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "$pg $r"
