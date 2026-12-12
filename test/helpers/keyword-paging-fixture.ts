@@ -79,12 +79,12 @@ export async function cleanupFilteredKeywordCorpus(engine: BrainEngine): Promise
   await engine.executeRaw(`DELETE FROM pages WHERE slug LIKE '%/parsec-%'`);
 }
 
-export function federatedMcpOpts(opts: { surface?: McpSurface; allowedSources?: string[]; minTrust?: TrustTier } = {}) {
+export function federatedMcpOpts(opts: { surface?: McpSurface; allowedSources?: string[]; minTrust?: TrustTier; transport?: 'stdio' | 'http' } = {}) {
   const surface = opts.surface ?? 'full';
   const allowedSources = opts.allowedSources ?? ['default', 'other'];
   return {
     remote: true,
-    transport: 'http' as const,
+    transport: opts.transport ?? ('http' as const),
     sourceId: 'default',
     surface,
     allowedOps: allowedOpNames(operations, surface),

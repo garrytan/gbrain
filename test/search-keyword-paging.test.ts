@@ -679,6 +679,48 @@ describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)
     }
     expect(badTierErr).toMatchObject({ code: 'invalid_params' });
     expect(JSON.parse(renderCliError(badTierErr, { json: true, command: 'search', tty: false }).stdout!).fix).toBeUndefined();
+
+    // 8. HTTP transport: where keys/values that HTTP redaction would strip withhold fix instead of emitting a gutted filter;
+    //    unqualified multi-source HTTP restarts preserve the full grant without pinning --source default.
+    const httpOpts = federatedMcpOpts({ surface: 'full', transport: 'http', allowedSources: ['default', 'other'] });
+    for (const redactedCall of [
+      { query: FILTER_TERM, match: 'keyword', cursor: preFixLegacy, where: { asset: 'alpha' } },
+      { query: FILTER_TERM, match: 'keyword', cursor: preFixLegacy, where: { path: 'docs/a' } },
+      { query: FILTER_TERM, match: 'keyword', cursor: preFixLegacy, where: { folder: '/home/alice/notes' } },
+    ]) {
+      const res = await mcpWith(redactedCall, httpOpts);
+      expect(res.isError).toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as { code: string; fix?: unknown };
+      expect(body.code).toBe('invalid_params');
+      expect(body.fix).toBeUndefined();
+    }
+
+    const httpMultiRes = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 50, cursor: preFixLegacy, where: { status: 'active' } }, httpOpts);
+    expect(httpMultiRes.isError).toBe(true);
+    const httpMultiBody = JSON.parse(httpMultiRes.content[0]!.text) as { code: string; fix?: { argv?: string[]; mcp?: { arguments: Record<string, unknown> } } };
+    expect(httpMultiBody.code).toBe('invalid_params');
+    expect(httpMultiBody.fix?.argv).toBeDefined();
+    expect(httpMultiBody.fix!.argv).not.toContain('--source');
+    expect(httpMultiBody.fix!.argv).toContain('--source-id');
+    expect(httpMultiBody.fix?.mcp?.arguments).toEqual({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } });
+    const parsedHttpMulti = parseOpArgs(searchOp as never, httpMultiBody.fix!.argv!.slice(2));
+    expect(parsedHttpMulti.source_id).toBe('__all__');
+    const rerunHttpMulti = await mcpWith(parsedHttpMulti, httpOpts);
+    expect(rerunHttpMulti.isError).toBeUndefined();
+    const rerunRows = JSON.parse(rerunHttpMulti.content[0]!.text) as Array<{ source_id?: string }>;
+    expect(rerunRows).toHaveLength(5);
+    expect(new Set(rerunRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+
+    // Local CLI restart without explicit source_id/source_ids does NOT widen with --source-id __all__.
+    let localUnscopedErr: unknown;
+    try {
+      await callSearch(engine, { query: FILTER_TERM, match: 'keyword', limit: 1, cursor: preFixLegacy, where: { status: 'active' } }, false);
+    } catch (e) {
+      localUnscopedErr = e;
+    }
+    const localUnscopedEnv = JSON.parse(renderCliError(localUnscopedErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+    expect(localUnscopedEnv.fix?.argv).toBeDefined();
+    expect(localUnscopedEnv.fix!.argv).not.toContain('__all__');
   });
 
   test('normal grant re-evaluation mid-walk: narrowed source grant and raised token minTrust enforce immediately', async () => {

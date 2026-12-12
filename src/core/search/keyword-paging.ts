@@ -238,7 +238,24 @@ function decodeCursor(raw: string, p: Record<string, unknown>): DecodedCursor {
   }
 }
 
-function buildRestartSearchFix(p: Record<string, unknown>): Action | undefined {
+/** Keys and patterns `redactForTransport(..., 'http')` strips or rewrites (src/core/agent-output.ts). */
+const HTTP_DROP_KEYS = new Set(['pid', 'lock_owner', 'path', 'data_dir', 'database_path', 'asset']);
+const HTTP_REDACT_PATTERNS = [
+  /(?:^|(?<=[\s'"`(=]))(?:\/(?:home|Users|root|tmp|var|private|opt|srv|mnt|etc)\/[^\s'"`)]*|[A-Za-z]:\\[^\s'"`)]*|~\/[^\s'"`)]*)/,
+  /(?<![A-Za-z0-9])(PID|pid)\s*[:=]?\s*\d+/,
+  /\b[A-Z][A-Z0-9]*_(?:API_KEY|TOKEN|SECRET)\b/,
+];
+
+function wouldMutateUnderHttpRedaction(value: unknown): boolean {
+  if (typeof value === 'string') return HTTP_REDACT_PATTERNS.some(re => re.test(value));
+  if (Array.isArray(value)) return value.some(wouldMutateUnderHttpRedaction);
+  if (value && typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>).some(([k, v]) => HTTP_DROP_KEYS.has(k) || wouldMutateUnderHttpRedaction(v));
+  }
+  return false;
+}
+
+function buildRestartSearchFix(ctx: OperationContext, p: Record<string, unknown>): Action | undefined {
   if (typeof p.query !== 'string' || p.query === '') return undefined;
   const canon = canonicalSearchFilters(p);
   if (!canon.valid) return undefined;
@@ -253,10 +270,11 @@ function buildRestartSearchFix(p: Record<string, unknown>): Action | undefined {
   if (canon.sourceId !== null) {
     mcpArgs.source_id = canon.sourceId;
     argv.push('--source-id', canon.sourceId);
+  } else if (canon.sourceIds !== null || ctx.remote !== false) {
+    argv.push('--source-id', ALL_SOURCES);
   }
   if (canon.sourceIds !== null) {
     mcpArgs.source_ids = p.source_ids;
-    if (canon.sourceId === null) argv.push('--source-id', ALL_SOURCES);
     argv.push('--source-ids', (p.source_ids as string[]).map(s => s.trim()).join(','));
   }
   if (canon.where !== null) {
@@ -287,6 +305,9 @@ function buildRestartSearchFix(p: Record<string, unknown>): Action | undefined {
     argv.push(p.include_meta ? '--include-meta' : '--no-include-meta');
   }
   argv.push('--', p.query);
+  if (ctx.remote !== false && (wouldMutateUnderHttpRedaction(mcpArgs) || wouldMutateUnderHttpRedaction(argv) || wouldMutateUnderHttpRedaction(argv.join(' ')))) {
+    return undefined;
+  }
   return {
     mcp: { tool: 'search', arguments: mcpArgs },
     argv,
@@ -297,8 +318,8 @@ function buildRestartSearchFix(p: Record<string, unknown>): Action | undefined {
   };
 }
 
-function cursorError(p: Record<string, unknown>, reason: 'stale' | 'mismatch' | 'invalid'): never {
-  const fix = buildRestartSearchFix(p);
+function cursorError(ctx: OperationContext, p: Record<string, unknown>, reason: 'stale' | 'mismatch' | 'invalid'): never {
+  const fix = buildRestartSearchFix(ctx, p);
   const opts = fix ? { fix } : undefined;
   if (reason === 'stale') {
     throw opError('invalid_params',
@@ -345,7 +366,7 @@ export function parseSearchPaging(ctx: OperationContext, p: Record<string, unkno
   }
   if (offset > 0) throw invalidParam(ctx, 'search', 'offset', 'search: pass cursor or offset, not both.', { example: 0 });
   const cursor = typeof p.cursor === 'string' ? decodeCursor(p.cursor, p) : 'invalid';
-  if (cursor === 'stale' || cursor === 'mismatch' || cursor === 'invalid') cursorError(p, cursor);
+  if (cursor === 'stale' || cursor === 'mismatch' || cursor === 'invalid') cursorError(ctx, p, cursor);
   return { match, offset, cursor };
 }
 
