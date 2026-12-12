@@ -37,7 +37,7 @@ import type { SearchResult } from './types.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
-import { resolveExcludePrivatePages } from './search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier, type TaintRef } from './trust/taint.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './trust/derived-gate.ts';
@@ -60,7 +60,7 @@ export interface EnrichmentRequest {
  * Trust options for the enrichment write path (issue #160).
  *
  * `trusted: true` — the input text comes from the machine owner via the
- * trusted local CLI (ctx.remote === false) AND the caller passed an explicit
+ * trusted local CLI AND the caller passed an explicit
  * opt-in flag. Stubs write direct as authoritative entity pages.
  *
  * Anything else (undefined, false, absent) is UNTRUSTED — fail-closed,
@@ -242,7 +242,7 @@ interface ManagedEntity {
 async function planEntity(engine: BrainEngine, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): Promise<EnrichmentResult | ManagedEntity> {
   try { return await planEntityOnce(engine, request, opts); } catch (e) {
     if (!(e instanceof EntityCreateRaced)) throw e;
-    if (opts?.ctx && opts.ctx.remote !== false && e.skip) return e.skip as EnrichmentResult;
+    if (opts?.ctx && appliesHiddenCitationPolicy(opts.ctx) && e.skip) return e.skip as EnrichmentResult;
     throw opError('revision_conflict', `A page appeared at ${request.entityName}'s slug while extract_entities ran; nothing was written for it.`,
       'Read the page that holds the slug now, then run extract_entities again.');
   }
@@ -274,11 +274,11 @@ async function planEntityOnce(
   // 1. Count existing mentions for tier auto-escalation
   // GBRA-431: a remote caller's count covers only the pages it can read.
   // Count once: a trusted caller counts the mentions of every member of the entity's confirmed duplicate group, each page once.
-  const remoteCaller = ctx !== undefined && ctx.remote !== false;
-  const coMembers = remoteCaller ? [] : await confirmedCoMembers(engine, sourceId, slug).catch(() => []);
+  const memberReader = ctx !== undefined && appliesHiddenCitationPolicy(ctx);
+  const coMembers = memberReader ? [] : await confirmedCoMembers(engine, sourceId, slug).catch(() => []);
   const { mentionCount, mentionSources } = await countMentions(engine,
     [{ name: request.entityName, sourceId: opts?.sourceId }, ...coMembers.map(m => ({ name: m.title ?? '', sourceId: m.source_id }))],
-    remoteCaller && await resolveExcludePrivatePages(engine, ctx.remote));
+    memberReader && await resolveExcludePrivatePages(engine, true));
 
   // 2. Determine tier (auto-escalate based on mentions)
   const suggestedTier = suggestTier(mentionCount, mentionSources, request.context);
@@ -295,7 +295,7 @@ async function planEntityOnce(
   const visible = async <P>(asked: string, resolved: string, read: (at: string) => Promise<P | null>): Promise<{ at: string; found: P | null }> => {
     // An alias whose page is hidden is as if it did not exist, so the name's own slug is read, as without the alias.
     for (const at of resolved === asked ? [asked] : [resolved, asked]) {
-      if (ctx === undefined || ctx.remote === false) return { at, found: await read(at) };
+      if (ctx === undefined || !appliesHiddenCitationPolicy(ctx)) return { at, found: await read(at) };
       // The page used, its title included, must be the revision the visibility check judged: the page and its revision
       // come from one snapshot, and the revision is read again after the check. A page that changed between them is read
       // again; a page that keeps changing is treated as hidden. The engine's own page read still runs, so its refusals for
@@ -306,7 +306,7 @@ async function planEntityOnce(
       for (let attempt = 0; attempt < 3; attempt++) {
         const snapshot = await engine.readPageSnapshot(at, { sourceId });
         const engineRead = await read(at);
-        const hidden = (snapshot !== null && engineRead === null) || await remoteTargetHidden(engine, ctx.remote, sourceId, at);
+        const hidden = (snapshot !== null && engineRead === null) || await remoteTargetHidden(engine, true, sourceId, at);
         if ((snapshot?.revision ?? null) !== ((await engine.readPageSnapshot(at, { sourceId }))?.revision ?? null)) continue;
         if (!hidden && (snapshot !== null || at === asked)) return { at, found: (snapshot?.page ?? null) as P | null };
         missingAlias = !hidden;
@@ -362,7 +362,7 @@ async function planEntityOnce(
   // B-9: a retired page (canonical: false, superseded_by) answers through its canonical page, as fact resolution does (#6898).
   // A remote caller's hops read under remoteReadPolicySql's policy: the caller's page policy, else member access alone.
   if (existingPage) {
-    const live = await followRetirement(engine, sourceId, slug, ctx && ctx.remote !== false ? (await resolveExcludePrivatePages(engine, true) ? 'caller' : 'member_access') : 'none');
+    const live = await followRetirement(engine, sourceId, slug, ctx && appliesHiddenCitationPolicy(ctx) ? (await resolveExcludePrivatePages(engine, true) ? 'caller' : 'member_access') : 'none');
     if (!live) {
       return { slug, action: 'skipped', skipped_reason: 'retired_page_unfollowable', tier, backlinkCreated: false, timelineAdded: false,
         mentionCount, mentionSources, suggestedTier, tierEscalated };
@@ -479,7 +479,7 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
   const entry = timelineEntryFor(request.sourceSlug, request.context, !sourceUnlinkable(opts));
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
-  const remoteCaller = ctx !== undefined && ctx.remote !== false;
+  const memberReader = ctx !== undefined && appliesHiddenCitationPolicy(ctx);
   return async tx => {
     const slug = slugNow();
     let timelineAdded = false;
@@ -490,7 +490,7 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
     }
     if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
     await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
-    const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
+    const linkable = memberReader ? !await remoteTargetUnreadable(tx, true, sourceId, request.sourceSlug)
       : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId }); // a live page only: a deleted source page gets no backlink
     if (!linkable) return { timelineAdded, backlinkCreated: false };
     await tx.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
@@ -652,7 +652,7 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       const stored = !response ? undefined : step.inline ? renderTimelineEntry(step.entry!, slug)!.canonical
         : response.status === 'ok' || response.reason === 'duplicate' ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
       if (stored && step.derivation.trust.tier === 'unknown') await coordinatedDatabaseWrite(ctx, 'extract_entities', slug, [slug], async tx => {
-        if (await remoteTargetHidden(tx, ctx.remote, step.sourceId, slug)) return;
+        if (await remoteTargetHidden(tx, appliesHiddenCitationPolicy(ctx), step.sourceId, slug)) return;
         const rows = await tx.executeRaw<{ id: number }>(`SELECT te.id FROM timeline_entries te JOIN pages p ON p.id=te.page_id
           WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5
             AND te.trust_tier='agent_written'`, [step.sourceId, slug, stored.date, stored.summary, stored.source]);
@@ -664,7 +664,7 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       // entity page's own edge counts (no origin, or the entity page itself): an edge another page made, such as a
       // private page's frontmatter, is never reported — and one whose origin page was purged (origin_page_id SET NULL)
       // is still a frontmatter edge, so the no-origin arm counts markdown and wikilink edges only.
-      const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
+      const readable = appliesHiddenCitationPolicy(ctx) ? await remoteReadPolicySql(engine, 't') : 'TRUE';
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
         WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL
           AND ((l.origin_page_id IS NULL AND l.link_source IN ('markdown','wikilink-resolved')) OR l.origin_page_id=f.id) AND (${readable}) LIMIT 1`,
