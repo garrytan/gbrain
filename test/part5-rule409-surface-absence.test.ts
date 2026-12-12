@@ -55,6 +55,11 @@ const PART7B_CARRIED_ALLOWED = [
   'readLatestTakeGrades',
   'readPredictionLedgerEvents',
 ];
+// Part 8.5 carries the belief ledger's coverage event read back with a three-engine implementation, for the coverage
+// report (belief/coverage-report.ts); it is reached on PGLite, Postgres and Rust by test/engine-parity/belief-ledger.test.ts.
+const PART8_85_ALLOWED = [
+  'readBeliefCoverageEvents',
+];
 // Part 8 carries these historical names back, each with a three-engine implementation, for the part 8 callers that
 // call them (managed sync, sources and topology); each is reached on PGLite, Postgres and Rust by
 // test/engine-parity/part8-83-served.test.ts.
@@ -122,5 +127,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_85_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
 });

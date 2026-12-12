@@ -369,6 +369,12 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
+  // @gen85:typed
+  // Part 8.5 typed reads
+  'countBeliefBaselineSlugs', 'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates',
+  'listOrphanLifetimes', 'readBeliefCoverageEvents', 'readLatestBeliefCoverage', 'readMovedBeliefLifetimes',
+  'readNewestBeliefEvent',
+  // @gen85-end:typed
 ]);
 
 const page = 'getPage for that slug and source';
@@ -682,7 +688,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deactivateDerivedTakes: 'listTakes for that page',
   softDeleteDerivedPages: 'getPage for that slug and source',
   markNeedsRederive: 'pageAwaitsRederive for that page',
-  insertFactWithdrawal: 'listExportWithdrawals for that source',
+  insertFactWithdrawal: 'isFactWithdrawn for that fact',
   upsertWriteGateReceipt: 'listWriteGateReceiptsFor that page',
   upsertPageWriteGateReceipt: 'listWriteGateReceiptsFor that page',
   upsertWriteGateHold: 'getWriteGateHoldRow for that hold',
@@ -892,6 +898,12 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   supersedeStaleTakeProposals: 'nothing: it supersedes only what is still pending under an older body and restores only what it superseded, so running it again changes no row (the count the first call returned is not returned again)',
   deleteTakeProposalTombstones: 'listTakeProposalTombstones for that source',
   writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
+  // @gen85:confirm
+  // Part 8.5
+  insertBeliefRedaction: 'readBeliefRedactions',
+  releaseBeliefRedactions: 'readBeliefRedactions',
+  renameBeliefLifetime: 'readOpenBeliefLifetimes for that incarnation and the old and new slugs',
+  // @gen85-end:confirm
 };
 
 /**

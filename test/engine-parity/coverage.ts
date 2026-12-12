@@ -289,7 +289,12 @@ export const FAMILIES: Record<string, readonly string[]> = {
   calibration_profiles: ['purgeCalibrationProfilesByWave', 'insertCalibrationProfile', 'getLatestCalibrationProfile'],
   trust: ['upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
   minion_queue: ['readOauthClient', 'readScopeSourceConfigs'],
-  belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'mintBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits'],
+  // belief ledger writes: lifetimes, event appends, commit marks, redactions, coverage and drift reads (engine-sql/belief-ledger.ts)
+  belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'mintBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits',
+    'insertBeliefRedaction', 'releaseBeliefRedactions', 'renameBeliefLifetime', 'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readLatestBeliefCoverage',
+    'readBeliefCoverageEvents', 'hasBeliefBaseline', 'countBeliefBaselineSlugs', 'listBeliefBaselinePending', 'listBeliefDriftCandidates'],
+  // the belief ledger's orphan lifetimes (engine-sql/cycle-reads.ts)
+  cycle_reads: ['listOrphanLifetimes'],
   persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence', 'recordHeldGenerationRow', 'readChronicleBackfillBatch'],
   facts_recall: ['listSlotRows', 'readUnslottedTransitionRows'],
   facts_trust: ['markNeedsRederive', 'softDeleteDerivedPages', 'deactivateDerivedTakes', 'expireDerivedFacts', 'listDerivedRows', 'listFactProvenance', 'readOntologyRival'],

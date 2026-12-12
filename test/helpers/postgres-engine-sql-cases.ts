@@ -227,9 +227,28 @@ const OOS = {
   part5_facade_members: 'out-of-scope:part5 ./postgres-engine/facade-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part8_83: 'out-of-scope:part8-83 (typed engine member family of the 8.3 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
   part8_87: 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)',
+  part8_85: 'out-of-scope:part8-85 (typed engine member family of the 8.5 trust tier, belief, contradiction, decide store and withdrawal cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  // @gen85:cases
+  // part8-85
+  '_part56c85Sql': OOS.helper,
+  '_part56c85Raw': OOS.helper,
+  '_part56c85Engine': OOS.helper,
+  'countBeliefBaselineSlugs': OOS.part8_85,
+  'hasBeliefBaseline': OOS.part8_85,
+  'insertBeliefRedaction': OOS.part8_85,
+  'listBeliefBaselinePending': OOS.part8_85,
+  'listBeliefDriftCandidates': OOS.part8_85,
+  'listOrphanLifetimes': OOS.part8_85,
+  'readBeliefCoverageEvents': OOS.part8_85,
+  'readLatestBeliefCoverage': OOS.part8_85,
+  'readMovedBeliefLifetimes': OOS.part8_85,
+  'readNewestBeliefEvent': OOS.part8_85,
+  'releaseBeliefRedactions': OOS.part8_85,
+  'renameBeliefLifetime': OOS.part8_85,
+  // @gen85-end:cases
   // part8-87
   '_part56c87Raw': OOS.part8_87,
   '_part56c87Sql': OOS.part8_87,

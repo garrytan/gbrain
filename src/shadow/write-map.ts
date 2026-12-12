@@ -578,6 +578,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writerReleaseStore',
 
   'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
+  // @gen85:unmapped
+  // Part 8.5 typed writes
+  'insertBeliefRedaction', 'releaseBeliefRedactions',
+  // @gen85-end:unmapped
 ]);
 
 export function memberKind(name: string): MemberKind {

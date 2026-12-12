@@ -361,8 +361,8 @@ export const RUST_ENGINE_MEMBERS = {
   deleteCycleLock: 'minion_queue',
   deleteCycleLockIfStale: 'minion_queue',
   // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  listSegmentedPages: 'raw_sql',
-  invalidateWithdrawnPages: 'raw_sql',
+  listSegmentedPages: 'facts',
+  invalidateWithdrawnPages: 'facts',
   hasWithdrawnFenceClaim: 'raw_sql',
   // N3 reads the Rust store does not serve through this engine yet (engine-sql/{alias-fanout-reads,export-reads,trust-tier-reads,
   // withdrawal-discovery,belief}.ts): refused as the raw SQL they replace, so the reported capabilities stay as before.
