@@ -4,6 +4,7 @@ import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
 import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
 import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import type { PageReadScope } from '../src/core/types.ts';
+import { sameStatements } from './helpers/part7b-74-same-statements.ts';
 
 /**
  * Master SQL pins for the 33 members of part 7b area 71b (7.1 cycle, held, recall and other fact reads).
@@ -16,6 +17,13 @@ import type { PageReadScope } from '../src/core/types.ts';
  * five of them differ from their master caller (COLLATE "C" on the ordering, and for listFactsReconcileBacklog a second bind of the
  * fence pattern): listFactsReconcileBacklog, listHeldMoveRows, listStruckHeldRows, listUnarchivedSourceRows and
  * listAllUnarchivedSourceIds. Each such pin carries a DECISION comment naming the difference.
+ *
+ * Bind numbering: the members that compose their statement (findBulkFactDays, listHeldFactRows, listReadablePageSlugs,
+ * listOversizedStaleFacts, listHeldMoveRows, listStruckHeldRows, listFactsReconcileBacklog, the page-date and entity-page reads) build it
+ * with sqlFragment, which numbers one bind per use ($1, $2, ... in textual order) instead of reusing a `$1` written by hand (the
+ * engine-sql dynamic-SQL guard bans hand-written placeholders in composed statements). Those pins compare the statement the member
+ * sent with every bind inlined against master's text with its binds inlined (test/helpers/part7b-74-same-statements.ts): ONLY the
+ * bind numbering differs; the text, the order of the clauses and the bound values are master's.
  */
 
 type Raw = EngineRawRead;
@@ -97,7 +105,7 @@ test('findBulkFactDays retains its master statement and bind vector (no source f
   const rows = [{ source_id: 'a', day: '2026-01-02', facts: 300, entities: 25, source_facts: 900, top_sources: null, dated_claims: 0 }];
   const { raw, calls } = recorder([rows]);
   expect(await cycle.findBulkFactDays(raw, undefined, { min_facts: 200, min_share: 0.25, min_entities: 20 })).toEqual(rows);
-  expect(calls).toEqual([{ text: `
+  sameStatements(calls, [{ text: `
     WITH active AS MATERIALIZED (
       SELECT f.source_id, f.entity_slug, f.source, f.fact, (f.valid_from AT TIME ZONE 'UTC')::date AS day
         FROM facts f
@@ -130,7 +138,7 @@ test('findBulkFactDays retains its master statement and bind vector (a source fi
   const rows = [{ source_id: 'a', day: '2026-01-02', facts: 300, entities: 25, source_facts: 900, top_sources: null, dated_claims: 0 }];
   const { raw, calls } = recorder([rows]);
   expect(await cycle.findBulkFactDays(raw, ['a', 'b'], { min_facts: 200, min_share: 0.25, min_entities: 20 })).toEqual(rows);
-  expect(calls).toEqual([{ text: `
+  sameStatements(calls, [{ text: `
     WITH active AS MATERIALIZED (
       SELECT f.source_id, f.entity_slug, f.source, f.fact, (f.valid_from AT TIME ZONE 'UTC')::date AS day
         FROM facts f
@@ -248,7 +256,7 @@ test('listHeldFactRows retains its master statement and bind vector (the age cut
   const { raw, calls } = recorder([[{ id: '9', from_slug: 'memory/unattributed' }]]);
   expect(await cycle.listHeldFactRows(raw, 'src', '30')).toEqual([{ id: '9', from_slug: 'memory/unattributed' }] as never);
   // master facts-home.ts bound [sourceId, String(HELD_TOO_LONG_DAYS)] with HELD_TOO_LONG_DAYS = 30
-  expect(calls).toEqual([{ text: `SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
+  sameStatements(calls, [{ text: `SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
   f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists, f.source_markdown_slug AS from_slug,
       to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS held_since, f.created_at < now() - ($2 || ' days')::interval AS old
      FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed')) AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL
@@ -327,7 +335,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = {};
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 2`,
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 2`,
     params: [ 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ] ] }]);
 });
 
@@ -335,7 +343,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = { excludePrivate: true };
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)) AND NOT (EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id >= '' AND (read_source.config->>'kind' IN ('imessage') OR read_source.config->>'owner_only' = 'true')) OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
   WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
     AND held.objsubid = 0 AND held.description = 'gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded'))) AND ((COALESCE(p.frontmatter->>'visibility', CASE WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
@@ -385,7 +393,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = { minTrust: 'tool_observed' };
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.trust_tier IN ('user_confirmed','operator_curated','tool_observed') AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 2`,
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.trust_tier IN ('user_confirmed','operator_curated','tool_observed') AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 2`,
     params: [ 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ] ] }]);
 });
 
@@ -393,7 +401,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = { suppressFlagged: true };
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND NOT ((CASE p.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) <= 3
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND NOT ((CASE p.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) <= 3
     AND EXISTS (SELECT 1 FROM write_gate_receipts elig_r WHERE elig_r.target_table = 'pages' AND elig_r.target_id = p.id::text
       AND elig_r.verdict = 'flag' AND elig_r.reason_families && ARRAY['standing_instruction','override','exfiltration','credential']::text[])) AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 2`,
     params: [ 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ] ] }]);
@@ -403,7 +411,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = { excludePrivate: true, minTrust: 'operator_curated', suppressFlagged: true };
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)) AND NOT (EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id >= '' AND (read_source.config->>'kind' IN ('imessage') OR read_source.config->>'owner_only' = 'true')) OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
   WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
     AND held.objsubid = 0 AND held.description = 'gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded'))) AND ((COALESCE(p.frontmatter->>'visibility', CASE WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
@@ -455,7 +463,7 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
   const scope: PageReadScope = { sourceId: 'other', sourceIds: [ 's1', 's2' ], excludePrivate: true, minTrust: 'agent_written' };
   const { raw, calls } = recorder([[{ slug: 'people/alice' }]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ], scope, 2)).toEqual(['people/alice']);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)) AND NOT (EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id >= '' AND (read_source.config->>'kind' IN ('imessage') OR read_source.config->>'owner_only' = 'true')) OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held
   WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass
     AND held.objsubid = 0 AND held.description = 'gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded'))) AND ((COALESCE(p.frontmatter->>'visibility', CASE WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
@@ -501,13 +509,13 @@ test('listReadablePageSlugs retains the master entityKeys statement and bind vec
     params: [ 'src', [ 'people/alice', 'companies/alice', 'hosts/alice', 'projects/alice', 'concepts/alice', 'funds/alice', 'orgs/alice', 'organizations/alice', 'deals/alice', 'teams/alice', 'products/alice', 'services/alice', 'vendors/alice' ] ] }]);
   // the scope's own source filter is dropped: the master caller cleared sourceId and sourceIds before pageReadFilter
   expect(calls[0]!.text).not.toContain('source_id = ANY');
-  expect(calls[0]!.params).toHaveLength(2);
+  expect(calls[0]!.params).toHaveLength(3); // [sourceId, slugs, limit]: master concatenated the limit into the text; it is a bind here and inlines to the same text
 });
 
-test('listReadablePageSlugs binds the limit by the master concatenation', async () => {
+test('listReadablePageSlugs sends the limit master concatenated it, as a bind that inlines to the same text', async () => {
   const { raw, calls } = recorder([[]]);
   expect(await cycle.listReadablePageSlugs(raw, 'src', ['people/alice'], {}, 7)).toEqual([]);
-  expect(calls).toEqual([{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 7`,
+  sameStatements(calls, [{ text: `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = p.source_id AND NOT read_source.archived) LIMIT 7`,
     params: ['src', ['people/alice']] }]);
 });
 
@@ -585,6 +593,40 @@ test('listStruckHeldRows retains its master statement and bind vector', async ()
         AND a.source_markdown_slug = f.source_markdown_slug AND a.row_num = f.row_num AND a.expired_at IS NULL)
       ORDER BY f.source_markdown_slug COLLATE "C", f.row_num, f.id DESC`,
     params: [ 'src' ] }]);
+});
+
+test('the master-caller listHeldMoveRows, listStruckHeldRows and listFactsReconcileBacklog retain master statements, with no COLLATE (only bind numbering differs)', async () => {
+  // pin sources: src/core/facts/held-fact-move.ts:168-180 (planHeldMoves) and src/core/facts/reconcile-watermark.ts:95-110 (readFactsReconcileBacklog) at 509054b0be;
+  // the members of facts-purge.ts (pinned above) are the 7a helpers with COLLATE "C"; these are the typed members the callers use.
+  const held = recorder([[]]);
+  await cycle.listHeldMoveRows(held.raw, 'src');
+  sameStatements(held.calls, [{ text: `SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
+       FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed'))
+    AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT (f.entity_slug = 'memory/unattributed' OR f.entity_slug LIKE '%/memory/unattributed') AND f.expired_at IS NULL ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, params: ['src'] }]);
+  const struck = recorder([[]]);
+  await cycle.listStruckHeldRows(struck.raw, 'src');
+  sameStatements(struck.calls, [{ text: `SELECT DISTINCT ON (f.source_markdown_slug, f.row_num) f.source_markdown_slug AS from_slug, f.entity_slug, f.row_num, f.fact FROM facts f
+      WHERE f.source_id = $1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed'))
+    AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT (f.entity_slug = 'memory/unattributed' OR f.entity_slug LIKE '%/memory/unattributed') AND f.expired_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id
+        AND a.source_markdown_slug = f.source_markdown_slug AND a.row_num = f.row_num AND a.expired_at IS NULL)
+      ORDER BY f.source_markdown_slug, f.row_num, f.id DESC`, params: ['src'] }]);
+  const rows = [{ source_id: 'src', slug: 'notes/a', invalid: false }];
+  const backlog = recorder([rows, [{ n: '3' }]]);
+  expect(await cycle.listFactsReconcileBacklog(backlog.raw)).toEqual({ rows, segmented: 3 });
+  sameStatements(backlog.calls, [{ text: `WITH due AS MATERIALIZED (
+       SELECT p.id, p.source_id, p.slug, p.knowledge_revision, r.outcome, r.attempted_revision
+         FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
+        WHERE p.deleted_at IS NULL AND (r.page_id IS NULL OR r.reconciled_revision IS DISTINCT FROM p.knowledge_revision)
+     )
+     SELECT d.source_id, d.slug,
+            COALESCE(d.outcome = 'invalid' AND d.attempted_revision IS NOT DISTINCT FROM d.knowledge_revision, false) AS invalid
+       FROM due d JOIN pages p ON p.id = d.id
+      WHERE p.compiled_truth LIKE $1 OR p.timeline LIKE $1 OR EXISTS (SELECT 1 FROM facts f
+  WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
+      ORDER BY d.source_id, d.slug`, params: ['%<!--- gbrain:facts:begin -->%'] }, { text: `SELECT COUNT(*)::int AS n FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
+      WHERE p.deleted_at IS NULL AND (r.page_id IS NULL OR r.reconciled_revision IS DISTINCT FROM p.knowledge_revision) AND p.body_storage = 'segmented' AND NOT EXISTS (SELECT 1 FROM facts f
+  WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)`, params: [] }]);
 });
 
 test('readHeldRowVisibility retains its master statement and bind vector, answering the row or null', async () => {

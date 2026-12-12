@@ -32,7 +32,8 @@ const SCOPED_FIX = notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' });
 const CALLERS = {
   doctor: (sql: string) => sql.includes('count(*) FILTER (WHERE f.embedding IS NULL)'),
   // Not 'octet_length(f.fact) >' alone: doctor's census carries that too, in its partially-embedded count.
-  oversized: (sql: string) => sql.includes('octet_length(f.fact) > $5::int'),
+  // The oversized member numbers its binds at render (sqlFragment), so no placeholder number is matched here.
+  oversized: (sql: string) => sql.includes('SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f'),
   worstCase: (sql: string) => sql.includes('ORDER BY f.source_id, f.id'),
 };
 
@@ -153,9 +154,14 @@ for (const backend of testBackends()) describe(`callers of the scoped embedding 
     await readOversizedStaleFacts(target, { sourceId: OTHER, model: MODEL, dims, maxTokens: 3 });
     await planMigrationWorstCase(target, await worstCasePlan());
     for (const caller of Object.keys(CALLERS) as Array<keyof typeof CALLERS>) {
-      const { sql } = only(calls, caller);
-      expect({ caller, scoped: sql.includes(SCOPED_FIX) }).toEqual({ caller, scoped: true });
-      expect({ caller, outer: /\(\$1::text IS NULL OR f\.source_id ?= ?\$1\)/.test(sql) }).toEqual({ caller, outer: true });
+      const call = only(calls, caller);
+      // The oversized member renders one bind per use, so its `$1` is compared with the bound value inlined: the check
+      // and the source filter must carry the same value. The other callers still send the shared `$1` text.
+      const sql = caller === 'oversized' ? call.sql.replace(/\$(\d+)/g, (_m, n: string) => JSON.stringify(call.params[Number(n) - 1])) : call.sql;
+      const scopedFix = caller === 'oversized' ? SCOPED_FIX.replace(/\$1/g, JSON.stringify(OTHER)) : SCOPED_FIX;
+      const source = caller === 'oversized' ? JSON.stringify(OTHER).replace(/[\\"]/g, '\\$&') : '\\$1';
+      expect({ caller, scoped: sql.includes(scopedFix) }).toEqual({ caller, scoped: true });
+      expect({ caller, outer: new RegExp(`\\(${source}::text IS NULL OR f\\.source_id ?= ?${source}\\)`).test(sql) }).toEqual({ caller, outer: true });
     }
   });
 

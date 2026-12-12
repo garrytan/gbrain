@@ -1,11 +1,17 @@
 import { expect, test } from 'bun:test';
 import * as embedSql from '../src/core/engine-sql/part7b-71b.ts';
+import { sameStatements } from './helpers/part7b-74-same-statements.ts';
 
 /**
  * Master SQL pins (commit 509054b0be) for the fact embedding backfill's two statements that moved off `executeRaw`
  * in part 7b: `readOversizedStaleFacts` (src/core/facts/embedding-identity.ts) and the config lock in
  * `embedStaleFacts` (src/core/embed-facts.ts). The oversized text is the composed statement master ran, captured by
  * running master's own function at that commit, not by rendering the helper under test.
+ *
+ * The member builds the statement with sqlFragment, which numbers one bind per use instead of master's hand-written `$1` used
+ * twice (the engine-sql dynamic-SQL guard bans hand-written placeholders in composed statements). The oversized pins therefore
+ * compare the sent statement with every bind inlined against master's text with its binds inlined
+ * (test/helpers/part7b-74-same-statements.ts): ONLY the bind numbering differs.
  */
 
 type Raw = Parameters<typeof embedSql.listOversizedStaleFacts>[0];
@@ -22,13 +28,13 @@ const AUDIT_ROW_SOURCES = ["cli:extract-conversation-facts:terminal:v2", "cli:ex
 test('listOversizedStaleFacts retains master\'s statement and bind vector for one source', async () => {
   const { raw, calls } = recorder();
   await embedSql.listOversizedStaleFacts(raw, { sourceId: 'src', model: 'model', dims: 3, maxTokens: 9 });
-  expect(calls).toEqual([{ text: MASTER_OVERSIZED_SQL, params: ['src', AUDIT_ROW_SOURCES, 'model', 3, 9] }]);
+  sameStatements(calls, [{ text: MASTER_OVERSIZED_SQL, params: ['src', AUDIT_ROW_SOURCES, 'model', 3, 9] }]);
 });
 
 test('listOversizedStaleFacts without a source binds null so every source is read', async () => {
   const { raw, calls } = recorder();
   await embedSql.listOversizedStaleFacts(raw, { model: 'model', dims: 3, maxTokens: 9 });
-  expect(calls).toEqual([{ text: MASTER_OVERSIZED_SQL, params: [null, AUDIT_ROW_SOURCES, 'model', 3, 9] }]);
+  sameStatements(calls, [{ text: MASTER_OVERSIZED_SQL, params: [null, AUDIT_ROW_SOURCES, 'model', 3, 9] }]);
 });
 
 test('lockFactEmbeddingConfig retains master\'s share-lock statement with no binds', async () => {
