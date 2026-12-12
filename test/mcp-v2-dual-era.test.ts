@@ -292,6 +292,7 @@ describe('GST-6450 PR 1: dual-era stdio (2025-11-25 + 2026-07-28)', () => {
     proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: modernMeta('mcp-stdio-env') } }) + '\n');
     proc.stdin.end();
     await Promise.race([discoverDone, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000))]);
+    // gstack-timing-ok: contract asserts MCP_STDIO=1 keeps the server alive across a 400ms post-EOF window
     await new Promise(r => setTimeout(r, 400));
     expect(exitedEarly).toBe(false);
     for (const line of stdoutLines) expect(() => JSON.parse(line)).not.toThrow();
@@ -736,13 +737,19 @@ describe('GST-6450 PR 1: SDK v2 Client errors & 2-arg callTool cancellation', ()
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const server = new McpServer({ name: 'cancel-test', version: '1.0.0' }, { capabilities: { tools: {} } });
     let serverSignalAborted = false;
+    let resolveAborted!: () => void;
+    const abortedP = new Promise<void>(r => { resolveAborted = r; });
+    let resolveEntered!: () => void;
+    const enteredP = new Promise<void>(r => { resolveEntered = r; });
     server.setRequestHandler('tools/list', async () => ({
       tools: [{ name: 'hang', inputSchema: { type: 'object' } }],
     }));
     server.setRequestHandler('tools/call', async (_req, ctx) => {
+      resolveEntered();
       await new Promise<void>((_, reject) => {
         ctx.mcpReq.signal.addEventListener('abort', () => {
           serverSignalAborted = true;
+          resolveAborted();
           reject(new Error('aborted'));
         }, { once: true });
       });
@@ -754,9 +761,10 @@ describe('GST-6450 PR 1: SDK v2 Client errors & 2-arg callTool cancellation', ()
     try {
       const ac = new AbortController();
       const pending = client.callTool({ name: 'hang', arguments: {} }, { signal: ac.signal, timeout: 10_000 });
-      setTimeout(() => ac.abort(new Error('caller cancelled')), 50);
+      await enteredP;
+      ac.abort(new Error('caller cancelled'));
       await expect(pending).rejects.toThrow();
-      await new Promise(r => setTimeout(r, 50));
+      await Promise.race([abortedP, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('abort signal did not propagate')), 5_000))]);
       expect(serverSignalAborted).toBe(true);
     } finally {
       await client.close().catch(() => {});
