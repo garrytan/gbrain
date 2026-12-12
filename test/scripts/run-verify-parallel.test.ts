@@ -249,7 +249,7 @@ describe("run-verify-parallel.sh — no-timeout-binary fallback rc capture (regr
   // gtimeout/timeout — forcing the fallback branch even where coreutils is
   // installed.
 
-  function makeFallbackHarness(timeoutSecs = "5"): { root: string; env: Record<string, string> } {
+  function makeFallbackHarness(timeoutSecs = "5", withTimeoutBin = false): { root: string; env: Record<string, string> } {
     const root = mkdtempSync(join(tmpdir(), "verify-fallback-"));
     mkdirSync(join(root, "scripts", "lib"), { recursive: true });
     copyFileSync(SCRIPT, join(root, "scripts", "run-verify-parallel.sh"));
@@ -262,6 +262,12 @@ describe("run-verify-parallel.sh — no-timeout-binary fallback rc capture (regr
     for (const tool of ["bash", "sh", "env", "dirname", "mktemp", "date", "sleep", "cat", "tail", "head", "rm", "mkdir", "pkill", "grep", "sed", "awk", "wc", "tr", "sort"]) {
       const p = Bun.which(tool);
       if (p) symlinkSync(p, join(bin, tool));
+    }
+    // The coreutils branch: the same stubs plus the host's `timeout`.
+    if (withTimeoutBin) {
+      const t = Bun.which("timeout");
+      if (!t) throw new Error("this host has no `timeout` binary");
+      symlinkSync(t, join(bin, "timeout"));
     }
     // `bun run <name>` stand-in: instant, prints OK, exits 7 for the check
     // named in $STUB_FAIL_CHECK (if any).
@@ -292,6 +298,7 @@ exit 0
         HOME: process.env.HOME ?? root,
         TMPDIR: process.env.TMPDIR ?? "/tmp",
         GBRAIN_VERIFY_TIMEOUT: timeoutSecs,
+        GBRAIN_VERIFY_TYPECHECK_TIMEOUT: timeoutSecs,
         GBRAIN_VERIFY_LOG_DIR: join(root, "logs"),
       },
     };
@@ -407,7 +414,7 @@ exit 0
     }
   }, 60_000);
 
-  it("typecheck runs on every platform: only the macOS 26 workflow raises the per-check cap, Linux keeps 120 s (#6056)", () => {
+  it("typecheck runs on every platform: only the macOS 26 workflow raises the shared per-check cap, Linux keeps 120 s, and typecheck has its own 250 s cap (#6056)", () => {
     const workflows = readdirSync(".github/workflows").filter((f) => /\.ya?ml$/.test(f));
     const read = (f: string) => readFileSync(join(".github/workflows", f), "utf8");
     expect(workflows.filter((f) => read(f).includes("GBRAIN_VERIFY_TIMEOUT"))).toEqual(["macos-validation.yml"]);
@@ -417,6 +424,8 @@ exit 0
     for (const f of workflows) expect(read(f)).not.toContain("TYPECHECK_COVERED_BY");
     expect(readFileSync(SCRIPT, "utf8")).not.toContain("TYPECHECK_COVERED_BY");
     expect(readFileSync(SCRIPT, "utf8")).toContain('TIMEOUT="${GBRAIN_VERIFY_TIMEOUT:-120}"');
+    // typecheck alone has a larger cap of its own (about twice a measured cold standalone tsc run).
+    expect(readFileSync(SCRIPT, "utf8")).toContain('TYPECHECK_TIMEOUT="${GBRAIN_VERIFY_TYPECHECK_TIMEOUT:-250}"');
     const testYml = read("test.yml");
     const verifyStart = testYml.indexOf("\n  verify:\n");
     const verifyJob = testYml.slice(verifyStart, testYml.indexOf("\n  serial-tests:\n", verifyStart));
@@ -457,6 +466,54 @@ exit 0
       if (Bun.which("pgrep")) expect(watchdogSleeps()).toEqual([]);
     } finally {
       for (const pid of watchdogSleeps()) try { process.kill(Number(pid)); } catch {}
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  for (const withTimeoutBin of [false, true]) {
+    const branch = withTimeoutBin ? "the timeout binary" : "the fallback watchdog";
+    it(`typecheck runs under its own larger cap and every other check keeps GBRAIN_VERIFY_TIMEOUT (${branch})`, () => {
+      const { root, env } = makeFallbackHarness("1", withTimeoutBin);
+      try {
+        // The stub's slow check sleeps 2 s: past the 1 s shared cap, inside typecheck's 8 s cap.
+        const slowTypecheck = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], {
+          encoding: "utf8", env: { ...env, GBRAIN_VERIFY_TYPECHECK_TIMEOUT: "8", STUB_SLOW_CHECK: "typecheck" },
+        });
+        expect(slowTypecheck.stderr).toContain("timeout=1s, typecheck=8s");
+        expect(slowTypecheck.stderr).toMatch(/fail=0\b/);
+        expect(slowTypecheck.status).toBe(0);
+        expect(readFileSync(join(root, "logs", "outcomes.tsv"), "utf8")).toMatch(/^typecheck\tpass\t0\t/m);
+
+        rmSync(join(root, "logs"), { recursive: true, force: true });
+        const slowOther = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], {
+          encoding: "utf8", env: { ...env, GBRAIN_VERIFY_TYPECHECK_TIMEOUT: "8", STUB_SLOW_CHECK: "check:jsonb" },
+        });
+        expect(slowOther.status).toBe(1);
+        expect(slowOther.stderr).toMatch(/Failed:.*check:jsonb/);
+        const outcomes = readFileSync(join(root, "logs", "outcomes.tsv"), "utf8");
+        expect(outcomes).toMatch(withTimeoutBin ? /^check:jsonb\ttimeout\t124\t/m : /^check:jsonb\tfail\t143\t/m);
+        expect(outcomes).toMatch(/^typecheck\tpass\t0\t/m);
+        if (withTimeoutBin) expect(slowOther.stderr).toContain("--- check:jsonb (TIMED OUT after 1s)");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 60_000);
+  }
+
+  it("typecheck's cap defaults to 250 s, never drops below GBRAIN_VERIFY_TIMEOUT, and refuses a non-number", () => {
+    const { root, env } = makeFallbackHarness("5", true);
+    const run = (over: Record<string, string | undefined>) => {
+      const e: Record<string, string> = { ...env };
+      for (const [k, v] of Object.entries(over)) { if (v === undefined) delete e[k]; else e[k] = v; }
+      return spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], { encoding: "utf8", env: e });
+    };
+    try {
+      expect(run({ GBRAIN_VERIFY_TYPECHECK_TIMEOUT: undefined }).stderr).toContain("timeout=5s, typecheck=250s");
+      expect(run({ GBRAIN_VERIFY_TYPECHECK_TIMEOUT: undefined, GBRAIN_VERIFY_TIMEOUT: "400" }).stderr).toContain("timeout=400s, typecheck=400s");
+      const bad = run({ GBRAIN_VERIFY_TYPECHECK_TIMEOUT: "soon" });
+      expect(bad.status).toBe(2);
+      expect(bad.stderr).toContain("invalid verify timeout: soon");
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);

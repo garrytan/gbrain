@@ -22,14 +22,10 @@ describe('scraper_junk_pages when the scan fails (#10729)', () => {
   beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 60_000);
   afterAll(async () => { await engine.disconnect(); });
 
+  // The check reads its scan through the engine's typed member (engine-sql/doctor-pages.ts), not executeRaw, so the scan fails there.
   const failingScan = (inner: BrainEngine): BrainEngine => new Proxy(inner, {
     get(target, prop) {
-      if (prop === 'executeRaw') {
-        return async (sql: string, params?: unknown[]) => {
-          if (sql.includes('AS body_head')) throw new Error('synthetic scan failure');
-          return target.executeRaw(sql, params as never);
-        };
-      }
+      if (prop === 'listScraperJunkCandidates') return async () => { throw new Error('synthetic scan failure'); };
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },

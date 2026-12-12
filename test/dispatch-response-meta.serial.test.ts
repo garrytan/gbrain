@@ -39,15 +39,27 @@ const engineStub = {
   getConfig: async () => null,
   // Cat 40 Hard F2: the strict keyword count every search reports (no matches here).
   countKeywordPages: async () => 0,
-  resolveCaseSensitiveAliases: async () => [],
+  // The real search handler may enter its typed keyword-fill arm and always schedules the typed retrieval stamp.
+  searchKeyword: async () => [],
+  bumpPageRetrievals: async () => {},
+  readSourcesNotReadable: async () => false,
+  executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
+  // No pages and no saved facts in this fake brain: the typed trust and saved-facts reads find nothing.
+  readPageTrustRows: async () => [],
+  readRowTrustRows: async () => [],
+  matchSavedFacts: async () => [],
+  // Alias fan-out reads titles and aliases through typed members; this fake brain has no pages, so each finds nothing.
   findPagesByTitles: async () => [],
+  resolveAliases: async () => new Map(),
+  resolveCaseSensitiveAliases: async () => [],
+  readPageTitle: async () => null,
+  readPageAliasRows: async () => [],
   readProjectionReadinessGeneration: async () => 'fixture',
   readProjectionReadiness: async () => ({ pending: false, by_design: false }),
-  bumpPageRetrievals: async () => {},
   // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
   hasNotifierCoverage: async () => false,
-  readPageTrustRows: async () => [], // the result labels' trust read is a typed member too (no rows: unrecorded)
-  executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
+  // No held pages.
+  countEmbeddingHeldPages: async () => null,
 } as unknown as BrainEngine;
 
 const DEGRADED_META = {

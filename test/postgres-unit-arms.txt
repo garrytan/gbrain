@@ -185,10 +185,13 @@ test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
+test/engine-parity/bench-save-repro.test.ts
+test/engine-parity/bound-write.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
+test/engine-parity/caller-typed-reads.test.ts
 test/engine-parity/carried-jobs-reads.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts
 test/engine-parity/chain-anchors-direct.test.ts
@@ -202,6 +205,7 @@ test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
+test/engine-parity/cli-capabilities.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/cli-reads-import.test.ts
 test/engine-parity/cli-reads-ops.test.ts
@@ -213,6 +217,7 @@ test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connector-attempt-direct.test.ts
+test/engine-parity/core-page-member-reads.test.ts
 test/engine-parity/credential-bindings-direct.test.ts
 test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts
@@ -230,11 +235,13 @@ test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
+test/engine-parity/effect-claim-upkeep.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/enforced-member-reads.test.ts
 test/engine-parity/entity-reads.test.ts
 test/engine-parity/exact-scan-direct.test.ts
+test/engine-parity/export-bytes.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extract-relationship-sweep.test.ts
 test/engine-parity/extract-takes.test.ts
@@ -263,6 +270,8 @@ test/engine-parity/field-usage.test.ts
 test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/filter-pages-at-revision.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
+test/engine-parity/forget-fence-path.test.ts
+test/engine-parity/fts-german.test.ts
 test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
@@ -274,6 +283,7 @@ test/engine-parity/guarded-take-reads-direct.test.ts
 test/engine-parity/guest-source-presence.test.ts
 test/engine-parity/handover-counts-direct.test.ts
 test/engine-parity/handover-reads-direct.test.ts
+test/engine-parity/hard-delete-holds.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/hidden-refusals.test.ts
 test/engine-parity/idle-probe-direct.test.ts
@@ -299,6 +309,7 @@ test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
+test/engine-parity/managed-write-scope.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/meeting-pages.test.ts
@@ -382,16 +393,20 @@ test/engine-parity/put-source-fork.test.ts
 test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
+test/engine-parity/reason-tombstones.test.ts
 test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
+test/engine-parity/rechunk-chunk-ids.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts
 test/engine-parity/remember-fence-numbers.test.ts
 test/engine-parity/remirror-effects-direct.test.ts
+test/engine-parity/remote-policy.test.ts
 test/engine-parity/rename-alias-direct.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/request-index-direct.test.ts
+test/engine-parity/request-index-states.test.ts
 test/engine-parity/retained-sources-direct.test.ts
 test/engine-parity/retention-purge-direct.test.ts
 test/engine-parity/retirement-hop.test.ts
@@ -422,6 +437,7 @@ test/engine-parity/slot-ends.test.ts
 test/engine-parity/slot-windows.test.ts
 test/engine-parity/slug-normalize.test.ts
 test/engine-parity/slug-purge-direct.test.ts
+test/engine-parity/snapshot-body-generation.test.ts
 test/engine-parity/snapshot-record-privacy.test.ts
 test/engine-parity/source-archive-direct.test.ts
 test/engine-parity/source-checkpoint-direct.test.ts
@@ -479,6 +495,7 @@ test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
 test/engine-parity/unattributed-facts-direct.test.ts
+test/engine-parity/unbound-claim.test.ts
 test/engine-parity/unbound-tokens-direct.test.ts
 test/engine-parity/uncomparable-facts-direct.test.ts
 test/engine-parity/untiled-scan-direct.test.ts

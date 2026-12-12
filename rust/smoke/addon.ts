@@ -130,6 +130,7 @@ export interface Brain {
   getBrainIdentity(): Promise<{ brain_id: string }>;
   registerLocalWriter(writer: { id: string; lane: 'cli' | 'stdio'; credentialHash: string; grantCeiling?: Record<string, any> }): Promise<Record<string, any>>;
   readLocalWriter(id: string): Promise<Record<string, any> | null>;
+  listLocalWriters(before: string | null | undefined, limit: number): Promise<Array<Record<string, any>>>;
   revokeLocalWriter(id: string): Promise<boolean>;
   admitWrite(admission: Record<string, any>, limits?: { principalOutstanding?: number; brainOutstanding?: number }): Promise<Record<string, any>>;
   getWriteRequest(principal: { kind: string; id: string }, requestId: string): Promise<Record<string, any> | null>;
