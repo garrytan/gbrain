@@ -4,7 +4,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { normalizeOauthClientRow } from '../../engine-sql/oauth-clients.ts';
-import { uuidText } from '../store-codec.ts';
+import { uuidText, withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { sharedSkillCall } from './shared-skill-call.ts';
 import { readLocalWriterRow } from './persistence.ts';
@@ -32,6 +32,8 @@ export const readOAuthClientMemberGrant: Member<'readOAuthClientMemberGrant'> = 
   return { scope: row.scope as string, source_id: row.source_id as string, federated_read: row.federated_read, allowed_operations: row.allowed_operations, grant_revision: row.grant_revision as number };
 };
 
-/** One stored shared-skill revision that is not deleted, or undefined. */
-export const readSharedSkillRevision: Member<'readSharedSkillRevision'> = async (brain, key) =>
-  (await sharedSkillCall('readSharedSkillRevision', () => brain.readSharedSkillRevision(key)) as Awaited<ReturnType<BrainEngine['readSharedSkillRevision']>> | null) ?? undefined;
+/** One stored shared-skill revision that is not deleted, or undefined: the whole row, `created_at` as the Date the SQL engines return. */
+export const readSharedSkillRevision: Member<'readSharedSkillRevision'> = async (brain, key) => {
+  const row = await sharedSkillCall('readSharedSkillRevision', () => brain.readSharedSkillRevision(key)) as Awaited<ReturnType<BrainEngine['readSharedSkillRevision']>> | null;
+  return row ? withDates(row, ['created_at']) : undefined;
+};

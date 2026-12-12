@@ -228,10 +228,22 @@ fn a_negative_retained_batches_refuses_and_rolls_the_issue_back() {
     issue(&b, 1, 0, "v1", &token(1), 4).unwrap();
     let err = issue(&b, 1, 1, "v2", &token(2), -1).unwrap_err();
     assert_eq!(err.code, "invalid_argument");
-    assert!(err.message.contains("LIMIT must not be negative"), "{}", err.message);
+    assert!(
+        err.message.contains("LIMIT must not be negative"),
+        "{}",
+        err.message
+    );
     // The first batch is kept, and the member is still at its first issue.
-    assert!(!b.read_shared_skill_delivery_batch(&token(1), MEMBER, 1).unwrap().is_null());
-    assert!(b.read_shared_skill_delivery_batch(&token(2), MEMBER, 1).unwrap().is_null());
+    assert!(
+        !b.read_shared_skill_delivery_batch(&token(1), MEMBER, 1)
+            .unwrap()
+            .is_null()
+    );
+    assert!(
+        b.read_shared_skill_delivery_batch(&token(2), MEMBER, 1)
+            .unwrap()
+            .is_null()
+    );
     let m = member(&b);
     assert_eq!(m["issued_sequence"], 1);
     assert_eq!(m["desired_view"], "v1");
@@ -242,15 +254,24 @@ fn a_negative_retained_batches_refuses_and_rolls_the_issue_back() {
 fn the_epoch_and_sequence_counters_refuse_to_pass_their_column_types() {
     let b = brain("ssm-counter-range");
     enroll(&b, MEMBER, "codex").unwrap();
-    b.rebind_shared_skill_member(MEMBER, &json!({}), i64::MAX).unwrap();
+    b.rebind_shared_skill_member(MEMBER, &json!({}), i64::MAX)
+        .unwrap();
     let err = enroll(&b, MEMBER, "codex").unwrap_err();
     assert_eq!(err.code, "invalid_argument");
-    assert!(err.message.contains("bigint out of range"), "{}", err.message);
+    assert!(
+        err.message.contains("bigint out of range"),
+        "{}",
+        err.message
+    );
     assert_eq!(member(&b)["epoch"], i64::MAX);
     assert_eq!(member(&b)["active"], true);
 
     let err = issue(&b, i64::MAX, i64::MAX, "v1", &token(1), 4).unwrap_err();
     assert_eq!(err.code, "invalid_argument");
-    assert!(err.message.contains("bigint out of range"), "{}", err.message);
+    assert!(
+        err.message.contains("bigint out of range"),
+        "{}",
+        err.message
+    );
     assert_eq!(member(&b)["issued_sequence"], 0);
 }

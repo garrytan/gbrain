@@ -139,7 +139,12 @@ fn a_batch_leases_a_retained_revision_and_a_missing_one_refuses_whole() {
     );
 }
 
-fn revision_with(inc: &str, name: &str, revision: &str, metadata: Value) -> SharedSkillRevisionWrite {
+fn revision_with(
+    inc: &str,
+    name: &str,
+    revision: &str,
+    metadata: Value,
+) -> SharedSkillRevisionWrite {
     serde_json::from_value(json!({
         "sourceId": "default", "incarnation": inc, "packId": "pack", "name": name, "revision": revision,
         "metadata": metadata, "files": [{"path": format!("skills/{name}/SKILL.md")}], "deleted": false,
@@ -212,13 +217,26 @@ fn private_flag_follows_the_postgres_boolean_cast() {
 
 #[test]
 fn an_invalid_private_text_is_a_boolean_syntax_error_under_hide_private_only() {
-    for (n, bad) in [json!("maybe"), json!(2), json!({"a": 1}), json!("")].into_iter().enumerate() {
+    for (n, bad) in [json!("maybe"), json!(2), json!({"a": 1}), json!("")]
+        .into_iter()
+        .enumerate()
+    {
         let b = brain(&format!("ssc-private-bad-{n}"));
         let inc = incarnation(&b);
-        b.write_shared_skill_revision(&revision_with(&inc, "ok", &uuid_n(1), json!({"private": false})))
-            .unwrap();
-        b.write_shared_skill_revision(&revision_with(&inc, "bad", &uuid_n(2), json!({"private": bad.clone()})))
-            .unwrap();
+        b.write_shared_skill_revision(&revision_with(
+            &inc,
+            "ok",
+            &uuid_n(1),
+            json!({"private": false}),
+        ))
+        .unwrap();
+        b.write_shared_skill_revision(&revision_with(
+            &inc,
+            "bad",
+            &uuid_n(2),
+            json!({"private": bad.clone()}),
+        ))
+        .unwrap();
         // With a LIMIT the SQL still casts every candidate row, so the bad head is reached whatever the limit.
         let q: SharedSkillHeadQuery = serde_json::from_value(json!({
             "sourceIds": null, "limit": 1, "sourceId": null, "sourceIncarnation": null, "packId": null,
@@ -227,7 +245,12 @@ fn an_invalid_private_text_is_a_boolean_syntax_error_under_hide_private_only() {
         .unwrap();
         let err = b.list_shared_skill_catalog_heads(&q).unwrap_err();
         assert_eq!(err.code, "invalid_argument", "{bad}");
-        assert!(err.message.contains("invalid input syntax for type boolean"), "{bad}: {}", err.message);
+        assert!(
+            err.message
+                .contains("invalid input syntax for type boolean"),
+            "{bad}: {}",
+            err.message
+        );
         assert_eq!(visible_names(&b, false).unwrap().len(), 2, "{bad}");
     }
 }
@@ -237,23 +260,45 @@ fn an_invalid_private_text_is_a_boolean_syntax_error_under_hide_private_only() {
 fn read_revision_returns_every_column_of_the_row() {
     let b = brain("ssc-revision-row");
     let inc = incarnation(&b);
-    b.write_shared_skill_revision(&revision(&inc, REVISION, false)).unwrap();
+    b.write_shared_skill_revision(&revision(&inc, REVISION, false))
+        .unwrap();
     let key: SharedSkillRevisionKey = serde_json::from_value(json!({
         "sourceId": "default", "incarnation": inc, "packId": "pack", "name": "notes", "revision": REVISION,
     }))
     .unwrap();
     let row = b.read_shared_skill_revision(&key).unwrap();
-    let mut keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut keys: Vec<&str> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     keys.sort();
     assert_eq!(
         keys,
         [
-            "created_at", "deleted", "files", "metadata", "name", "pack_id", "policy_epoch", "request_id",
-            "revision", "source_id", "source_incarnation", "stored_bytes"
+            "created_at",
+            "deleted",
+            "files",
+            "metadata",
+            "name",
+            "pack_id",
+            "policy_epoch",
+            "request_id",
+            "revision",
+            "source_id",
+            "source_incarnation",
+            "stored_bytes"
         ]
     );
-    assert_eq!(row["request_id"], json!("55555555-5555-4555-8555-555555555555"));
-    assert_eq!(row["created_at"], json!(gbrain_store::env::iso(memory_env::T0)));
+    assert_eq!(
+        row["request_id"],
+        json!("55555555-5555-4555-8555-555555555555")
+    );
+    assert_eq!(
+        row["created_at"],
+        json!(gbrain_store::env::iso(memory_env::T0))
+    );
     // jsonb prints its keys shortest first.
     let metadata = r#"{"private": false, "audience": ["readers"], "description": "d"}"#;
     let files = r#"[{"path": "skills/notes/SKILL.md"}]"#;
