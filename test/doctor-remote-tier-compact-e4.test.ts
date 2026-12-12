@@ -170,6 +170,7 @@ describe('GST-6559 E4: compact remote doctor discovery and distinct error handli
   afterEach(() => {
     while (restore.length) restore.pop()!();
     _resetCliExitVerdictForTests();
+    process.exitCode = 0;
   });
 
   test('compact surface with request_tools matches full surface healthy bands identically and probes once', async () => {
