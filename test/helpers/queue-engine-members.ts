@@ -11,7 +11,7 @@ import * as jobsQueue from '../../src/core/engine-sql/jobs-queue.ts';
 import * as jobs from '../../src/core/engine-sql/jobs.ts';
 import * as jobsHealth from '../../src/core/engine-sql/jobs-health.ts';
 
-const QUEUE_MEMBERS = ['listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'pauseJob', 'resumeJob'] as const satisfies ReadonlyArray<keyof typeof jobsQueue>;
+const QUEUE_MEMBERS = ['listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'pauseJob', 'resumeJob', 'listJobs', 'readJobInsight', 'readJobSpendTree'] as const satisfies ReadonlyArray<keyof typeof jobsQueue>;
 /** Queue members that run in the fake's transaction when it has one. */
 const QUEUE_TRANSACTION_MEMBERS = ['cancelJobs'] as const satisfies ReadonlyArray<keyof typeof jobsQueue>;
 

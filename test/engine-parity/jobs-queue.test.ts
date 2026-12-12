@@ -21,6 +21,7 @@
 import { afterAll, describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues, JobRow } from '../../src/core/engine-sql/jobs.ts';
+import type { JobInsightSpec } from '../../src/core/engine-sql/jobs-queue.ts';
 import { NO_JOB_ACTOR } from '../../src/core/minions/types.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import { parityArms } from './harness.ts';
@@ -30,7 +31,7 @@ const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = [
   'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob', 'renewJobLease',
-  'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob',
+  'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob', 'listJobs', 'readJobInsight', 'readJobSpendTree',
 ] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
@@ -386,5 +387,121 @@ describe('engine parity: minion queue members', () => {
         done: await engine.resumeJob(done), missing: await engine.resumeJob(waiting + 1000),
       };
       return { paused, resumed, delayed: view(await engine.getJob(delayed)) };
+    });
+
+  parityTest('listJobs filters on status, queue, name and the owner stamp, newest first, 50 from offset 0 by default',
+    { methods: ['admitJob', 'claimNextJob', 'listJobs'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const first = await add(engine, 'work');
+      const view = rowView(first);
+      await add(engine, 'work', { queue: 'other' });
+      await add(engine, 'busy');
+      await add(engine, 'work', { data: { __owner_client_id: 'client-a' } });
+      await add(engine, 'sync', { data: { __owner_client_id: 'client-b' } });
+      await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] }));
+      const ids = (rows: JobRow[]) => rows.map(r => view(r)?.id);
+      return {
+        all: (await engine.listJobs()).map(view),
+        empty: ids(await engine.listJobs({})),
+        waiting: ids(await engine.listJobs({ status: 'waiting' })),
+        active: ids(await engine.listJobs({ status: 'active' })),
+        other: ids(await engine.listJobs({ queue: 'other' })),
+        named: ids(await engine.listJobs({ name: 'work', queue: 'default' })),
+        owned: ids(await engine.listJobs({ ownerClientId: 'client-a' })),
+        none: ids(await engine.listJobs({ ownerClientId: 'client-c' })),
+        blankFilters: ids(await engine.listJobs({ status: '', queue: '', name: '', ownerClientId: '' })),
+        page: ids(await engine.listJobs({ limit: 2, offset: 1 })),
+        zero: ids(await engine.listJobs({ limit: 0 })),
+      };
+    });
+
+  parityTest('readJobInsight reads the submitter, queue position, slot holders, live children and live leases of the described jobs',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'acquireCycleLock', 'readJobInsight'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const labelled = await add(engine, 'work', { data: { __submitter: 'cli:jobs' } });
+      const rel = (v: number) => v - labelled;
+      const later = await add(engine, 'work');
+      const urgent = await add(engine, 'work', { priority: -5 });
+      const elsewhere = await add(engine, 'work', { queue: 'other' });
+      const busy = await add(engine, 'busy');
+      await add(engine, 'beacon', { queue: 'gbrain-drain-lease' });
+      const parent = await add(engine, 'parent');
+      const open = await add(engine, 'kid', { parent_job_id: parent });
+      const done = await add(engine, 'kid-done', { parent_job_id: parent });
+      const remote = (await admit(engine, { insert: values('remote', { submission_authority: OTHER_AUTHORITY, data: { __submitter: 'cli:x' } }) }, OTHER_AUTHORITY)).row.id;
+      await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] }));
+      await engine.claimNextJob(claimSpec('w2:a', { names: ['beacon'], queue: 'gbrain-drain-lease' }));
+      await engine.claimNextJob(claimSpec('w3:a', { names: ['kid-done'] }));
+      await engine.completeJob(done, 'w3:a');
+      await engine.acquireCycleLock('gbrain-sync:default', { holderPid: 4242, holderHost: 'host-a', acquisitionToken: '00000000-0000-4000-8000-0000000000c1', ttlMinutes: 30, stealGraceSeconds: 0 });
+      await engine.acquireCycleLock('gbrain-sync:stale', { holderPid: 4243, holderHost: 'host-b', acquisitionToken: '00000000-0000-4000-8000-0000000000c2', ttlMinutes: -1, stealGraceSeconds: 0 });
+      const all = [labelled, later, urgent, elsewhere, busy, parent, open, Number(remote)];
+      const spec = (owner: JobInsightSpec['owner']): JobInsightSpec => ({
+        jobIds: [...all, labelled + 1000], waitingIds: [labelled, later, urgent, elsewhere], waitingQueues: ['default', 'other', 'gbrain-drain-lease'],
+        parentIds: [parent], lockIds: ['gbrain-sync:default', 'gbrain-sync:stale', 'gbrain-sync:none'], holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner,
+      });
+      const view = async (owner: JobInsightSpec['owner']) => {
+        const out = await engine.readJobInsight(spec(owner));
+        return {
+          meta: out.meta.map(r => ({ ...r, id: rel(r.id) })),
+          ahead: out.ahead.map(r => ({ ...r, id: rel(r.id) })),
+          holders: out.holders.map(r => ({ ...r, id: rel(r.id) })),
+          children: out.children.map(r => ({ ...r, id: rel(r.id), parent_job_id: rel(r.parent_job_id) })),
+          locks: out.locks.map(l => ({ ...l, acquired_at: l.acquired_at instanceof Date, ttl_expires_at: l.ttl_expires_at instanceof Date })),
+          foreign_tokens: out.foreign_tokens.map(r => ({ ...r, parent_job_id: rel(r.parent_job_id) })),
+        };
+      };
+      const ownerA = { principal: { kind: 'oauth_client', id: 'client-a' }, clientId: 'client-a', actor: NO_JOB_ACTOR };
+      const capped = await engine.readJobInsight({ ...spec(null), holderLimit: 0 });
+      const nothing = await engine.readJobInsight({ jobIds: [], waitingIds: [], waitingQueues: [], parentIds: [], lockIds: [], holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner: null });
+      const [unfenced, fenced] = [await view(null), await view(ownerA)];
+      expect({
+        ahead: unfenced.ahead, holders: unfenced.holders.map(h => h.id), children: unfenced.children.map(c => c.id),
+        locks: unfenced.locks.map(l => [l.id, l.holder_pid, l.beacon, l.holder_owned]), fencedLocks: fenced.locks.map(l => l.holder_owned),
+        submitters: unfenced.meta.map(m => m.submitter), fencedOwned: fenced.meta.map(m => m.owned),
+      }).toEqual({
+        ahead: [{ id: 0, ahead: 1 }, { id: rel(later), ahead: 2 }, { id: rel(urgent), ahead: 0 }, { id: rel(elsewhere), ahead: 0 }],
+        holders: [rel(busy)], children: [rel(open)], locks: [['gbrain-sync:default', 4242, null, true]], fencedLocks: [false],
+        submitters: ['cli:jobs', null, null, null, null, null, null, null], fencedOwned: [false, false, false, false, false, false, false, true],
+      });
+      return { unfenced, fenced, cappedHolders: capped.holders.length, nothing };
+    });
+
+  parityTest('readJobInsight sums the tokens of completed children another principal owns, for a fenced caller only',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'readJobInsight'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const ownerA = { principal: { kind: 'oauth_client', id: 'client-a' }, clientId: 'client-a', actor: NO_JOB_ACTOR };
+      // Local rows carry no principal, so ownership is the `__owner_client_id` stamp (a remote job cannot have descendants).
+      const stampA = { __owner_client_id: 'client-a' };
+      const root = await add(engine, 'root', { data: stampA });
+      const rel = (v: number) => v - root;
+      const mine = await add(engine, 'mine', { data: stampA, parent_job_id: root });
+      const theirs = await add(engine, 'theirs', { data: { __owner_client_id: 'client-b' }, parent_job_id: mine });
+      const live = await add(engine, 'live', { parent_job_id: root });
+      for (const [id, name, token] of [[theirs, 'theirs', 'w1:a'], [mine, 'mine', 'w2:a']] as const) {
+        await engine.claimNextJob(claimSpec(token, { names: [name] }));
+        await engine.completeJob(id, token);
+      }
+      const spec = (owner: JobInsightSpec['owner']): JobInsightSpec => ({
+        jobIds: [root, mine, live], waitingIds: [], waitingQueues: [], parentIds: [], lockIds: [], holderQueue: 'gbrain-drain-lease', holderLimit: 500, owner,
+      });
+      const tokens = async (owner: JobInsightSpec['owner']) =>
+        (await engine.readJobInsight(spec(owner))).foreign_tokens.map(r => ({ ...r, parent_job_id: rel(r.parent_job_id) }));
+      const [unfenced, fenced] = [await tokens(null), await tokens(ownerA)];
+      expect({ unfenced, fenced }).toEqual({ unfenced: [], fenced: [0, rel(mine)].map(id => ({ parent_job_id: id, i: 0, o: 0, c: 0 })) });
+      return { unfenced, fenced, meta: (await engine.readJobInsight(spec(ownerA))).meta.map(r => ({ ...r, id: rel(r.id) })) };
+    });
+
+  parityTest('readJobSpendTree has no row for a job tree with no spend reservation, fenced or not',
+    { methods: ['admitJob', 'readJobSpendTree'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const root = await add(engine, 'root');
+      await add(engine, 'kid', { parent_job_id: root });
+      const ownerA = { principal: { kind: 'oauth_client', id: 'client-a' }, clientId: 'client-a', actor: NO_JOB_ACTOR };
+      return {
+        unfenced: await engine.readJobSpendTree({ jobIds: [root, root + 1000], owner: null }),
+        fenced: await engine.readJobSpendTree({ jobIds: [root], owner: ownerA }),
+        none: await engine.readJobSpendTree({ jobIds: [], owner: null }),
+      };
     });
 });

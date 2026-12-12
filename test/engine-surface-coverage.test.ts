@@ -146,6 +146,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'cancelJobs',
   'pauseJob',
   'resumeJob',
+  'listJobs',
+  'readJobInsight',
+  'readJobSpendTree',
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',

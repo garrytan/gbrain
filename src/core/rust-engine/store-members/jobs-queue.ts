@@ -5,10 +5,10 @@
  * ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
-import type { CancelJobsSpec } from '../../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, ListJobsFilter, SpendTreeRow } from '../../engine-sql/jobs-queue.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { minionJobRow } from '../store-codec.ts';
+import { minionJobRow, withDates } from '../store-codec.ts';
 
 const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? minionJobRow(row) : null);
 const call = <T>(member: string, run: () => Promise<T>): Promise<T> => storeCall({ member }, run);
@@ -61,3 +61,16 @@ export const completeJob: StoreMember<[id: number, lockToken: string, result?: R
 export const failJob: StoreMember<[id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>], JobRow | null> =
   async (brain, id, lockToken, errorText, newStatus, backoffMs, result) =>
     jobRow(await call('failJob', () => brain.failJob(id, lockToken, errorText, newStatus, backoffMs ?? null, result ?? null)));
+
+/** The store breaks a created_at tie by id, newest first; the SQL engines leave a tie in table order. */
+export const listJobs: StoreMember<[filter?: ListJobsFilter], JobRow[]> = async (brain, filter) =>
+  (await call<JobRow[]>('listJobs', () => brain.listJobs(filter ?? null))).map(r => jobRow(r)!);
+
+/** The lease timestamps cross the binding as ISO strings and come back as `Date`s, as PGLite returns them. */
+export const readJobInsight: StoreMember<[spec: JobInsightSpec], JobInsightRows> = async (brain, spec) => {
+  const rows = await call<JobInsightRows>('readJobInsight', () => brain.readJobInsight(spec));
+  return { ...rows, locks: rows.locks.map(l => withDates(l, ['acquired_at', 'ttl_expires_at'])) };
+};
+
+export const readJobSpendTree: StoreMember<[spec: JobSpendTreeSpec], SpendTreeRow[]> = (brain, spec) =>
+  call('readJobSpendTree', () => brain.readJobSpendTree(spec));

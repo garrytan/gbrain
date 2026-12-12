@@ -11,7 +11,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ChildDoneMessage, JobActor, JobOwner } from '../minions/types.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectFragment, type JobRow } from './jobs.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -67,13 +67,18 @@ export async function deleteTerminalJob(tx: Raw, id: number): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** The table aliases the insight and spend reads fence on: code-provided column prefixes, never caller text. */
+const JOB_ALIAS_PREFIX = { j: 'j.', p: 'p.', a: 'a.', c: 'c.', h: 'h.', k: 'k.', s: 's.' } as const;
+type JobAlias = keyof typeof JOB_ALIAS_PREFIX;
+
 /**
  * True when the job's accepted actor and audience equal `actor`: `jobActorSql` (minions/types.ts) as a fragment, so
  * the values are bound and the placeholders numbered by `renderFragment`.
  */
-function jobActorFragment(actor: JobActor) {
+function jobActorFragment(actor: JobActor, alias?: JobAlias) {
   const [system, externalId, member, audience] = actor;
-  const grant = trustedSql(`submission_authority->'grant'`);
+  const prefix = alias ? JOB_ALIAS_PREFIX[alias] : '';
+  const grant = trustedSql(`${prefix}submission_authority->'grant'`);
   return sqlFragment`COALESCE(${grant}->'actor'->>'system', '') = ${system}::text AND COALESCE(${grant}->'actor'->>'external_id', '') = ${externalId}::text AND COALESCE(${grant}->'actor'->>'member', '') = ${member}::text AND COALESCE(CASE WHEN jsonb_typeof(${grant}->'actingFor') = 'array' THEN (SELECT string_agg(DISTINCT e COLLATE "C", ',' ORDER BY e COLLATE "C") FROM jsonb_array_elements_text(${grant}->'actingFor') e) WHEN ${grant}->'actingFor' IS NOT NULL THEN '!' END, '') = ${audience}::text`;
 }
 
@@ -82,10 +87,18 @@ function jobActorFragment(actor: JobActor) {
  * matches on that principal only; a job with none matches only its `__owner_client_id` stamp. Either way its actor and
  * audience must equal the caller's.
  */
-function jobOwnedFragment(owner: JobOwner) {
-  const principal = trustedSql(`submission_authority->'principal'`);
+function jobOwnedFragment(owner: JobOwner, alias?: JobAlias) {
+  const t = alias ? JOB_ALIAS_PREFIX[alias] : '';
+  const principal = trustedSql(`${t}submission_authority->'principal'`);
+  const stamp = trustedSql(`${t}data->>'__owner_client_id'`);
   return sqlFragment`((${principal}->>'kind' = ${owner.principal?.kind ?? null}::text AND ${principal}->>'id' = ${owner.principal?.id ?? null}::text)
-      OR (${principal} IS NULL AND data->>'__owner_client_id' = ${owner.clientId}::text)) AND ${jobActorFragment(owner.actor)}`;
+      OR (${principal} IS NULL AND ${stamp} = ${owner.clientId}::text)) AND ${jobActorFragment(owner.actor, alias)}`;
+}
+
+
+/** The row behind `alias` is the fenced caller's (`jobOwnedFragment`); always true when unfenced. */
+function ownedBy(owner: JobOwner | null, alias: JobAlias) {
+  return owner ? sqlFragment`COALESCE((${jobOwnedFragment(owner, alias)}), false)` : sqlFragment`true`;
 }
 
 /** `cancelJobs` options; each is optional. */
@@ -174,4 +187,170 @@ export async function resumeJob(tx: Raw, id: number): Promise<JobRow | null> {
     [id]
   );
   return rows[0] ?? null;
+}
+
+/** `listJobs` filters; an empty or absent filter matches every job. */
+export interface ListJobsFilter {
+  status?: string;
+  queue?: string;
+  name?: string;
+  /** Only jobs whose `data->>'__owner_client_id'` is this OAuth client id (#4098: in SQL, never a filter after the read). */
+  ownerClientId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** Jobs matching every given filter, newest first (default 50 from offset 0). */
+export async function listJobs(tx: Raw, filter: ListJobsFilter = {}): Promise<JobRow[]> {
+  const conditions: SqlFragment[] = [];
+  if (filter.status) conditions.push(sqlFragment`status = ${filter.status}`);
+  if (filter.queue) conditions.push(sqlFragment`queue = ${filter.queue}`);
+  if (filter.name) conditions.push(sqlFragment`name = ${filter.name}`);
+  if (filter.ownerClientId) conditions.push(sqlFragment`data->>'__owner_client_id' = ${filter.ownerClientId}`);
+  const where = conditions.length > 0 ? sqlFragment`WHERE ${joinFragments(conditions, ' AND ')} ` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT * FROM minion_jobs ${where}ORDER BY created_at DESC LIMIT ${filter.limit ?? 50} OFFSET ${filter.offset ?? 0}`);
+  return tx.executeRaw<JobRow>(text, params);
+}
+
+/** What `readJobInsight` reads for one batch of described jobs (minions/job-insight.ts describeJobs). Each empty list skips its part. */
+export interface JobInsightSpec {
+  /** Every described job. */
+  jobIds: readonly number[];
+  /** The described jobs that are `waiting`: their queue position is counted. */
+  waitingIds: readonly number[];
+  /** The distinct queues of the waiting jobs: their active holders are listed. */
+  waitingQueues: readonly string[];
+  /** The described jobs that are `waiting-children`: their live children are listed. */
+  parentIds: readonly number[];
+  /** The `gbrain_cycle_locks` ids a waiting or delayed job would take when it runs. */
+  lockIds: readonly string[];
+  /** The queue of drain-lease beacon rows: never listed as a slot holder, and the lock beacon is read from it. */
+  holderQueue: string;
+  /** At most this many active holders, across the waiting queues. */
+  holderLimit: number;
+  /** An owner-fenced caller: each row reads back whether the caller owns it, and foreign tokens are summed only when set. Null is unfenced. */
+  owner: JobOwner | null;
+}
+
+export interface JobInsightRows {
+  /** One row per described job that exists: its application submitter label, whether the caller owns it and its parent. */
+  meta: Array<{ id: number; submitter: string | null; owned: boolean; parent_owned: boolean }>;
+  /** Waiting jobs of the same queue ordered before the job (priority, then age, then id). */
+  ahead: Array<{ id: number; ahead: number }>;
+  /** Active jobs of the waiting queues (never the holder queue), oldest start first, nulls last, then id. */
+  holders: Array<{ id: number; name: string; queue: string; owned: boolean }>;
+  /** The children of the parents that are not finished, by id. */
+  children: Array<{ id: number; parent_job_id: number; owned: boolean }>;
+  /** Live (unexpired) leases among `lockIds`, with the beacon job's record and whether the caller owns the job it names. */
+  locks: Array<{ id: string; holder_pid: number; holder_host: string | null; acquired_at: Date; ttl_expires_at: Date; beacon: unknown; holder_owned: boolean }>;
+  /** Per described job: the tokens of completed descendants the caller does not own, reached through completed children it owns. */
+  foreign_tokens: Array<{ parent_job_id: number; i: number; o: number; c: number }>;
+}
+
+const num = (v: unknown): number => (v == null ? 0 : Number(v));
+
+/** The reads behind `describeJobs`, each part skipped when its input list is empty; every row ordered. */
+export async function readJobInsight(tx: Raw, spec: JobInsightSpec): Promise<JobInsightRows> {
+  const out: JobInsightRows = { meta: [], ahead: [], holders: [], children: [], locks: [], foreign_tokens: [] };
+  const run = <T>(fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return tx.executeRaw<T>(text, params); };
+  const { owner } = spec;
+  if (spec.jobIds.length > 0) {
+    const rows = await run<{ id: number; submitter: string | null; owned: boolean; parent_owned: boolean }>(
+      sqlFragment`SELECT j.id, CASE WHEN j.submission_authority->>'kind' = 'application' THEN j.data->>'__submitter' END AS submitter,
+              ${ownedBy(owner, 'j')} AS owned, ${ownedBy(owner, 'p')} AS parent_owned
+         FROM minion_jobs j LEFT JOIN minion_jobs p ON p.id = j.parent_job_id
+        WHERE j.id = ANY(${[...spec.jobIds]}::int[]) ORDER BY j.id`);
+    out.meta = rows.map(r => ({ id: Number(r.id), submitter: r.submitter, owned: r.owned === true, parent_owned: r.parent_owned === true }));
+  }
+  if (spec.waitingIds.length > 0) {
+    const ahead = await run<{ id: number; ahead: number | string }>(
+      sqlFragment`SELECT j.id, (SELECT count(*) FROM minion_jobs w
+                      WHERE w.queue = j.queue AND w.status = 'waiting'
+                        AND (w.priority, w.created_at, w.id) < (j.priority, j.created_at, j.id)) AS ahead
+         FROM minion_jobs j WHERE j.id = ANY(${[...spec.waitingIds]}::int[]) ORDER BY j.id`);
+    out.ahead = ahead.map(r => ({ id: Number(r.id), ahead: num(r.ahead) }));
+    const active = await run<{ id: number; name: string; queue: string; owned: boolean }>(
+      sqlFragment`SELECT a.id, a.name, a.queue, ${ownedBy(owner, 'a')} AS owned FROM minion_jobs a
+        WHERE a.status = 'active' AND a.queue = ANY(${[...spec.waitingQueues]}::text[]) AND a.queue <> ${spec.holderQueue}
+        ORDER BY a.started_at ASC NULLS LAST, a.id ASC LIMIT ${spec.holderLimit}`);
+    out.holders = active.map(r => ({ id: Number(r.id), name: r.name, queue: r.queue, owned: r.owned === true }));
+  }
+  if (spec.parentIds.length > 0) {
+    const rows = await run<{ id: number; parent_job_id: number; owned: boolean }>(
+      sqlFragment`SELECT c.id, c.parent_job_id, ${ownedBy(owner, 'c')} AS owned FROM minion_jobs c
+        WHERE c.parent_job_id = ANY(${[...spec.parentIds]}::int[]) AND c.status NOT IN ('completed','failed','dead','cancelled') ORDER BY c.id ASC`);
+    out.children = rows.map(r => ({ id: Number(r.id), parent_job_id: Number(r.parent_job_id), owned: r.owned === true }));
+  }
+  if (spec.lockIds.length > 0) {
+    const rows = await run<{ id: string; holder_pid: number | string; holder_host: string | null; acquired_at: Date | string; ttl_expires_at: Date | string; beacon: unknown; holder_owned: boolean }>(
+      sqlFragment`SELECT l.id, l.holder_pid, l.holder_host, l.acquired_at, l.ttl_expires_at, b.data->'drain_lease_beacon' AS beacon,
+              ${ownedBy(owner, 'h')} AS holder_owned
+         FROM gbrain_cycle_locks l
+         LEFT JOIN minion_jobs b ON b.queue = ${spec.holderQueue} AND b.lock_token = l.acquisition_token::text
+         LEFT JOIN minion_jobs h ON (b.data->'drain_lease_beacon'->>'kind') = 'job'
+                                AND h.id::text = (b.data->'drain_lease_beacon'->>'id')
+        WHERE l.id = ANY(${[...spec.lockIds]}::text[]) AND l.ttl_expires_at > now() ORDER BY l.id COLLATE "C"`);
+    out.locks = rows.map(r => ({
+      id: r.id, holder_pid: Number(r.holder_pid), holder_host: r.holder_host, acquired_at: new Date(r.acquired_at),
+      ttl_expires_at: new Date(r.ttl_expires_at), beacon: r.beacon ?? null, holder_owned: r.holder_owned === true,
+    }));
+  }
+  if (owner !== null && spec.jobIds.length > 0) {
+    // The walk follows completed children the caller owns (to depth 20); a completed child of any of those it does not own is foreign.
+    const rows = await run<{ parent_job_id: number; i: number | string; o: number | string; c: number | string }>(
+      sqlFragment`WITH RECURSIVE walk(root, id, depth) AS (
+         SELECT s.id, s.id, 0 FROM minion_jobs s WHERE s.id = ANY(${[...spec.jobIds]}::int[])
+         UNION ALL
+         SELECT w.root, k.id, w.depth + 1 FROM minion_jobs k JOIN walk w ON k.parent_job_id = w.id
+          WHERE w.depth < 20 AND k.status = 'completed' AND ${ownedBy(owner, 'k')}
+       )
+       SELECT w.root AS parent_job_id, sum(c.tokens_input) AS i, sum(c.tokens_output) AS o, sum(c.tokens_cache_read) AS c
+         FROM walk w JOIN minion_jobs c ON c.parent_job_id = w.id
+        WHERE c.status = 'completed' AND NOT ${ownedBy(owner, 'c')}
+        GROUP BY 1 ORDER BY 1`);
+    out.foreign_tokens = rows.map(r => ({ parent_job_id: Number(r.parent_job_id), i: num(r.i), o: num(r.o), c: num(r.c) }));
+  }
+  return out;
+}
+
+/** What `readJobSpendTree` reads: the described jobs and the owner-fenced caller (null for none). */
+export interface JobSpendTreeSpec {
+  jobIds: readonly number[];
+  owner: JobOwner | null;
+}
+
+/** One described job's spend over one part of its tree: itself (`self`) or its descendants. */
+export interface SpendTreeRow {
+  root: number;
+  self: boolean;
+  /** Settled actual cents, null when no priced reservation is in this part. */
+  settled_cents: number | null;
+  priced: number;
+  unsettled: number;
+}
+
+/**
+ * Per described job, the `mcp_spend_reservations` held by the job (`self`) and by its descendants (to depth 20): settled
+ * cents, the count of priced reservations and the count still unsettled. A fenced caller counts only the descendants it
+ * owns. A part with no reservation has no row. By job id, then the descendants before the job itself.
+ */
+export async function readJobSpendTree(tx: Raw, spec: JobSpendTreeSpec): Promise<SpendTreeRow[]> {
+  if (spec.jobIds.length === 0) return [];
+  const { text, params } = renderFragment(sqlFragment`WITH RECURSIVE tree(root, id, owned, depth) AS (
+       SELECT s.id, s.id, ${ownedBy(spec.owner, 's')}, 0 FROM minion_jobs s WHERE s.id = ANY(${[...spec.jobIds]}::int[])
+       UNION ALL
+       SELECT t.root, c.id, ${ownedBy(spec.owner, 'c')}, t.depth + 1 FROM minion_jobs c JOIN tree t ON c.parent_job_id = t.id WHERE t.depth < 20
+     )
+     SELECT t.root, (t.id = t.root) AS self,
+            sum(r.actual_cents) FILTER (WHERE r.status = 'settled' AND r.actual_cents IS NOT NULL) AS settled_cents,
+            count(*) FILTER (WHERE r.status = 'settled' AND r.actual_cents IS NOT NULL) AS priced,
+            count(*) FILTER (WHERE r.status <> 'settled' OR r.actual_cents IS NULL) AS unsettled
+       FROM tree t JOIN mcp_spend_reservations r ON r.job_id = t.id
+      WHERE t.id = t.root OR t.owned
+      GROUP BY 1, 2 ORDER BY 1, 2`);
+  const rows = await tx.executeRaw<{ root: number | string; self: boolean; settled_cents: number | string | null; priced: number | string; unsettled: number | string }>(text, params);
+  return rows.map(r => ({
+    root: Number(r.root), self: r.self, settled_cents: r.settled_cents == null ? null : Number(r.settled_cents),
+    priced: num(r.priced), unsettled: num(r.unsettled),
+  }));
 }

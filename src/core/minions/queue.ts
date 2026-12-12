@@ -418,36 +418,7 @@ export class MinionQueue {
      */
     ownerClientId?: string;
   }): Promise<MinionJob[]> {
-    const conditions: string[] = [];
-    const params: unknown[] = [];
-    let idx = 1;
-
-    if (opts?.status) {
-      conditions.push(`status = $${idx++}`);
-      params.push(opts.status);
-    }
-    if (opts?.queue) {
-      conditions.push(`queue = $${idx++}`);
-      params.push(opts.queue);
-    }
-    if (opts?.name) {
-      conditions.push(`name = $${idx++}`);
-      params.push(opts.name);
-    }
-    if (opts?.ownerClientId) {
-      conditions.push(`data->>'__owner_client_id' = $${idx++}`);
-      params.push(opts.ownerClientId);
-    }
-
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limit = opts?.limit ?? 50;
-    const offset = opts?.offset ?? 0;
-
-    const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT * FROM minion_jobs ${where} ORDER BY created_at DESC LIMIT $${idx++} OFFSET $${idx}`,
-      [...params, limit, offset]
-    );
-    return rows.map(rowToMinionJob);
+    return (await this.engine.listJobs(opts)).map(rowToMinionJob);
   }
 
   /** Remove a job. Only terminal statuses can be removed. */

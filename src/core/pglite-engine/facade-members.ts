@@ -837,6 +837,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     cancelJobs(ids: readonly number[], spec?: jobsQueue.CancelJobsSpec) { return this.transaction(tx => jobsQueue.cancelJobs(tx, ids, spec)); }
     pauseJob(id: number) { return jobsQueue.pauseJob(this, id); }
     resumeJob(id: number) { return jobsQueue.resumeJob(this, id); }
+    listJobs(filter?: jobsQueue.ListJobsFilter) { return jobsQueue.listJobs(this, filter); }
+    readJobInsight(spec: jobsQueue.JobInsightSpec) { return jobsQueue.readJobInsight(this, spec); }
+    readJobSpendTree(spec: jobsQueue.JobSpendTreeSpec) { return jobsQueue.readJobSpendTree(this, spec); }
     getJob(id: number) { return jobsAdmission.getJob(this, id); }
     claimNextJob(spec: jobsAdmission.ClaimJobSpec) { return jobsAdmission.claimNextJob(this, spec); }
     renewJobLease(id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }) { return jobsAdmission.renewJobLease(this, id, lockToken, lockDurationMs, opts); }

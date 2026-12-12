@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1473/1650
+# covered: 1476/1653
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -293,7 +293,7 @@
 # alias_fanout_reads: 5/6
 # cli_reads_export: 9/12
 # jobs_health: 8/8
-# jobs_queue: 12/12
+# jobs_queue: 15/15
 # trust_tier_reads: 5/20
 # withdrawal_discovery: 1/1
 # belief_reads: 0/1
@@ -1691,7 +1691,7 @@ readLedgerSource	import_guards	yes	15	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
 setWriteContext	import_guards	yes	1	no	yes	yes	serves
-acquireCycleLock	cycle_locks	yes	9	no	yes	yes	serves
+acquireCycleLock	cycle_locks	yes	10	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	1	no	yes	yes	serves
 releaseCycleLock	cycle_locks	yes	1	no	yes	yes	serves
 readCycleLocks	cycle_locks	yes	9	no	yes	yes	serves
@@ -1792,10 +1792,13 @@ deleteTerminalJob	jobs_queue	yes	1	no	yes	yes	serves
 cancelJobs	jobs_queue	yes	2	no	yes	yes	serves
 pauseJob	jobs_queue	yes	1	no	yes	yes	serves
 resumeJob	jobs_queue	yes	1	no	yes	yes	serves
+listJobs	jobs_queue	yes	1	no	yes	yes	serves
+readJobInsight	jobs_queue	yes	2	no	yes	yes	serves
+readJobSpendTree	jobs_queue	yes	1	no	yes	yes	serves
 getJob	jobs_queue	yes	10	no	yes	yes	serves
-claimNextJob	jobs_queue	yes	10	no	yes	yes	serves
+claimNextJob	jobs_queue	yes	13	no	yes	yes	serves
 renewJobLease	jobs_queue	yes	1	no	yes	yes	serves
-completeJob	jobs_queue	yes	6	no	yes	yes	serves
+completeJob	jobs_queue	yes	8	no	yes	yes	serves
 failJob	jobs_queue	yes	2	no	yes	yes	serves
 listVersionTrustTiers	trust_tier_reads	no	0	no	-	-	-
 listVersionReasonWriters	trust_tier_reads	no	0	no	-	-	-
@@ -1896,7 +1899,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	17	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	21	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves

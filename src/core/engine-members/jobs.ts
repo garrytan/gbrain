@@ -1,6 +1,6 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow } from '../engine-sql/jobs.ts';
-import type { CancelJobsSpec } from '../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, ListJobsFilter, SpendTreeRow } from '../engine-sql/jobs-queue.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
@@ -29,6 +29,12 @@ export interface JobsMembers {
   pauseJob(id: number): Promise<JobRow | null>;
   /** Returns a paused job to waiting; null when it is not paused. */
   resumeJob(id: number): Promise<JobRow | null>;
+  /** Jobs matching every given filter (status, queue, name, owner stamp), newest first; 50 from offset 0 by default. */
+  listJobs(filter?: ListJobsFilter): Promise<JobRow[]>;
+  /** The reads behind `describeJobs`: submitters, queue positions, slot holders, live children, live leases and foreign child tokens. */
+  readJobInsight(spec: JobInsightSpec): Promise<JobInsightRows>;
+  /** The settled and unsettled spend reservations of each described job and its (owned) descendants. */
+  readJobSpendTree(spec: JobSpendTreeSpec): Promise<SpendTreeRow[]>;
   // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.
   /** One job by id, or null. */
   getJob(id: number): Promise<JobRow | null>;
