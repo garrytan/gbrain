@@ -382,6 +382,21 @@ impl Brain {
         })
     }
 
+    /// `recordSearchTimelines(rows)`: `[{ id, revision, timeline }]`, the sanitized timelines a pages backfill window
+    /// indexes; answers `{ recorded }`.
+    #[napi]
+    pub fn record_search_timelines<'env>(
+        &self,
+        env: &'env Env,
+        rows: Option<Value>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let rows: Vec<gbrain_store::link_queries::SearchTimelineInput> =
+                arg(rows, "recordSearchTimelines rows")?;
+            Ok(serde_json::json!({ "recorded": s.record_search_timelines(&rows)? }))
+        })
+    }
+
     /// `countPendingProjectionPages`: `{ scope, relevance }`: `{ total, could_affect, capped,
     /// top_counted?, could_affect_images }`.
     #[napi]

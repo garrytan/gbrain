@@ -883,6 +883,34 @@ pub struct SearchVectorBackfillBatch {
     pub hi: u64,
     pub n: u64,
     pub last: u64,
+    /// The `pages` target's rows of the window, which TypeScript sanitizes the timeline of (the sanitizer is TypeScript
+    /// only) and hands back through `recordSearchTimelines`. Empty for `chunks`.
+    pub pages: Vec<SearchVectorPage>,
+}
+
+/// One page of a `pages` backfill window: what `backfillPageVectors` reads through its UPDATE-to-self.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchVectorPage {
+    pub id: u64,
+    pub slug: String,
+    pub source_id: String,
+    /// The raw timeline (`None` for a segmented page, which SQL reads as no text).
+    pub timeline: Option<String>,
+    pub knowledge_revision: String,
+    /// A withdrawal or purge (its own or source-wide) applies, so TypeScript reads the timeline through
+    /// `readPageSnapshot`, whose text carries the overlay.
+    pub withdrawn: bool,
+}
+
+/// One sanitized timeline to index: `recordSearchTimelines` input.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTimelineInput {
+    pub id: u64,
+    /// The `knowledge_revision` the timeline was read at.
+    pub revision: String,
+    pub timeline: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2877,10 +2905,63 @@ impl Store {
         ids.retain(|id| *id > cursor && *id <= end);
         ids.sort_unstable();
         ids.truncate(BATCH_SIZE);
+        let mut rows = Vec::new();
+        if target == "pages" {
+            let window: BTreeSet<u64> = ids.iter().copied().collect();
+            for page in pages.iter().filter(|p| window.contains(&p.id)) {
+                let ledger = crate::page_withdrawals::snapshot_withdrawals(
+                    &*read,
+                    &page.source_id,
+                    &page.slug,
+                    false,
+                )?;
+                let withdrawn = ledger
+                    .get("withdrawals")
+                    .and_then(Value::as_array)
+                    .is_some_and(|w| !w.is_empty())
+                    || ledger.contains_key("globalPurges");
+                rows.push(SearchVectorPage {
+                    id: page.id,
+                    slug: page.slug.clone(),
+                    source_id: page.source_id.clone(),
+                    timeline: page.timeline.as_deref().map(str::to_owned),
+                    knowledge_revision: page.knowledge_revision.clone(),
+                    withdrawn,
+                });
+            }
+            rows.sort_by_key(|r| r.id);
+        }
         Ok(SearchVectorBackfillBatch {
             hi,
             n: ids.len() as u64,
             last: ids.last().copied().unwrap_or(0),
+            pages: rows,
+        })
+    }
+
+    /// `recordSearchTimelines(rows)`: the write half of `backfillPageVectors`. Each row's sanitized timeline becomes the
+    /// timeline of the page's keyword vector, as `UPDATE pages SET search_vector = pageSearchVectorSql(..) WHERE
+    /// knowledge_revision = $revision` does: a page edited since it was read (another revision) or gone is skipped, and
+    /// its own write or seal indexes it. The text is kept under the page's current seal (`text_projection_revision`), the
+    /// only seal a keyword read takes it from; a page never sealed keeps the vector its last write made. Returns the
+    /// rows recorded.
+    pub fn record_search_timelines(&self, rows: &[SearchTimelineInput]) -> Result<u64> {
+        self.write(|tx| {
+            let mut recorded = 0;
+            for row in rows {
+                let Some(page) = read_page_by_id(&*tx, row.id)? else {
+                    continue;
+                };
+                if page.knowledge_revision != row.revision {
+                    continue;
+                }
+                let Some(sealed) = page.text_projection_revision.as_deref() else {
+                    continue;
+                };
+                crate::pages::record_search_timeline(tx, page.id, sealed, &page.title, &row.timeline)?;
+                recorded += 1;
+            }
+            Ok(recorded)
         })
     }
 

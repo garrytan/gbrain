@@ -66,7 +66,8 @@ pub use link_temporal::{
     ReferrerPageDetailRow, ReferrerPageDetailsInput, ReferrerRecordCandidateInput,
     ReferrerRecordCandidateRow, ReferrerRecordPageRow, ReferrerRow, ReferrerRowInput,
     ReferrerTargetCountInput, ReferrerTargetCountRow, ReferrerTargetSourcesInput, ReferrerTypeRow,
-    RelationshipEvidence, RelationshipKey, SearchVectorCounts, StaleKeysInput, StateWrite,
+    RelationshipEvidence, RelationshipKey, SearchTimelineInput, SearchVectorCounts, StaleKeysInput,
+    StateWrite,
 };
 pub use manual_links::{ManualLinkRead, ManualLinkWrite};
 mod atom_backlog;
