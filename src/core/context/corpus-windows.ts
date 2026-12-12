@@ -837,6 +837,11 @@ export async function runCorpusWindows(opts: {
  * (#6785: at most `batchLimit`, served after every candidate so they never
  * starve healthy files), and how many files are already done.
  */
+export interface HeldCorpusCandidate {
+  name: string;
+  reason: string;
+}
+
 export async function selectCorpusCandidates(
   dir: string,
   txtFiles: string[],
@@ -844,21 +849,51 @@ export async function selectCorpusCandidates(
   batchLimit: number,
   overBudget: () => boolean,
   parked: (full: string) => boolean = () => false,
-): Promise<{ candidates: string[]; deferred: string[]; alreadyIngested: number }> {
+  classifyHeld?: (name: string) => Promise<string | null> | string | null,
+  startAfter?: string,
+): Promise<{ candidates: string[]; deferred: string[]; held: HeldCorpusCandidate[]; alreadyIngested: number; resumeAfter?: string }> {
   const candidates: string[] = [];
   const deferred: string[] = [];
+  const held: HeldCorpusCandidate[] = [];
   let alreadyIngested = 0;
-  for (const name of txtFiles) {
+  let resumeAfter: string | undefined;
+
+  let ordered = txtFiles;
+  if (startAfter && txtFiles.length > 1) {
+    const startIdx = txtFiles.findIndex(n => n > startAfter);
+    if (startIdx > 0) ordered = [...txtFiles.slice(startIdx), ...txtFiles.slice(0, startIdx)];
+  }
+
+  let lastScanned: string | undefined;
+  for (const name of ordered) {
     const full = join(dir, name);
     let state: ReturnType<typeof corpusFileCompletion> = 'pending';
     if (entrySet.has(name + '.ingested')) {
       try { state = corpusFileCompletion(full, name); } catch { state = 'changed'; }
       if (state === 'legacy' && !overBudget()) await adoptFinishedCorpusFile(full).catch(() => false);
     }
-    if (corpusFileFinished(state)) alreadyIngested++;
-    else if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && parked(full)) {
+    if (corpusFileFinished(state)) {
+      alreadyIngested++;
+      continue;
+    }
+    if (candidates.length >= batchLimit) continue;
+    if (classifyHeld) {
+      if (held.length > 0 && overBudget()) {
+        resumeAfter = lastScanned;
+        break;
+      }
+      const holdReason = await classifyHeld(name);
+      lastScanned = name;
+      if (holdReason !== null) {
+        held.push({ name, reason: holdReason });
+        continue;
+      }
+    }
+    if (entrySet.has(name + CORPUS_FAILURE_SUFFIX) && parked(full)) {
       if (deferred.length < batchLimit) deferred.push(name);
-    } else if (candidates.length < batchLimit) candidates.push(name);
+    } else {
+      candidates.push(name);
+    }
   }
-  return { candidates, deferred, alreadyIngested };
+  return { candidates, deferred, held, alreadyIngested, ...(resumeAfter ? { resumeAfter } : {}) };
 }

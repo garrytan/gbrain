@@ -55,7 +55,7 @@ import {
   requestTurnContext, requestContextPack, hookResolveSocketForConfig,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
-import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
+import { contextSourceId, firstSessionPackOutcome, freezeUnresolvedSessionViaServe, requestSessionStartPack, sessionStartAwaitsServe, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
@@ -73,9 +73,8 @@ import {
   CORPUS_PROGRESS_LOCK_SUFFIX,
   HARVEST_RECEIPT_SUFFIX,
   segmentHash,
-  sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { openSessionCorpus } from '../core/context/corpus-source.ts';
+import { openSessionCorpus, resolveSessionCorpusFilePath } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
@@ -1901,7 +1900,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // the rename so the sweep re-processes the appended transcript (a
           // resumed session's new turns were being permanently skipped when the
           // completion sidecar survived the overwrite).
-          const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
+          const corpusFile = resolveSessionCorpusFilePath(dir, sessionId, stamp);
           const tmpCorpus = `${corpusFile}.tmp-${process.pid}`;
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
           writeFileSync(tmpCorpus, text, { mode: 0o600 });
@@ -1949,6 +1948,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             /* best effort */
           }
         }
+        if (speaker.bank === true && !source && sessionId !== 'unknown') await freezeUnresolvedSessionViaServe(cfg, sessionId);
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of [dir, root]) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)

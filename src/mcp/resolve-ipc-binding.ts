@@ -316,6 +316,7 @@ export async function bindResolveIpcForServe(
       context_pack: makeContextPackIpcHandler(engine, defaultSource, {
         ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
         deadlineMs: contextPackBudgetMs,
+        ipcConfig: cfg,
       }),
       ...syncHandlers,
       ...sweepHandlers,

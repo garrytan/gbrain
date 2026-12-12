@@ -16,8 +16,9 @@ import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
+import type { ContextPackHandler, IpcPathConfig } from '../core/context/resolve-ipc.ts';
 import { CONTEXT_PACK_SERVER_BUDGET_MS } from '../core/context/resolve-ipc.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { assembleContextPack } from '../core/context/turn-context.ts';
 import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts';
 import {
@@ -27,7 +28,7 @@ import {
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
 import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments.ts';
-import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
+import { freezeSessionSourceFromServe, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
 import { atRiskLineFromEngine, coreTrustIdentity, isV2CoreIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
@@ -94,7 +95,7 @@ async function firstSessionFor(engine: BrainEngine, req: { trigger?: string; har
 export function makeContextPackIpcHandler(
   engine: BrainEngine,
   defaultSource: string,
-  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number } = {},
+  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number; ipcConfig?: IpcPathConfig | null } = {},
 ): ContextPackHandler {
   return async (req, progress) => {
     const startedAt = Date.now();
@@ -162,11 +163,23 @@ export function makeContextPackIpcHandler(
         fromWindow = extractCandidatesFromWindow(req.window).map((c) => c.query);
       }
     } catch { /* extraction is best-effort */ }
-    // #6268: an unpinned session (no sourceId) resolves to this serve's own
-    // binding; an UNRESOLVED corpus record it already wrote is frozen to it,
-    // so its unresolved-stamped files follow the source this lane serves.
-    if (sessionId && !req.sourceId) {
-      try { freezeSessionSource(await serveCorpusDir(engine), sessionId, sessionSource, 'serve', { onlyExisting: true }); } catch { /* best effort */ }
+    // #6268/#11486: an unpinned session (no sourceId) resolves via Tier-4
+    // local_path (preserving #7868 archived holds) or this serve's own binding;
+    // an UNRESOLVED corpus record it already wrote is frozen so its files
+    // follow the right source instead of lingering corpus_source_unresolved.
+    if (sessionId && sessionId !== 'unknown' && !req.sourceId) {
+      try {
+        await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, sessionSource, {
+          ...(opts.ipcConfig !== undefined ? { ipcConfig: opts.ipcConfig } : {}),
+          refuseAmbiguousServe: req.trigger === 'session-end',
+        });
+      } catch (e) {
+        rethrowCapabilityRefusal(e);
+        // silent-read-ok: best-effort session source freeze; sweep/assign-corpus remains backstop
+      }
+    }
+    if (req.bankOnly === true && !req.flushCorpusFile && fromReq.length === 0 && fromWindow.length === 0) {
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const };
     }
     const state = sessionId
       ? await getSessionContextState(engine, sessionSource, null, sessionId)
