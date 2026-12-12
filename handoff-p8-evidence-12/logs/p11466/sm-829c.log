@@ -1,0 +1,4 @@
+$ bash scripts/check-structural-manifest.sh
+FAIL: scripts/structural-suites.tsv is stale (test suites changed shape).
+      Regenerate and commit: bun scripts/classify-tests.ts
+error: script "check:structural-manifest" exited with code 1

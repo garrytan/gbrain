@@ -1,0 +1,49 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+warning: unused variable: `read`
+   --> crates/gbrain-store/src/link_queries.rs:522:5
+    |
+522 |     read: &dyn KvRead,
+    |     ^^^^ help: if this is intentional, prefix it with an underscore: `_read`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `page_id`
+   --> crates/gbrain-store/src/link_queries.rs:523:5
+    |
+523 |     page_id: u64,
+    |     ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_page_id`
+
+warning: `gbrain-store` (lib) generated 2 warnings (run `cargo fix --lib -p gbrain-store` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 56.55s
+     Running tests/cli_reads_ops.rs (target/debug/build/gbrain-store/a8bc6ae3c93dc422/out/cli_reads_ops-a8bc6ae3c93dc422)
+
+running 11 tests
+test identity_and_rank_refuse_exclude_private_without_a_page_policy ... ok
+test exact_batch_needs_a_word_and_a_non_negative_limit ... ok
+test extraction_pending_leaves_out_the_pages_the_callers_policy_hides ... ok
+test extraction_queue_reads_unverified_auto_extracted_pages_as_text ... ok
+test exact_snippet_chunks_read_visible_chunks_in_key_order_and_hide_private_pages ... ok
+test identity_copy_meta_projects_copy_pointers_and_identity_links ... FAILED
+test exact_rescan_chunks_keep_safe_fenced_pages_the_caller_may_read ... ok
+test identity_finds_a_live_page_by_its_alias_rows_in_the_named_sources_and_refuses_nul ... ok
+test identity_finds_a_page_by_its_phone_digits_and_emails_only_skips_titles_and_phones ... ok
+test rank_coverage_counts_only_the_pages_the_caller_may_read ... ok
+test next_live_page_skips_deleted_pages_and_reads_archived_sources ... ok
+
+failures:
+
+---- identity_copy_meta_projects_copy_pointers_and_identity_links stdout ----
+
+thread 'identity_copy_meta_projects_copy_pointers_and_identity_links' (509375) panicked at crates/gbrain-store/tests/cli_reads_ops.rs:647:5:
+assertion `left == right` failed
+  left: [Array [String("contacts/alice-stub"), String("people/alice-example"), Object {"slug": Number(1)}, Null], Array [String("people/alice-example"), Null, Null, Null], Array [String("people/alice-copy"), Null, Null, Null]]
+ right: [Array [String("contacts/alice-stub"), String("people/alice-example"), Object {"slug": Number(1)}, Null], Array [String("people/alice-example"), Null, Null, Array [Object {"canonical": Bool(true), "entity_id": String("g-alice")}]], Array [String("people/alice-copy"), Null, Null, Array [Object {"canonical": Bool(false), "entity_id": String("g-alice")}]]]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    identity_copy_meta_projects_copy_pointers_and_identity_links
+
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p gbrain-store --test cli_reads_ops`

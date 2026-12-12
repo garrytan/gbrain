@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.29s
+     Running tests/cli_reads_ops.rs (target/debug/build/gbrain-store/a8bc6ae3c93dc422/out/cli_reads_ops-a8bc6ae3c93dc422)
+
+running 1 test
+test identity_copy_meta_projects_copy_pointers_and_identity_links ... FAILED
+
+failures:
+
+---- identity_copy_meta_projects_copy_pointers_and_identity_links stdout ----
+
+thread 'identity_copy_meta_projects_copy_pointers_and_identity_links' (446730) panicked at crates/gbrain-store/tests/cli_reads_ops.rs:647:5:
+assertion `left == right` failed
+  left: [Array [String("contacts/alice-stub"), String("people/alice-example"), Object {"slug": Number(1)}, Null], Array [String("people/alice-example"), Null, Null, Null], Array [String("people/alice-copy"), Null, Null, Null]]
+ right: [Array [String("contacts/alice-stub"), String("people/alice-example"), Object {"slug": Number(1)}, Null], Array [String("people/alice-example"), Null, Null, Array [Object {"canonical": Bool(true), "entity_id": String("g-alice")}]], Array [String("people/alice-copy"), Null, Null, Array [Object {"canonical": Bool(false), "entity_id": String("g-alice")}]]]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    identity_copy_meta_projects_copy_pointers_and_identity_links
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p gbrain-store --test cli_reads_ops`

@@ -1,0 +1,19 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.67s
+     Running tests/cli_reads_ops.rs (target/debug/build/gbrain-store/a8bc6ae3c93dc422/out/cli_reads_ops-a8bc6ae3c93dc422)
+
+running 11 tests
+test exact_batch_needs_a_word_and_a_non_negative_limit ... ok
+test identity_and_rank_refuse_exclude_private_without_a_page_policy ... ok
+test extraction_queue_reads_unverified_auto_extracted_pages_as_text ... ok
+test extraction_pending_leaves_out_the_pages_the_callers_policy_hides ... ok
+test exact_snippet_chunks_read_visible_chunks_in_key_order_and_hide_private_pages ... ok
+test identity_copy_meta_projects_copy_pointers_and_identity_links ... ok
+test exact_rescan_chunks_keep_safe_fenced_pages_the_caller_may_read ... ok
+test identity_finds_a_page_by_its_phone_digits_and_emails_only_skips_titles_and_phones ... ok
+test identity_finds_a_live_page_by_its_alias_rows_in_the_named_sources_and_refuses_nul ... ok
+test rank_coverage_counts_only_the_pages_the_caller_may_read ... ok
+test next_live_page_skips_deleted_pages_and_reads_archived_sources ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+

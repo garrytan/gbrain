@@ -1,0 +1,287 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner identity (pglite, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [69.86ms]
+(pass) owner identity (pglite, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [51.60ms]
+(pass) owner identity (pglite, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [15.79ms]
+(pass) owner identity (pglite, repo-less) > an owner member falls back to its own member page and carries its email and links [14.03ms]
+(pass) owner identity (pglite, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [13.34ms]
+(pass) owner identity (pglite, repo-less) > an identifier two members claim counts for neither [17.20ms]
+(pass) owner identity (pglite, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [15.25ms]
+(pass) owner identity (pglite, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [15.81ms]
+(pass) owner identity (pglite, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [13.78ms]
+(pass) owner identity (pglite, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [12.27ms]
+(pass) owner identity (pglite, repo-less) > the owner picture follows edits at once (no cache) [6.89ms]
+(pass) owner identity (pglite, repo-less) > setMemberEmail on the owner adds the identifier [6.10ms]
+(pass) owner identity (pglite, repo-less) > an account stored with capitals still proves the page that spells it the same way [6.67ms]
+(pass) owner identity (pglite, repo-less) > pages titled like the owner email never crowd out the pages that carry it [101.61ms]
+(pass) owner identity (pglite, repo-less) > an unloadable schema pack is reported, not answered silently [24.14ms]
+213 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical owner page.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+214 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Google copy.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-a' });
+215 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar attendee stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'apple-calendar' });
+216 | 
+217 |       const id = await ownerIdentity(engine);
+218 |       expect(id.entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:218:25)
+(fail) owner identity (pglite, repo-less) > #10936: non-connector contact stub with canonical_page pointing to the owner page does not break owner resolution [10.97ms]
+228 |       await setOwner(engine, 'owner-example');
+229 |       await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb)");
+230 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+231 | 
+232 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+233 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:233:52)
+(fail) owner identity (pglite, repo-less) > #10936: source-qualified canonical_page, redirect_to, and non-canonical entity_identities skip stubs safely; cycles and unverified targets stay ambiguous [9.02ms]
+(pass) owner identity (pglite, repo-less) > #10936: overflow past candidate cap (>50 email matches) declines to elect an identifier_page [84.01ms]
+294 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+295 |       await engine.putPage('contacts/alice-b', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example', redirect_to: 'contacts/alice-c' } }, { sourceId: 'cal-a' });
+296 |       await engine.putPage('contacts/alice-c', { type: 'person', title: 'Alice Example', compiled_truth: 'C.', frontmatter: { email: OWNER_MAIL, canonical_page: 'cal-a:contacts/alice-b' } }, { sourceId: 'cal-a' });
+297 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+298 |       await engine.putPage('contacts/alice-b', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+299 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:299:52)
+(fail) owner identity (pglite, repo-less) > #10936: a copy cycle that still reaches the sole root stays ambiguous [23.27ms]
+310 |         await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL } }, { sourceId: stubSource });
+311 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+312 | 
+313 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'people/alice-example', sourceId: 'default', canonical: true });
+314 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'contacts/alice-example', sourceId: stubSource, canonical: false });
+315 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:315:54)
+(fail) owner identity (pglite, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in aa-cal); no canonical member stays ambiguous [14.05ms]
+310 |         await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL } }, { sourceId: stubSource });
+311 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+312 | 
+313 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'people/alice-example', sourceId: 'default', canonical: true });
+314 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'contacts/alice-example', sourceId: stubSource, canonical: false });
+315 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:315:54)
+(fail) owner identity (pglite, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in zz-cal); no canonical member stays ambiguous [11.26ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner identity (postgres, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [23.16ms]
+(pass) owner identity (postgres, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [23.75ms]
+(pass) owner identity (postgres, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [15.49ms]
+(pass) owner identity (postgres, repo-less) > an owner member falls back to its own member page and carries its email and links [7.53ms]
+(pass) owner identity (postgres, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [8.48ms]
+(pass) owner identity (postgres, repo-less) > an identifier two members claim counts for neither [12.08ms]
+(pass) owner identity (postgres, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [10.05ms]
+(pass) owner identity (postgres, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [11.49ms]
+(pass) owner identity (postgres, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [20.15ms]
+(pass) owner identity (postgres, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [12.68ms]
+(pass) owner identity (postgres, repo-less) > the owner picture follows edits at once (no cache) [8.73ms]
+(pass) owner identity (postgres, repo-less) > setMemberEmail on the owner adds the identifier [7.99ms]
+(pass) owner identity (postgres, repo-less) > an account stored with capitals still proves the page that spells it the same way [7.78ms]
+(pass) owner identity (postgres, repo-less) > pages titled like the owner email never crowd out the pages that carry it [96.14ms]
+(pass) owner identity (postgres, repo-less) > an unloadable schema pack is reported, not answered silently [15.42ms]
+213 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical owner page.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+214 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Google copy.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-a' });
+215 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar attendee stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'apple-calendar' });
+216 | 
+217 |       const id = await ownerIdentity(engine);
+218 |       expect(id.entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:218:25)
+(fail) owner identity (postgres, repo-less) > #10936: non-connector contact stub with canonical_page pointing to the owner page does not break owner resolution [12.34ms]
+228 |       await setOwner(engine, 'owner-example');
+229 |       await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb)");
+230 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+231 | 
+232 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+233 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:233:52)
+(fail) owner identity (postgres, repo-less) > #10936: source-qualified canonical_page, redirect_to, and non-canonical entity_identities skip stubs safely; cycles and unverified targets stay ambiguous [10.90ms]
+(pass) owner identity (postgres, repo-less) > #10936: overflow past candidate cap (>50 email matches) declines to elect an identifier_page [86.48ms]
+294 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+295 |       await engine.putPage('contacts/alice-b', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example', redirect_to: 'contacts/alice-c' } }, { sourceId: 'cal-a' });
+296 |       await engine.putPage('contacts/alice-c', { type: 'person', title: 'Alice Example', compiled_truth: 'C.', frontmatter: { email: OWNER_MAIL, canonical_page: 'cal-a:contacts/alice-b' } }, { sourceId: 'cal-a' });
+297 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+298 |       await engine.putPage('contacts/alice-b', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+299 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:299:52)
+(fail) owner identity (postgres, repo-less) > #10936: a copy cycle that still reaches the sole root stays ambiguous [23.96ms]
+310 |         await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL } }, { sourceId: stubSource });
+311 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+312 | 
+313 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'people/alice-example', sourceId: 'default', canonical: true });
+314 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'contacts/alice-example', sourceId: stubSource, canonical: false });
+315 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:315:54)
+(fail) owner identity (postgres, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in aa-cal); no canonical member stays ambiguous [15.21ms]
+310 |         await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL } }, { sourceId: stubSource });
+311 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+312 | 
+313 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'people/alice-example', sourceId: 'default', canonical: true });
+314 |         await linkEntityIdentity(engine, { entityId: 'g-alice', slug: 'contacts/alice-example', sourceId: stubSource, canonical: false });
+315 |         expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:315:54)
+(fail) owner identity (postgres, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in zz-cal); no canonical member stays ambiguous [12.19ms]
+
+10 tests failed:
+(fail) owner identity (pglite, repo-less) > #10936: non-connector contact stub with canonical_page pointing to the owner page does not break owner resolution [10.97ms]
+(fail) owner identity (pglite, repo-less) > #10936: source-qualified canonical_page, redirect_to, and non-canonical entity_identities skip stubs safely; cycles and unverified targets stay ambiguous [9.02ms]
+(fail) owner identity (pglite, repo-less) > #10936: a copy cycle that still reaches the sole root stays ambiguous [23.27ms]
+(fail) owner identity (pglite, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in aa-cal); no canonical member stays ambiguous [14.05ms]
+(fail) owner identity (pglite, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in zz-cal); no canonical member stays ambiguous [11.26ms]
+(fail) owner identity (postgres, repo-less) > #10936: non-connector contact stub with canonical_page pointing to the owner page does not break owner resolution [12.34ms]
+(fail) owner identity (postgres, repo-less) > #10936: source-qualified canonical_page, redirect_to, and non-canonical entity_identities skip stubs safely; cycles and unverified targets stay ambiguous [10.90ms]
+(fail) owner identity (postgres, repo-less) > #10936: a copy cycle that still reaches the sole root stays ambiguous [23.96ms]
+(fail) owner identity (postgres, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in aa-cal); no canonical member stays ambiguous [15.21ms]
+(fail) owner identity (postgres, repo-less) > #10936: a non-canonical entity_identities link to the canonical match skips the stub (stub in zz-cal); no canonical member stays ambiguous [12.19ms]
+
+ 32 pass
+ 10 fail
+ 100 expect() calls
+Ran 42 tests across 1 file. [4.08s]
+=== TOTAL: 32 pass, 10 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner identity (pglite, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [65.19ms]
+(pass) owner identity (pglite, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [53.24ms]
+(pass) owner identity (pglite, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [18.42ms]
+(pass) owner identity (pglite, repo-less) > an owner member falls back to its own member page and carries its email and links [17.03ms]
+(pass) owner identity (pglite, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [13.32ms]
+(pass) owner identity (pglite, repo-less) > an identifier two members claim counts for neither [20.36ms]
+(pass) owner identity (pglite, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [21.45ms]
+(pass) owner identity (pglite, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [21.19ms]
+(pass) owner identity (pglite, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [16.82ms]
+(pass) owner identity (pglite, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [13.21ms]
+(pass) owner identity (pglite, repo-less) > the owner picture follows edits at once (no cache) [6.71ms]
+(pass) owner identity (pglite, repo-less) > setMemberEmail on the owner adds the identifier [6.78ms]
+(pass) owner identity (pglite, repo-less) > an account stored with capitals still proves the page that spells it the same way [7.94ms]
+(pass) owner identity (pglite, repo-less) > pages titled like the owner email never crowd out the pages that carry it [111.91ms]
+(pass) owner identity (pglite, repo-less) > an unloadable schema pack is reported, not answered silently [25.22ms]
+212 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical owner page.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+213 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Google copy.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-a' });
+214 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar attendee stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'apple-calendar' });
+215 | 
+216 |       const id = await ownerIdentity(engine);
+217 |       expect(id.entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:217:25)
+(fail) owner identity (pglite, repo-less) > #10936: non-connector contact stub with canonical_page pointing to the owner page does not break owner resolution [13.40ms]
+227 |       await setOwner(engine, 'owner-example');
+228 |       await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb)");
+229 |       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+230 | 
+231 |       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+232 |       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "identifier_page",
+-   "slug": "people/alice-example",
+-   "source_id": "default",
++   "basis": "member_page",
++   "slug": "memory/members/owner-example",
++   "source_id": null,
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt/test/owner-identity.test.ts:232:52)
+(fail) owner identity (pglite, repo-less) > #10936: source-qualified canonical_page, redirect_to, and non-canonical entity_identities skip stubs safely; cycles and unverified targets stay ambiguous [9.41ms]
+(pass) owner identity (pglite, repo-less) > #10936: overflow past candidate cap (>50 email matches) declines to elect an identifier_page [89.16ms]
+
+ 16 pass
+ 2 fail
+ 44 expect() calls
+Ran 18 tests across 1 file. [2.71s]
