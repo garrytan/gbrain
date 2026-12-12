@@ -7,6 +7,7 @@ use crate::facts::held_moves::HeldAgeArgs;
 use crate::facts::repair_previews::{DuplicateRowsArgs, SourcesArgs};
 use crate::facts::{ExpireFactArgs, InsertFactsArgs};
 use crate::generations::{ActivationInput, GenerationKey, LedgerItemInput, RepairFilter};
+use crate::list_reads::PredictionQuery;
 use crate::pages::{PageInput, PutPageOptions};
 use crate::timeline_queries::{ConnectorFenceInput, TimelineHistoryInput};
 use crate::{BEFORE_SNAPSHOT, Store};
@@ -335,4 +336,52 @@ fn the_content_receipt_binding_joins_what_the_store_keeps_in_one_snapshot() {
     assert_eq!(row["relative_path"], json!("notes"));
     assert_eq!(row["manifest"], Value::Null);
     assert!(row["brain_id"].as_str().is_some_and(|id| !id.is_empty()));
+}
+
+#[test]
+fn the_fence_hold_file_list_looks_every_page_up_in_one_snapshot() {
+    let store = crate::test_support::store();
+    put(&store, "notes/a");
+    put(&store, "notes/b");
+    let rows = one_snapshot("readFenceHoldFiles", || {
+        store.read_fence_hold_files(
+            &strings(&["default", "other"]),
+            &strings(&["notes/a", "notes/b", "notes/missing"]),
+        )
+    })
+    .unwrap();
+    let slugs: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(slugs, ["notes/a", "notes/b"]);
+    one_snapshot("readFenceHoldFiles with no keys", || {
+        store.read_fence_hold_files(&[], &[])
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_forecast_prediction_read_checks_its_texts_and_lists_in_one_snapshot() {
+    let store = crate::test_support::store();
+    put(&store, "notes/a");
+    let filtered = PredictionQuery {
+        source_ids: Some(strings(&["default"])),
+        holders: Some(strings(&["alice"])),
+        about: Some("notes/".into()),
+        since: Some("2026-01-01".into()),
+        until: Some("2026-12-31".into()),
+    };
+    for (what, query) in [
+        ("no filter", PredictionQuery::default()),
+        ("every filter", filtered),
+    ] {
+        let rows = one_snapshot(&format!("readForecastPredictions with {what}"), || {
+            store.read_forecast_predictions(&query)
+        })
+        .unwrap();
+        assert!(rows.is_empty(), "{what}: the page holds no take");
+    }
 }
