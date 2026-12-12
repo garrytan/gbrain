@@ -95,78 +95,91 @@ describe('Postgres broadScopeCheck sole-source short-circuit, single-eval CTE, a
   }, 60_000);
 
   test('multi-source pagesStatement evaluates broadScopeCheck once and RLS / app.scopes stays fail-closed for tiny scopes', async () => {
-    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('tiny-live', 'Tiny Live', false) ON CONFLICT (id) DO NOTHING");
-    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
-      SELECT 'tiny/p-' || i, 'tiny-live', 'note', 'Tiny ' || i, 'x',
-        '00000000-0000-4000-8000-000000000001'::uuid,
-        '00000000-0000-4000-8000-000000000001'::uuid, 4
-      FROM generate_series(1, 3) i`);
-    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
-      SELECT p.id, 0, 'broadbench tiny needle ' || p.slug, 'compiled_truth'
-      FROM pages p WHERE p.source_id = 'tiny-live'`);
-    await engine.executeRaw('ANALYZE pages');
-    await engine.executeRaw('ANALYZE content_chunks');
-    await engine.executeRaw('ANALYZE sources');
-
-    // Multi-source dominant source: generate_series runs once, not twice.
-    const domPages = buildKeywordPagesStatement('broadbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }, { limit: 6, offset: 0 })!;
-    const domExec = await explainExecuted(domPages.sql, domPages.params);
-    const gsRuns = domExec.filter(n => n['Function Name'] === 'generate_series').reduce((s, n) => s + (n['Actual Loops'] ?? 0), 0);
-    expect(gsRuns).toBe(1);
-    expect(domExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
-
-    // Narrow app.scopes fails closed: pages_source_slug_key short-circuit does NOT fire, broadScopeShareSql runs for 'bench', and 'tiny-live' stays on pageJoin.
-    const benchCount = buildKeywordCountStatement('broadbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true })!;
-    const rlsBenchExec = await explainExecuted(benchCount.sql, benchCount.params, async tx => {
-      await tx.executeRaw("SELECT set_config('app.scopes', 'bench', true)");
-    });
-    expect(rlsBenchExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
-    expect(rlsBenchExec.some(n => n['Function Name'] === 'generate_series')).toBe(true);
-
-    const tinyCount = buildKeywordCountStatement('broadbench', { sourceId: 'tiny-live', excludePrivate: true, requireSafeChunks: true })!;
-    const rlsTinyExec = await explainExecuted(tinyCount.sql, tinyCount.params, async tx => {
-      await tx.executeRaw("SELECT set_config('app.scopes', 'tiny-live', true)");
-    });
-    expect(rlsTinyExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
-    expect(rlsTinyExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(false);
-    const tinyChunkRows = rlsTinyExec
-      .filter(n => n['Relation Name'] === 'content_chunks')
-      .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
-    expect(tinyChunkRows).toBeLessThan(100);
-
-    // Non-superuser role with custom RLS on pages (app.scopes unset): row_security_active('pages') forces fail-closed even when hidden sources are invisible to the role.
-    const [{ s: schemaName }] = await engine.executeRaw<{ s: string }>('SELECT current_schema() AS s');
-    const role = `gbrain_rls_7338_${Date.now().toString(36)}`;
-    await engine.executeRaw(`CREATE ROLE "${role}" NOLOGIN NOSUPERUSER NOBYPASSRLS`);
-    await engine.executeRaw(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
-    await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA "${schemaName}" TO "${role}"`);
-    await engine.executeRaw(`CREATE POLICY "${role}_pages" ON pages FOR SELECT TO "${role}" USING (source_id = 'tiny-live')`);
-    await engine.executeRaw('ALTER TABLE pages ENABLE ROW LEVEL SECURITY');
-    const rlsTables = (await engine.executeRaw<{ t: string }>(
-      "SELECT tablename AS t FROM pg_tables WHERE schemaname = current_schema() AND rowsecurity AND tablename <> 'pages'",
-    )).map(r => r.t);
-    for (const t of rlsTables) {
-      await engine.executeRaw(`CREATE POLICY "${role}_open" ON "${t}" FOR SELECT TO "${role}" USING (true)`);
-    }
     try {
-      const customRlsExec = await explainExecuted(tinyCount.sql, tinyCount.params, async tx => {
-        await tx.executeRaw(`SET LOCAL ROLE "${role}"`);
+      await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('tiny-live', 'Tiny Live', false) ON CONFLICT (id) DO NOTHING");
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        SELECT 'tiny/p-' || i, 'tiny-live', 'note', 'Tiny ' || i, 'x',
+          '00000000-0000-4000-8000-000000000001'::uuid,
+          '00000000-0000-4000-8000-000000000001'::uuid, 4
+        FROM generate_series(1, 3) i`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+        SELECT p.id, 0, 'broadbench tiny needle ' || p.slug, 'compiled_truth'
+        FROM pages p WHERE p.source_id = 'tiny-live'`);
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
+
+      // Multi-source dominant source: generate_series runs once, not twice.
+      const domPages = buildKeywordPagesStatement('broadbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }, { limit: 6, offset: 0 })!;
+      const domExec = await explainExecuted(domPages.sql, domPages.params);
+      const gsRuns = domExec.filter(n => n['Function Name'] === 'generate_series').reduce((s, n) => s + (n['Actual Loops'] ?? 0), 0);
+      expect(gsRuns).toBe(1);
+      expect(domExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+
+      // Narrow app.scopes fails closed: pages_source_slug_key short-circuit does NOT fire, broadScopeShareSql runs for 'bench', and 'tiny-live' stays on pageJoin.
+      const benchCount = buildKeywordCountStatement('broadbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true })!;
+      const rlsBenchExec = await explainExecuted(benchCount.sql, benchCount.params, async tx => {
+        await tx.executeRaw("SELECT set_config('app.scopes', 'bench', true)");
       });
-      expect(customRlsExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
-      expect(customRlsExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(false);
-      const customRlsChunks = customRlsExec
+      expect(rlsBenchExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
+      expect(rlsBenchExec.some(n => n['Function Name'] === 'generate_series')).toBe(true);
+
+      const tinyCount = buildKeywordCountStatement('broadbench', { sourceId: 'tiny-live', excludePrivate: true, requireSafeChunks: true })!;
+      const rlsTinyExec = await explainExecuted(tinyCount.sql, tinyCount.params, async tx => {
+        await tx.executeRaw("SELECT set_config('app.scopes', 'tiny-live', true)");
+      });
+      expect(rlsTinyExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
+      expect(rlsTinyExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(false);
+      const tinyChunkRows = rlsTinyExec
         .filter(n => n['Relation Name'] === 'content_chunks')
         .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
-      expect(customRlsChunks).toBeLessThan(100);
-    } finally {
-      await engine.executeRaw('ALTER TABLE pages DISABLE ROW LEVEL SECURITY');
-      await engine.executeRaw(`DROP POLICY IF EXISTS "${role}_pages" ON pages`);
-      for (const t of rlsTables) {
-        await engine.executeRaw(`DROP POLICY IF EXISTS "${role}_open" ON "${t}"`);
+      expect(tinyChunkRows).toBeLessThan(100);
+
+      // Non-superuser role with custom RLS on pages (app.scopes unset): row_security_active('pages') forces fail-closed even when hidden sources are invisible to the role.
+      const [{ s: schemaName }] = await engine.executeRaw<{ s: string }>('SELECT current_schema() AS s');
+      const role = `gbrain_rls_7338_${Date.now().toString(36)}`;
+      let rlsTables: string[] = [];
+      let roleCreated = false;
+      try {
+        await engine.executeRaw(`CREATE ROLE "${role}" NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+        roleCreated = true;
+        await engine.executeRaw(`GRANT USAGE ON SCHEMA "${schemaName}" TO "${role}"`);
+        await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA "${schemaName}" TO "${role}"`);
+        await engine.executeRaw(`CREATE POLICY "${role}_pages" ON pages FOR SELECT TO "${role}" USING (source_id = 'tiny-live')`);
+        await engine.executeRaw('ALTER TABLE pages ENABLE ROW LEVEL SECURITY');
+        rlsTables = (await engine.executeRaw<{ t: string }>(
+          "SELECT tablename AS t FROM pg_tables WHERE schemaname = current_schema() AND rowsecurity AND tablename <> 'pages'",
+        )).map(r => r.t);
+        for (const t of rlsTables) {
+          await engine.executeRaw(`CREATE POLICY "${role}_open" ON "${t}" FOR SELECT TO "${role}" USING (true)`);
+        }
+        const customRlsExec = await explainExecuted(tinyCount.sql, tinyCount.params, async tx => {
+          await tx.executeRaw(`SET LOCAL ROLE "${role}"`);
+        });
+        expect(customRlsExec.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
+        expect(customRlsExec.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(false);
+        const customRlsChunks = customRlsExec
+          .filter(n => n['Relation Name'] === 'content_chunks')
+          .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+        expect(customRlsChunks).toBeLessThan(100);
+      } finally {
+        await engine.executeRaw('ALTER TABLE pages DISABLE ROW LEVEL SECURITY');
+        await engine.executeRaw(`DROP POLICY IF EXISTS "${role}_pages" ON pages`);
+        for (const t of rlsTables) {
+          await engine.executeRaw(`DROP POLICY IF EXISTS "${role}_open" ON "${t}"`);
+        }
+        if (roleCreated) {
+          await engine.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${schemaName}" FROM "${role}"`);
+          await engine.executeRaw(`REVOKE USAGE ON SCHEMA "${schemaName}" FROM "${role}"`);
+          await engine.executeRaw(`DROP ROLE IF EXISTS "${role}"`);
+        }
       }
-      await engine.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA "${schemaName}" FROM "${role}"`);
-      await engine.executeRaw(`REVOKE USAGE ON SCHEMA "${schemaName}" FROM "${role}"`);
-      await engine.executeRaw(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'tiny-live'");
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'tiny-live'");
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
     }
   }, 60_000);
 });

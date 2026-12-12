@@ -170,46 +170,48 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
       expect((await engine.searchKeywordPages('commonbench', remoteOpts, { limit: 10, offset: 0 })).map(r => r.slug).sort()).toEqual(['bench/p-10', 'bench/p-15', 'bench/p-5']);
     } finally {
       await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = 'bench'");
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = 'bench'");
+      await engine.executeRaw("DELETE FROM needs_rederive WHERE derived_table = 'pages'");
       await engine.executeRaw('ANALYZE pages');
     }
   });
 
   test('multi-source brain evaluates broadScopeShareSql exactly once in pagesStatement and keeps tiny/soft-deleted sources safe', async () => {
-    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side', 'Side', false) ON CONFLICT (id) DO NOTHING");
-    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
-      SELECT 'side/p-' || i, 'side', 'note', 'Side ' || i, 'x',
-        '00000000-0000-4000-8000-000000000001'::uuid,
-        '00000000-0000-4000-8000-000000000001'::uuid, 4
-      FROM generate_series(1, 3) i`);
-    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
-      SELECT p.id, 0, 'commonbench sideneedle ' || p.slug, 'compiled_truth'
-      FROM pages p WHERE p.source_id = 'side'`);
-    await engine.executeRaw('ANALYZE pages');
-    await engine.executeRaw('ANALYZE content_chunks');
-    await engine.executeRaw('ANALYZE sources');
-
-    // Dominant source: broadScopeShareSql runs once (not twice) in buildKeywordPagesStatement.
-    const domStmt = buildKeywordPagesStatement('commonbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }, { limit: 6, offset: 0 })!;
-    const domExec = await explainExecuted(domStmt.sql, domStmt.params);
-    const gsRuns = domExec.filter(n => n['Function Name'] === 'generate_series').reduce((s, n) => s + (n['Actual Loops'] ?? 0), 0);
-    expect(gsRuns).toBe(1);
-    expect(domExec.some(n => n['Subplan Name'] === 'CTE scope_check')).toBe(true);
-    expect(domExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
-
-    // Selective small source: broadScopeCheck is false, chunk-driven arm stays unexecuted (content_chunks scans stay tiny).
-    const sideOpts: SearchOpts = { sourceId: 'side', excludePrivate: true, requireSafeChunks: true };
-    const sideStmt = buildKeywordPagesStatement('commonbench', sideOpts, { limit: 6, offset: 0 })!;
-    const sideExec = await explainExecuted(sideStmt.sql, sideStmt.params);
-    const sideChunks = sideExec
-      .filter(n => n['Relation Name'] === 'content_chunks')
-      .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
-    expect(sideChunks).toBeLessThan(20);
-    expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
-    expect((await engine.searchKeywordPages('commonbench', sideOpts, { limit: 10, offset: 0 })).map(r => r.slug).sort()).toEqual(['side/p-1', 'side/p-2', 'side/p-3']);
-
-    // Soft-deleted dominant source still retains rows in pages/content_chunks: querying 'side' must NOT skip broadScopeShareSql and scan soft-deleted chunks.
-    await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE source_id = 'bench'");
     try {
+      await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side', 'Side', false) ON CONFLICT (id) DO NOTHING");
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+        SELECT 'side/p-' || i, 'side', 'note', 'Side ' || i, 'x',
+          '00000000-0000-4000-8000-000000000001'::uuid,
+          '00000000-0000-4000-8000-000000000001'::uuid, 4
+        FROM generate_series(1, 3) i`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+        SELECT p.id, 0, 'commonbench sideneedle ' || p.slug, 'compiled_truth'
+        FROM pages p WHERE p.source_id = 'side'`);
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
+
+      // Dominant source: broadScopeShareSql runs once (not twice) in buildKeywordPagesStatement.
+      const domStmt = buildKeywordPagesStatement('commonbench', { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true }, { limit: 6, offset: 0 })!;
+      const domExec = await explainExecuted(domStmt.sql, domStmt.params);
+      const gsRuns = domExec.filter(n => n['Function Name'] === 'generate_series').reduce((s, n) => s + (n['Actual Loops'] ?? 0), 0);
+      expect(gsRuns).toBe(1);
+      expect(domExec.some(n => n['Subplan Name'] === 'CTE scope_check')).toBe(true);
+      expect(domExec.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+
+      // Selective small source: broadScopeCheck is false, chunk-driven arm stays unexecuted (content_chunks scans stay tiny).
+      const sideOpts: SearchOpts = { sourceId: 'side', excludePrivate: true, requireSafeChunks: true };
+      const sideStmt = buildKeywordPagesStatement('commonbench', sideOpts, { limit: 6, offset: 0 })!;
+      const sideExec = await explainExecuted(sideStmt.sql, sideStmt.params);
+      const sideChunks = sideExec
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      expect(sideChunks).toBeLessThan(20);
+      expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
+      expect((await engine.searchKeywordPages('commonbench', sideOpts, { limit: 10, offset: 0 })).map(r => r.slug).sort()).toEqual(['side/p-1', 'side/p-2', 'side/p-3']);
+
+      // Soft-deleted dominant source still retains rows in pages/content_chunks: querying 'side' must NOT skip broadScopeShareSql and scan soft-deleted chunks.
+      await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE source_id = 'bench'");
       const sideCountAfterDelete = buildKeywordCountStatement('commonbench', sideOpts)!;
       const sideDelExec = await explainExecuted(sideCountAfterDelete.sql, sideCountAfterDelete.params);
       expect(sideDelExec.some(n => n['Subplan Name'] === 'CTE sample_chunks')).toBe(false);
@@ -220,62 +222,76 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
       expect(await engine.countKeywordPages('commonbench', sideOpts)).toBe(3);
     } finally {
       await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = 'bench'");
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = 'bench'");
+      await engine.executeRaw("DELETE FROM needs_rederive WHERE derived_table = 'pages'");
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'side'");
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'side'");
       await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
     }
   });
 
   test('body_generation filtering and non-positive source boosts match across broad and narrow scopes', async () => {
-    // Seed an independent narrow source so this test runs standalone in any order.
-    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side-gen', 'Side Gen', false) ON CONFLICT (id) DO NOTHING");
-    // Stage one future-only page (must be invisible) and one mixed page (future + live chunk, must count once) in both broad ('bench') and narrow ('side-gen') sources.
-    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
-      VALUES
-        ('bench/gen-future', 'bench', 'note', 'Future Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('bench/gen-mixed', 'bench', 'note', 'Mixed Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('side-gen/gen-future', 'side-gen', 'note', 'Future Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('side-gen/gen-mixed', 'side-gen', 'note', 'Mixed Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
-    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
-      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-future', 'side-gen/gen-future')
-      UNION ALL
-      SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')
-      UNION ALL
-      SELECT id, 1, 'genboundarytoken7338', 'compiled_truth', 1 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')`);
+    try {
+      // Seed an independent narrow source so this test runs standalone in any order.
+      await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('side-gen', 'Side Gen', false) ON CONFLICT (id) DO NOTHING");
+      // Stage one future-only page (must be invisible) and one mixed page (future + live chunk, must count once) in both broad ('bench') and narrow ('side-gen') sources.
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
+        VALUES
+          ('bench/gen-future', 'bench', 'note', 'Future Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+          ('bench/gen-mixed', 'bench', 'note', 'Mixed Bench', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+          ('side-gen/gen-future', 'side-gen', 'note', 'Future Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+          ('side-gen/gen-mixed', 'side-gen', 'note', 'Mixed Side', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+        SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-future', 'side-gen/gen-future')
+        UNION ALL
+        SELECT id, 0, 'genboundarytoken7338', 'compiled_truth', 5 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')
+        UNION ALL
+        SELECT id, 1, 'genboundarytoken7338', 'compiled_truth', 1 FROM pages WHERE slug IN ('bench/gen-mixed', 'side-gen/gen-mixed')`);
 
-    for (const [sourceId, expectedSlug] of [['bench', 'bench/gen-mixed'], ['side-gen', 'side-gen/gen-mixed']] as const) {
-      const baseOpts: SearchOpts = { sourceId, excludePrivate: true, requireSafeChunks: true };
-      expect(await engine.countKeywordPages('genboundarytoken7338', baseOpts)).toBe(1);
-      expect((await engine.searchKeywordPages('genboundarytoken7338', baseOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
+      for (const [sourceId, expectedSlug] of [['bench', 'bench/gen-mixed'], ['side-gen', 'side-gen/gen-mixed']] as const) {
+        const baseOpts: SearchOpts = { sourceId, excludePrivate: true, requireSafeChunks: true };
+        expect(await engine.countKeywordPages('genboundarytoken7338', baseOpts)).toBe(1);
+        expect((await engine.searchKeywordPages('genboundarytoken7338', baseOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
 
-      // Zero boost exercises the !allPositiveBoosts branch in pagesStatement.
-      const zeroBoostOpts: SearchOpts = { ...baseOpts, source_boosts: { 'bench/': 0, 'side-gen/': 0 } };
-      expect((await engine.searchKeywordPages('genboundarytoken7338', zeroBoostOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
-    }
-    expect(await engine.countKeywordPages('genboundarytoken7338', { excludePrivate: true, requireSafeChunks: true })).toBe(2);
+        // Zero boost exercises the !allPositiveBoosts branch in pagesStatement.
+        const zeroBoostOpts: SearchOpts = { ...baseOpts, source_boosts: { 'bench/': 0, 'side-gen/': 0 } };
+        expect((await engine.searchKeywordPages('genboundarytoken7338', zeroBoostOpts, { limit: 10, offset: 0 })).map(r => r.slug)).toEqual([expectedSlug]);
+      }
+      expect(await engine.countKeywordPages('genboundarytoken7338', { excludePrivate: true, requireSafeChunks: true })).toBe(2);
 
-    // Exercise the overflow_joined arm directly with a low sample cap (2 chunks) across 3 distinct pages:
-    // Page A (live in sample -> must not double-count), Page B (future gen=5 in sample + live gen=1 in overflow -> must rescue once),
-    // and Page C (only in overflow -> must count once).
-    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
-      VALUES
-        ('bench/ov-a', 'bench', 'note', 'OV A', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('bench/ov-b', 'bench', 'note', 'OV B', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
-        ('bench/ov-c', 'bench', 'note', 'OV C', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
-    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
-      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-a'
-      UNION ALL
-      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 5 FROM pages WHERE slug = 'bench/ov-b'
-      UNION ALL
-      SELECT id, 1, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-b'
-      UNION ALL
-      SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-c'`);
-    for (const opts of [
-      { excludePrivate: true, requireSafeChunks: true },
-      { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true },
-    ] as SearchOpts[]) {
-      const stmt = buildKeywordCountStatement('overflowdedup7338', opts)!;
-      expect(stmt.sql).toContain('60000');
-      const [row] = await engine.executeRaw<{ n: number }>(stmt.sql.replaceAll('60000', '2'), stmt.params);
-      expect(Number(row?.n)).toBe(3);
+      // Exercise the overflow_joined arm directly with a low sample cap (2 chunks) across 3 distinct pages:
+      // Page A (live in sample -> must not double-count), Page B (future gen=5 in sample + live gen=1 in overflow -> must rescue once),
+      // and Page C (only in overflow -> must count once).
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, body_generation)
+        VALUES
+          ('bench/ov-a', 'bench', 'note', 'OV A', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+          ('bench/ov-b', 'bench', 'note', 'OV B', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1),
+          ('bench/ov-c', 'bench', 'note', 'OV C', 'x', '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, 1)`);
+      await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, body_generation)
+        SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-a'
+        UNION ALL
+        SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 5 FROM pages WHERE slug = 'bench/ov-b'
+        UNION ALL
+        SELECT id, 1, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-b'
+        UNION ALL
+        SELECT id, 0, 'overflowdedup7338', 'compiled_truth', 1 FROM pages WHERE slug = 'bench/ov-c'`);
+      for (const opts of [
+        { excludePrivate: true, requireSafeChunks: true },
+        { sourceId: 'bench', excludePrivate: true, requireSafeChunks: true },
+      ] as SearchOpts[]) {
+        const stmt = buildKeywordCountStatement('overflowdedup7338', opts)!;
+        expect(stmt.sql).toContain('60000');
+        const [row] = await engine.executeRaw<{ n: number }>(stmt.sql.replaceAll('60000', '2'), stmt.params);
+        expect(Number(row?.n)).toBe(3);
+      }
+    } finally {
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'side-gen' OR slug IN ('bench/gen-future', 'bench/gen-mixed', 'bench/ov-a', 'bench/ov-b', 'bench/ov-c')");
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'side-gen'");
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE content_chunks');
+      await engine.executeRaw('ANALYZE sources');
     }
   });
 });
