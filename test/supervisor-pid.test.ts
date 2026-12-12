@@ -5,12 +5,13 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { tmpdir, uptime } from 'os';
 import {
-  canonicalSupervisorPidPath, classifySupervisorPid, isMtimeFromEarlierBoot, parseSupervisorPidText,
-  pidFileContents, pidFileFromEarlierBoot, readSupervisorPid, supervisorPidLockPath,
+  acquireSupervisorPidLock, canonicalSupervisorPidPath, classifySupervisorPid, isMtimeFromEarlierBoot,
+  parseSupervisorPidText, pidFileContents, pidFileFromEarlierBoot, readSupervisorPid, releaseSupervisorPidLock,
+  supervisorPidLockPath,
 } from '../src/core/minions/supervisor-pid.ts';
 import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 
@@ -153,5 +154,136 @@ describe('readSupervisorPid', () => {
     const r = readSupervisorPid(f);
     expect(r.pid).toBeNull();
     expect(r.running).toBe(false);
+  });
+});
+
+describe('acquireSupervisorPidLock fallback interleaving and owned temp cleanup', () => {
+  const noFlock = () => { throw Object.assign(new Error('no flock'), { code: 'ENOTSUP' }); };
+
+  for (const linkMode of ['eexist-before-enotsup', 'enotsup-always'] as const) {
+    test(`no-flock/no-link empty destination race (${linkMode}) elects one owner and retains its PID after loser cleanup`, () => {
+      const file = join(dir, 'sup.pid');
+      const link = (_src: string, dst: string) => {
+        if (linkMode === 'eexist-before-enotsup' && existsSync(dst)) {
+          throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+        }
+        throw Object.assign(new Error('no hard links'), { code: 'ENOTSUP' });
+      };
+
+      const contenderResults: Array<ReturnType<typeof acquireSupervisorPidLock>> = [];
+      let starter1WriteCalls = 0;
+      const starter1Result = acquireSupervisorPidLock(file, {
+        _ops: {
+          acquireNativeLock: noFlock,
+          link,
+          pid: process.pid,
+          host: 'starter-1',
+          writeFd: (fd, body) => {
+            starter1WriteCalls++;
+            // Pause right after Starter 1 created the 0-byte destination PID file (2nd writeFd call; 1st was temp file).
+            if (starter1WriteCalls === 2) {
+              expect(statSync(file).size).toBe(0);
+              contenderResults.push(acquireSupervisorPidLock(file, {
+                _ops: {
+                  acquireNativeLock: noFlock,
+                  link,
+                  pid: process.pid + 1,
+                  host: 'starter-2',
+                },
+              }));
+            }
+            writeFileSync(fd, body);
+          },
+        },
+      });
+
+      expect(starter1Result.status).toBe('acquired');
+      expect(contenderResults).toEqual([{ status: 'held', pid: null }]);
+      // Even if a losing contender attempts exit cleanup with its own PID, Starter 1's PID file stays intact.
+      releaseSupervisorPidLock({ pidFile: file, handle: null, token: null, pid: process.pid + 1 });
+      expect(existsSync(file)).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe(pidFileContents(process.pid, 'starter-1'));
+      expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+      if (starter1Result.status === 'acquired') releaseSupervisorPidLock(starter1Result.lease);
+      expect(existsSync(file)).toBe(false);
+    });
+  }
+
+  test('normal stale recovery clears an old 0-byte PID file and a pre-boot recycled PID in no-flock/no-link fallback', () => {
+    const file = join(dir, 'sup.pid');
+    const link = (_src: string, dst: string) => {
+      if (existsSync(dst)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+      throw Object.assign(new Error('no hard links'), { code: 'ENOTSUP' });
+    };
+
+    // Abandoned 0-byte PID file older than the 1 s in-flight grace recovers cleanly.
+    writeFileSync(file, '');
+    const staleEmpty = new Date(Date.now() - 5_000);
+    utimesSync(file, staleEmpty, staleEmpty);
+    const r1 = acquireSupervisorPidLock(file, { _ops: { acquireNativeLock: noFlock, link } });
+    expect(r1.status).toBe('acquired');
+    expect(readFileSync(file, 'utf8')).toBe(pidFileContents());
+    if (r1.status === 'acquired') releaseSupervisorPidLock(r1.lease);
+
+    // Pre-boot PID file pointing to a live PID recovers cleanly in double-fallback mode.
+    writeFileSync(file, `${process.pid}\n\nhost-old\n`);
+    const beforeBoot = new Date(Date.now() - (uptime() + 60) * 1000);
+    utimesSync(file, beforeBoot, beforeBoot);
+    const r2 = acquireSupervisorPidLock(file, { _ops: { acquireNativeLock: noFlock, link } });
+    expect(r2.status).toBe('acquired');
+    expect(readFileSync(file, 'utf8')).toBe(pidFileContents());
+    if (r2.status === 'acquired') releaseSupervisorPidLock(r2.lease);
+  });
+
+  test('failed exclusive temp-file creation never unlinks another owner file, while write failure cleans owned temp', () => {
+    const file = join(dir, 'sup.pid');
+    const fixedToken = 'fixed-token-001';
+    const collidedTmp = `${file}.${process.pid}.${fixedToken}.tmp`;
+
+    // 1. Pre-existing file at temp path on BOTH fallback and kernel-lock paths must survive EEXIST untouched.
+    writeFileSync(collidedTmp, 'belongs-to-another-owner');
+    const fallbackCollision = acquireSupervisorPidLock(file, {
+      _ops: { acquireNativeLock: noFlock, makeToken: () => fixedToken },
+    });
+    expect(fallbackCollision.status).toBe('unwritable');
+    expect(existsSync(collidedTmp)).toBe(true);
+    expect(readFileSync(collidedTmp, 'utf8')).toBe('belongs-to-another-owner');
+
+    const nativeCollision = acquireSupervisorPidLock(file, {
+      _ops: { makeToken: () => fixedToken },
+    });
+    expect(nativeCollision.status).toBe('unwritable');
+    expect(existsSync(collidedTmp)).toBe(true);
+    expect(readFileSync(collidedTmp, 'utf8')).toBe('belongs-to-another-owner');
+    rmSync(collidedTmp);
+
+    // 2. Write failure AFTER exclusive creation (ENOSPC) unlinks our owned temp file and leaves no orphans.
+    const writeFail = acquireSupervisorPidLock(file, {
+      _ops: {
+        acquireNativeLock: noFlock,
+        makeToken: () => fixedToken,
+        writeFd: () => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); },
+      },
+    });
+    expect(writeFail.status).toBe('unwritable');
+    expect(existsSync(collidedTmp)).toBe(false);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+    // 3. Write failure AFTER exclusive openSync('wx') in open-fallback cleans our owned empty PID file.
+    let writeCount = 0;
+    const pidWriteFail = acquireSupervisorPidLock(file, {
+      _ops: {
+        acquireNativeLock: noFlock,
+        link: () => { throw Object.assign(new Error('no hard links'), { code: 'ENOTSUP' }); },
+        writeFd: (fd, body) => {
+          if (++writeCount === 2) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+          writeFileSync(fd, body);
+        },
+      },
+    });
+    expect(pidWriteFail.status).toBe('unwritable');
+    expect(existsSync(file)).toBe(false);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });

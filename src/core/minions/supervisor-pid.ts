@@ -18,16 +18,16 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'fs';
 import { hostname, uptime } from 'os';
-import { basename, dirname, join, resolve } from 'path';
+import { dirname } from 'path';
 import { processStartTime } from '../pglite-lock.ts';
 import { acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
+import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { VERSION } from '../../version.ts';
 import { runtimeInstallRoot } from '../runtime-build.ts';
 import { processStartMs } from './worker-registry.ts';
@@ -37,12 +37,7 @@ export const BOOT_SKEW_MARGIN_MS = 5_000;
 export const PROCESS_START_AFTER_PIDFILE_TOLERANCE_MS = 60_000;
 
 export function canonicalSupervisorPidPath(pidFile: string): string {
-  const absolute = resolve(pidFile);
-  try { return realpathSync(absolute); } catch (error) {
-    const parent = dirname(absolute);
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === absolute) throw error;
-    return join(canonicalSupervisorPidPath(parent), basename(absolute));
-  }
+  return canonicalFilesystemPath(pidFile);
 }
 
 export function supervisorPidLockPath(pidFile: string): string {
@@ -226,6 +221,7 @@ export interface SupervisorPidLockLease {
   pidFile: string;
   handle: NativeLockSyncHandle | null;
   token: string | null;
+  pid?: number;
 }
 
 export type SupervisorPidLockResult =
@@ -233,20 +229,54 @@ export type SupervisorPidLockResult =
   | { status: 'held'; pid: number | null }
   | { status: 'unwritable'; phase: 'mkdir' | 'write'; error: unknown };
 
+interface PidLockOps {
+  acquireNativeLock: (lockPath: string) => NativeLockSyncHandle | null;
+  link: (existingPath: string, newPath: string) => void;
+  openExclusive: (path: string, mode?: number) => number;
+  writeFd: (fd: number, body: string) => void;
+  closeFd: (fd: number) => void;
+  rename: (oldPath: string, newPath: string) => void;
+  unlink: (path: string) => void;
+  makeToken: () => string;
+  now: () => number;
+  pid: number;
+  host: string;
+}
+
+export interface AcquireSupervisorPidLockOptions {
+  _ops?: Partial<PidLockOps>;
+}
+
 const IN_FLIGHT_EMPTY_PID_GRACE_MS = 1_000;
 
-function openPidFileExclusive(pidFile: string): number | null {
+function resolvePidLockOps(overrides?: Partial<PidLockOps>): PidLockOps {
+  return {
+    acquireNativeLock: overrides?.acquireNativeLock ?? ((lockPath) => acquireNativeLockSync(lockPath, { timeoutMs: 250, pollMs: 10 })),
+    link: overrides?.link ?? linkSync,
+    openExclusive: overrides?.openExclusive ?? ((path, mode) => (mode === undefined ? openSync(path, 'wx') : openSync(path, 'wx', mode))),
+    writeFd: overrides?.writeFd ?? ((fd, body) => { writeFileSync(fd, body); }),
+    closeFd: overrides?.closeFd ?? closeSync,
+    rename: overrides?.rename ?? renameSync,
+    unlink: overrides?.unlink ?? unlinkSync,
+    makeToken: overrides?.makeToken ?? randomUUID,
+    now: overrides?.now ?? Date.now,
+    pid: overrides?.pid ?? process.pid,
+    host: overrides?.host ?? hostname(),
+  };
+}
+
+function openPidFileExclusive(pidFile: string, ops: PidLockOps): number | null {
   try {
-    return openSync(pidFile, 'wx');
+    return ops.openExclusive(pidFile);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
     throw error;
   }
 }
 
-function tryLinkExclusivePidFile(tmpFile: string, pidFile: string): 'linked' | 'exists' | 'unsupported' {
+function tryLinkExclusivePidFile(tmpFile: string, pidFile: string, ops: PidLockOps): 'linked' | 'exists' | 'unsupported' {
   try {
-    linkSync(tmpFile, pidFile);
+    ops.link(tmpFile, pidFile);
     return 'linked';
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -256,67 +286,103 @@ function tryLinkExclusivePidFile(tmpFile: string, pidFile: string): 'linked' | '
   }
 }
 
-function unlinkPidFileIfPresent(pidFile: string): void {
+function unlinkPidFileIfPresent(pidFile: string, unlink: (path: string) => void = unlinkSync): void {
   try {
-    unlinkSync(pidFile);
+    unlink(pidFile);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-function cleanStaleFallbackPidFile(pidFile: string, guardFreshEmpty: boolean): { status: 'cleared' } | { status: 'held'; pid: number | null } {
+function unlinkOwnedPath(
+  path: string,
+  ident: { dev: number; ino: number } | null,
+  unlink: (path: string) => void = unlinkSync,
+): void {
+  if (!ident) return;
+  try {
+    const current = lstatSync(path, { throwIfNoEntry: false });
+    if (!current || !current.isFile() || current.dev !== ident.dev || current.ino !== ident.ino) return;
+    unlink(path);
+  } catch { /* silent-read-ok: best-effort cleanup only removes a verified owned file */ }
+}
+
+function createOwnedTempPidFile(tmp: string, body: string, ops: PidLockOps): { dev: number; ino: number } {
+  const fd = ops.openExclusive(tmp, 0o644);
+  let ident: { dev: number; ino: number } | null = null;
+  let wrote = false;
+  try {
+    const stat = fstatSync(fd);
+    ident = { dev: stat.dev, ino: stat.ino };
+    ops.writeFd(fd, body);
+    wrote = true;
+    return ident;
+  } finally {
+    try { ops.closeFd(fd); } catch { /* best-effort fd close */ }
+    if (!wrote) unlinkOwnedPath(tmp, ident, ops.unlink);
+  }
+}
+
+function cleanStaleFallbackPidFile(pidFile: string, ops: PidLockOps): { status: 'cleared' } | { status: 'held'; pid: number | null } {
   const before = lstatSync(pidFile, { throwIfNoEntry: false });
   if (!before) return { status: 'cleared' };
   if (!before.isFile()) throw new Error('PID path is not a regular file');
-  if (guardFreshEmpty && before.size === 0 && Date.now() - before.mtimeMs < IN_FLIGHT_EMPTY_PID_GRACE_MS) {
+  if (before.size === 0 && ops.now() - before.mtimeMs < IN_FLIGHT_EMPTY_PID_GRACE_MS) {
     return { status: 'held', pid: null };
   }
-  const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true });
+  const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() });
   if (existing.running) return { status: 'held', pid: existing.pid };
   const current = lstatSync(pidFile, { throwIfNoEntry: false });
   if (current) {
     if (before.dev !== current.dev || before.ino !== current.ino) return { status: 'held', pid: null };
-    unlinkPidFileIfPresent(pidFile);
+    unlinkPidFileIfPresent(pidFile, ops.unlink);
   }
   return { status: 'cleared' };
 }
 
-function tryOpenExclusivePidFile(pidFile: string, body: string): SupervisorPidLockResult {
-  let fd = openPidFileExclusive(pidFile);
+function tryOpenExclusivePidFile(pidFile: string, body: string, ops: PidLockOps): SupervisorPidLockResult {
+  let fd = openPidFileExclusive(pidFile, ops);
   if (fd === null) {
-    const cleared = cleanStaleFallbackPidFile(pidFile, true);
+    const cleared = cleanStaleFallbackPidFile(pidFile, ops);
     if (cleared.status === 'held') return cleared;
-    fd = openPidFileExclusive(pidFile);
+    fd = openPidFileExclusive(pidFile, ops);
     if (fd === null) return { status: 'held', pid: null };
   }
+  let ident: { dev: number; ino: number } | null = null;
+  let wrote = false;
   try {
-    writeFileSync(fd, body);
+    const stat = fstatSync(fd);
+    ident = { dev: stat.dev, ino: stat.ino };
+    ops.writeFd(fd, body);
+    wrote = true;
   } finally {
-    closeSync(fd);
+    try { ops.closeFd(fd); } catch { /* best-effort fd close */ }
+    if (!wrote) unlinkOwnedPath(pidFile, ident, ops.unlink);
   }
-  return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
+  return { status: 'acquired', lease: { pidFile, handle: null, token: null, pid: ops.pid } };
 }
 
-function tryAtomicCreatePidFile(pidFile: string): SupervisorPidLockResult {
-  const body = pidFileContents();
-  const tmp = `${pidFile}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, body, { flag: 'wx', mode: 0o644 });
+function tryAtomicCreatePidFile(pidFile: string, ops: PidLockOps): SupervisorPidLockResult {
+  const body = pidFileContents(ops.pid, ops.host);
+  const tmp = `${pidFile}.${ops.pid}.${ops.makeToken()}.tmp`;
+  const tmpIdent = createOwnedTempPidFile(tmp, body, ops);
   try {
-    const first = tryLinkExclusivePidFile(tmp, pidFile);
-    if (first === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
-    if (first === 'unsupported') return tryOpenExclusivePidFile(pidFile, body);
-    const cleared = cleanStaleFallbackPidFile(pidFile, false);
+    const first = tryLinkExclusivePidFile(tmp, pidFile, ops);
+    if (first === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null, pid: ops.pid } };
+    if (first === 'unsupported') return tryOpenExclusivePidFile(pidFile, body, ops);
+    const cleared = cleanStaleFallbackPidFile(pidFile, ops);
     if (cleared.status === 'held') return cleared;
-    const second = tryLinkExclusivePidFile(tmp, pidFile);
-    if (second === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null } };
-    if (second === 'unsupported') return tryOpenExclusivePidFile(pidFile, body);
+    const second = tryLinkExclusivePidFile(tmp, pidFile, ops);
+    if (second === 'linked') return { status: 'acquired', lease: { pidFile, handle: null, token: null, pid: ops.pid } };
+    if (second === 'unsupported') return tryOpenExclusivePidFile(pidFile, body, ops);
     return { status: 'held', pid: null };
   } finally {
-    try { unlinkSync(tmp); } catch { /* temporary file already cleaned up */ }
+    unlinkOwnedPath(tmp, tmpIdent, ops.unlink);
   }
 }
 
-export function acquireSupervisorPidLock(pidFile: string): SupervisorPidLockResult {
+export function acquireSupervisorPidLock(pidFile: string, opts?: AcquireSupervisorPidLockOptions): SupervisorPidLockResult {
+  const ops = resolvePidLockOps(opts?._ops);
   try {
     mkdirSync(dirname(pidFile), { recursive: true });
   } catch (error) {
@@ -331,45 +397,41 @@ export function acquireSupervisorPidLock(pidFile: string): SupervisorPidLockResu
     const lockPath = supervisorPidLockPath(pidFile);
     const lockExistedBefore = existsSync(lockPath);
     if (file && !lockExistedBefore) {
-      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true });
+      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() });
       if (existing.running) return { status: 'held', pid: existing.pid };
     }
     let handle: NativeLockSyncHandle | null;
     try {
-      handle = acquireNativeLockSync(lockPath, { timeoutMs: 250, pollMs: 10 });
+      handle = ops.acquireNativeLock(lockPath);
     } catch {
-      return tryAtomicCreatePidFile(pidFile);
+      return tryAtomicCreatePidFile(pidFile, ops);
     }
-    if (!handle) return { status: 'held', pid: classifySupervisorPid(pidFile, { skipKernelLockProbe: true }).pid };
+    if (!handle) return { status: 'held', pid: classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() }).pid };
 
     let acquired = false;
     try {
-      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true });
+      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() });
       if (existing.running && !(existing.lockToken && lockExistedBefore)) {
         return { status: 'held', pid: existing.pid };
       }
 
-      const token = randomUUID();
-      const tmp = `${pidFile}.${process.pid}.${token}.tmp`;
+      const token = ops.makeToken();
+      const tmp = `${pidFile}.${ops.pid}.${token}.tmp`;
+      const body = pidFileContents(ops.pid, ops.host, token);
+      const tmpIdent = createOwnedTempPidFile(tmp, body, ops);
       try {
-        writeFileSync(tmp, pidFileContents(process.pid, hostname(), token), { flag: 'wx', mode: 0o644 });
         if (existing.state === 'missing') {
-          try {
-            linkSync(tmp, pidFile);
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-            if (code === 'EEXIST') return { status: 'held', pid: null };
-            if (code !== 'ENOTSUP' && code !== 'EPERM' && code !== 'EXDEV') throw error;
-            renameSync(tmp, pidFile);
-          }
+          const linked = tryLinkExclusivePidFile(tmp, pidFile, ops);
+          if (linked === 'exists') return { status: 'held', pid: null };
+          if (linked === 'unsupported') ops.rename(tmp, pidFile);
         } else {
-          renameSync(tmp, pidFile);
+          ops.rename(tmp, pidFile);
         }
       } finally {
-        try { unlinkSync(tmp); } catch { /* rename already consumed the temporary file */ }
+        unlinkOwnedPath(tmp, tmpIdent, ops.unlink);
       }
       acquired = true;
-      return { status: 'acquired', lease: { pidFile, handle, token } };
+      return { status: 'acquired', lease: { pidFile, handle, token, pid: ops.pid } };
     } finally {
       if (!acquired) handle.release();
     }
@@ -379,9 +441,10 @@ export function acquireSupervisorPidLock(pidFile: string): SupervisorPidLockResu
 }
 
 export function releaseSupervisorPidLock(lease: SupervisorPidLockLease): void {
+  const ownerPid = String(lease.pid ?? process.pid);
   try {
     const lines = readFileSync(lease.pidFile, 'utf8').split('\n');
-    if (lines[0]?.trim() === String(process.pid) && (lease.token === null || lines[5]?.trim() === KERNEL_LOCK_PREFIX + lease.token)) {
+    if (lines[0]?.trim() === ownerPid && (lease.token === null || lines[5]?.trim() === KERNEL_LOCK_PREFIX + lease.token)) {
       unlinkSync(lease.pidFile);
     }
   } catch { /* silent-read-ok: best-effort exit cleanup cannot assume an unreadable file is ours */ }
