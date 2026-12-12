@@ -275,3 +275,41 @@ fn the_epoch_and_sequence_counters_refuse_to_pass_their_column_types() {
     );
     assert_eq!(member(&b)["issued_sequence"], 0);
 }
+
+#[test]
+fn a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary_key() {
+    // `token UUID PRIMARY KEY` on shared_skill_delivery_batches is unique across the brain, not per installation.
+    let b = brain("ssm-token-brain-wide");
+    let other = "33333333-3333-4333-8333-333333333333";
+    enroll(&b, MEMBER, "codex").unwrap();
+    enroll(&b, other, "claude").unwrap();
+    issue(&b, 1, 0, "v1", &token(1), 4).unwrap();
+    let spec: SharedSkillBatchIssue = serde_json::from_value(json!({
+        "installationId": other, "epoch": 1, "issuedSequence": 0, "viewToken": "v1",
+        "authorityDigest": "a", "revisions": [], "token": token(1).to_uppercase(), "retainedBatches": 4,
+    }))
+    .unwrap();
+    let err = b.issue_shared_skill_delivery_batch(&spec).unwrap_err();
+    assert_eq!(err.code, "constraint_violation", "{err}");
+    assert_eq!(
+        err.message,
+        format!(
+            "duplicate key value violates unique constraint \"shared_skill_delivery_batches_pkey\": Key (token)=({}) already exists.",
+            token(1)
+        )
+    );
+    // The refused issue rolled back as one write: the other member issued nothing, the holder keeps its batch.
+    let by: SharedSkillMemberLookup = serde_json::from_value(json!({
+        "installationId": other, "principalKind": "token", "principalId": "p1",
+    }))
+    .unwrap();
+    assert_eq!(b.read_shared_skill_member(&by).unwrap()["issued_sequence"], 0);
+    assert!(!b.read_shared_skill_delivery_batch(&token(1), MEMBER, 1).unwrap().is_null());
+    // A fresh token issues.
+    let spec: SharedSkillBatchIssue = serde_json::from_value(json!({
+        "installationId": other, "epoch": 1, "issuedSequence": 0, "viewToken": "v1",
+        "authorityDigest": "a", "revisions": [], "token": token(2), "retainedBatches": 4,
+    }))
+    .unwrap();
+    assert_eq!(b.issue_shared_skill_delivery_batch(&spec).unwrap()["created"], true);
+}

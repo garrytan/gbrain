@@ -440,6 +440,7 @@ test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-skill-member-grants-direct.test.ts
 test/engine-parity/shared-skill-members.test.ts
+test/engine-parity/shared-skill-token-brain-wide.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
 test/engine-parity/slot-ends-refusal.test.ts
