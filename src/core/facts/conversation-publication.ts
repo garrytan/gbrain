@@ -648,9 +648,33 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
             AND (n.attributed_to IS NULL OR f.attributed_to IS NULL OR f.attributed_to=n.attributed_to)
           UNION ALL
           SELECT nxt.id, nxt.superseded_by, chain.root_valid_from, chain.req_vis, chain.depth + 1, chain.path || nxt.id
-          FROM chain JOIN facts nxt ON nxt.id=chain.superseded_by
+          FROM chain JOIN facts cur ON cur.id=chain.id JOIN facts nxt ON (
+            nxt.id=cur.superseded_by
+            OR (cur.superseded_by IS NULL AND cur.expired_at IS NOT NULL
+              AND cur.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND cur.source_markdown_slug IS NOT NULL
+              AND nxt.source_id=cur.source_id AND nxt.source_markdown_slug=cur.source_markdown_slug
+              AND nxt.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+              AND nxt.entity_slug IS NOT DISTINCT FROM cur.entity_slug
+              AND gbrain_fact_fingerprint(nxt.fact)=gbrain_fact_fingerprint(cur.fact)
+              AND nxt.valid_from IS NOT DISTINCT FROM cur.valid_from
+              AND nxt.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+              AND nxt.id > cur.id
+              AND (nxt.expired_at IS NULL OR nxt.superseded_by IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1 FROM facts r
+                WHERE r.source_id=cur.source_id AND r.source_markdown_slug=cur.source_markdown_slug
+                  AND r.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+                  AND r.entity_slug IS NOT DISTINCT FROM cur.entity_slug
+                  AND gbrain_fact_fingerprint(r.fact)=gbrain_fact_fingerprint(cur.fact)
+                  AND r.valid_from IS NOT DISTINCT FROM cur.valid_from
+                  AND r.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+                  AND NOT ${onOwnedMemoryPageSql('r')}
+                  AND (n.visibility='private' OR r.visibility='world')
+                  AND (r.expired_at IS NULL OR r.superseded_by IS NOT NULL)
+                  AND r.id > nxt.id))
+          )
           WHERE nxt.source_id=$1 AND NOT ${onOwnedMemoryPageSql('nxt')}
-            AND (chain.req_vis='private' OR nxt.visibility='world')
+            AND (n.visibility='private' OR nxt.visibility='world')
             AND chain.depth < 32 AND NOT (nxt.id = ANY(chain.path))
         )
         SELECT 1 FROM chain JOIN facts t ON t.id=chain.id

@@ -36,6 +36,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
+import { typedClaimObservationKey } from '../facts/typed-claim.ts';
 import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -57,6 +58,7 @@ export interface DuplicateGroup {
   source_id: string;
   visibility: string;
   fingerprint: string;
+  slot_key?: string;
   claim: string;
   class: 'same_entity' | 'cross_entity';
   kept: DuplicateRow;
@@ -73,9 +75,11 @@ export interface DuplicateGroup {
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; entity_slug: string | null;
-    fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string }>(`
+    fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string; created_at: Date | string;
+    claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null }>(`
     SELECT * FROM (
       SELECT f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.entity_slug, f.row_num, f.source_markdown_slug, f.created_at,
+             f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.valid_from,
              COALESCE(f.attributed_to, '') AS speaker,
              (f.row_num IS NOT NULL AND f.source_markdown_slug IS NOT NULL AND COALESCE(f.source, '') NOT LIKE 'cli:%') AS fenced,
              count(*) OVER (PARTITION BY f.source_id, f.visibility, COALESCE(f.attributed_to, ''), gbrain_fact_fingerprint(f.fact)) AS n
@@ -84,22 +88,23 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
          AND f.superseded_by IS NULL AND COALESCE(f.source, '') <> ALL($2::text[])
     ) d WHERE d.n > 1
     ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
-  const groups: DuplicateGroup[] = [];
-  let key = '';
+  const byKey = new Map<string, DuplicateGroup>();
   for (const row of rows) {
     const dup: DuplicateRow = { id: Number(row.id), entity_slug: row.entity_slug, fence_page: row.fenced ? row.source_markdown_slug : null,
       row_num: row.row_num === null ? null : Number(row.row_num) };
-    const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
-    if (rowKey !== key) {
-      key = rowKey;
-      groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [] });
+    const slotKey = typedClaimObservationKey(row);
+    const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker, slotKey]);
+    const group = byKey.get(rowKey);
+    if (!group) {
+      byKey.set(rowKey, { source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, ...(slotKey ? { slot_key: slotKey } : {}),
+        claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [] });
       continue;
     }
-    const group = groups[groups.length - 1]!;
     if (dup.entity_slug !== group.kept.entity_slug) group.class = 'cross_entity';
     const strikable = dup.fence_page === null || (group.kept.fence_page === dup.fence_page && group.kept.row_num !== null);
     (strikable ? group.retire : group.held).push(dup);
   }
+  const groups = [...byKey.values()].filter(g => g.retire.length + g.held.length > 0);
   const fenced = groups.flatMap(g => g.retire.flatMap(r => r.fence_page ? [[g.source_id, r.fence_page]] : []));
   if (!fenced.length) return groups;
   const segmented = new Set((await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id, p.slug FROM pages p
@@ -211,8 +216,9 @@ export const duplicateFactsRepair: RepairHandler = {
 
 /** The rows still active, unsuperseded and stating the group's claim on the entity and fence row the preview saw. */
 async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: DuplicateRow[]): Promise<DuplicateRow[]> {
-  const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null }>(
-    `SELECT id, entity_slug, row_num, source_markdown_slug FROM facts
+  const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null;
+    claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null; created_at: Date | string }>(
+    `SELECT id, entity_slug, row_num, source_markdown_slug, claim_metric, claim_value, claim_unit, claim_period, valid_from, created_at FROM facts
       WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility=$3 AND gbrain_fact_fingerprint(fact)=$4
         AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND superseded_by IS NULL`,
     [group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint]);
@@ -220,7 +226,8 @@ async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: Duplicate
   return rows.filter(r => {
     const now = byId.get(r.id);
     return !!now && now.entity_slug === r.entity_slug && (now.row_num === null ? null : Number(now.row_num)) === r.row_num
-      && (r.fence_page === null || now.source_markdown_slug === r.fence_page);
+      && (r.fence_page === null || now.source_markdown_slug === r.fence_page)
+      && typedClaimObservationKey(now) === (group.slot_key ?? '');
   });
 }
 

@@ -35,6 +35,7 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
+import { typedClaimObservationKey } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
@@ -338,7 +339,14 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & {
+  fact_fingerprint?: string | null;
+  claim_metric?: string | null;
+  claim_value?: number | string | null;
+  claim_unit?: string | null;
+  claim_period?: string | null;
+  valid_from?: Date | string | null;
+};
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
 
 /**
@@ -366,7 +374,9 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     const clusters = new Map<string, R[]>();
     for (const row of group) {
       const entityKey = named ? '*' : row.entity_slug ?? '';
-      const key = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
+      const slotKey = typedClaimObservationKey(row);
+      const scopedEntity = slotKey ? `${entityKey}\u0000slot:${slotKey}` : entityKey;
+      const key = speakers.size > 1 ? `${scopedEntity}\u0000${row.attributed_to ?? ''}` : scopedEntity;
       clusters.set(key, [...(clusters.get(key) ?? []), row]);
     }
     for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
@@ -420,7 +430,8 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null,
+      claim_metric: r.claim_metric, claim_value: r.claim_value, claim_unit: r.claim_unit, claim_period: r.claim_period, valid_from: r.valid_from }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members);

@@ -165,3 +165,17 @@ export function sameClaimSlot(a: SlotRow, b: SlotRow): boolean {
   return a.claim_metric === b.claim_metric && (a.claim_unit ?? null) === (b.claim_unit ?? null)
     && (a.claim_period ?? null) === (b.claim_period ?? null) && claimBucket(a.claim_period, asOf(a)) === claimBucket(b.claim_period, asOf(b));
 }
+
+export function typedClaimObservationKey(row: {
+  claim_metric?: string | null;
+  claim_value?: number | string | null;
+  claim_unit?: string | null;
+  claim_period?: string | null;
+  valid_from?: Date | string | null;
+  created_at?: Date | string | null;
+}): string {
+  if (!row.claim_metric) return '';
+  const asOf = row.valid_from ?? row.created_at ?? new Date();
+  const val = row.claim_value === undefined || row.claim_value === null ? null : Number(row.claim_value);
+  return JSON.stringify([row.claim_metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, asOf)]);
+}

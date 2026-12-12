@@ -60,6 +60,7 @@ import { insertProposal } from '../src/core/ai/decide/proposals-store.ts';
 import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
 import { runFactsPipeline } from '../src/core/facts/backstop.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
+import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1984,6 +1985,189 @@ for (const kind of testBackends()) {
         expect(hint).toMatch(/date|valid_from/i);
         expect(hint).toMatch(/typed|claim_metric|claim fields/i);
         expect(hint).toMatch(/expir|valid_until|ttl/i);
+      });
+    });
+
+    describe('Red-team hardening: replay continuity, typed recall/repair isolation, and recurring-fact unchanged correct', () => {
+      test('C2 continuity: re-extracting the winning conversation page preserves cross-page replay suppression', async () => {
+        const convWinner = 'conversations/winner-page';
+        const convReplay = 'conversations/replay-page';
+        await seedPage(convWinner, 'conversation', 'Winner Chat', '', 'Winner conversation.');
+        await seedPage(convReplay, 'conversation', 'Replay Chat', '', 'Old replay conversation.');
+
+        const manualBlue = await remember({
+          fact: 'Beta Example uses blue labels.',
+          entity: BETA,
+          visibility: 'world',
+          valid_from: '2026-01-15T09:00:00Z',
+        });
+        const winId = await seedConvFact({
+          entity: BETA,
+          convSlug: convWinner,
+          fact: 'Beta Example uses red labels.',
+          vecCos: 0.99,
+          rowNum: 1,
+          visibility: 'world',
+          validFrom: '2026-02-10T09:00:00Z',
+        });
+
+        const pid = await insertProposal(engine, {
+          source_id: src,
+          sweep_id: 'gst6624-sweep-reextract-winner',
+          pair_index: 0,
+          old_fact_id: Number(manualBlue.id),
+          new_fact_id: winId,
+          direction: 'new_supersedes_old',
+          p_supersede: 0.99,
+          threshold: 0.8,
+          proposal_floor: 0.5,
+          model_resolved: 'test:model',
+        });
+        expect(pid).not.toBeNull();
+        const acc = await applyProposalAction(engine, pid!, 'accept', { engine: engine.kind } as never);
+        expect(acc).toMatchObject({ id: pid!, action: 'accept', status: 'accepted' });
+
+        // Re-extract the winning conversation page: clearConversationPageFacts expires winId and inserts a fresh ID.
+        const winPub = await publishConversationFacts(engine, src, convWinner, [
+          {
+            entity_slug: BETA,
+            fact: 'Beta Example uses red labels.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-02-10T09:00:00Z'),
+          },
+        ], { scope: 'full' });
+        expect(winPub.facts_inserted).toBe(1);
+
+        // Old winner row is now expired (superseded_by NULL), fresh re-extracted winner row is live.
+        expect((await factRow(winId)).expired).toBe(true);
+
+        // Now replay the superseded older blue claim from another conversation page: must stay suppressed!
+        const replay = await publishConversationFacts(engine, src, convReplay, [
+          {
+            entity_slug: BETA,
+            fact: 'Beta Example uses blue labels.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          },
+        ], { scope: 'full' });
+        expect(replay.facts_inserted).toBe(0);
+
+        await withReopenedEngine(async reopened => {
+          const rec = await recall({ entity: BETA, include_private: true }, reopened);
+          const texts = (rec.facts as R[]).map(f => f.fact);
+          expect(texts).toContain('Beta Example uses red labels.');
+          expect(texts).not.toContain('Beta Example uses blue labels.');
+        });
+      });
+
+      test('C3 recall collapse: distinct typed periodic observations stay separately recallable even when an older bucket is backfilled later', async () => {
+        const feb = await remember({
+          fact: 'Beta Example MRR is 40k.',
+          entity: BETA,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-02-13',
+        });
+        const janBackfill = await remember({
+          fact: 'Beta Example MRR is 40k.',
+          entity: BETA,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-01-13',
+        });
+        expect(feb.status).toBe('inserted');
+        expect(janBackfill.status).toBe('inserted');
+
+        const rec = await recall({ entity: BETA, include_private: true });
+        const mrrRows = (rec.facts as R[]).filter(f => f.fact === 'Beta Example MRR is 40k.');
+        expect(mrrRows.length).toBe(2);
+        const dates = mrrRows.map(f => String(f.valid_from ?? '').slice(0, 10)).sort();
+        expect(dates).toEqual(['2026-01-13', '2026-02-13']);
+      });
+
+      test('C3 repair safety: findDuplicateFacts keeps distinct periodic typed observations apart while still grouping genuine same-slot duplicates', async () => {
+        const jan = await remember({
+          fact: 'Acme Example ARR is 480k.',
+          entity: ACME,
+          claim_metric: 'arr',
+          claim_value: 480000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-01-13',
+        });
+        const feb = await remember({
+          fact: 'Acme Example ARR is 480k.',
+          entity: ACME,
+          claim_metric: 'arr',
+          claim_value: 480000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-02-13',
+        });
+        expect(jan.status).toBe('inserted');
+        expect(feb.status).toBe('inserted');
+
+        const groupsBefore = await findDuplicateFacts(engine, [src]);
+        expect(groupsBefore.filter(g => g.claim === 'Acme Example ARR is 480k.')).toEqual([]);
+
+        // A genuine second copy in the SAME monthly bucket (seeded directly as a duplicate) IS grouped.
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+           VALUES ($1, $2, $3, 'fact', 'world', 'test-dup', '2026-02-20T00:00:00Z'::timestamptz, 'arr', 480000, 'USD', 'monthly')`,
+          [src, ACME, 'Acme Example ARR is 480k.'],
+        );
+        const groupsAfter = await findDuplicateFacts(engine, [src]);
+        const arrGroups = groupsAfter.filter(g => g.claim === 'Acme Example ARR is 480k.');
+        expect(arrGroups.length).toBe(1);
+        expect(arrGroups[0]!.kept.id).toBe(Number(feb.id));
+        expect(arrGroups[0]!.retire.length).toBe(1);
+        expect(arrGroups[0]!.retire.some(r => r.id === Number(jan.id))).toBe(false);
+      });
+
+      test('C1+C3 interaction: unchanged correct on a later recurring typed fact returns unchanged and activates the rule instead of replaces_duplicate', async () => {
+        const jan = await remember({
+          fact: 'Acme Example MRR is 40k.',
+          entity: ACME,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-01-13',
+        });
+        const feb = await remember({
+          fact: 'Acme Example MRR is 40k.',
+          entity: ACME,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-02-13',
+        });
+        expect(jan.status).toBe('inserted');
+        expect(feb.status).toBe('inserted');
+
+        const corr = await runCorrect(localRulesCtx(engine, src), {
+          fact_id: String(feb.id),
+          corrected_fact: 'Acme Example MRR is 40k.',
+          rule: 'Keep Acme Example monthly MRR reported in USD.',
+          entity: ACME,
+        }) as R;
+        expect(corr.state).toBe('committed');
+        expect(corr.effect.rule).toBe('active');
+        expect(corr.effect.fact).toBe('unchanged');
+        expect(corr.effect.new_fact_id).toBeUndefined();
       });
     });
   });

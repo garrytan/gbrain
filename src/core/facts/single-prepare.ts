@@ -144,7 +144,7 @@ export async function listSupersessionCandidates(engine: BrainEngine, sourceId: 
  * `lane` is the writer's `facts.source`: capture lanes never drop by cosine (#5888).
  */
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: {
-  excludePrivate?: boolean; excludeId?: number; exactTrimmedText?: string;
+  excludePrivate?: boolean; excludeId?: number; preferId?: number; exactTrimmedText?: string;
   dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void;
 } = {}): Promise<FactDecision> {
   const params: unknown[] = [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null];
@@ -155,12 +155,13 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   }
   if (opts.excludeId !== undefined) filters += ` AND id <> $${params.push(opts.excludeId)}::bigint`;
   if (opts.exactTrimmedText !== undefined) filters += ` AND btrim(fact) = $${params.push(opts.exactTrimmedText)}::text`;
+  const orderPrefer = opts.preferId !== undefined ? `(id = $${params.push(opts.preferId)}::bigint) DESC, ` : '';
   const [exact] = await engine.executeRaw<FactCandidate>(`SELECT * FROM facts WHERE source_id=$1
     AND entity_slug IS NOT DISTINCT FROM $2::text AND visibility=$3 AND expired_at IS NULL
     AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
     AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
     AND ${input.page_slug ? 'source_markdown_slug=$6::text' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}${filters}
-    ORDER BY ${input.slot?.claim_metric ? '(claim_metric IS NULL) ASC, ' : ''}id ASC LIMIT 1`, params);
+    ORDER BY ${orderPrefer}${input.slot?.claim_metric ? '(claim_metric IS NULL) ASC, ' : ''}id ASC LIMIT 1`, params);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
@@ -295,7 +296,8 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   }
   const caseEdit = opts.explicitReplaces === true && isCaseOnlyDifference(candidate.fact, input.fact);
   const exact = await decideSingleFact(engine, sourceId, destination, null, undefined, undefined, {
-    excludePrivate: opts.excludePrivate, ...(caseEdit ? { excludeId: candidate.id, exactTrimmedText: input.fact.trim() } : {}),
+    excludePrivate: opts.excludePrivate,
+    ...(caseEdit ? { excludeId: candidate.id, exactTrimmedText: input.fact.trim() } : !opts.autoLink ? { preferId: candidate.id } : {}),
   });
   if (exact.status === 'duplicate') {
     if (opts.autoLink) return exact;
