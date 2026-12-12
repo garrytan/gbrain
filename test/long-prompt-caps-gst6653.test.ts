@@ -617,6 +617,107 @@ test('SDK RetryError.errors accounts for mixed 503+429, earlier usage, and multi
   expect(l5.unknownHoldUsd).toBeGreaterThanOrEqual(4.8);
 });
 
+test('outer judge retry carries upgraded measured input floor into subsequent multi-attempt RetryError holds', async () => {
+  const denseRow = { ...row, hypothesis: 'x'.repeat(900_000) };
+  let count = 0;
+  const ledger = new BudgetLedger(15.0, null);
+  await judgeRow(denseRow, {
+    model: astra, ledger, configHashFor: () => 'retry-upgrade-floor', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      count++;
+      if (count === 1) {
+        throw Object.assign(new Error('timeout after 300k'), { status: 503, usage: usage(300_000, 0) });
+      }
+      const a = Object.assign(new Error('timeout 503 a'), { status: 503 });
+      const b = Object.assign(new Error('timeout 503 b'), { status: 503 });
+      throw Object.assign(new Error('Failed after 2 attempts: timeout'), { name: 'AI_RetryError', lastError: b, errors: [a, b] });
+    },
+  });
+  expect(count).toBe(2);
+  expect(ledger.actualUsd).toBeCloseTo(4.8, 10);
+  expect(ledger.unknownHoldUsd).toBeGreaterThanOrEqual(9.6);
+});
+
+test('diagnostic .errors arrays on single attempts do not discard direct usage or misclassify unbilled 400s', async () => {
+  const denseRow = { ...row, hypothesis: 'x'.repeat(900_000) };
+  let count = 0;
+  const ledger = new BudgetLedger(5.0, null);
+  await judgeRow(denseRow, {
+    model: astra, ledger, configHashFor: () => 'retry-diagnostic', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      count++;
+      const err429 = Object.assign(new Error('rate limit 429'), { status: 429 });
+      const err503 = Object.assign(new Error('timeout 503'), {
+        status: 503,
+        usage: usage(300_000, 0),
+        errors: [{ message: 'diagnostic' }],
+      });
+      throw Object.assign(new Error('Failed after 2 attempts: timeout'), {
+        name: 'AI_RetryError', lastError: err503, errors: [err429, err503],
+      });
+    },
+  });
+  expect(count).toBe(1);
+  expect(ledger.actualUsd).toBeCloseTo(4.8, 10);
+  expect(ledger.unknownHoldUsd).toBe(0);
+
+  // Standalone error carrying authoritative usage + diagnostic .errors array
+  let count2 = 0;
+  const ledger2 = new BudgetLedger(5.0, null);
+  await judgeRow(denseRow, {
+    model: astra, ledger: ledger2, configHashFor: () => 'single-diagnostic', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      count2++;
+      throw Object.assign(new Error('timeout 503'), {
+        status: 503,
+        usage: usage(300_000, 0),
+        errors: [{ message: 'diagnostic' }],
+      });
+    },
+  });
+  expect(count2).toBe(1);
+  expect(ledger2.actualUsd).toBeCloseTo(4.8, 10);
+  expect(ledger2.unknownHoldUsd).toBe(0);
+
+  // Unbilled 400 validation error with diagnostic .errors array stays unbilled ($0 hold)
+  const ledger3 = new BudgetLedger(5.0, null);
+  await judgeRow(denseRow, {
+    model: astra, ledger: ledger3, configHashFor: () => 'validation-400', retries: 0, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      throw Object.assign(new Error('bad request'), { status: 400, errors: [{ field: 'model', message: 'invalid' }] });
+    },
+  });
+  expect(ledger3.actualUsd).toBe(0);
+  expect(ledger3.unknownHoldUsd).toBe(0);
+});
+
+test('partial error usage omitting output_tokens keeps finite totals without NaN in runJudge', async () => {
+  const out = await runJudge({
+    model: astra,
+    prompt: 'check',
+    estimatedInputTokens: 100,
+    maxTokens: 16,
+    temperature: 0,
+    parse: () => 'correct',
+    retries: 0,
+    backoffMs: 0,
+    client: async () => {
+      const partial503 = Object.assign(new Error('timeout 503'), {
+        status: 503,
+        usage: { input_tokens: 300_000, unknown_usage: true },
+      });
+      const err429 = Object.assign(new Error('rate limit 429'), { status: 429 });
+      throw Object.assign(new Error('Failed after 2 attempts: rate limit 429'), {
+        name: 'AI_RetryError', lastError: err429, errors: [partial503, err429],
+      });
+    },
+  });
+  expect(out.usage.input_tokens).toBe(300_000);
+  expect(Number.isFinite(out.usage.output_tokens)).toBe(true);
+  expect(out.usage.output_tokens).toBe(0);
+  expect(out.usage.unknown_usage).toBe(true);
+});
+
 test('cross-modal cycle 2 unknown usage retains cycle 1 measured floor plus correction suffix and blocks above cap', async () => {
   const failJson = JSON.stringify({ scores: { QUALITY: { score: 5, feedback: 'needs work' } }, improvements: ['fix'] });
   const batchPath = join(dir, 'cycle2-unknown-corr.jsonl');

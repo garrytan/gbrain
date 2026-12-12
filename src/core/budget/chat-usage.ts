@@ -153,13 +153,52 @@ export function conservativeCapHoldUsd(
   return ceiling;
 }
 
+const AI_RETRY_ERROR_SYMBOL = Symbol.for('vercel.ai.error.AI_RetryError');
+
+function extractLayerUsage(layer: unknown): ChatCallUsage | null {
+  if (!layer || typeof layer !== 'object') return null;
+  const rec = layer as Record<string, unknown>;
+  const data = rec.data as Record<string, unknown> | undefined;
+  const resp = rec.response as Record<string, unknown> | undefined;
+  const rawUsage = rec.usage ?? data?.usage ?? resp?.usage;
+  if (!rawUsage || typeof rawUsage !== 'object') return null;
+  const rawRec = rawUsage as Record<string, unknown>;
+  if ('cache_read_tokens' in rawRec || 'cache_creation_tokens' in rawRec || 'unknown_usage' in rawRec) {
+    return rawRec as unknown as ChatCallUsage;
+  }
+  const meta = rec.providerMetadata ?? data?.providerMetadata ?? resp?.providerMetadata;
+  const n = normalizeChatSdkUsage(rawUsage, meta);
+  const hasReportedCount = n.totalInputTokens > 0 || n.outputTokens > 0 || n.cacheReadTokens > 0 || n.cacheWriteTokens > 0;
+  if (n.unknownUsage && !hasReportedCount && !('unknown_usage' in rawRec)) return null;
+  const rawUnknown = (rawUsage as { unknown_usage?: unknown }).unknown_usage === true;
+  const ttl = (rawUsage as { cache_write_ttl?: unknown }).cache_write_ttl;
+  return {
+    input_tokens: n.totalInputTokens,
+    output_tokens: n.outputTokens,
+    cache_read_tokens: n.cacheReadTokens,
+    cache_creation_tokens: n.cacheWriteTokens,
+    ...(n.hasExplicitCacheWriteSplit ? { cache_write_5m_tokens: n.cacheWrite5mTokens, cache_write_1h_tokens: n.cacheWrite1hTokens } : {}),
+    ...(ttl === '5m' || ttl === '1h' ? { cache_write_ttl: ttl } : {}),
+    ...(n.unknownUsage || rawUnknown ? { unknown_usage: true } : {}),
+  };
+}
+
+function isRetryErrorWrapper(layer: Record<string, unknown>): layer is Record<string, unknown> & { errors: unknown[] } {
+  const errs = layer.errors;
+  if (!Array.isArray(errs) || errs.length === 0) return false;
+  if (Boolean((layer as Record<symbol, unknown>)[AI_RETRY_ERROR_SYMBOL])) return true;
+  if (layer.name === 'AI_RetryError' || layer.name === 'RetryError') return true;
+  return 'lastError' in layer && layer.lastError !== undefined && errs.includes(layer.lastError);
+}
+
 function collectErrorAttempts(err: unknown, seen = new Set<unknown>()): unknown[] {
   if (!err || typeof err !== 'object' || seen.has(err)) return [err];
   seen.add(err);
   for (const layer of wrappedErrorLayers(err)) {
-    const errs = (layer as { errors?: unknown }).errors;
-    if (Array.isArray(errs) && errs.length > 0) {
-      return errs.flatMap(e => collectErrorAttempts(e, seen));
+    if (extractLayerUsage(layer)) return [err];
+    const rec = layer as Record<string, unknown>;
+    if (isRetryErrorWrapper(rec)) {
+      return rec.errors.flatMap(e => collectErrorAttempts(e, seen));
     }
   }
   return [err];
@@ -167,30 +206,8 @@ function collectErrorAttempts(err: unknown, seen = new Set<unknown>()): unknown[
 
 function extractSingleErrorUsage(err: unknown): ChatCallUsage | null {
   for (const layer of wrappedErrorLayers(err)) {
-    const rec = layer as Record<string, unknown>;
-    const data = rec.data as Record<string, unknown> | undefined;
-    const resp = rec.response as Record<string, unknown> | undefined;
-    const rawUsage = rec.usage ?? data?.usage ?? resp?.usage;
-    if (!rawUsage || typeof rawUsage !== 'object') continue;
-    const rawRec = rawUsage as Record<string, unknown>;
-    if ('cache_read_tokens' in rawRec || 'cache_creation_tokens' in rawRec || 'unknown_usage' in rawRec) {
-      return rawRec as unknown as ChatCallUsage;
-    }
-    const meta = rec.providerMetadata ?? data?.providerMetadata ?? resp?.providerMetadata;
-    const n = normalizeChatSdkUsage(rawUsage, meta);
-    const hasReportedCount = n.totalInputTokens > 0 || n.outputTokens > 0 || n.cacheReadTokens > 0 || n.cacheWriteTokens > 0;
-    if (n.unknownUsage && !hasReportedCount && !('unknown_usage' in rawRec)) continue;
-    const rawUnknown = (rawUsage as { unknown_usage?: unknown }).unknown_usage === true;
-    const ttl = (rawUsage as { cache_write_ttl?: unknown }).cache_write_ttl;
-    return {
-      input_tokens: n.totalInputTokens,
-      output_tokens: n.outputTokens,
-      cache_read_tokens: n.cacheReadTokens,
-      cache_creation_tokens: n.cacheWriteTokens,
-      ...(n.hasExplicitCacheWriteSplit ? { cache_write_5m_tokens: n.cacheWrite5mTokens, cache_write_1h_tokens: n.cacheWrite1hTokens } : {}),
-      ...(ttl === '5m' || ttl === '1h' ? { cache_write_ttl: ttl } : {}),
-      ...(n.unknownUsage || rawUnknown ? { unknown_usage: true } : {}),
-    };
+    const u = extractLayerUsage(layer);
+    if (u) return u;
   }
   return null;
 }
@@ -208,18 +225,18 @@ function isSingleErrorDefinitivelyUnbilled(err: unknown): boolean {
 }
 
 function addUsageTotals(total: ChatCallUsage | null, next: ChatCallUsage): ChatCallUsage {
-  if (!total) return { ...next };
   const merged: ChatCallUsage = {
     input_tokens: reportedInputTokens(total) + reportedInputTokens(next),
     output_tokens: reportedOutputTokens(total) + reportedOutputTokens(next),
   };
   for (const k of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
-    const sum = (total[k] ?? 0) + (next[k] ?? 0);
-    if (sum > 0 || total[k] !== undefined || next[k] !== undefined) merged[k] = sum;
+    const a = isFiniteNonNeg(total?.[k]) ? total![k]! : undefined;
+    const b = isFiniteNonNeg(next[k]) ? next[k]! : undefined;
+    if (a !== undefined || b !== undefined) merged[k] = (a ?? 0) + (b ?? 0);
   }
-  const ttl = next.cache_write_ttl ?? total.cache_write_ttl;
+  const ttl = next.cache_write_ttl ?? total?.cache_write_ttl;
   if (ttl) merged.cache_write_ttl = ttl;
-  if (total.unknown_usage || next.unknown_usage) merged.unknown_usage = true;
+  if (total?.unknown_usage || next.unknown_usage) merged.unknown_usage = true;
   return merged;
 }
 
