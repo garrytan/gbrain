@@ -470,7 +470,8 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   }
   let maxCostUsd = cap?.usd ?? undefined;
   let capSource: CapSource | undefined;
-  const maxCostOff = cap?.usd === null;
+  let maxCostOff = false;
+  if (cap?.usd === null) maxCostOff = true;
   const pricingOverrides = await loadPricingOverrides(engine) ?? {};
   const route = noEmbed ? 'no embeddings' : describeModelRate(getEmbeddingModel(), pricingOverrides);
   const consentArgs = args.map(a => a.replace(/^--max-cost-usd(?==|$)/, '--max-usd'));

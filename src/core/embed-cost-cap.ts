@@ -95,14 +95,15 @@ export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetEx
 /** The stdout verdict line for a cost-cap stop. */
 export function embedCostStopVerdict(result: EmbedCostStopFields, refusal?: BudgetExhausted | null): string {
   // A stop below the cap is a refused reservation: say what was spent and what the next request would have held.
+  const fmt4 = (usd: number) => usd === 0 || usd >= 0.0001 ? `$${usd.toFixed(4)}` : formatUsdAmount(usd);
   const shortfall = result.projected_usd !== undefined && (result.spent_usd ?? 0) < (result.cap_usd ?? 0);
-  const inFlight = (result.outstanding_usd ?? 0) > 0 ? `, with ${formatUsdAmount(result.outstanding_usd ?? 0)} in flight` : '';
+  const inFlight = (result.outstanding_usd ?? 0) > 0 ? `, with ${fmt4(result.outstanding_usd ?? 0)} in flight` : '';
   const why = result.budget_reason === 'no_pricing' && refusal
     ? refusal.message
     : shortfall
-    ? `the run spent ${formatUsdAmount(result.spent_usd ?? 0)} of its approved ${formatUsdAmount(result.cap_usd ?? 0)}${result.cap_source === 'derived' ? ' derived' : ''} cost cap; `
-      + `reserving the next request (worst-case ${formatUsdAmount(result.projected_usd ?? 0)}${inFlight}) would exceed the cap`
-    : `the run reached its approved ${formatUsdAmount(result.cap_usd ?? 0)} cost cap after spending ${formatUsdAmount(result.spent_usd ?? 0)}`;
+    ? `the run spent ${fmt4(result.spent_usd ?? 0)} of its approved ${formatUsdAmount(result.cap_usd ?? 0)}${result.cap_source === 'derived' ? ' derived' : ''} cost cap; `
+      + `reserving the next request (worst-case ${fmt4(result.projected_usd ?? 0)}${inFlight}) would exceed the cap`
+    : `the run reached its approved ${formatUsdAmount(result.cap_usd ?? 0)} cost cap after spending ${fmt4(result.spent_usd ?? 0)}`;
   return `[embed] stopped (reason: cost_cap): ${why}; embeddings already written are kept. `
     + `Resume, after the user approves more spend: ${result.resume_command} --max-usd <usd>`;
 }

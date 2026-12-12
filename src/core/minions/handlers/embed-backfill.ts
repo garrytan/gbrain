@@ -381,7 +381,7 @@ export function makeEmbedBackfillHandler(
               spentUsd: tracker.totalSpent,
             };
           }
-          if (result.budgetExhausted) {
+          if (result.budgetExhausted && (result.embedded > 0 || tracker.totalSpent > 0 || result.budgetExhausted.reason === 'no_pricing')) {
             return {
               status: 'budget_exhausted',
               sourceId,
