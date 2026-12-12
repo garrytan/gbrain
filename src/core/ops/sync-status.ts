@@ -8,6 +8,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /** `gbrain sync --source <id>` on the CLI, `source_id: "<id>"` over MCP. */
 function sourceRef(ctx: OperationContext, id: string): string {
@@ -19,6 +20,13 @@ const LIST_SOURCES = readFix('Lists the registered, active source ids sync can t
 });
 
 // --- Sync ---
+
+/** What a member's key is told for a host-only op: the dispatcher's `unknown_tool` refusal, with its nearest-name hint. */
+async function unknownToTheMember(name: string) {
+  const [{ operations }, { suggestNearest }] = await Promise.all([import('../operations.ts'), import('../levenshtein.ts')]);
+  const nearest = suggestNearest(name, operations.filter(op => !op.localOnly && !op.publishGateKey).map(op => op.name));
+  return opError('unknown_tool', `Unknown tool: ${name}`, nearest ? `Did you mean "${nearest}"?` : 'List the tools this connection can call (tools/list) and use one of those names.');
+}
 
 const sync_brain: Operation = {
   name: 'sync_brain',
@@ -37,6 +45,7 @@ const sync_brain: Operation = {
   scope: 'admin',
   localOnly: true,
   handler: async (ctx, p) => {
+    if (appliesHiddenCitationPolicy(ctx)) throw await unknownToTheMember('sync_brain'); // a member's key is told there is no such tool
     const { performSync } = await import('../../commands/sync.ts');
     // #3765 routing precedence: explicit source_id param > repo-derived source
     // (dotfile / registered local_path anchored at the REPO dir, #3765) >

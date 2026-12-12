@@ -56,6 +56,9 @@ for (const kind of testBackends()) {
         local: asText(await asCliCallDetail(engine, undefined as unknown as string, 'sync_brain', params())),
       };
       const refused = (t: string) => t.includes('unknown_tool') && t.includes('Unknown tool: sync_brain');
+      const hint = (t: string) => /"suggestion":\s*"[^"]*"/.exec(t)?.[0]?.replace(/\s+/g, "") ?? null;
+      expect(hint(seen.remote)).not.toBeNull();
+      expect(hint(seen.as)).toEqual(hint(seen.remote));
       expect({ remote: refused(seen.remote), as: refused(seen.as), local: refused(seen.local) }).toEqual({ remote: true, as: true, local: false });
     }), 120_000);
   });
