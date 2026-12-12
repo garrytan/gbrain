@@ -391,12 +391,17 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
  *   - chronicleStore and readChronicleBackfillBatch left the list when other
  *     tests in test/ began calling them. Their PGLite smokes stay below,
  *     unchanged, as ex-UNCALLED shape pins.
+ *   - upsertChronicleRow left the list when the C1 carry parity suite
+ *     (test/engine-parity/c1-carry-reads.test.ts) began calling it on every
+ *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin;
+ *     the readChronicleRow smoke writes the same row first, so it does not
+ *     depend on the pin's order.
  */
 const UNCALLED: readonly string[] = [
   'readSyncConversionRows',
   // The chronicle typed surface (engine-sql/chronicle-{reads,executor,ledger}.ts): the callers move one at a time,
   // so until then the members are held with a smoke each (the pins and parity suites land with their caller moves).
-  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
   'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'insertConfigIfAbsent', 'readPageTruthLead',
 ];
 
@@ -488,7 +493,17 @@ function unitEmbedding(): Float32Array {
 
 // Ex-UNCALLED shape pins: methods that gained references elsewhere (the
 // ratchet shrank, as designed); each keeps its original seeded-PGLite smoke.
+/** A decision row keyed like the ledger's (chronicle_page_state's primary key); true when written. */
+const upsertSmokeChronicleRow = () => engine.upsertChronicleRow({
+  sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2,
+  slug: 'wiki/vc/fund-a', state: 'skipped', reason: 'too_short', trigger: 'auto', principalKind: null,
+  principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
+});
+
 const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
+  upsertChronicleRow: async () => {
+    expect(await upsertSmokeChronicleRow()).toBe(true);
+  },
   chronicleStore: async () => {
     // The executor store answers an unknown campaign with the aggregate's zero row.
     expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
@@ -570,15 +585,8 @@ const SMOKES: Record<string, () => Promise<void>> = {
     // The store’s typed read short-circuits empty source sets; this pins the facade-installed method without inventing a database row.
     expect(await engine.readSyncConversionRows([])).toEqual([]);
   },
-  upsertChronicleRow: async () => {
-    // A decision row keyed like the ledger's (chronicle_page_state's primary key); true when written.
-    expect(await engine.upsertChronicleRow({
-      sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2,
-      slug: 'wiki/vc/fund-a', state: 'skipped', reason: 'too_short', trigger: 'auto', principalKind: null,
-      principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
-    })).toBe(true);
-  },
   readChronicleRow: async () => {
+    expect(await upsertSmokeChronicleRow()).toBe(true);
     const row = await engine.readChronicleRow({ sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2 });
     expect(row?.state).toBe('skipped');
     expect(row?.reason).toBe('too_short');
