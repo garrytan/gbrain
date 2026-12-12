@@ -1,0 +1,60 @@
+{
+  "name": "gbrain",
+  "version": "0.1.0",
+  "description": "Local keyless GBrain memory for OpenClaw over supervised loopback HTTP MCP (zero Bun, zero API keys).",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "assets/icon.png",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/garrytan/gbrain",
+    "directory": "packages/openclaw-plugin"
+  },
+  "homepage": "https://github.com/garrytan/gbrain",
+  "keywords": [
+    "openclaw",
+    "clawhub",
+    "gbrain",
+    "memory",
+    "mcp",
+    "knowledge-graph"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "install": {
+      "clawhubSpec": "clawhub:gbrain",
+      "defaultChoice": "clawhub",
+      "minHostVersion": ">=2026.12.1"
+    },
+    "compat": {
+      "pluginApi": ">=2026.12.1"
+    },
+    "build": {
+      "openclawVersion": "2026.12.10"
+    },
+    "release": {
+      "publishToClawHub": true,
+      "publishToNpm": false
+    }
+  }
+}

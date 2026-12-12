@@ -15,7 +15,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { brainFirstTurnRule, renderBrainFirstTurnRule, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { hermesTurnHookCommand, removeHermesTurnHook, syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
-import { inspectTurnHook } from '../src/core/setup/turn-hook-check.ts';
+import { inspectTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir, removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../src/core/setup/openclaw-turn-plugin.ts';
 
 const roots: string[] = [];
@@ -476,6 +476,69 @@ describe('per-turn rule: OpenClaw before_prompt_build plugin', () => {
       expect(noBin.action).toBe('print');
       expect(noBin.commands).toEqual([`openclaw plugins uninstall ${OPENCLAW_TURN_PLUGIN_ID} --force`]);
       expect(existsSync(join(openclawTurnPluginDir(), 'index.js'))).toBe(true);
+    });
+  });
+
+  test('inspectTurnHook recognizes the ClawHub gbrain plugin (via: plugin) when enabled and honors allowConversationAccess, brainFirstHook, and plugin policy', async () => {
+    const st = state();
+    await withEnv({ OPENCLAW_STATE_DIR: st, OPENCLAW_PROFILE: undefined, OPENCLAW_CONFIG_PATH: undefined }, async () => {
+      const cfgPath = join(st, 'openclaw.json');
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true } } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'wired',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      // OpenClaw >= 2026.12 records contracts.conversationAccess consent in its SQLite trust registry
+      // without writing hooks.allowConversationAccess into openclaw.json; leaving it undefined stays wired.
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'wired',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      const inspectCalls: string[][] = [];
+      const loadedVerdict = verifyTurnHook('openclaw', {
+        which: () => '/bin/openclaw',
+        run: (argv) => {
+          inspectCalls.push(argv);
+          return { ok: true, output: JSON.stringify({ plugin: { id: 'gbrain', status: 'loaded', typedHooks: [{ name: 'before_prompt_build' }] } }) };
+        },
+      });
+      expect(loadedVerdict).toMatchObject({ ok: true, reason: 'ran' });
+      expect(inspectCalls).toEqual([['/bin/openclaw', 'plugins', 'inspect', 'gbrain', '--runtime', '--json']]);
+
+      const errorVerdict = verifyTurnHook('openclaw', {
+        which: () => '/bin/openclaw',
+        run: () => ({ ok: true, output: JSON.stringify({ plugin: { id: 'gbrain', status: 'error', typedHooks: [] } }) }),
+      });
+      expect(errorVerdict).toMatchObject({ ok: false, reason: 'not_loaded' });
+      expect(errorVerdict.message).toContain('gbrain');
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: false } } } },
+      }));
+      expect(inspectTurnHook('openclaw')).toMatchObject({
+        state: 'untrusted',
+        via: 'plugin',
+        native_inspect: 'openclaw plugins inspect gbrain --runtime --json',
+      });
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true }, config: { brainFirstHook: false } } } },
+      }));
+      expect(inspectTurnHook('openclaw').state).toBe('missing');
+
+      writeFileSync(cfgPath, JSON.stringify({
+        plugins: { deny: ['gbrain'], entries: { gbrain: { enabled: true, hooks: { allowConversationAccess: true } } } },
+      }));
+      expect(inspectTurnHook('openclaw').state).toBe('missing');
     });
   });
 });

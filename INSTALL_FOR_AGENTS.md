@@ -153,7 +153,7 @@ and read a degraded notice before concluding the brain has nothing.
 
 <!-- install-canary:if-hermes -->
 - **Hermes:** `~/.local/bin/gbrain setup hermes` ([HERMES.md](docs/mcp/HERMES.md)).
-- **OpenClaw:** run both lines ([OPENCLAW.md](docs/mcp/OPENCLAW.md)):
+- **OpenClaw:** run both lines for local stdio, or see the Tier 1 ClawHub plugin preview for concurrent HTTP MCP ([OPENCLAW.md](docs/mcp/OPENCLAW.md)):
   <!-- install-canary:if-openclaw -->
   ```bash
   openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME

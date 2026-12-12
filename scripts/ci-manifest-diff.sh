@@ -73,13 +73,13 @@ case "$mode" in
       printf 'blocking=true\nreason=the changed-file list is empty or unreadable\n'
       exit 0
     fi
-    if hit=$(grep -E -m1 '^(bun\.lock|admin/bun\.lock|patches/)' <<< "$files"); then
+    if hit=$(grep -E -m1 '^(bun\.lock|admin/bun\.lock|packages/openclaw-plugin/bun\.lock|patches/)' <<< "$files"); then
       printf 'blocking=true\nreason=%s changed\n' "$hit"
       exit 0
     fi
     while IFS= read -r path; do
       case "$path" in
-        package.json|admin/package.json)
+        package.json|admin/package.json|packages/openclaw-plugin/package.json)
           if ! fetch_pair "$path" "$tmp" || [ "$(dependency_change "$tmp/base.json" "$tmp/head.json")" = true ]; then
             printf 'blocking=true\nreason=%s dependency fields changed (or could not be read)\n' "$path"
             exit 0
