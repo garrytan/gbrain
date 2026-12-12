@@ -294,6 +294,16 @@ export const DOMAIN_OF: Record<string, string> = {
   'readRepairBusyRows': 'out-of-scope:part7b-74-c2 (typed read of the repair busy set; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
   'readReindexSpendInputs': 'out-of-scope:part7b-74-c2 (typed read of the reindex spend estimate; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
   'listFactRowsByIds': 'out-of-scope:part7b-74-c2 (typed read of whole fact rows by id; SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
+  // part7b-74-d
+  '_part7b74dSql': OOS.helper,
+  'listSegmentedPageSlugs': 'out-of-scope:part7b-74-d (typed read of live segmented pages among named pairs; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'listLivePageIdsBySlugs': 'out-of-scope:part7b-74-d (typed read of live page ids by source and slug sets; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'listLiveSlugSources': 'out-of-scope:part7b-74-d (typed read of the sources holding a live page for a slug; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'listRetainedVersionBodies': 'out-of-scope:part7b-74-d (typed read of retained version bodies of a page; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'readPageSourcePath': 'out-of-scope:part7b-74-d (typed read of a live page source path; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'readPageInlineBody': 'out-of-scope:part7b-74-d (typed read of a page inline bodies by id; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'restoreUnwithdrawnFact': 'out-of-scope:part7b-74-d (typed guarded restore of an unwithdrawn fact; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
+  'deleteOrphanedFenceHoldRow': 'out-of-scope:part7b-74-d (typed guarded delete of an orphaned fence hold row; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)',
   // part7b-76
   'deleteTakeHorizon': 'out-of-scope:takes (member=deleteTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'listHorizonScanRows': 'out-of-scope:takes (member=listHorizonScanRows; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',

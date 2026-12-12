@@ -74,6 +74,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   part7b_74_c1_repair_reads: ['readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt'],
   // part7b-74-c2
   part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
+  // part7b-74-d
+  part7b_74_d: ['listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody', 'restoreUnwithdrawnFact', 'deleteOrphanedFenceHoldRow'],
   // part7b-76
   part7b_76_journal: ['readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon'],
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],

@@ -78,6 +78,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   restoreRedactedFactTexts: { tables: ['facts'], plan: (a) => a[1].map((r: { id: unknown }): Target => ({ relation: 'facts', sel: { id: id(r.id) } })) },
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
+  restoreUnwithdrawnFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]?.id) } }] },
   // part7b-76
   upsertTakeHorizon: { tables: ['take_horizons'] },
   deleteTakeHorizon: { tables: ['take_horizons'] },
@@ -278,6 +280,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'lockFactRows',
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
+  'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
   // part7b-76
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
@@ -343,6 +347,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
+  'deleteOrphanedFenceHoldRow',
   // part7b-76
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',

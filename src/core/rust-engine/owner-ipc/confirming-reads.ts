@@ -43,6 +43,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
   'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
+  // part7b-74-d
+  'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
   // part7b-76
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades',
   'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
@@ -355,6 +357,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   restoreRedactedFactTexts: 'listRedactedFactCandidates for those fact ids',
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
+  restoreUnwithdrawnFact: 'listUnexpiredFactIds for that fact id',
+  deleteOrphanedFenceHoldRow: 'listOrphanedFenceHoldRows for that source',
   // part7b-76
   upsertTakeHorizon: 'listTakeHorizons for that take',
   deleteTakeHorizon: 'listTakeHorizons for that take',
@@ -817,6 +822,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
   // part7b-76
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',

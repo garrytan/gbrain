@@ -682,6 +682,12 @@ src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages 
 src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
 src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	sql	STREAM	statement moved from src/core/repair/extractor-facts.ts restorePageFacts (part 7b typed member)
 src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	field	STREAM	part 7b: maps the compiled_truth column its own statement reads (restorePageFacts' live-page row on master) into the typed row; a segmented page maps null, as master's row did
+src/core/engine-sql/part7b-74-d.ts	listRetainedVersionBodies	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read; statement moved from src/core/repair/redacted-facts.ts pageTexts (part 7b typed member)
+src/core/engine-sql/part7b-74-d.ts	listRetainedVersionBodies	field	INLINE	part 7b: maps the compiled_truth column its own statement reads (a version that holds a body copy) into the typed row
+src/core/engine-sql/part7b-74-d.ts	readPageInlineBody	sql	INLINE	reads compiled_truth and timeline of inline pages only (NULL for a segmented page, whose fence pageFenceRowKeys reads from its segments); statement moved from src/core/repair/unwithdrawn-facts.ts classifyUnwithdrawnFacts (part 7b typed member)
+src/core/engine-sql/part7b-74-d.ts	readPageInlineBody	field	INLINE	part 7b: maps the compiled_truth and timeline columns its own statement reads (NULL for a segmented page) into the typed row
+src/core/rust-engine/store-members/part7b-74-d.ts	listRetainedVersionBodies	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-74-d.ts listRetainedVersionBodies; maps the store rows (page_versions that hold a body copy, compiled_truth IS NOT NULL); a segmented version is not returned
+src/core/rust-engine/store-members/part7b-74-d.ts	readPageInlineBody	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-74-d.ts readPageInlineBody; maps the store row (compiled_truth and timeline NULL for a segmented page)
 src/core/repair/fact-claim-dates.ts	movePage	call:serializePageToMarkdown	SEGW	refuses a segmented page: the plan lists it segmented_page and movePage keeps one as changed_since_preview
 src/core/repair/fences.ts	afterBytes	field	STREAM	
 src/core/repair/fences.ts	fencesRepair	field	STREAM	
@@ -705,7 +711,6 @@ src/core/repair/overwritten-edits.ts	versionMarkdown	sql	SEGW	selects body_stora
 src/core/repair/private-labels.ts	prepareWrite	call:serializePageToMarkdown	SEGW	a segmented page returns segmented_page before the read and keeps its label
 src/core/repair/readers.ts	readersWrite	call:serializePageToMarkdown	SEGW	a segmented page returns segmented_page before the read and keeps its readers
 src/core/repair/redacted-facts.ts	pageTexts	field	INLINE	inline branch only (a segmented page's body is read through readBodyRange in segmentedText)
-src/core/repair/redacted-facts.ts	pageTexts	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read
 src/core/repair/redacted-facts.ts	restoreFencedRows	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced rows preview as class segmented
 src/core/repair/redacted-facts.ts	restoreFencedRows	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced rows preview as class segmented
 src/core/repair/safe-chunks.ts	safeChunksRepair	sql	META	
@@ -738,7 +743,6 @@ src/core/repair/timeline.ts	removedRowIds	field	STREAM
 src/core/repair/timeline.ts	scanTimelineHistory	sql	STREAM	
 src/core/repair/timeline.ts	timelineRepair	call:serializePageToMarkdown	SEGW	
 src/core/repair/timeline.ts	timelineRepair	field	STREAM	
-src/core/repair/unwithdrawn-facts.ts	classifyUnwithdrawnFacts	sql	INLINE	reads compiled_truth and timeline of inline pages only (NULL for a segmented page, whose fence pageFenceRowKeys reads from its segments)
 src/core/repair/visibility.ts	applyFactItem	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read and its fenced fact is left for the owner
 src/core/repair/visibility.ts	applyFactItem	field	INLINE	inline pages only: a segmented page returns before the read and its fenced fact is left for the owner
 src/core/repair/visibility.ts	planAliases	sql	META	
