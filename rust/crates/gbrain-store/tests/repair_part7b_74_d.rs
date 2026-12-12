@@ -92,7 +92,11 @@ fn the_sources_of_a_slug_are_the_live_ones_in_byte_order() {
     assert!(b.list_live_slug_sources(&q(&[])).unwrap().is_empty());
 }
 
-fn retained(b: &Brain, page_id: i64, limit: i64) -> gbrain_store::Result<Vec<gbrain_store::repair_versions::RetainedBody>> {
+fn retained(
+    b: &Brain,
+    page_id: i64,
+    limit: i64,
+) -> gbrain_store::Result<Vec<gbrain_store::repair_versions::RetainedBody>> {
     b.list_retained_version_bodies(&args(json!({ "pageId": page_id, "limit": limit })))
 }
 
@@ -116,8 +120,14 @@ fn a_negative_retained_body_limit_is_refused_as_postgres_refuses_it() {
         r.expect_err("a negative limit must be refused").code
     };
     for limit in [-1, -5_000, i64::MIN] {
-        assert_eq!(code(retained(&b, page_id, limit)), gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE);
-        assert_eq!(code(retained(&b, 999_999, limit)), gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE);
+        assert_eq!(
+            code(retained(&b, page_id, limit)),
+            gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE
+        );
+        assert_eq!(
+            code(retained(&b, 999_999, limit)),
+            gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE
+        );
     }
     assert!(retained(&b, page_id, 0).unwrap().is_empty());
     assert!(retained(&b, 999_999, 0).unwrap().is_empty());

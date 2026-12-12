@@ -122,7 +122,10 @@ impl Store {
                         .unwrap_or(0)
                         .checked_add(1)
                         .ok_or_else(|| {
-                            StoreError::new(NUMERIC_VALUE_OUT_OF_RANGE, format!("{OP}: integer out of range"))
+                            StoreError::new(
+                                NUMERIC_VALUE_OUT_OF_RANGE,
+                                format!("{OP}: integer out of range"),
+                            )
                         })?,
                 ),
             };

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::Store;
 use crate::env::iso;
-use crate::error::Result;
+use crate::error::{INVALID_ROW_COUNT_IN_LIMIT_CLAUSE, Result, StoreError};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
 use crate::links::no_nul;
@@ -175,7 +175,14 @@ impl Store {
         &self,
         q: &RetainedBodiesQuery,
     ) -> Result<Vec<RetainedBody>> {
-        let (Ok(page_id), Ok(limit)) = (u64::try_from(q.page_id), usize::try_from(q.limit)) else {
+        // SQL: `LIMIT -1` raises 2201W before any page is looked at; a page id no page can have is an empty answer.
+        let limit = usize::try_from(q.limit).map_err(|_| {
+            StoreError::new(
+                INVALID_ROW_COUNT_IN_LIMIT_CLAUSE,
+                "LIMIT must not be negative",
+            )
+        })?;
+        let Ok(page_id) = u64::try_from(q.page_id) else {
             return Ok(Vec::new());
         };
         let read = self.read()?;
