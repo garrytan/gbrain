@@ -407,7 +407,11 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
           batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
         await runBatchMemberPrecheck(ctx, prep, typeof input.params.expected_revision === 'string', remainingWaitMs());
         out.push(prep);
-      } catch (error) { out.push({ error }); }
+      } catch (error) {
+        // An engine that does not serve a member stops the batch: the refusal is not this entry's fault.
+        rethrowCapabilityRefusal(error);
+        out.push({ error });
+      }
     }
     return out;
   });

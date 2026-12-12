@@ -17,6 +17,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { submitPageMutations } from '../src/core/persistence/page-batch.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 const putPages = operations.find(op => op.name === 'put_pages')!;
@@ -54,5 +55,35 @@ describe('put_pages on an engine that refuses a typed member', () => {
     expect(refused).toBeGreaterThan(0);
     expect(outcome).toEqual({ code: 'engine_capability_missing', message: expect.stringContaining('readAdmissionSource') });
     expect(await requestCount()).toBe(0);
+  });
+
+  // The batched page mutations (enrichment's writes) settle each entry on its own; a refusal is still not one entry's fault.
+  test('submitPageMutations throws the capability refusal from a preparation, names the member, and admits no page', async () => {
+    let refused = 0;
+    const spy = spyOn(engine, 'readAdmissionSource').mockImplementation(async () => {
+      refused++;
+      throw capabilityMissing('persistence_journal', 'readAdmissionSource');
+    });
+    let outcome: unknown;
+    try {
+      outcome = await submitPageMutations(ctx(), [
+        { operation: 'put_page', params: page('notes/mutation-a') },
+        { operation: 'put_page', params: page('notes/mutation-b') },
+      ]).then(entries => ({ entries }), (error: { code?: string; message?: string }) => ({ code: error.code, message: error.message }));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(refused).toBeGreaterThan(0);
+    expect(outcome).toEqual({ code: 'engine_capability_missing', message: expect.stringContaining('readAdmissionSource') });
+    expect(await requestCount()).toBe(0);
+  });
+
+  test('submitPageMutations still settles an ordinary refusal as that entry\'s error and admits the other entry', async () => {
+    const entries = await submitPageMutations({ ...ctx(), remote: false } as OperationContext, [
+      { operation: 'put_page', params: page('notes/mutation-ok') },
+      { operation: 'add_timeline_entry', params: { slug: 'notes/mutation-missing', date: '2026-01-01', summary: 'Nothing to attach to.' } },
+    ]);
+    expect(entries.map(entry => 'error' in entry ? 'error' : 'response')).toEqual(['response', 'error']);
+    expect(await requestCount()).toBe(1);
   });
 });
