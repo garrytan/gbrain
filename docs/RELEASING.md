@@ -806,10 +806,16 @@ The **final step of the release job** runs `scripts/release-pointer-guard.ts`
 before moving `latest-stable` to the gated release commit
 (`git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"`).
 The template and plugin jobs repeat the check, even on a failed-jobs-only retry.
-Each job reads `VERSION` at `latest-stable` and `stable` and uses the highest
-version it finds as its floor. Same-version retries and newer releases can
-proceed. API errors or unreadable versions stop the job. If neither tag exists,
-the guard first verifies the release commit's `VERSION` through the API.
+Each job verifies the gated release commit's `VERSION` through the API and builds
+its floor from `latest-stable`, `stable`, and the target distribution branch's
+published version (`codex-plugin` or `$TEMPLATE_REPO:main`), so a missing or
+rolled-back `latest-stable` tag still cannot let an older repair overwrite newer
+distribution branches. Same-version retries and newer releases can proceed; API
+errors or unreadable versions fail closed. GitHub Actions re-runs (including
+failed-jobs-only re-runs) execute the workflow revision from the original
+release commit, so releases cut before this guard landed still run the older
+unconditional pushes and must be repaired with an asset-only `gh release upload`
+instead of re-running the workflow.
 
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
@@ -1235,10 +1241,12 @@ Invariants:
   (tag but no release, or missing assets) is completed on re-run. Racing
   master pushes queue via the `release` concurrency group — a skipped
   intermediate version is fine, latest is what matters.
-- **Repairs never rewind release pointers.** Retrying an incomplete older
-  release repairs its `v<VERSION>` assets but skips `latest-stable`,
+- **Repairs never rewind release pointers.** For releases on workflows carrying
+  `scripts/release-pointer-guard.ts`, retrying an incomplete older release
+  repairs its `v<VERSION>` assets but skips `latest-stable`,
   `template-repo:main` and `codex-plugin` when the release is older than
-  `max(latest-stable, stable)`.
+  `max(latest-stable, stable, destination-branch)`. Older pre-guard releases
+  must use an asset-only `gh release upload` instead of a workflow re-run.
 - **Historical tags are never rewritten.** Old 3-segment versions keep their
   history; every new 4-segment `VERSION` mints a fresh tag.
 - **Permissions stay scoped.** `contents: write` lives on the release job

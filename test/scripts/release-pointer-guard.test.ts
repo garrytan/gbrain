@@ -174,6 +174,32 @@ function buildGhStub(): string {
     "    process.stdout.write(JSON.stringify({ ref: 'refs/tags/' + tagName, object: obj }) + '\\n');",
     "    process.exit(0);",
     "  }",
+    "  const headRefMatch = /^repos\\/([^/]+\\/[^/]+)\\/git\\/ref\\/heads\\/([^/?]+)$/.exec(endpoint);",
+    "  if (headRefMatch) {",
+    "    const repoName = headRefMatch[1]!;",
+    "    const branchName = headRefMatch[2]!;",
+    "    const isTpl = repoName === '" + SYNTH_TEMPLATE_REPO + "' && branchName === 'main';",
+    "    const isPlg = repoName === '" + SYNTH_REPO + "' && branchName === 'codex-plugin';",
+    "    const slot = isTpl ? state.remoteRefs.templateMain : isPlg ? state.remoteRefs.codexPlugin : null;",
+    "    if (!slot) fail('gh: Not Found (HTTP 404)', 1);",
+    "    const sha = isTpl ? '7777777777777777777777777777777777777777' : '8888888888888888888888888888888888888888';",
+    "    process.stdout.write(JSON.stringify({ ref: 'refs/heads/' + branchName, object: { type: 'commit', sha } }) + '\\n');",
+    "    process.exit(0);",
+    "  }",
+    "  const gitCommitMatch = /^repos\\/([^/]+\\/[^/]+)\\/git\\/commits\\/([0-9a-f]{40})$/.exec(endpoint);",
+    "  if (gitCommitMatch) {",
+    "    const repoName = gitCommitMatch[1]!;",
+    "    const sha = gitCommitMatch[2]!;",
+    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && sha === '7777777777777777777777777777777777777777' && state.remoteRefs.templateMain) {",
+    "      process.stdout.write(JSON.stringify({ sha, message: state.remoteRefs.templateMain.commitMessage }) + '\\n');",
+    "      process.exit(0);",
+    "    }",
+    "    if (repoName === '" + SYNTH_REPO + "' && sha === '8888888888888888888888888888888888888888' && state.remoteRefs.codexPlugin) {",
+    "      process.stdout.write(JSON.stringify({ sha, message: state.remoteRefs.codexPlugin.commitMessage }) + '\\n');",
+    "      process.exit(0);",
+    "    }",
+    "    fail('gh: Not Found (HTTP 404)', 1);",
+    "  }",
     "  const tagObjMatch = /^repos\\/[^/]+\\/[^/]+\\/git\\/tags\\/([0-9a-f]{40})$/.exec(endpoint);",
     "  if (tagObjMatch) {",
     "    const sha = tagObjMatch[1]!;",
@@ -584,6 +610,8 @@ function runOfflineScenario(cfg: ScenarioConfig) {
           encoding: 'utf8',
           env: {
             ...baseEnv,
+            TEMPLATE_REPO_PAT: 'synthetic-fake-pat-not-real',
+            TEMPLATE_REPO: SYNTH_TEMPLATE_REPO,
             RELEASE_VERSION: versionOutputs.version!,
             RELEASE_SHA: ciGateOutputs.sha!,
             GITHUB_OUTPUT: ptrOut,
@@ -940,8 +968,60 @@ describe('release.yml L3 offline control matrix (GST-6566)', () => {
     expect(res.finalRefs.templateMain?.version).toBe(VER_B);
     expect(res.finalRefs.codexPlugin?.version).toBe(VER_B);
   });
+
+  test('S12a: missing latest-stable with stable C < A < B still blocks rewind of latest-stable, template-repo:main, and codex-plugin', () => {
+    const res = runOfflineScenario({
+      id: 's12a',
+      event: 'push',
+      sha: SHA_A,
+      version: VER_A,
+      releaseState: 'incomplete',
+      ciConclusion: 'success',
+      initialRefs: {
+        stable: { sha: SHA_C, version: VER_C, annotated: true },
+        latestStable: null,
+        templateMain: { version: VER_B, commitMessage: 'gbrain v' + VER_B + ' template (tree deadbeef)' },
+        codexPlugin: { version: VER_B, commitMessage: 'gbrain v' + VER_B + ' codex/claude plugin dist (history-less; source: the release commit)' },
+      },
+    });
+    expect(res.createReleaseGuardPassed).toBe(true);
+    expect(res.latestStableExit).toBe(0);
+    expect(res.templatePointerGateOutputs.advance).toBe('false');
+    expect(res.templatePointerGateOutputs.current_ref).toBe('branch:' + SYNTH_TEMPLATE_REPO + ':main');
+    expect(res.codexPointerGateOutputs.advance).toBe('false');
+    expect(res.codexPointerGateOutputs.current_ref).toBe('branch:codex-plugin');
+    expect(res.gitPushes).toHaveLength(0);
+    expect(res.finalRefs.latestStable).toBeNull();
+    expect(res.finalRefs.templateMain?.version).toBe(VER_B);
+    expect(res.finalRefs.codexPlugin?.version).toBe(VER_B);
+  });
+
+  test('S12b: manually rolled-back latest-stable at C < A < B still blocks older repair A from overwriting B distribution branches', () => {
+    const res = runOfflineScenario({
+      id: 's12b',
+      event: 'push',
+      sha: SHA_A,
+      version: VER_A,
+      releaseState: 'incomplete',
+      ciConclusion: 'success',
+      initialRefs: {
+        stable: { sha: SHA_C, version: VER_C, annotated: true },
+        latestStable: { sha: SHA_C, version: VER_C, annotated: false },
+        templateMain: { version: VER_B, commitMessage: 'gbrain v' + VER_B + ' template (tree deadbeef)' },
+        codexPlugin: { version: VER_B, commitMessage: 'gbrain v' + VER_B + ' codex/claude plugin dist (history-less; source: the release commit)' },
+      },
+    });
+    expect(res.createReleaseGuardPassed).toBe(true);
+    expect(res.latestStableExit).toBe(0);
+    expect(res.templatePointerGateOutputs.advance).toBe('false');
+    expect(res.codexPointerGateOutputs.advance).toBe('false');
+    expect(res.gitPushes).toHaveLength(0);
+    expect(res.finalRefs.latestStable?.version).toBe(VER_C);
+    expect(res.finalRefs.templateMain?.version).toBe(VER_B);
+    expect(res.finalRefs.codexPlugin?.version).toBe(VER_B);
+  });
 });
-import { apiDeps, compareReleaseVersions, evaluatePointerAdvance, type PointerGuardDeps } from '../../scripts/release-pointer-guard.ts';
+import { apiDeps, compareReleaseVersions, evaluatePointerAdvance, parseDestinationCommitVersion, selectDestToken, withRateLimitRetry, type PointerGuardDeps } from '../../scripts/release-pointer-guard.ts';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 
 describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', () => {
@@ -968,7 +1048,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
 
     // Older than latest-stable skips
     const older = await evaluatePointerAdvance(
-      mkDeps({ 'latest-stable': SHA_B, stable: SHA_C }, { [SHA_B]: VER_B, [SHA_C]: VER_C }),
+      mkDeps({ 'latest-stable': SHA_B, stable: SHA_C }, { [SHA_A]: VER_A, [SHA_B]: VER_B, [SHA_C]: VER_C }),
       { sha: SHA_A, version: VER_A, pointer: 'latest-stable' },
     );
     expect(older).toMatchObject({ kind: 'skip', floorRef: 'latest-stable', floorVersion: VER_B });
@@ -982,12 +1062,22 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
 
     // When stable is newer than latest-stable, stable is the floor
     const behindStable = await evaluatePointerAdvance(
-      mkDeps({ 'latest-stable': SHA_C, stable: SHA_B }, { [SHA_C]: VER_C, [SHA_B]: VER_B }),
+      mkDeps({ 'latest-stable': SHA_C, stable: SHA_B }, { [SHA_A]: VER_A, [SHA_C]: VER_C, [SHA_B]: VER_B }),
       { sha: SHA_A, version: VER_A, pointer: 'template-repo:main' },
     );
     expect(behindStable).toMatchObject({ kind: 'skip', floorRef: 'stable', floorVersion: VER_B });
 
-    // Bootstrap verifies target commit VERSION via API and fails closed on mismatch
+    // Destination branch floor overrides missing or older tags
+    const behindDest = await evaluatePointerAdvance(
+      {
+        ...mkDeps({ 'latest-stable': null, stable: SHA_C }, { [SHA_A]: VER_A, [SHA_C]: VER_C }),
+        async resolveDestinationVersion() { return { ref: 'branch:codex-plugin', version: VER_B }; },
+      },
+      { sha: SHA_A, version: VER_A, pointer: 'codex-plugin' },
+    );
+    expect(behindDest).toMatchObject({ kind: 'skip', floorRef: 'branch:codex-plugin', floorVersion: VER_B });
+
+    // Target commit VERSION is verified on every path (bootstrap, same-version, forward)
     const bootOk = await evaluatePointerAdvance(
       mkDeps({}, { [SHA_A]: VER_A }),
       { sha: SHA_A, version: VER_A, pointer: 'latest-stable' },
@@ -997,6 +1087,10 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       mkDeps({}, { [SHA_A]: VER_B }),
       { sha: SHA_A, version: VER_A, pointer: 'latest-stable' },
     )).rejects.toThrow('expected ' + VER_A);
+    await expect(evaluatePointerAdvance(
+      mkDeps({ 'latest-stable': SHA_B }, { [SHA_B]: VER_B, [SHA_D]: VER_B }),
+      { sha: SHA_D, version: VER_D, pointer: 'latest-stable' },
+    )).rejects.toThrow('expected ' + VER_D);
 
     // Rejects invalid SHA
     await expect(evaluatePointerAdvance(
@@ -1054,6 +1148,92 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     await expect(badB64.versionAt(SHA_B)).rejects.toThrow('Malformed base64');
     const badVer = apiDeps(client({ ['repos/{repo}/contents/VERSION?ref=' + SHA_B]: { encoding: 'base64', content: Buffer.from('v0.60.902.0\n').toString('base64') } }));
     await expect(badVer.versionAt(SHA_B)).rejects.toThrow('Invalid VERSION');
+
+    // Destination branch: commit message, fallback plugin.json/README stamp, 404/empty-repo 409 bootstrap, and unparseable fail-closed
+    const DEST_SHA = '7'.repeat(40);
+    expect(parseDestinationCommitVersion('gbrain v0.60.902.0 template (tree abc)\n\nbody')).toBe('0.60.902.0');
+    expect(parseDestinationCommitVersion('manual commit')).toBeNull();
+    const destFromCommit = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/codex-plugin': { ref: 'refs/heads/codex-plugin', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'gbrain v' + VER_B + ' codex/claude plugin dist' },
+      }),
+      branch: 'codex-plugin',
+      label: 'codex-plugin',
+    });
+    expect(await destFromCommit.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', version: VER_B });
+
+    const destFromPluginJson = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/codex-plugin': { ref: 'refs/heads/codex-plugin', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'manual refresh' },
+        ['repos/{repo}/contents/.codex-plugin/plugin.json?ref=' + DEST_SHA]: { encoding: 'base64', content: Buffer.from(JSON.stringify({ version: VER_B })).toString('base64') },
+      }),
+      branch: 'codex-plugin',
+      label: 'codex-plugin',
+    });
+    expect(await destFromPluginJson.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', version: VER_B });
+
+    const destFromTemplateStamp = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'manual template sync' },
+        ['repos/{repo}/contents/README.md?ref=' + DEST_SHA]: { encoding: 'base64', content: Buffer.from('# tpl\n<!-- gbrain-template-stamp: ' + VER_B + ' -->\n').toString('base64') },
+      }),
+      branch: 'main',
+      label: SYNTH_TEMPLATE_REPO + ':main',
+    });
+    expect(await destFromTemplateStamp.resolveDestinationVersion!()).toEqual({ ref: `branch:${SYNTH_TEMPLATE_REPO}:main`, version: VER_B });
+
+    const destMissing = apiDeps(client({}), { client: client({}), branch: 'main', label: SYNTH_TEMPLATE_REPO + ':main' });
+    expect(await destMissing.resolveDestinationVersion!()).toBeNull();
+    const destEmptyRepo = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/main': () => { throw Object.assign(new Error('Git Repository is empty.'), { status: 409 }); },
+      }),
+      branch: 'main',
+      label: SYNTH_TEMPLATE_REPO + ':main',
+    });
+    expect(await destEmptyRepo.resolveDestinationVersion!()).toBeNull();
+
+    const destUnparseable = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'untracked commit' },
+        ['repos/{repo}/contents/README.md?ref=' + DEST_SHA]: { encoding: 'base64', content: Buffer.from('# no stamp\n').toString('base64') },
+      }),
+      branch: 'main',
+      label: SYNTH_TEMPLATE_REPO + ':main',
+    });
+    await expect(destUnparseable.resolveDestinationVersion!()).rejects.toThrow('Cannot read published gbrain version');
+
+    // withRateLimitRetry retries secondary-rate-limit 403s and never retries permission 403s
+    let rlCalls = 0;
+    const rlClient = withRateLimitRetry({
+      async request<T>(): Promise<T> {
+        rlCalls++;
+        if (rlCalls < 3) throw Object.assign(new Error('API secondary rate limit exceeded'), { status: 403 });
+        return { ok: true } as T;
+      },
+    }, async () => {});
+    expect(await rlClient.request<{ ok: boolean }>('GET', 'repos/{repo}/git/ref/tags/stable')).toEqual({ ok: true });
+    expect(rlCalls).toBe(3);
+
+    let permCalls = 0;
+    const permClient = withRateLimitRetry({
+      async request<T>(): Promise<T> {
+        permCalls++;
+        throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 });
+      },
+    }, async () => {});
+    await expect(permClient.request('GET', 'repos/{repo}/git/ref/tags/stable')).rejects.toThrow('Resource not accessible');
+    expect(permCalls).toBe(1);
+
+    // selectDestToken isolates cross-repo PAT in REST mode and fails closed when env var is empty
+    expect(selectDestToken('ghs_primary', 'TEMPLATE_REPO_PAT', 'tpl:main', { TEMPLATE_REPO_PAT: 'pat_dest' })).toBe('pat_dest');
+    expect(selectDestToken(undefined, 'TEMPLATE_REPO_PAT', 'tpl:main', { TEMPLATE_REPO_PAT: 'pat_dest' })).toBe('');
+    expect(() => selectDestToken('ghs_primary', 'TEMPLATE_REPO_PAT', 'tpl:main', {})).toThrow('Environment variable TEMPLATE_REPO_PAT is empty');
+    expect(selectDestToken('ghs_primary', undefined, 'codex-plugin', {})).toBe('ghs_primary');
   });
 
   test('CLI rejects invalid arguments with exit 2 and writes skip summary cleanly', () => {
@@ -1077,7 +1257,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       writeFileSync(stateFile, JSON.stringify({
         releases: {},
         workflowRuns: {},
-        commits: { [SHA_B]: { firstParent: SHA_A, version: VER_B }, [SHA_C]: { firstParent: null, version: VER_C } },
+        commits: { [SHA_A]: { firstParent: SHA_C, version: VER_A }, [SHA_B]: { firstParent: SHA_A, version: VER_B }, [SHA_C]: { firstParent: null, version: VER_C } },
         remoteRefs: {
           stable: { sha: SHA_C, version: VER_C, annotated: true },
           latestStable: { sha: SHA_B, version: VER_B, annotated: false },
@@ -1113,12 +1293,16 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     expect(adv.env?.RELEASE_VERSION).toBe('${{ needs.version.outputs.version }}');
     expect(adv.env?.RELEASE_SHA).toBe('${{ needs.ci-gate.outputs.sha }}');
     expect(adv.run).toContain('bun scripts/release-pointer-guard.ts');
+    expect(adv.run).toContain('--dest-branch "codex-plugin"');
     expect(adv.run).not.toContain('${{');
 
     const tplPtr = findStep('publish-template', s => s.id === 'pointer-gate')!;
     expect(tplPtr.if).toBe("steps.gate.outputs.publish == 'true'");
     expect(tplPtr.env?.GH_TOKEN).toBe('${{ github.token }}');
     expect(tplPtr.run).toContain('bun scripts/release-pointer-guard.ts');
+    expect(tplPtr.run).toContain('--dest-repo "$TEMPLATE_REPO"');
+    expect(tplPtr.run).toContain('--dest-branch "main"');
+    expect(tplPtr.run).toContain('--dest-token-env "TEMPLATE_REPO_PAT"');
     expect(tplPtr.run).not.toContain('${{');
     const tplSteps = WF.jobs['publish-template']!.steps;
     const tplPtrIdx = tplSteps.findIndex(s => s.id === 'pointer-gate');
@@ -1129,6 +1313,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     const codexPtr = findStep('publish-codex-plugin', s => s.id === 'pointer-gate')!;
     expect(codexPtr.env?.GH_TOKEN).toBe('${{ github.token }}');
     expect(codexPtr.run).toContain('bun scripts/release-pointer-guard.ts');
+    expect(codexPtr.run).toContain('--dest-branch "codex-plugin"');
     expect(codexPtr.run).not.toContain('${{');
     const codexSteps = WF.jobs['publish-codex-plugin']!.steps;
     const codexPtrIdx = codexSteps.findIndex(s => s.id === 'pointer-gate');
