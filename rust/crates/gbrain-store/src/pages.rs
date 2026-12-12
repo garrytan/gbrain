@@ -586,8 +586,10 @@ pub(crate) fn normal_slug(slug: &str) -> String {
     unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
+/// `isBlankBody` (utils.ts): blank by JavaScript's trim, which strips a BOM (U+FEFF) and keeps U+0085, unlike Rust's
+/// `str::trim`. The empty-overwrite guard reads both the new body and the stored one this way (Astra mu-119).
 fn blank(text: &str) -> bool {
-    text.trim().is_empty()
+    crate::scope::js_trim(text).is_empty()
 }
 
 /// `sanitizeText`: a NUL byte cannot be stored in text.
