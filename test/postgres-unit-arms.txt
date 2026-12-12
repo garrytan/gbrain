@@ -267,6 +267,7 @@ test/engine-parity/issue-tokens-direct.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts
+test/engine-parity/js-whitespace-blank-body.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
@@ -403,6 +404,7 @@ test/engine-parity/sync-routing-file-claims-direct.test.ts
 test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
 test/engine-parity/sync-routing-reads-direct.test.ts
+test/engine-parity/tag-order.test.ts
 test/engine-parity/take-fence-direct.test.ts
 test/engine-parity/take-resolution-writes-direct.test.ts
 test/engine-parity/takes.test.ts
