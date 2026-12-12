@@ -5,9 +5,9 @@
  *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
  *    an unrestricted stdio caller with no grant (the access src/mcp/dispatch.ts builds for a stdio read, private pages
  *    hidden) gets the same rows as on PGLite from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
- *    the keyword-path reads of `query` on a brain with no embeddings. MCP stdio `query` itself answers on PGLite and
+ *    the keyword-path reads of `query` on a brain with no embeddings, and from searchVector, its vector arm. MCP stdio `query` itself answers on PGLite and
  *    Postgres; on the Rust engine it may stop only on the one listed member below, which has no Rust store member yet.
- *  - Regression: on the Rust engine those four members built their store page policy without the caller tiers that
+ *  - Regression: on the Rust engine those five members built their store page policy without the caller tiers that
  *    searchKeywordPages passes, so the stdio caller record (member-access short form, private pages hidden) matched no
  *    callerless baseline and the read refused with "<member> (excludePrivate for a caller whose member pages, grants or
  *    lineage widen the policy)". MCP `query` refused on searchKeyword; the alias hop swallowed the resolveAliases
@@ -30,7 +30,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
-import { parityArms, type ParityBackend } from './harness.ts';
+import { basisEmbedding, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
@@ -120,6 +120,15 @@ parityTest('a no-grant stdio caller\'s alias reads answer as on PGLite', { metho
   expect(flat).toEqual(['sprocketworks -> default:companies/widget-co']);
   expect(canonical).toEqual([{ source_id: 'default', canonical_slug: 'companies/widget-co' }]);
   return { flat, canonical };
+});
+
+parityTest('a no-grant stdio caller\'s vector search answers as on PGLite', { methods: ['putPage', 'sealChunks', 'searchVector'] }, async (engine) => {
+  // The vector arm of `query` on a brain with embeddings (hybrid search passes excludePrivate for this caller too).
+  await seedPage(engine, { slug: 'notes/vectors', input: { type: 'note', title: 'Vectors', compiled_truth: 'Sprockets on the seventh axis.', timeline: '' },
+    chunks: [chunk(0, 'Sprockets on the seventh axis.', { embedding: basisEmbedding(7) })] });
+  const rows = await asStdioCaller(engine, 'searchVector', () => engine.searchVector(basisEmbedding(7), { excludePrivate: true, sourceId: 'default', limit: 5 }));
+  expect(rows.map(r => r.slug)).toEqual(['notes/vectors']);
+  return rowsOf(rows);
 });
 
 parityTest('MCP stdio query answers a no-grant stdio caller (Rust: up to the listed stop)', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'searchKeyword'] }, async (engine, backend) => {
