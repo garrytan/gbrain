@@ -145,7 +145,7 @@ const extract_facts: Operation = {
     // facts are also private when it cannot see the source page, so a hidden page and a missing one look the same.
     if (visibility === 'world' && sourceSlug) {
       const origin = await ctx.engine.readPageSnapshot(sourceSlug.replace(/\.md$/, ''), { sourceId });
-      visibility = ctx.remote !== false && !origin ? 'private' : tightenToPage(visibility, origin && await withFolderRestricted(ctx.engine, origin.page));
+      visibility = (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) && !origin ? 'private' : tightenToPage(visibility, origin && await withFolderRestricted(ctx.engine, origin.page));
     }
 
     const r = await runFactsPipeline(p.turn_text as string, {
