@@ -51,6 +51,11 @@ function namedSourceIds(params: Record<string, unknown>): string[] {
   return out;
 }
 
+/** The preview the CLI opens for `op` (src/cli/main.ts): owner lineage on reads only (GST-2490). */
+export function openAsPreviewFor(engine: BrainEngine, member: string | undefined, command: string, op: { mutating?: boolean; scope?: string }): Promise<AsPreview> {
+  return openAsPreview(engine, member, command, op.mutating === false);
+}
+
 export async function openAsPreview(engine: BrainEngine, member: string | undefined, command: string, readOnly = false): Promise<AsPreview> {
   if (member === undefined) return PASSTHROUGH;
   let identity: string[];

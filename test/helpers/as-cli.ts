@@ -9,14 +9,14 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { makeContext } from '../../src/cli/main.ts';
-import { openAsPreview } from '../../src/cli/as-preview.ts';
+import { openAsPreviewFor } from '../../src/cli/as-preview.ts';
 import { withRequestIdentityMemo } from '../../src/core/persistence/identity.ts';
 
 export async function asCliCall(engine: BrainEngine, member: string, opName: string, params: Record<string, unknown>): Promise<unknown> {
   const op = operationsByName[opName];
   if (!op) throw new Error(`no operation ${opName}`);
   const p = { ...params };
-  const preview = await openAsPreview(engine, member, opName, op.mutating === false);
+  const preview = await openAsPreviewFor(engine, member, opName, op);
   try {
     const base = await makeContext(engine, p, op);
     const meta: Record<string, unknown> = {};
