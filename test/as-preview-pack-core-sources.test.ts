@@ -19,6 +19,9 @@
  * owner. The block read the audience's identity, found no member (or the owner, who is exempt), kept both sources and packed
  * carol's `default` core page. It now narrows to the member that read is judged as (nobody: every personal source is hidden),
  * and the owner exemption is the credential's own, never one an audience or an attested actor names.
+ *
+ * Gemini round 8 G6: a bound key acting for its own member read as that member twice (once as the audience, once as the key's
+ * bound member), so the source owners were read twice for one answer; it reads them once.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -225,6 +228,20 @@ for (const kind of testBackends()) {
         const ctx = { engine: spy, remote: true, transport: 'http', auth: await verify('bob-key') } as never;
         const out = await withRemoteCaller(true, () => withCallerAccess({ identity: [`member:${MEMBER}`] }, () => coreAllowedSources(ctx, false, 'default')));
         expect({ out, seen }).toEqual({ out: [], seen: [{ identity: 0, remote: false }] });
+      }, 60_000);
+
+      // Gemini round 8 G6: a bound key acting for its own member reads as that member once, not twice (the audience's member and
+      // the key's bound member are the same one), so the source owners are read once; the block is unchanged.
+      test('a bound key acting for its own member reads the source owners once, and the block is unchanged', async () => {
+        let reads = 0;
+        const spy = new Proxy(engine, { get: (t, prop) => {
+          const v = Reflect.get(t, prop, t) as unknown;
+          if (prop === 'readSharedSourceRows') return async () => { reads++; return (v as () => Promise<unknown>).call(t); };
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        } }) as BrainEngine;
+        const ctx = { engine: spy, remote: true, transport: 'http', auth: await verify('bob-key') } as never;
+        const out = await withCallerAccess({ identity: [`member:${MEMBER}`], audience: [`member:${MEMBER}`] }, () => coreAllowedSources(ctx, false, 'default'));
+        expect({ out, reads, pack: await packAs('bob-key', { obo: `member:${MEMBER}` }) }).toEqual({ out: [], reads: 1, pack: { defaultCore: false, teamCore: expect.anything() } });
       }, 60_000);
 
       test('guards: the owner\'s key, an audience of the owner on the owner\'s own key, --as <owner> and the trusted local caller keep the core page; --as <member> and a bound floor key drop it', async () => {
