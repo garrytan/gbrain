@@ -20,6 +20,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { hasReaders } from '../access/principals.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 
 export type FactVisibility = 'private' | 'world';
@@ -77,6 +78,29 @@ export function tightenToPage(visibility: FactVisibility, page: { type?: string 
 export async function tightenToStoredPage(engine: Pick<BrainEngine, 'executeRaw' | 'isFolderRestricted'>, sourceId: string, visibility: FactVisibility,
   page: { slug: string; type?: string | null; frontmatter?: unknown }): Promise<FactVisibility> {
   return tightenToPage(visibility, { type: page.type, frontmatter: page.frontmatter, folder_restricted: await folderRestricted(engine, sourceId, page.slug) });
+}
+
+/**
+ * GST-6589: whether `slug` in `sourceId` carries a member-access restriction
+ * (applied folder or exact page rule, pending coverage, unreadable access
+ * state, or frontmatter `readable_by`, failing closed on lookup errors).
+ * Plain `visibility: private` pages without member-access restrictions return
+ * false so normal owner cross-entity facts remain unaffected.
+ */
+export async function originAccessRestricted(
+  engine: Pick<BrainEngine, 'isFolderRestricted' | 'readPageSnapshot'>,
+  sourceId: string,
+  slug: string,
+  frontmatter?: unknown,
+): Promise<boolean> {
+  if (await folderRestricted(engine, sourceId, slug)) return true;
+  if (frontmatter !== undefined) return hasReaders(frontmatter);
+  try {
+    const snap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    return snap ? hasReaders(snap.page.frontmatter) : false;
+  } catch {
+    return true;
+  }
 }
 
 /**

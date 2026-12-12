@@ -46,7 +46,8 @@ import { isFactsBackstopEligible } from './eligibility.ts';
 import type { PageType } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
-import type { ManagedFactsRefusal } from '../persistence/facts-maintenance.ts';
+import type { ManagedFactsRefusal, ManagedFactsSession } from '../persistence/facts-maintenance.ts';
+import type { ExtractedFact } from './extract.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
@@ -66,6 +67,7 @@ import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally,
 import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTruncated } from '../extraction-watermark.ts';
 import { offRulePage } from '../rules/admission.ts';
+import { normalizeSlug } from '../utils.ts';
 
 // The notability-filter vocabulary lives in notability-filter.ts; re-exported for existing importers.
 export { NOTABILITY_FILTERS, coerceNotabilityFilter, type FactNotabilityFilter } from './notability-filter.ts';
@@ -230,6 +232,8 @@ interface PipelineInput {
   isDreamGenerated: boolean;
   ref?: string;
   pageSlug?: string;
+  /** Frontmatter of `pageSlug` when known from the parsed page input. */
+  pageFrontmatter?: Record<string, unknown>;
   /** When the text was written or said; null/undefined = unknown. */
   observationDate?: ObservationDate | null;
 }
@@ -640,6 +644,7 @@ async function runPipeline(
       // #4819: page provenance for DB-only rows. The turn-path entry
       // (runFactsPipeline) has no page, so it leaves this unset.
       pageSlug: parsedPage.slug,
+      pageFrontmatter: parsedPage.frontmatter,
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
     },
     ctx,
@@ -659,7 +664,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, observationDate }, ctx, abortSignal) });
+    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   return results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
@@ -850,6 +855,115 @@ function matchBackstopCosineCandidate<T extends { id: number; fact: string; sour
   return { matchedId: null, vetoed: sawVeto, samePage: null };
 }
 
+interface OriginBinding {
+  restricted: boolean;
+  visibility: 'private' | 'world';
+  fenceable: boolean;
+  originalEntities: WeakMap<object, string>;
+}
+
+function normalizeOriginSourceSlug(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/[?#].*$/, '').replace(/^\.\/|^\/+/, '').replace(/\/+$/, '').replace(/\.md$/i, '');
+  return cleaned ? normalizeSlug(cleaned) : undefined;
+}
+
+/**
+ * GST-6589: resolve visibility and bind facts from member-access-restricted
+ * origins (applied folder/page rules, pending coverage, unreadable access
+ * state, or frontmatter readable_by) to their origin slug before dedup and
+ * writing. Plain visibility: private pages without member-access restrictions
+ * take the normal path unchanged.
+ */
+async function prepareOriginBinding(
+  ctx: FactsBackstopCtx,
+  input: PipelineInput,
+  rawFacts: ExtractedFact[],
+  managed: ManagedFactsSession | null,
+  resolveEntitySlugWithSource: typeof import('../entities/resolve.ts').resolveEntitySlugWithSource,
+): Promise<{
+  binding: OriginBinding;
+  facts: ExtractedFact[];
+  dropped: number[];
+  resolveForRun: typeof resolveEntitySlugWithSource;
+}> {
+  const { resolveDefaultVisibility, originAccessRestricted } = await import('./visibility.ts');
+  const rawOrigin = input.pageSlug ?? normalizeOriginSourceSlug(ctx.sourceSlug);
+  const originSlug = rawOrigin && offRulePage({ slug: rawOrigin, source: 'exact_page' }) ? rawOrigin : undefined;
+  const restricted = originSlug
+    ? await originAccessRestricted(ctx.engine, ctx.sourceId, originSlug, input.pageSlug ? input.pageFrontmatter : undefined)
+    : false;
+  const visibility = restricted ? 'private' : (ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine)));
+  const normalized = normalizeBackstopAttribution(rawFacts, ctx, input.pageSlug);
+  const originalEntities = new WeakMap<object, string>();
+  if (!restricted) {
+    const inferred = await inferMissingSubjects(ctx, normalized, visibility, input.pageSlug, managed);
+    const { facts, dropped } = await dedupCapturedFacts(ctx, inferred, visibility, resolveEntitySlugWithSource);
+    return { binding: { restricted: false, visibility, fenceable: true, originalEntities }, facts, dropped, resolveForRun: resolveEntitySlugWithSource };
+  }
+  const snap = await ctx.engine.readPageSnapshot(originSlug!, { sourceId: ctx.sourceId, includeDeleted: true });
+  const boundSlug = snap?.page.slug ?? originSlug!;
+  const fenceable = snap !== null && snap.page.deleted_at == null;
+  if (managed) {
+    const managedTarget = fenceable ? offRulePage(await resolveEntitySlugWithSource(ctx.engine, ctx.sourceId, boundSlug)) : null;
+    if (!managedTarget || managedTarget.source === 'fallback_slugify' || managedTarget.slug !== boundSlug) {
+      const { opError } = await import('../ops/contract.ts');
+      throw opError(
+        'writer_coordinator_required',
+        `Cannot bind managed facts from restricted origin "${boundSlug}" because it does not resolve to that live page.`,
+        'Sync or restore the restricted origin page first so managed publication can bind facts onto it without escaping to another page.',
+      );
+    }
+  }
+  const bound = normalized.map(f => {
+    const copy = { ...f, entity_slug: boundSlug, entity_inferred: undefined };
+    if (f.entity_slug && f.entity_slug !== boundSlug) originalEntities.set(copy, f.entity_slug);
+    return copy;
+  });
+  const resolveForRun: typeof resolveEntitySlugWithSource = async () => ({ slug: boundSlug, source: 'exact_page' as const });
+  const { facts, dropped } = await dedupCapturedFacts(ctx, bound, visibility, resolveForRun);
+  return { binding: { restricted: true, visibility, fenceable, originalEntities }, facts, dropped, resolveForRun };
+}
+
+async function filterManagedOriginalWithdrawals(
+  ctx: FactsBackstopCtx,
+  facts: ExtractedFact[],
+  binding: OriginBinding,
+  resolveEntitySlugWithSource: typeof import('../entities/resolve.ts').resolveEntitySlugWithSource,
+  isFactWithdrawn: typeof import('./withdrawal.ts').isFactWithdrawn,
+): Promise<{ kept: ExtractedFact[]; withdrawnSkipped: number }> {
+  if (!binding.restricted || !facts.length) return { kept: facts, withdrawnSkipped: 0 };
+  const kept: ExtractedFact[] = [];
+  let withdrawnSkipped = 0;
+  for (const f of facts) {
+    const orig = binding.originalEntities.get(f);
+    const origResolved = orig ? offRulePage(await resolveEntitySlugWithSource(ctx.engine, ctx.sourceId, orig)) : null;
+    const origSlug = origResolved?.source === 'fallback_slugify' ? null : origResolved?.slug ?? null;
+    if (origSlug && origSlug !== f.entity_slug && await isFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, origSlug)) {
+      withdrawnSkipped++;
+    } else {
+      kept.push(f);
+    }
+  }
+  return { kept, withdrawnSkipped };
+}
+
+async function isBoundFactWithdrawn(
+  ctx: FactsBackstopCtx,
+  f: ExtractedFact,
+  resolvedSlug: string | null,
+  binding: OriginBinding,
+  resolveEntitySlugWithSource: typeof import('../entities/resolve.ts').resolveEntitySlugWithSource,
+  isFactWithdrawn: typeof import('./withdrawal.ts').isFactWithdrawn,
+): Promise<boolean> {
+  if (await isFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug)) return true;
+  const orig = binding.restricted ? binding.originalEntities.get(f) : undefined;
+  if (!orig) return false;
+  const origResolved = offRulePage(await resolveEntitySlugWithSource(ctx.engine, ctx.sourceId, orig));
+  const origSlug = origResolved?.source === 'fallback_slugify' ? null : origResolved?.slug ?? null;
+  return origSlug !== null && origSlug !== resolvedSlug && isFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, origSlug);
+}
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -930,14 +1044,16 @@ async function runPipelineBodyInner(
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], skipped_reason: outcome.reason };
   }
 
-  // [ENG-8] Explicit ctx.visibility wins; unset resolves the operator-set
-  // facts.default_visibility (fail-closed to 'private').
-  const { resolveDefaultVisibility } = await import('./visibility.ts');
-  const visibility = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
-  // #5888: one exact-duplicate check for the capture lanes, before either writer.
-  const { facts, dropped } = await dedupCapturedFacts(ctx, await inferMissingSubjects(ctx, normalizeBackstopAttribution(outcome.facts, ctx, input.pageSlug), visibility, input.pageSlug, managed), visibility, resolveEntitySlugWithSource);
+  // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
+  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
-  if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
+  if (managed) {
+    const { kept, withdrawnSkipped } = await filterManagedOriginalWithdrawals(ctx, facts, binding, resolveEntitySlugWithSource, isFactWithdrawn);
+    const published = withCaptureDrops(dropped, kept.length || (!dropped.length && !withdrawnSkipped) ? await publishManagedFacts(ctx.engine, managed, ctx, kept, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
+    const priorWithdrawn = 'withdrawn_skipped' in published ? (published.withdrawn_skipped ?? 0) : 0;
+    return withdrawnSkipped ? { ...published, withdrawn_skipped: priorWithdrawn + withdrawnSkipped } : published;
+  }
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
@@ -964,14 +1080,13 @@ async function runPipelineBodyInner(
     if (filter === 'high-only' && f.notability !== 'high') continue;
 
     const resolved = offRulePage(f.entity_slug
-      ? await resolveEntitySlugWithSource(ctx.engine, ctx.sourceId, f.entity_slug)
+      ? await resolveForRun(ctx.engine, ctx.sourceId, f.entity_slug)
       : null);
     const resolvedSlug = resolved?.source === 'fallback_slugify' ? null : resolved?.slug ?? null;
     const resolutionSource = resolved?.source ?? null;
 
-    // B-10: a claim withdrawn for this entity, at any visibility, is never
-    // re-written; the fence writer and the DB-only insert recheck under lock.
-    if (await isFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug)) { countWithdrawnSkip(counts); continue; }
+    // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written.
+    if (await isBoundFactWithdrawn(ctx, f, resolvedSlug, binding, resolveEntitySlugWithSource, isFactWithdrawn)) { countWithdrawnSkip(counts); continue; }
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
@@ -1011,7 +1126,7 @@ async function runPipelineBodyInner(
   const byEntity = new Map<string, SurvivedFact[]>();
   const unparented: SurvivedFact[] = [];
   for (const s of survived) {
-    if (s.resolvedSlug === null) {
+    if (s.resolvedSlug === null || !binding.fenceable) {
       unparented.push(s);
     } else {
       const list = byEntity.get(s.resolvedSlug) ?? [];
