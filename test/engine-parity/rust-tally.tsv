@@ -356,6 +356,7 @@ test/engine-parity/oauth-dcr.test.ts	3	0
 test/engine-parity/oauth-http.test.ts	3	0
 test/engine-parity/oauth-lifecycle.test.ts	4	0
 test/engine-parity/oauth-revocation.test.ts	4	0
+test/engine-parity/ontology-merge-ms.test.ts	2	0
 test/engine-parity/ontology-propose.test.ts	5	0
 test/engine-parity/ontology-repair-sites.test.ts	4	0
 test/engine-parity/op-checkpoint.test.ts	2	0
@@ -400,7 +401,7 @@ test/engine-parity/page-visibility.test.ts	10	0
 test/engine-parity/page-window-chunk-reads.test.ts	2	0
 test/engine-parity/page-withdrawal-overlay.test.ts	6	0
 test/engine-parity/page-write-readers.test.ts	5	1
-test/engine-parity/pages.test.ts	49	0
+test/engine-parity/pages.test.ts	56	0
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/persistence-declaration.test.ts	13	0
 test/engine-parity/persistence.test.ts	72	0
