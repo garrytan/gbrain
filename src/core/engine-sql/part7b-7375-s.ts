@@ -59,7 +59,7 @@ export async function countSegmentedOriginPages(exec: RawQuery, sourceIds: reado
 }
 
 /** The live segmented pages of the source, by slug (repair segmented-mirror, duplicate-facts). */
-export async function listSegmentedPageSlugs(exec: RawQuery, sourceId: string): Promise<string[]> {
+export async function listSegmentedSourcePageSlugs(exec: RawQuery, sourceId: string): Promise<string[]> {
   const rows = await exec.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND body_storage='segmented' AND deleted_at IS NULL ORDER BY slug", [sourceId]);
   return rows.map(row => row.slug);
 }

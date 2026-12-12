@@ -11,7 +11,6 @@ export class Part7b7375TakesVersionsSqlMembers extends Part7b7375Base {
   readTakeRowTier(pageId: number, rowNum: number) { return takesReads.readTakeRowTier(this._part7bSql, pageId, rowNum); }
   readArchivedVersionBody(pageId: number, receiptId: string) { return t.readArchivedVersionBody(this._part7bSql, pageId, receiptId); }
   readVersionContent(versionId: number, pageId: number) { return t.readVersionContent(this._part7bSql, versionId, pageId); }
-  listRetainedVersionBodies(pageId: number, limit: number) { return t.listRetainedVersionBodies(this._part7bSql, pageId, limit); }
   readConfigForUpdate(key: string) { return t.readConfigForUpdate(this._part7bSql, key); }
   readContentReceiptBinding(sourceId: string) { return t.readContentReceiptBinding(this._part7bSql, sourceId); }
 }

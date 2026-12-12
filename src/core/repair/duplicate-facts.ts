@@ -93,7 +93,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
   if (!fenced.length) return groups;
   const segmented = new Set<string>();
   for (const sourceId of new Set(fenced.map(f => f[0]!))) {
-    const slugs = new Set(await engine.listSegmentedPageSlugs(sourceId));
+    const slugs = new Set(await engine.listSegmentedSourcePageSlugs(sourceId));
     for (const [source, slug] of fenced) if (source === sourceId && slugs.has(slug!)) segmented.add(JSON.stringify([source, slug]));
   }
   const repeatedFence = new Set<string>();

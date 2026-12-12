@@ -703,7 +703,6 @@ src/core/engine-sql/part7b-7375-t.ts	readVersionContent	sql	SEGW	moved from repa
 src/core/repair/private-labels.ts	prepareWrite	call:serializePageToMarkdown	SEGW	a segmented page returns segmented_page before the read and keeps its label
 src/core/repair/readers.ts	readersWrite	call:serializePageToMarkdown	SEGW	a segmented page returns segmented_page before the read and keeps its readers
 src/core/repair/redacted-facts.ts	pageTexts	field	INLINE	inline branch only (a segmented page's body is read through readBodyRange in segmentedText)
-src/core/engine-sql/part7b-7375-t.ts	listRetainedVersionBodies	sql	INLINE	moved from repair/redacted-facts.ts pageTexts; page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read
 src/core/repair/redacted-facts.ts	restoreFencedRows	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced rows preview as class segmented
 src/core/repair/redacted-facts.ts	restoreFencedRows	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced rows preview as class segmented
 src/core/repair/safe-chunks.ts	safeChunksRepair	sql	META	
@@ -835,4 +834,3 @@ src/eval/longmemeval/call-plan.ts	planPages	field	INLINE
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
 src/core/rust-engine/store-members/part7b-7375-f.ts	page	field	INLINE	the Rust arm hands back the page the typed scan names; a segmented page has no body string and is listed from its manifest regions
-src/core/rust-engine/store-members/part7b-7375-t.ts	listRetainedVersionBodies	field	INLINE	page_versions rows that hold a body copy only (compiled_truth IS NOT NULL); a segmented version has none and is not read

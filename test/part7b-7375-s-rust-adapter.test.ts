@@ -14,7 +14,7 @@ const INVOCATIONS: Record<keyof typeof adapters, unknown[]> = {
   listSourceIncarnations: [['src']],
   listLegacyOriginPairs: ['src', 'x/', 3],
   countSegmentedOriginPages: [['src']],
-  listSegmentedPageSlugs: ['src'],
+  listSegmentedSourcePageSlugs: ['src'],
   countUnfilledAttribution: ['pages', ['src']],
   listProvenAttributionTargets: ['pages', ['src']],
   listFailedWriteRequests: [['src'], { replayable: ['put_page'], factsMovedMessages: ['moved'], id: 'u' }],

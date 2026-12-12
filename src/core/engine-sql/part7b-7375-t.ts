@@ -30,14 +30,6 @@ export async function readVersionContent(exec: RawQuery, versionId: number, page
   return row ?? null;
 }
 
-/** repair redacted-facts (src/core/repair/redacted-facts.ts): master's statement carried its constant limit in the text, so `limit` is written in the same place. */
-export async function listRetainedVersionBodies(exec: RawQuery, pageId: number, limit: number): Promise<Array<{ id: number; compiled_truth: string }>> {
-  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error(`listRetainedVersionBodies: limit must be a non-negative whole number: ${String(limit)}`);
-  const { text, params } = renderFragment(sqlFragment`SELECT id, compiled_truth FROM page_versions
-    WHERE page_id=${pageId} AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT ${limit}`);
-  return exec.executeRaw<{ id: number; compiled_truth: string }>(text, params);
-}
-
 /** repair content-receipt-root (src/core/repair/content-receipt-root.ts, verdicts). */
 export async function readContentReceiptBinding(exec: RawQuery, sourceId: string): Promise<ContentReceiptBinding | null> {
   const [row] = await exec.executeRaw<ContentReceiptBinding>(

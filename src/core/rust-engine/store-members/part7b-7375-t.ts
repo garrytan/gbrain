@@ -39,12 +39,6 @@ export const readVersionContent: Member<'readVersionContent'> = (brain, versionI
   int4('readVersionContent', versionId, pageId);
   return storeCall({ member: 'readVersionContent' }, () => brain.readVersionContent({ versionId, pageId }));
 };
-export const listRetainedVersionBodies: Member<'listRetainedVersionBodies'> = async (brain, pageId, limit) => {
-  int4('listRetainedVersionBodies', pageId);
-  if (!Number.isSafeInteger(limit) || limit < 0) refuseMember('listRetainedVersionBodies', 'a limit that is not a non-negative integer');
-  const rows: Array<{ id: number | string; compiled_truth: string }> = await storeCall({ member: 'listRetainedVersionBodies' }, () => brain.listRetainedVersionBodies({ pageId, limit }));
-  return rows.map(row => ({ id: Number(row.id), compiled_truth: row.compiled_truth }));
-};
 
 /** The store serializes its writes (a transaction holds the one writer), so the row needs no lock: the read is `getConfig`, inside the caller's transaction. */
 export const readConfigForUpdate: Member<'readConfigForUpdate'> = (brain, key) =>

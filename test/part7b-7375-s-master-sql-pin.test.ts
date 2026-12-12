@@ -44,10 +44,10 @@ test('listLegacyOriginPairs keeps its master statement, bind vector and limit', 
       WHERE l.source_id=$1 AND l.deleted_at IS NULL AND o.deleted_at IS NULL AND l.id <> o.id LIMIT 3`, params: ['src', 'x/'] }]);
 });
 
-test('countSegmentedOriginPages and listSegmentedPageSlugs keep their master statements', async () => {
+test('countSegmentedOriginPages and listSegmentedSourcePageSlugs keep their master statements', async () => {
   const { raw, calls } = recorder([[{ n: 2 }], [{ slug: 'a' }, { slug: 'b' }]]);
   expect(await s.countSegmentedOriginPages(raw, ['x', 'y'])).toBe(2);
-  expect(await s.listSegmentedPageSlugs(raw, 'x')).toEqual(['a', 'b']);
+  expect(await s.listSegmentedSourcePageSlugs(raw, 'x')).toEqual(['a', 'b']);
   expect(calls).toEqual([{ text: `SELECT COUNT(*)::int AS n FROM pages
     WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL AND body_storage='segmented'`, params: [['x', 'y']] }, { text: `SELECT slug FROM pages WHERE source_id=$1 AND body_storage='segmented' AND deleted_at IS NULL ORDER BY slug`, params: ['x'] }]);
 });

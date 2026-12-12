@@ -16,7 +16,7 @@ import { withWriteAttribution } from '../../src/core/persistence/attribution.ts'
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts', 'listTakeSupersessionCandidates', 'readTakeRowTier',
-  'readArchivedVersionBody', 'readVersionContent', 'listRetainedVersionBodies', 'readConfigForUpdate', 'readContentReceiptBinding'] as const;
+  'readArchivedVersionBody', 'readVersionContent', 'readConfigForUpdate', 'readContentReceiptBinding'] as const;
 const onlyMember = process.env.PART7B_T_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
 
 async function strict<T>(backend: string, member: string, body: () => Promise<T>): Promise<T> {
@@ -221,22 +221,6 @@ parityTest('readVersionContent answers the content columns of the version, and n
   expect(await e.readVersionContent(Number(version.id), control)).toBeNull(); // another page's version id
   expect(await e.readVersionContent(Number(version.id) + 1_000_000, page)).toBeNull();
   return { content };
-}));
-
-parityTest('listRetainedVersionBodies answers the newest inline bodies of the page up to the limit, and nothing for another page', { methods: ['listRetainedVersionBodies', 'putPage', 'createVersion'] }, async (e, b) => strict(b, 'listRetainedVersionBodies', async () => {
-  const slug = 'notes/t-retained';
-  const page = Number((await e.putPage(slug, note(slug, 'r0'))).id);
-  const ids: number[] = [];
-  for (const body of ['r1', 'r2', 'r3']) ids.push(Number((await versionOf(e, slug, body, null)).id));
-  const control = Number((await e.putPage('notes/t-retained-control', note('control', 'c0'))).id);
-  const all = await e.listRetainedVersionBodies(page, 50);
-  expect(all).toEqual([{ id: ids[2]!, compiled_truth: 'r3' }, { id: ids[1]!, compiled_truth: 'r2' }, { id: ids[0]!, compiled_truth: 'r1' }]);
-  expect(typeof all[0]!.id).toBe('number');
-  const limited = await e.listRetainedVersionBodies(page, 2);
-  expect(limited.map(r => r.id)).toEqual([ids[2]!, ids[1]!]);
-  expect(await e.listRetainedVersionBodies(page, 0)).toEqual([]);
-  expect(await e.listRetainedVersionBodies(control, 50)).toEqual([]);
-  return { bodies: all.map(r => r.compiled_truth), limited: limited.map(r => r.compiled_truth) };
 }));
 
 parityTest('readConfigForUpdate answers the stored value inside the caller\'s transaction and sees that transaction\'s own write, null for a missing key', { methods: ['readConfigForUpdate', 'setConfig', 'transaction'] }, async (e, b, ctx) => strict(b, 'readConfigForUpdate', async () => {

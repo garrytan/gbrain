@@ -18,7 +18,6 @@ export interface Part7b7375TakesVersionsMembers {
   /** The content columns of version `versionId` of page `pageId`, or null (repair overwritten-edits). */
   readVersionContent(versionId: number, pageId: number): Promise<OverwriteContentRow | null>;
   /** The page's versions that keep an inline body, newest first, at most `limit` (repair redacted-facts). */
-  listRetainedVersionBodies(pageId: number, limit: number): Promise<Array<{ id: number; compiled_truth: string }>>;
   /** The config value under `key` with its row locked `FOR UPDATE` in the caller's transaction; null when no row. */
   readConfigForUpdate(key: string): Promise<string | null>;
   /** A source's content receipt with its owner binding (any worktree state), or null when it has none (repair content-receipt-root). */

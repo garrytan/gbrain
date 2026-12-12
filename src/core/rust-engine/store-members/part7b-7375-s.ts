@@ -36,9 +36,9 @@ export const countSegmentedOriginPages: Member<'countSegmentedOriginPages'> = as
   return Number(await storeCall({ member: 'countSegmentedOriginPages' }, () => brain.countSegmentedOriginPages([...sourceIds])));
 };
 
-export const listSegmentedPageSlugs: Member<'listSegmentedPageSlugs'> = (brain, sourceId) => {
+export const listSegmentedSourcePageSlugs: Member<'listSegmentedSourcePageSlugs'> = (brain, sourceId) => {
   throwIfRequestAborted();
-  return storeCall({ member: 'listSegmentedPageSlugs', sourceId }, () => brain.listSegmentedPageSlugs(sourceId)) as Promise<string[]>;
+  return storeCall({ member: 'listSegmentedSourcePageSlugs', sourceId }, () => brain.listSegmentedPageSlugs(sourceId)) as Promise<string[]>;
 };
 
 export const countUnfilledAttribution: Member<'countUnfilledAttribution'> = async (brain, table, sourceIds) => {

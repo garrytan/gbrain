@@ -14,7 +14,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages', 'listSegmentedPageSlugs',
+const MEMBERS = ['countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages', 'listSegmentedSourcePageSlugs',
   'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift', 'listSourceIncarnations'] as const;
 const onlyMember = process.env.PART7B_S_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
 
@@ -121,12 +121,12 @@ parityTest('listLegacyOriginPairs pairs a page recording prefix+origin with the 
 });
 
 /**
- * Named difference "byte-order on non-C Postgres": `listSegmentedPageSlugs` keeps master's `ORDER BY slug`, which a
+ * Named difference "byte-order on non-C Postgres": `listSegmentedSourcePageSlugs` keeps master's `ORDER BY slug`, which a
  * Postgres cluster with an en_US collation sorts by locale (punctuation weighed after letters) while PGLite and the Rust
  * store sort by byte. The slugs below are chosen so both orders agree; slugs that differ in `-`, `_` or case could not.
  */
-parityTest('countSegmentedOriginPages and listSegmentedPageSlugs read the live segmented pages', {
-  methods: ['countSegmentedOriginPages', 'listSegmentedPageSlugs', 'createSegmentedPageShell', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'putPage', 'softDeletePage'],
+parityTest('countSegmentedOriginPages and listSegmentedSourcePageSlugs read the live segmented pages', {
+  methods: ['countSegmentedOriginPages', 'listSegmentedSourcePageSlugs', 'createSegmentedPageShell', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'putPage', 'softDeletePage'],
 }, async (e, b) => {
   await createSource(e, b, 'work');
   await createSource(e, b, 'other');
@@ -141,8 +141,8 @@ parityTest('countSegmentedOriginPages and listSegmentedPageSlugs read the live s
   const counted = await strict(b, 'countSegmentedOriginPages', () => e.countSegmentedOriginPages(['work']));
   const both = await strict(b, 'countSegmentedOriginPages', () => e.countSegmentedOriginPages(['work', 'other']));
   const none = await strict(b, 'countSegmentedOriginPages', () => e.countSegmentedOriginPages([]));
-  const slugs = await strict(b, 'listSegmentedPageSlugs', () => e.listSegmentedPageSlugs('work'));
-  const noSlugs = await strict(b, 'listSegmentedPageSlugs', () => e.listSegmentedPageSlugs('missing'));
+  const slugs = await strict(b, 'listSegmentedSourcePageSlugs', () => e.listSegmentedSourcePageSlugs('work'));
+  const noSlugs = await strict(b, 'listSegmentedSourcePageSlugs', () => e.listSegmentedSourcePageSlugs('missing'));
   expect({ counted, both, none, slugs, noSlugs }).toEqual({ counted: 2, both: 3, none: 0, slugs: ['notes/seg-a', 'notes/seg-b', 'notes/seg-noorigin'], noSlugs: [] });
   return { counted, both, none, slugs };
 });

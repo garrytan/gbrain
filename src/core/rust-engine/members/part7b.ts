@@ -170,7 +170,7 @@ export const PART7B_MEMBERS = {
   listSourceIncarnations: 'implemented',
   listLegacyOriginPairs: 'implemented',
   countSegmentedOriginPages: 'implemented',
-  listSegmentedPageSlugs: 'implemented',
+  listSegmentedSourcePageSlugs: 'implemented',
   countUnfilledAttribution: 'implemented',
   listProvenAttributionTargets: 'implemented',
   listFailedWriteRequests: 'implemented',
@@ -190,7 +190,6 @@ export const PART7B_MEMBERS = {
   readTakeRowTier: 'implemented',
   readArchivedVersionBody: 'implemented',
   readVersionContent: 'implemented',
-  listRetainedVersionBodies: 'implemented',
   readConfigForUpdate: 'implemented',
   readContentReceiptBinding: 'implemented',
   // part7b-74

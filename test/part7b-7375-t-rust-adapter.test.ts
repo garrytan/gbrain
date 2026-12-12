@@ -29,17 +29,8 @@ test('an id or row number past 32 bits, or not an integer, is refused before the
   await refusal(() => adapters.readTakeRowTier(brain, -INT4 - 1, 1));
   await refusal(() => adapters.readArchivedVersionBody(brain, INT4, 'receipt'));
   await refusal(() => adapters.readVersionContent(brain, 1, INT4));
-  await refusal(() => adapters.listRetainedVersionBodies(brain, INT4, 50));
   await refusal(() => adapters.listAcceptedTakeRemovals(brain, ['default'], 1.5));
   expect(calls).toEqual([]);
-});
-
-test('a limit that is not a non-negative integer is refused, and a valid one reaches the store with the page as the SQL arms bind it', async () => {
-  const { brain, calls } = fakeBrain({ listRetainedVersionBodies: [{ id: '7', compiled_truth: 'body' }] });
-  for (const limit of [-1, 1.5, Number.POSITIVE_INFINITY]) await refusal(() => adapters.listRetainedVersionBodies(brain, 1, limit));
-  expect(calls).toEqual([]);
-  expect(await adapters.listRetainedVersionBodies(brain, 4, 50)).toEqual([{ id: 7, compiled_truth: 'body' }]);
-  expect(calls).toEqual([{ method: 'listRetainedVersionBodies', args: [{ pageId: 4, limit: 50 }] }]);
 });
 
 test('valid arguments reach the store with the payload its napi method takes', async () => {

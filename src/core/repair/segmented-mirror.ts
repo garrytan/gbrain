@@ -103,7 +103,7 @@ export async function scanSegmentedMirrors(engine: BrainEngine, sourceIds: reado
   for (const sourceId of sourceIds) {
     const binding = await getWorktreeBinding(engine, sourceId, hostId);
     if (!binding) continue;
-    const slugs = await engine.listSegmentedPageSlugs(sourceId);
+    const slugs = await engine.listSegmentedSourcePageSlugs(sourceId);
     if (!slugs.length) continue;
     if (binding.owner_host_id !== hostId || !binding.local_path) {
       hold({ source_id: sourceId, slug: '*', reason: 'not_owner_host',

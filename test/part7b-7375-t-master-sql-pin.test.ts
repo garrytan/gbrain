@@ -42,9 +42,6 @@ const MASTER_CANDIDATES = `SELECT p.id, p.source_id, p.slug FROM pages p
       ORDER BY p.id`;
 // src/core/repair/overwritten-edits.ts, versionMarkdown()
 const MASTER_CONTENT = 'SELECT body_storage, title, type, compiled_truth, timeline, frontmatter, tags FROM page_versions WHERE id=$1 AND page_id=$2';
-// src/core/repair/redacted-facts.ts, pageTexts(): the statement carried VERSIONS_PER_PAGE (50) in its text
-const MASTER_RETAINED = `SELECT id, compiled_truth FROM page_versions
-    WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT 50`;
 // src/core/repair/content-receipt-root.ts, verdicts() and apply()
 const MASTER_BINDING = `SELECT s.incarnation::text AS incarnation,p.brain_id,c.key,c.value,w.owner_host_id::text AS owner_host_id,w.manifest,h.local_path AS worktree_root,b.relative_path
          FROM sources s JOIN persistence_brain p ON p.singleton=1
@@ -94,14 +91,6 @@ test('readVersionContent keeps its master statement and bind vector and answers 
   expect(await t.readVersionContent(raw, 5, 9)).toEqual(row);
   expect(calls).toEqual([{ text: MASTER_CONTENT, params: [5, 9] }]);
   expect(await t.readVersionContent(recorder([]).raw, 5, 9)).toBeNull();
-});
-
-test('listRetainedVersionBodies at the redacted-facts limit sends its master statement and bind vector, and refuses a limit that is not a whole number', async () => {
-  const { raw, calls } = recorder([{ id: 2, compiled_truth: 'c' }]);
-  expect(await t.listRetainedVersionBodies(raw, 9, 50)).toEqual([{ id: 2, compiled_truth: 'c' }]);
-  sameStatements(calls, [{ text: MASTER_RETAINED, params: [9] }]);
-  for (const limit of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) await expect(t.listRetainedVersionBodies(raw, 9, limit)).rejects.toThrow('limit must be a non-negative whole number');
-  expect(calls).toHaveLength(1);
 });
 
 test('readContentReceiptBinding and readConfigForUpdate keep their master statements and bind vectors', async () => {

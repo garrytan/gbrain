@@ -16,7 +16,7 @@ export class Part7b7375PageScansSqlMembers extends Part7b7375Base {
   listSourceIncarnations(sourceIds: readonly string[]) { return s.listSourceIncarnations(this._part7bSql, sourceIds); }
   listLegacyOriginPairs(sourceId: string, prefix: string, limit: number) { return s.listLegacyOriginPairs(this._part7bSql, sourceId, prefix, limit); }
   countSegmentedOriginPages(sourceIds: readonly string[]) { return s.countSegmentedOriginPages(this._part7bSql, sourceIds); }
-  listSegmentedPageSlugs(sourceId: string) { return s.listSegmentedPageSlugs(this._part7bSql, sourceId); }
+  listSegmentedSourcePageSlugs(sourceId: string) { return s.listSegmentedSourcePageSlugs(this._part7bSql, sourceId); }
   countUnfilledAttribution(table: s.AttributionTable, sourceIds: readonly string[]) { return s.countUnfilledAttribution(this._part7bSql, table, sourceIds); }
   listProvenAttributionTargets(table: s.AttributionTable, sourceIds: readonly string[]) { return s.listProvenAttributionTargets(this._part7bSql, table, sourceIds); }
   listFailedWriteRequests(sourceIds: readonly string[], query: s.FailedWriteQuery) { return s.listFailedWriteRequests(this._part7bSql, sourceIds, query); }

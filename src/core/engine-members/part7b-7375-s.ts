@@ -13,7 +13,7 @@ export interface Part7b7375PageScansMembers {
   /** How many live file-backed pages of `sourceIds` store their body in segments (repair frontmatter). */
   countSegmentedOriginPages(sourceIds: readonly string[]): Promise<number>;
   /** The slugs of the source's live segmented pages, by slug (repair segmented-mirror, duplicate-facts). */
-  listSegmentedPageSlugs(sourceId: string): Promise<string[]>;
+  listSegmentedSourcePageSlugs(sourceId: string): Promise<string[]>;
   /** How many `table` rows of `sourceIds` have no write attribution (repair attribution-backfill). */
   countUnfilledAttribution(table: AttributionTable, sourceIds: readonly string[]): Promise<number>;
   /** The ids of the unattributed `table` rows of `sourceIds` that exactly one committed request proves, ascending (repair attribution-backfill). */
