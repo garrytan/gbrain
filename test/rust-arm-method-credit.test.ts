@@ -38,13 +38,20 @@ describe('which served members the Rust arm credits', () => {
     expect(methodProof(tally.cases!)).toEqual({ credited: [A], refused: [], unproven: [] });
   });
 
-  test('NEGATIVE: a member a case declares but never calls gets no credit', async () => {
-    const tally = freshTally();
-    // The case compared equal, but only ever called `getPage`; `putPage` is in its declaration and nothing else.
-    await runCase('declares two, calls one', [A, B], [A], false, tally);
-    const proof = methodProof(tally.cases!);
+  test('NEGATIVE: a member a case declares but never calls gets no credit', () => {
+    // The case agreed with the reference, but only ever called `getPage`; `putPage` is in its declaration and nothing else.
+    const cases: CaseRecord[] = [{ name: 'declares two, calls one', outcome: 'equal', declared: [A, B], called: [A], notCompared: [B] }];
+    const proof = methodProof(cases);
     expect(proof.credited).toEqual([A]);
     expect(proof.unproven).toEqual([B]);
+  });
+
+  test('NEGATIVE: a member declared in a case that ended on a typed refusal before calling it gets no credit', async () => {
+    const tally = freshTally();
+    await runCase('raw sql first', [A, RAW], [RAW], true, tally);
+    const proof = methodProof(tally.cases!);
+    expect(proof.credited).toEqual([]);
+    expect(proof.unproven).toEqual([A]);
   });
 
   test('NEGATIVE: a member called in a case that ended on a typed refusal is refused, never credited', async () => {
