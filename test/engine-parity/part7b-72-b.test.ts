@@ -10,7 +10,7 @@ import { parityArms, createSource, restrictFolder, sorted, type ParityBackend } 
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
-import { rejectionOf, settleRejection } from '../helpers/parity-rejections.ts';
+import { rejectionOf, settleRejection, settleRejectionExact } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 
@@ -67,6 +67,9 @@ const iso = (v: unknown): string | null => (v == null ? null : new Date(v as str
 const num = (v: unknown): number | null => (v == null ? null : Number(v));
 /** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
 const settle = settleRejection;
+const settleExact = settleRejectionExact;
+/** Ids differ between engines, so the exact message is asserted per arm and the answer compared across arms names a seeded id as `<id>`. */
+const maskId = <T extends object>(settled: T): T => ('message' in settled ? { ...settled, message: String(settled.message).replace(/"[^"]*"$/, '"<id>"') } : settled);
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** One fact through the typed `insertFact`; returns the id as a number. */
@@ -946,11 +949,12 @@ parityTest('readPageVersion reads the whole version row of a page by version id 
     wrongPageForOther: await e.readPageVersion(Number(otherMade.id), Number(page.id)),
     unknown: await e.readPageVersion(Number(made.id) + 10_000, Number(page.id)),
     negative: await e.readPageVersion(-1, Number(page.id)),
-    refused: await settle(() => e.readPageVersion(Number(made.id) + 0.5, Number(page.id))),
+    refused: await settleExact(() => e.readPageVersion(Number(made.id) + 0.5, Number(page.id))),
   };
+  expect(out.refused).toEqual({ rejected: true, code: '22P02', message: `invalid input syntax for type integer: "${Number(made.id) + 0.5}"` }); // page_versions.id is an int4 column
   expect(out.body.compiled_truth).toBe('first body');
   expect(out.otherPage).toBeNull();
-  return out;
+  return { ...out, refused: maskId(out.refused) };
 }));
 
 /** A pending trust proposal: the typed member on the SQL arms, the store's own writer on Rust (which serves no engine member for it yet). */
@@ -982,7 +986,8 @@ parityTest('readProposalTargetRevision reads the revision of the page a proposal
     onFact: await e.readProposalTargetRevision(onFact),
     onMissing: await e.readProposalTargetRevision(onMissing),
     unknown: await e.readProposalTargetRevision(first + 9_000),
-    refused: await settle(() => e.readProposalTargetRevision(first + 0.5)),
+    refused: await settleExact(() => e.readProposalTargetRevision(first + 0.5)),
   };
-  return out;
+  expect(out.refused).toEqual({ rejected: true, code: '22P02', message: `invalid input syntax for type bigint: "${first + 0.5}"` }); // trust_proposals.id is an int8 column
+  return { ...out, refused: maskId(out.refused) };
 }));

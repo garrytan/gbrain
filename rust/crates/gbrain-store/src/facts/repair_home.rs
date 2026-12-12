@@ -38,6 +38,12 @@ const MIN_TIMESTAMP_US: i128 = -211_813_488_000_000_000 + 946_684_800_000_000;
 /// Postgres' first timestamp past the valid range (294277 AD), exclusive, in Unix microseconds (beyond `i64`).
 const END_TIMESTAMP_US: i128 = 9_223_371_331_200_000_000 + 946_684_800_000_000;
 
+/// `to_char(..., 'YYYY-MM-DD"T"HH24:MI:SS')`: the instant to the second, whatever the digits of its year.
+pub(crate) fn seconds_of(micros: i64) -> String {
+    let full = iso(micros);
+    full[..full.len() - 8].to_string()
+}
+
 /// `now() - (days || ' days')::interval` as Postgres (PGLite's 17 for the messages) reads it, in Unix microseconds.
 ///
 /// `days` is the text JavaScript's `String(number)` gives. For those spellings the interval cast takes an optional `-`, the whole days (an `int4`) and an optional `.digits` fraction; any other
@@ -46,7 +52,7 @@ const END_TIMESTAMP_US: i128 = 9_223_371_331_200_000_000 + 946_684_800_000_000;
 /// microsecond, ties toward zero (`AdjustFractMicroseconds`). The subtraction negates the day count (the most
 /// negative one overflows: "interval out of range"), moves by whole days, then by the microseconds; a step that
 /// leaves the timestamp range fails with "timestamp out of range" (all 22008).
-fn held_cutoff(now_us: i64, days: &str) -> Result<i128> {
+pub(crate) fn held_cutoff(now_us: i64, days: &str) -> Result<i128> {
     let shown = format!("\"{days} days\"");
     let (negative, body) = match days.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -214,7 +220,7 @@ impl Store {
             row.insert("from_slug".into(), json!(r.source_markdown_slug));
             row.insert(
                 "held_since".into(),
-                json!(format!("{}Z", &iso(r.created_at_us)[..19])),
+                json!(format!("{}Z", &seconds_of(r.created_at_us))),
             );
             row.insert("old".into(), json!(i128::from(r.created_at_us) < cutoff));
             out.push(Value::Object(row));

@@ -71,7 +71,7 @@ struct Batch {
     /// Per page: rows in scope, rows past the prefilter, rows deleted.
     pages: PageWork,
     /// The derivation keys the batch visited (read by the tests that bound it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
     visited: usize,
 }
 

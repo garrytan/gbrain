@@ -639,7 +639,7 @@ fn mark_source_synced_with_a_newest_content_time_sets_it_and_null_keeps_it() {
     let err = store
         .mark_source_synced("feed", &with(Some("not a time")))
         .unwrap_err();
-    assert_eq!(err.code, INVALID_ARGUMENT);
+    assert_eq!(err.code, "invalid_datetime_format");
     assert_eq!(
         newest(&store).as_deref(),
         Some("2026-05-06T07:08:09.000000Z")

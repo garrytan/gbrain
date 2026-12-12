@@ -9,19 +9,37 @@
 //! covers them); `binding` is the thin layer that turns them into JavaScript values.
 
 // The napi macros register exports at load time, so under `cargo test` they look unused.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    allow(
+        dead_code,
+        reason = "the napi macros register exports at load time, so cargo test sees no caller"
+    )
+)]
 mod binding;
 #[cfg(test)]
 mod boundary_props;
 pub mod error;
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    allow(
+        dead_code,
+        reason = "the napi macros register exports at load time, so cargo test sees no caller"
+    )
+)]
 mod families;
 mod own_json;
 pub mod pool;
 #[cfg(test)]
 mod statement_panic_tests;
 mod store_bind;
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(
+    test,
+    allow(
+        dead_code,
+        reason = "the napi macros register exports at load time, so cargo test sees no caller"
+    )
+)]
 mod store_binding;
 
 /// A digest of the `rust/` sources the addon was built from. `build.rs` documents how it is

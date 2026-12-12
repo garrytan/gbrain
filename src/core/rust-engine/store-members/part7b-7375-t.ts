@@ -1,7 +1,6 @@
 /** Part 7b (7.5 takes, versions and receipt reads): the Rust store adapters for the members in engine-members/part7b-7375-t.ts. */
 import type { Part7b7375TakesVersionsMembers } from '../../engine-members/part7b-7375-t.ts';
 import type { ContentReceiptBinding } from '../../engine-sql/part7b-7375-t.ts';
-import { readPersistenceBrainId } from './persistence-identity.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b7375TakesVersionsMembers> = Part7b7375TakesVersionsMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -47,20 +46,7 @@ export const readConfigForUpdate: Member<'readConfigForUpdate'> = (brain, key) =
 /**
  * The statement's six-table join over what the store keeps: the source and its incarnation, the brain id, the receipt's config row, the source's
  * binding to that incarnation, the worktree's owner host and manifest, and the owner host's binding path. Any missing piece is no row, as in the join.
+ * The store reads every piece under one snapshot.
  */
-export const readContentReceiptBinding: Member<'readContentReceiptBinding'> = async (brain, sourceId) => {
-  const member = 'readContentReceiptBinding';
-  const source: { incarnation: string } | null = await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId));
-  const brainId = source ? await readPersistenceBrainId(brain) : null;
-  if (!source || brainId === null) return null;
-  const incarnation = String(source.incarnation).toLowerCase();
-  const key = `shared_skills.content.v1.${sourceId}.${incarnation}`;
-  const value: string | null = await storeCall({ member, sourceId }, () => brain.getConfig(key));
-  const binding: { source_incarnation: string; worktree_id: string; relative_path: string; owner_host_id: string | null } | null =
-    value === null ? null : await storeCall({ member, sourceId }, () => brain.getWorktreeBinding(sourceId, null));
-  if (!binding || binding.owner_host_id === null || String(binding.source_incarnation).toLowerCase() !== incarnation) return null;
-  const host: { local_path: string } | null = await storeCall({ member, sourceId }, () => brain.readHostBinding(binding.worktree_id, binding.owner_host_id));
-  if (!host) return null;
-  const manifest: ContentReceiptBinding['manifest'] = await storeCall({ member, sourceId }, () => brain.readWorktreeManifest(binding.worktree_id));
-  return { incarnation, brain_id: brainId, key, value: value!, owner_host_id: binding.owner_host_id, manifest: manifest ?? null, worktree_root: host.local_path, relative_path: binding.relative_path };
-};
+export const readContentReceiptBinding: Member<'readContentReceiptBinding'> = (brain, sourceId) =>
+  storeCall({ member: 'readContentReceiptBinding', sourceId }, () => brain.readContentReceiptBinding(sourceId)) as Promise<ContentReceiptBinding | null>;

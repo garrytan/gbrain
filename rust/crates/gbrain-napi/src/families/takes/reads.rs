@@ -253,6 +253,19 @@ impl Brain {
         self.run(env, move |s| s.read_live_page_id_by_slug(&slug, &source_id))
     }
 
+    /// `readLivePageRevisionText(slug, sourceId)`: the knowledge revision of the live page, or null.
+    #[napi]
+    pub fn read_live_page_revision_text<'env>(
+        &self,
+        env: &'env Env,
+        slug: String,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_live_page_revision_text(&slug, &source_id)
+        })
+    }
+
     /// `readPageTierRef(pageId)`: `{ source_id, slug, trust_tier }`, or null.
     #[napi]
     pub fn read_page_tier_ref<'env>(

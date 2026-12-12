@@ -185,6 +185,33 @@ impl Store {
         Ok(slugs)
     }
 
+    /// `listSegmentedPageSlugs` over `(source, slug)` pairs: each pair that names a live segmented
+    /// page, once per pair and in the pairs' order, from one snapshot.
+    pub fn list_segmented_page_pairs(
+        &self,
+        pairs: &[(String, String)],
+    ) -> Result<Vec<(String, String)>> {
+        let read = self.read()?;
+        let wanted: BTreeSet<(&str, &str)> = pairs
+            .iter()
+            .map(|(source, slug)| (source.as_str(), slug.as_str()))
+            .collect();
+        let mut segmented: BTreeSet<(String, String)> = BTreeSet::new();
+        for page in all_pages(&*read)? {
+            if live(&page)
+                && wanted.contains(&(page.source_id.as_str(), page.slug.as_str()))
+                && body_segmented(&*read, &page)?
+            {
+                segmented.insert((page.source_id, page.slug));
+            }
+        }
+        Ok(pairs
+            .iter()
+            .filter(|pair| segmented.contains(*pair))
+            .cloned()
+            .collect())
+    }
+
     /// `listUntiledSegmentedPages({ sourceIds, slugs, limit })`: the live segmented pages of
     /// unarchived sources whose live generation's published rows, by seq, do not cover
     /// `body_bytes` gapless from 0, by source id then slug, at most `limit`. `None` filters do not

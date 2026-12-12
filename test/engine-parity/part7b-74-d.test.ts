@@ -319,6 +319,9 @@ parityTest('restoreUnwithdrawnFact reads each recorded lifecycle id from its tex
       ['a fraction id', { id: 1.5 }],
       ['a NaN id', { id: Number.NaN }],
       ['an id past the top', { id: 2 ** 63 }],
+      ['an integer one past the top with trailing junk', { row_num: '2147483648x' }],
+      ['a bigint one past the top with trailing junk', { superseded_by: '9223372036854775808x' }],
+      ['an integer past the top by a digit with trailing junk', { row_num: '21474836480x' }],
     ];
     const ids = (await e.insertFacts(CASES.map(([label], i) => fact(`Spelling ${label}`, { row_num: i + 1, source_markdown_slug: slug })) as never, { source_id: 'default' })).ids.map(Number);
     const base = (id: number, i: number) => ({ id, row_num: i + 1, fact: `Spelling ${CASES[i]![0]}`, visibility: 'world', expired_at: null, valid_until: null,
@@ -352,6 +355,56 @@ parityTest('restoreUnwithdrawnFact reads each recorded lifecycle id from its tex
     expect(out['an integer past the top']).toMatchObject({ answer: { code: '22003', message: 'value "2147483648" is out of range for type integer' } });
     expect(out['two refused fields: the first bound reports']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "first"' } });
     expect(out['a NaN id']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "NaN"' } });
+    return out;
+  }));
+
+parityTest('restoreUnwithdrawnFact refuses a superseding id that names no fact as the foreign key does, only for a row it would update, and reads a NUL byte as the SQL engines do', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const slug = 'notes/d-fk';
+    await page(e, slug);
+    const [superseder] = (await e.insertFacts([fact('FK superseder', { source_markdown_slug: 'notes/d-fk-other' })] as never, { source_id: 'default' })).ids.map(Number) as [number];
+    // [label, what the call overrides: a field of the call itself, or of the preimage under `preimage`]
+    const CASES: Array<[string, { call?: Record<string, unknown>; preimage?: Record<string, unknown> }]> = [
+      ['a superseding fact that exists', { preimage: { superseded_by: superseder } }],
+      ['a superseding id that names no fact', { preimage: { superseded_by: '999999' } }],
+      ['a superseding id of zero', { preimage: { superseded_by: '0' } }],
+      ['a negative superseding id', { preimage: { superseded_by: '-5' } }],
+      ['a negative superseding id and no fact id', { call: { id: null }, preimage: { superseded_by: '-5' } }],
+      ['a negative superseding id and an unknown fact id', { call: { id: 999_999 }, preimage: { superseded_by: '-5' } }],
+      ['a negative superseding id and a changed claim', { preimage: { superseded_by: '-5', fact: 'FK changed claim' } }],
+      ['an unknown id to consolidate into', { preimage: { consolidated_into: '999999' } }],
+      ['a NUL byte in the retirement instant', { call: { retiredAt: '2026-01-01T00:00:00.000000\u0000Z' } }],
+      ['a NUL byte in the slug', { call: { slug: 'notes/d-fk\u0000' } }],
+      ['a NUL byte in the source id', { call: { sourceId: 'de\u0000fault' } }],
+      ['a NUL byte in the claim', { preimage: { fact: 'FK nul\u0000' } }],
+    ];
+    const ids = (await e.insertFacts(CASES.map(([label], i) => fact(`FK ${label}`, { row_num: i + 1, source_markdown_slug: slug })) as never, { source_id: 'default' })).ids.map(Number);
+    const base = (id: number, i: number) => ({ id, row_num: i + 1, fact: `FK ${CASES[i]![0]}`, visibility: 'world', expired_at: null, valid_until: null,
+      superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' });
+    await seedRetirement(e, b, slug, ids.map(base));
+    for (const id of ids) await e.expireAndDetachFact('default', id);
+    const listed = new Map((await e.listUnwithdrawnFacts(['default'], slug, 'fact_fence')).map(r => [Number(r.id), r]));
+    const role = (id: unknown) => id === null || id === undefined ? null : Number(id) === superseder ? 'superseder' : String(id);
+    const state = async (id: number) => { const r = (await e.listFactRowsByIds(['default'], [id]))[0] as unknown as Record<string, unknown>;
+      return { row_num: r.row_num, expired: r.expired_at !== null, superseded_by: role(r.superseded_by), consolidated_into: role(r.consolidated_into) }; };
+    const out: Record<string, unknown> = {};
+    for (const [i, [label, over]] of CASES.entries()) {
+      const id = ids[i]!;
+      const before = await state(id);
+      const answer = await e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug, id, retiredAt: listed.get(id)!.expired_at, ...over.call,
+        preimage: { ...base(id, i), ...over.preimage } } as never)).then(changed => ({ changed }), rejectionText);
+      const after = await state(id);
+      if (!('changed' in answer) || !answer.changed) expect(after, `${label}: a restore that changes nothing changes nothing`).toEqual(before);
+      out[label] = { answer, after };
+    }
+    const fkey = { code: '23503', message: 'insert or update on table "facts" violates foreign key constraint "facts_superseded_by_fkey"' };
+    expect(out['a superseding fact that exists']).toEqual({ answer: { changed: true }, after: { row_num: 1, expired: false, superseded_by: 'superseder', consolidated_into: null } });
+    for (const label of ['a superseding id that names no fact', 'a superseding id of zero', 'a negative superseding id']) expect(out[label], label).toMatchObject({ answer: fkey });
+    // No row to update, so no foreign key to check: a negative id is no refusal.
+    for (const label of ['a negative superseding id and no fact id', 'a negative superseding id and an unknown fact id', 'a negative superseding id and a changed claim']) expect(out[label], label).toMatchObject({ answer: { changed: false } });
+    // `consolidated_into` has no foreign key (v045): any id is taken.
+    expect(out['an unknown id to consolidate into']).toMatchObject({ answer: { changed: true }, after: { consolidated_into: '999999' } });
+    for (const label of CASES.map(([l]) => l).filter(l => l.startsWith('a NUL byte'))) expect(out[label], label).toMatchObject({ answer: { code: '22021' } });
     return out;
   }));
 

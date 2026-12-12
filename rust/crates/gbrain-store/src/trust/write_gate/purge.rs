@@ -32,11 +32,7 @@ pub struct PurgedSlugPage {
 /// `2026-11-18 02:37:05.215+00`, or ISO with `Z` or an offset), microseconds kept. Text that is not a time is refused with
 /// Postgres's own wording, before anything is deleted.
 fn deleted_at_micros(text: &str) -> Result<i64> {
-    parse_timestamptz(text, "deletedAt").map_err(|_| {
-        StoreError::invalid(format!(
-            "deletePurgedSlugHolds deletedAt: invalid input syntax for type timestamp with time zone: {text:?}"
-        ))
-    })
+    parse_timestamptz(text, "deletedAt")
 }
 
 /// The deletes of `deletePurgedSlugHolds` inside a caller's transaction: for each slug of the source, every hold last seen
@@ -232,21 +228,47 @@ mod tests {
         );
         // Postgres takes an offset up to +/-15:59 and refuses one beyond it ("time zone displacement out of range").
         assert!(deleted_at_micros("2026-11-18 02:37:05+15:59").is_ok());
-        for bad in [
-            "",
-            "not a time",
-            "2026-11-18",
-            "2026-02-30 00:00:00+00",
-            "2026-11-18 02:37:05+16",
-            "2026-11-18 02:37:05-16",
-            "2026-11-18 02:37:05+05:60",
+        // A date alone is midnight UTC.
+        assert_eq!(
+            deleted_at_micros("2026-11-18").unwrap(),
+            parse_iso("2026-11-18T00:00:00Z").unwrap()
+        );
+        // Each refusal is the error and the text Postgres gives.
+        for (bad, code, message) in [
+            (
+                "",
+                crate::error::INVALID_DATETIME_FORMAT,
+                "invalid input syntax for type timestamp with time zone",
+            ),
+            (
+                "not a time",
+                crate::error::INVALID_DATETIME_FORMAT,
+                "invalid input syntax for type timestamp with time zone",
+            ),
+            (
+                "2026-02-30 00:00:00+00",
+                crate::error::DATETIME_FIELD_OVERFLOW,
+                "date/time field value out of range",
+            ),
+            (
+                "2026-11-18 02:37:05+16",
+                crate::error::INVALID_TIME_ZONE_DISPLACEMENT,
+                "time zone displacement out of range",
+            ),
+            (
+                "2026-11-18 02:37:05-16",
+                crate::error::INVALID_TIME_ZONE_DISPLACEMENT,
+                "time zone displacement out of range",
+            ),
+            (
+                "2026-11-18 02:37:05+05:60",
+                crate::error::INVALID_TIME_ZONE_DISPLACEMENT,
+                "time zone displacement out of range",
+            ),
         ] {
             let err = deleted_at_micros(bad).unwrap_err();
-            assert_eq!(err.code, crate::error::INVALID_ARGUMENT, "{bad}");
-            assert!(
-                err.message
-                    .contains("invalid input syntax for type timestamp with time zone")
-            );
+            assert_eq!(err.code, code, "{bad}");
+            assert_eq!(err.message, format!("{message}: \"{bad}\""), "{bad}");
         }
     }
 }

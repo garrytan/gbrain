@@ -17,7 +17,7 @@ import type { TrustTier, WriteTrust } from '../../src/core/trust/tier.ts';
 import { publishFenceGeneration, fenceOwnerKey, fenceReadOf, FACT_FENCE_KIND, TAKE_FENCE_KIND, fenceRowKey, factRowIdentity, takeRowIdentity, type FenceGenerationRequest } from '../../src/core/generations/fence.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../src/core/facts-fence.ts';
 import master from '../fixtures/part7b-72-master-sql.json';
-import { REFUSAL_MARK, settleRejection } from '../helpers/parity-rejections.ts';
+import { REFUSAL_MARK, settleRejection, settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
@@ -90,6 +90,9 @@ const namer = (names: Record<string, number | undefined>) => {
 };
 /** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
 const settle = settleRejection;
+const settleExact = settleRejectionExact;
+/** Ids differ between engines, so a case that compared a message holding one would fail on the seed, not the engine: the exact message is asserted per arm, and the answer compared across arms names a seeded id as `<id>`. */
+const maskId = <T extends object>(settled: T): T => ('message' in settled ? { ...settled, message: String(settled.message).replace(/"[^"]*"$/, '"<id>"') } : settled);
 /** A timestamp text from any engine (`2026-03-01 00:00:00+00`, ISO) as one ISO instant. */
 const instant = (text: string | null): string | null => {
   if (text === null) return null;
@@ -614,15 +617,23 @@ parityTest('an id that is not a whole number is refused by every engine the same
   await takes(e, pageId, [{ row_num: 1, claim: 'whole take' }]);
   await fenced(e, [{ fact: 'whole row', row_num: 1, source_markdown_slug: 'w/page' }]);
   const refused = {
-    factTier: await settle(() => e.readFactTrustTier(1.5)), factTierNaN: await settle(() => e.readFactTrustTier(Number.NaN)), entity: await settle(() => e.readFactEntitySlugById(id + 0.5)),
-    hasTake: await settle(() => e.hasTakeClaim(pageId + 0.5, 'whole take')), takeRows: await settle(() => e.listTakeRowNums(pageId + 0.5)), inline: await settle(() => e.listInlineVersionTexts(pageId + 0.5)),
-    takeTier: await settle(() => e.readTakeRowTierByClaim(pageId + 0.5, 1, 'whole take')), takeTierRow: await settle(() => e.readTakeRowTierByClaim(pageId, 1.5, 'whole take')),
-    liveTier: await settle(() => e.readLiveFactRowTier(SRC, 'w/page', 1.5, 'whole row')), rowTier: await settle(() => e.readRowTrustTier('facts', id + 0.5)),
+    factTier: await settleExact(() => e.readFactTrustTier(1.5)), factTierNaN: await settleExact(() => e.readFactTrustTier(Number.NaN)), entity: await settleExact(() => e.readFactEntitySlugById(id + 0.5)),
+    hasTake: await settleExact(() => e.hasTakeClaim(pageId + 0.5, 'whole take')), takeRows: await settleExact(() => e.listTakeRowNums(pageId + 0.5)), inline: await settleExact(() => e.listInlineVersionTexts(pageId + 0.5)),
+    takeTier: await settleExact(() => e.readTakeRowTierByClaim(pageId + 0.5, 1, 'whole take')), takeTierRow: await settleExact(() => e.readTakeRowTierByClaim(pageId, 1.5, 'whole take')),
+    liveTier: await settleExact(() => e.readLiveFactRowTier(SRC, 'w/page', 1.5, 'whole row')), rowTier: await settleExact(() => e.readRowTrustTier('facts', id + 0.5)),
   };
-  expect(Object.values(refused).map(r => (r as { code?: unknown }).code)).toEqual(Array(10).fill('22P02')); // the bigint cast, on every arm
+  // The whole-number check is per column: the int8 ids name bigint in the cast's message, the int4 page ids and row numbers name integer.
+  const syntax = (type: 'integer' | 'bigint', text: string) => ({ rejected: true as const, code: '22P02', message: `invalid input syntax for type ${type}: "${text}"` });
+  expect(refused).toEqual({
+    factTier: syntax('bigint', '1.5'), factTierNaN: syntax('bigint', 'NaN'), entity: syntax('bigint', String(id + 0.5)),
+    hasTake: syntax('integer', String(pageId + 0.5)), takeRows: syntax('integer', String(pageId + 0.5)), inline: syntax('integer', String(pageId + 0.5)),
+    takeTier: syntax('integer', String(pageId + 0.5)), takeTierRow: syntax('integer', '1.5'),
+    liveTier: syntax('integer', '1.5'), rowTier: syntax('bigint', String(id + 0.5)),
+  });
   const whole = { factTier: await e.readFactTrustTier(id), entity: await e.readFactEntitySlugById(id), hasTake: await e.hasTakeClaim(pageId, 'whole take'), liveTier: (await e.readLiveFactRowTier(SRC, 'w/page', 1, 'whole row'))?.trust_tier ?? null };
   expect(whole).toEqual({ factTier: 'operator_curated', entity: 'people/x', hasTake: true, liveTier: 'operator_curated' });
-  return { refused, whole };
+  const seeded = ['entity', 'hasTake', 'takeRows', 'inline', 'takeTier', 'rowTier'];
+  return { refused: Object.fromEntries(Object.entries(refused).map(([name, answer]) => [name, seeded.includes(name) ? maskId(answer) : answer])), whole };
 }));
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -709,9 +720,9 @@ parityTest('readPageKind answers the stored page kind of a page by id (the unfen
   expect(kind).toBe('markdown');
   const unknown = await e.readPageKind(pageId + 1000);
   expect(unknown).toBeNull();
-  const refused = await settle(() => e.readPageKind(pageId + 0.5));
-  expect(refused).toEqual({ rejected: true, code: '22P02' }); // the bigint cast's invalid_text_representation, on every arm
-  return { kind, unknown, refused };
+  const refused = await settleExact(() => e.readPageKind(pageId + 0.5));
+  expect(refused).toEqual({ rejected: true, code: '22P02', message: `invalid input syntax for type integer: "${pageId + 0.5}"` }); // pages.id is an int4 column, on every arm
+  return { kind, unknown, refused: maskId(refused) };
 }));
 
 parityTest('readLatestVersionId answers the newest version id of a page as the page-handlers read does: null with no version, the newest after writes, null for another page', { methods: ['readLatestVersionId'] }, tracked(async (e, b) => {

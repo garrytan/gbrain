@@ -37,7 +37,9 @@
 use crate::Store;
 use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
 use crate::env::iso;
-use crate::error::{INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, StoreError};
+use crate::error::{
+    INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, STORE_CORRUPT, StoreError,
+};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::keys;
@@ -337,6 +339,19 @@ struct Pages<'a> {
     pages: HashMap<u64, Option<Rc<PageRecord>>>,
     sources: HashMap<String, bool>,
     owner_only: OwnerOnlyCache,
+}
+
+/// The page a walk row stands on. A seed comes from the page records and every later step was read
+/// by id, so a miss means the id does not resolve to a page record (no id key, or an id key that
+/// points at a record nothing holds): a damaged or old store, refused as corrupt. Storage errors
+/// propagate unchanged.
+fn walked_page(pages: &mut Pages<'_>, id: u64) -> Result<Rc<PageRecord>> {
+    pages.get(id)?.ok_or_else(|| {
+        StoreError::new(
+            STORE_CORRUPT,
+            format!("the walked page for id {id} cannot be resolved by id"),
+        )
+    })
 }
 
 impl<'a> Pages<'a> {
@@ -1635,7 +1650,7 @@ impl Store {
         let mut incident: HashMap<u64, Vec<LinkRecord>> = HashMap::new();
         while let Some(row) = stack.pop() {
             if row.depth > 0 {
-                let page = pages.get(row.id)?.expect("walked page exists");
+                let page = walked_page(&mut pages, row.id)?;
                 let node = nodes.entry(row.id).or_insert_with(|| FanoutNode {
                     source_id: page.source_id.clone(),
                     slug: page.slug.clone(),
@@ -1660,7 +1675,7 @@ impl Store {
             if row.depth >= options.depth {
                 continue;
             }
-            let w = pages.get(row.id)?.expect("walked page exists");
+            let w = walked_page(&mut pages, row.id)?;
             let links = match incident.get(&row.id) {
                 Some(links) => links.clone(),
                 None => {

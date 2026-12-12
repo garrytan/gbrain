@@ -193,6 +193,41 @@ parityTest('readPurgeReplaySchema keeps the listed stores that exist, in the ord
   return { schema, reversed, empty };
 }));
 
+parityTest('readPurgeReplaySchema resolves each store name as to_regclass does: any case, public-qualified, repeated, a view, and the live sweep stores', {
+  methods: ['readPurgeReplaySchema'],
+}, async (e, backend) => strict(backend, 'readPurgeReplaySchema', async () => {
+  const { PURGE_SWEEP_STORES } = await import('../../src/core/persistence/page-purge.ts');
+  const spelled = ['pages', 'PAGES', 'public.pages', 'Facts', 'pages', 'page_links', 'model_batch_items'];
+  const schema = await e.readPurgeReplaySchema(spelled);
+  const sweep = await e.readPurgeReplaySchema(PURGE_SWEEP_STORES);
+  expect(schema.stores).toEqual(spelled);
+  expect(sweep.stores).toEqual([...PURGE_SWEEP_STORES]);
+  return { schema, sweep };
+}));
+
+/** A name the SQL probe resolves against the whole catalog (indexes, sequences, other schemas) or that one SQL engine lacks: the SQL engines answer it, the Rust engine refuses it rather than guess. */
+for (const [label, names, sqlStores] of [
+  ['a name that is no relation', ['pages', 'no_such_table', 'facts'], { pglite: ['pages', 'facts'], postgres: ['pages', 'facts'] }],
+  ['a public-qualified name that is no relation', ['public.no_such_table'], { pglite: [], postgres: [] }],
+  ['a quoted name', ['"pages"'], { pglite: ['"pages"'], postgres: ['"pages"'] }],
+  ['a name qualified by another schema', ['pg_catalog.pg_class'], { pglite: ['pg_catalog.pg_class'], postgres: ['pg_catalog.pg_class'] }],
+  ['an index name', ['pages_pkey'], { pglite: ['pages_pkey'], postgres: ['pages_pkey'] }],
+  ['a table only one SQL engine has', ['planner_stats_state'], { pglite: ['planner_stats_state'], postgres: [] }],
+] as const) {
+  parityTest(`readPurgeReplaySchema answers ${label} on the SQL engines and the Rust engine refuses it`, {
+    methods: ['readPurgeReplaySchema'],
+  }, async (e, backend) => {
+    if (backend === 'rust') {
+      const refusal = await e.readPurgeReplaySchema(names).then(() => null, (error: unknown) => error);
+      expect(refusal).toMatchObject({ code: 'engine_capability_missing' });
+      expect((refusal as Error).message).toContain('readPurgeReplaySchema (a store name');
+      throw refusal;
+    }
+    expect((await e.readPurgeReplaySchema(names)).stores).toEqual([...sqlStores[backend]]);
+    return true;
+  });
+}
+
 parityTest('listActivePositionedFactIds keeps the named facts that are active and hold a fence row number', {
   methods: ['insertFact', 'insertFacts', 'listActivePositionedFactIds'],
 }, async (e, backend) => strict(backend, 'listActivePositionedFactIds', async () => {
