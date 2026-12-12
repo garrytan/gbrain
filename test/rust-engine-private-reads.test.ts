@@ -18,7 +18,7 @@
  * The addon tests need `bun run rust:build` (rust/target/addon) and skip without it, as rust-engine-store.test.ts does.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -1259,4 +1259,13 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
     }
     expect(served).toBe(false);
   });
+});
+
+// The Rust link scope refuses a temporal field it does not know; its list must be exactly the fields of EdgeTemporalOpts.
+test('the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts)', () => {
+  const read = (path: string) => readFileSync(join(import.meta.dir, '..', path), 'utf8');
+  const fields = [...read('src/core/link-validity.ts').match(/export interface EdgeTemporalOpts \{([\s\S]*?)\n\}/)![1].matchAll(/^ {2}(\w+)\?:/gm)].map(m => m[1]).sort();
+  const listed = [...read('src/core/rust-engine/store-members/links.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  expect(fields.length).toBeGreaterThan(0);
+  expect(listed).toEqual(fields);
 });
