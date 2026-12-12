@@ -93,8 +93,12 @@ pub(crate) use prefold::Hint as PrefoldHint;
 pub use titles::{TitleAttempt, TitleAttemptKind};
 pub(crate) use titles::{check_page_vector, check_sealed_page_vector};
 
-#[allow(unused_imports)]
-pub(crate) use rank::{ts_rank, ts_rank_cd};
+#[allow(
+    unused_imports,
+    reason = "re-exported with the rest of the module; some of these names have no caller yet"
+)]
+pub(crate) use rank::ts_rank;
+pub(crate) use rank::ts_rank_cd;
 
 /// The write-time half of `update_chunk_search_vector`: builds the chunk's `search_vector` and returns the error the
 /// trigger would raise ("string is too long for tsvector") when it cannot be stored. The built vector is cached for the
@@ -102,9 +106,11 @@ pub(crate) use rank::{ts_rank, ts_rank_cd};
 pub(crate) fn check_chunk_vector(chunk: &crate::chunks::ChunkRecord) -> crate::error::Result<()> {
     filters::chunk_vector(chunk).map(|_| ())
 }
-#[allow(unused_imports)]
 pub(crate) use stem::pg_lower;
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "re-exported with the rest of the module; some of these names have no caller yet"
+)]
 pub(crate) use tsearch::{
     FtsConfig, TsQuery, TsVector, Weight, concat, fts_input, or_of_lexemes, phraseto_tsquery,
     plainto_tsquery, plainto_tsquery_in, plainto_tsquery_simple, setweight, to_tsvector,
@@ -115,7 +121,10 @@ pub(crate) use tsearch::{deep_spawns, reset_deep_spawns};
 
 pub(crate) use title_fuzzy::{real_to_js, sql_ilike, sql_like};
 
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "re-exported with the rest of the module; some of these names have no caller yet"
+)]
 pub(crate) use trgm::{
     TRGM_SIMILARITY_THRESHOLD, TRGM_STRICT_WORD_SIMILARITY_THRESHOLD,
     TRGM_WORD_SIMILARITY_THRESHOLD, trgm_similarity, trgm_strict_word_similarity,

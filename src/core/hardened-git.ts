@@ -73,6 +73,30 @@ async function operatorConfigSafeDirectoriesAsync(): Promise<string[]> {
   return rememberOperatorConfig(key, stdout);
 }
 
+const OPERATOR_HOOKS_PATH_ARGS = ['config', '--includes', '--show-scope', '-z', '--get-all', 'core.hooksPath'];
+
+/** Checks whether the operator's global or system Git config sets `core.hooksPath` (run from `/` so repo config never participates). Fails closed (`true`) on error. */
+export async function operatorConfigHasHooksPathAsync(timeoutMs = 5_000, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || timeoutMs <= 0) return true;
+  try {
+    const { stdout } = await promisify(execFile)('git', OPERATOR_HOOKS_PATH_ARGS, {
+      ...operatorConfigOptions(),
+      timeout: Math.min(timeoutMs, 10_000),
+      env: { ...gitChildEnv(), LC_ALL: 'C' },
+      encoding: 'buffer',
+      signal,
+    });
+    const fields = stdout.toString('utf8').split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      if ((fields[i] === 'system' || fields[i] === 'global') && (fields[i + 1] ?? '').trim().length > 0) return true;
+    }
+    return false;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code !== 1;
+  }
+}
+
 const OPERATOR_CONFIG_ARGS = ['config', '--includes', '--show-scope', '-z', '--get-all', 'safe.directory'];
 const operatorConfigOptions = () => ({ cwd: '/', timeout: 10_000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' as const });
 const operatorConfigKey = () => ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'PATH'].map(name => process.env[name] ?? '').join('\0');
@@ -173,6 +197,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
+  ['rev-list', new Set(['-1', '--stdin'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
@@ -182,6 +207,7 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['hash-object', ['--no-filters']],
   ['diff-index', ['--cached']],
   ['diff-tree', ['-r', '-z', '--no-renames']],
+  ['rev-list', ['-1', '--stdin']],
   ['config', ['--no-includes', '--bool', '--get']],
 ]);
 
@@ -217,6 +243,56 @@ export function hardenedGitSync(root: string, args: string[], limits: { timeoutM
   if (run.error) return { ok: false, reason: 'unavailable' };
   if (run.status !== 0) return { ok: false, reason: 'exit', ...(run.status === null ? {} : { status: run.status }), ...(limits.stderr && run.stderr ? { stderr: run.stderr.toString('utf8') } : {}) };
   return { ok: true, stdout: run.stdout };
+}
+
+/**
+ * Async equivalent of `hardenedGitSync`: runs `git -C <root> <args>` under the
+ * same hardened allowlist and environment without blocking the event loop, and
+ * honours an optional AbortSignal and timeout.
+ */
+export async function hardenedGitAsync(
+  root: string,
+  args: string[],
+  limits: { timeoutMs: number; maxBytes: number; stderr?: boolean; signal?: AbortSignal },
+): Promise<HardenedGitResult> {
+  assertHardenedGitArgs(args);
+  if (limits.signal?.aborted) return { ok: false, reason: 'timeout' };
+  const timeoutMs = Math.max(1, Math.floor(limits.timeoutMs));
+  return await new Promise<HardenedGitResult>((resolveResult) => {
+    execFile(
+      'git',
+      [...HARDENED_GIT_ARGS, '-C', root, ...args],
+      {
+        env: hardenedGitEnvironment(),
+        encoding: 'buffer',
+        timeout: timeoutMs,
+        maxBuffer: limits.maxBytes,
+        killSignal: 'SIGKILL',
+        signal: limits.signal,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolveResult({ ok: true, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout) });
+          return;
+        }
+        const err = error as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || err.code === 'ENOBUFS') {
+          resolveResult({ ok: false, reason: 'too_large' });
+          return;
+        }
+        if (err.code === 'ABORT_ERR' || err.name === 'AbortError' || err.code === 'ETIMEDOUT' || err.killed) {
+          resolveResult({ ok: false, reason: 'timeout' });
+          return;
+        }
+        if (typeof err.code === 'number') {
+          const stderrText = limits.stderr && stderr ? (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr)) : undefined;
+          resolveResult({ ok: false, reason: 'exit', status: err.code, ...(stderrText ? { stderr: stderrText } : {}) });
+          return;
+        }
+        resolveResult({ ok: false, reason: 'unavailable' });
+      },
+    );
+  });
 }
 
 /**

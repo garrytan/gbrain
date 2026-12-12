@@ -44,7 +44,7 @@ await startRemoteStdioBridge(cfg as never, {
     const { exitAfterStdoutDrains } = await import('../src/mcp/stdio-lifecycle.ts');
     const exits: Array<number | undefined> = [];
     const flushed = new PassThrough();
-    exitAfterStdoutDrains(code => exits.push(code), flushed, 5_000)(0);
+    exitAfterStdoutDrains(code => exits.push(code), flushed, 5_000)(0); // pregate-literal: PARENT_WATCHDOG_INTERVAL_MS=5_000 stdout drain bound, unrelated to watchdog interval
     flushed.resume();
     for (let i = 0; i < 100 && !exits.length; i++) await Bun.sleep(5);
     expect(exits).toEqual([0]);

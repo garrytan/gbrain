@@ -494,6 +494,9 @@ export async function preparePageAdmission(ctx: OperationContext,
   const { page_batch: _forged, timeline_section: _section, [GUEST_NOTE_INTENT_KEY]: _guestNote, ...params } = screened.params;
   const p: Record<string, unknown> = { ...params, ...parseMutationPrecondition(params) };
   if (p.content_origin !== undefined) contentOriginTier(p.content_origin);
+  if (p.refuse_lowering !== undefined && typeof p.refuse_lowering !== 'boolean') {
+    throw new OperationError('invalid_params', 'refuse_lowering must be a boolean.', 'Pass refuse_lowering: true to refuse writes that would lower a page trust tier, or omit it.');
+  }
   if (input.batch) p.page_batch = { id: input.batch.id, index: input.batch.index, size: input.batch.size, ...(input.batch.repeats?.length ? { repeats: input.batch.repeats } : {}) };
   const requestId = input.batch ? input.batch.requestId : typeof p.request_id === 'string' ? p.request_id : randomUUID();
   const sourceId = pageMutationSource(ctx, p, input.operation);

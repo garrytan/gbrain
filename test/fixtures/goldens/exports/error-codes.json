@@ -899,6 +899,7 @@
     "transcript_secret_exposure",
     "transcript_source_mismatch",
     "triage_unreliable_backoff",
+    "trust_lowering_refused",
     "trust_raise_refused",
     "trusted_local_only",
     "turn_cap",

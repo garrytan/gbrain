@@ -367,7 +367,47 @@ export async function stdioFirstSessionLane(engine: BrainEngine, opts: { readOnl
   }
 }
 
-export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string } = {}) {
+export interface StdioMcpLifecycle {
+  onShutdown: (cleanup: () => Promise<void> | void) => void;
+  triggerShutdown: (reason: string) => void;
+  isShuttingDown: () => boolean;
+}
+
+function installStandaloneStdioShutdown(
+  engine: BrainEngine,
+  transport: { onclose?: () => void },
+  cleanupMcp: () => Promise<void>,
+  markShuttingDown: () => boolean,
+): void {
+  const shutdown = (reason: string, code = 0) => {
+    if (!markShuttingDown()) return;
+    process.stderr.write(`[gbrain-serve] shutdown: ${reason}\n`);
+    const deadline = setTimeout(() => { process.exit(code); }, 5_000);
+    deadline.unref?.();
+    import('../core/pglite-lifecycle.ts')
+      .then((m) => m.markPgliteClosing(engine))
+      .catch(() => { // silent-read-ok: best-effort closing hint
+      })
+      .then(() => cleanupMcp())
+      .then(() => import('../core/serve-sync-runner.ts').then((m) => m.shutdownDelegatedSync()))
+      .catch(() => { // silent-read-ok: best-effort delegated sync abort
+      })
+      .then(() => Promise.resolve(engine.disconnect?.()))
+      .catch(() => { // silent-read-ok: best-effort disconnect before exit
+      })
+      .finally(() => { clearTimeout(deadline); process.exit(code); });
+  };
+  if (process.env.MCP_STDIO !== '1') {
+    process.stdin.on('end', () => shutdown('stdin end'));
+    process.stdin.on('close', () => shutdown('stdin close'));
+  }
+  transport.onclose = () => shutdown('transport close');
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGHUP', () => shutdown('SIGHUP'));
+}
+
+export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
   const config = loadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
   // Refuse to serve a well-formed GBRAIN_SOURCE that no active source row
@@ -569,18 +609,41 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // attempts on background work instead of tool calls.
   let ipcBinding: { close: () => void } | null = null;
   let startupSweep: { cancel: () => void } | null = null;
+  let shuttingDown = false;
+  const isShuttingDown = (): boolean => shuttingDown || opts.lifecycle?.isShuttingDown() === true;
+  let mcpCleanedUp = false;
+  const cleanupMcp = async (): Promise<void> => {
+    if (mcpCleanedUp) return;
+    mcpCleanedUp = true;
+    try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
+    ipcBinding?.close();
+    ipcBinding = null;
+    // Cathedral 5: abort the in-flight checkpoint harvest + drop its queue BEFORE engine.disconnect.
+    await import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ });
+  };
+  if (opts.lifecycle) {
+    opts.lifecycle.onShutdown(cleanupMcp);
+    (transport as { onclose?: () => void }).onclose = () => opts.lifecycle!.triggerShutdown('transport-close');
+  }
+
   const bootEngineDependents = async (): Promise<void> => {
+    if (isShuttingDown()) return;
     // Retrieval Reflex (#1981, D9=C): the resolve/turn_context/context_pack (+ delegated sync/sweep) IPC listener. Wiring
     // shared with `serve --http` via bindResolveIpcForServe (#4474) — best-effort; failure to bind never blocks the MCP server.
     const [{ servePersistenceIpcProvider, residentPersistenceConfig }, { bindResolveIpcForServe }] = await Promise.all([import('../core/persistence/provider.ts'), import('./resolve-ipc-binding.ts')]);
+    if (isShuttingDown()) return;
     bootPhase('source_scope');
     const { sourceId: ipcSourceId } = await resolveMcpStdioSourceScope(engine);
+    if (isShuttingDown()) return;
     bootPhase('persistence_consumer');
     const lean = readOnlyServeSkipsResidentDuties(!!session.readOnly, engine.kind);
     const persistence = lean ? undefined : await servePersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? { engine: engine.kind });
+    if (isShuttingDown()) return;
     bootPhase('resolve_ipc_bind');
     const firstSessionLane = await stdioFirstSessionLane(engine, { readOnly: lean || !!session.readOnly, stdioMember: opts.stdioMember });
+    if (isShuttingDown()) return;
     ipcBinding = await bindResolveIpcForServe(engine, ipcSourceId, persistence, { rememberCallable: () => !session.allowedOps || session.allowedOps.has('remember'), lean, firstSessionLane });
+    if (isShuttingDown()) { ipcBinding?.close(); ipcBinding = null; return; }
     import('../core/onboard/mcp-onboarding.ts').then(m => m.startOnboardingRefresher(engine, { idle: () => _stdioRpcsInFlight === 0 })).catch(() => { /* coaching is best-effort */ });
     if (lean) return void process.stderr.write(READ_ONLY_SERVE_NOTE);
 
@@ -597,11 +660,14 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // inside the helper). Lazy import keeps sweep code off the boot path.
     bootPhase('startup_sweep');
     try {
+      if (isShuttingDown()) return;
       const { armStartupSweep } = await import('../core/sweep.ts');
       const { sourceId } = await resolveMcpStdioSourceScope(engine);
+      if (isShuttingDown()) return;
       startupSweep = armStartupSweep(engine, {
         sourceId,
       });
+      if (isShuttingDown()) { startupSweep?.cancel(); startupSweep = null; }
     } catch {
       /* startup sweep is best-effort; never block serve */
     }
@@ -616,7 +682,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // A reconnect can complete while shutdown is already draining (stdin
       // EOF during the attempt) — booting IPC/sweep on an exiting process
       // would leak a socket binding past the shutdown close.
-      if (shuttingDown) return;
+      if (isShuttingDown()) return;
       process.stderr.write('[gbrain-serve] RECOVERED: database reachable — full service restored.\n');
       // Refresh clients holding the degraded (gate-hidden) tool catalog.
       Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ });
@@ -626,46 +692,15 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     await gate.run(bootPhase, bootEngineDependents);
   }
 
-  // Exit cleanly when MCP client disconnects (stdin EOF) or on signals.
-  // Without this, orphaned serve processes accumulate and contend for the
-  // PGLite write lock, causing ingest jobs (email-sync) to time out.
-  let shuttingDown = false;
-  const shutdown = (reason: string, code = 0) => {
-    if (shuttingDown) return;
+  // When runServe() owns the stdio lifecycle, it coordinates stdin EOF drain,
+  // signals, resident tickers, cleanupMcp, and bounded engine.disconnect() in
+  // one place. Standalone callers (e.g. test drivers) keep the fallback below.
+  if (opts.lifecycle) return;
+  installStandaloneStdioShutdown(engine, transport as { onclose?: () => void }, cleanupMcp, () => {
+    if (shuttingDown) return false;
     shuttingDown = true;
-    process.stderr.write(`[gbrain-serve] shutdown: ${reason}\n`);
-    try { startupSweep?.cancel(); } catch { /* noop */ }
-    ipcBinding?.close();
-    // Cathedral 5: abort the in-flight checkpoint harvest + drop its queue
-    // BEFORE engine.disconnect — the background-work registry's drain is
-    // CLI-exit-only by contract, and a fire-and-forget DB writer surviving
-    // disconnect busy-loops the single-writer lock (the #1762 hazard class).
-    import('../core/context/checkpoint-harvest.ts')
-      .then((m) => m.shutdownCheckpointHarvest())
-      .catch(() => {})
-      // Delegated-sync settle BEFORE disconnect (idempotent shared promise —
-      // serve.ts's beginShutdown races here on the same signals): the job's
-      // final checkpoint flush and row-lock release need the live engine.
-      .then(() => import('../core/serve-sync-runner.ts').then((m) => m.shutdownDelegatedSync()))
-      .catch(() => {})
-      .then(() => Promise.resolve(engine.disconnect?.()))
-      .catch(() => {})
-      .finally(() => process.exit(code));
-  };
-  // v0.34.1 (#870): when MCP_STDIO=1, the wrapping gateway (OpenClaw's
-  // bundle-mcp layer, others) often pipes the JSON-RPC handshake then
-  // closes its stdin half. Treating that as a permanent disconnect kills
-  // the server before the first tool call arrives. Signal handlers and
-  // transport.onclose still cover the legitimate shutdown paths.
-  if (process.env.MCP_STDIO !== '1') {
-    process.stdin.on('end', () => shutdown('stdin end'));
-    process.stdin.on('close', () => shutdown('stdin close'));
-  }
-  // @ts-ignore — SDK exposes onclose on transport
-  transport.onclose = () => shutdown('transport close');
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGHUP', () => shutdown('SIGHUP'));
+    return true;
+  });
 }
 
 // Backward compat: used by `gbrain call` command (trusted local path).

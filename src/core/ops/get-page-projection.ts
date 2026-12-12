@@ -189,7 +189,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const content = () => wrap ? enveloped(markdown(), o.trust) : markdown();
   const extras = {
     ...(quarantined ? { quarantined } : {}), ...(o.quote ? { quoted: 'transcript' as const } : {}),
-    ...(o.timeline_entries !== undefined ? { timeline_entries: o.timeline_entries } : {}),
+    ...(!omitted && o.timeline_entries !== undefined ? { timeline_entries: o.timeline_entries } : {}),
     ...(o.file_held !== undefined ? { file_held: o.file_held } : {}),
     ...(o.fence_held !== undefined ? { fence_held: o.fence_held } : {}),
     ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}),
