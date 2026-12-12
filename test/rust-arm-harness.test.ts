@@ -189,3 +189,40 @@ describe('the Rust arm check', () => {
     for (const r of readDivergences()) expect(Object.keys(DIVERGENCE_NORMALIZERS)).toContain(r.normalizer);
   });
 });
+
+describe('a refusal must be attributed to the call that raised it', () => {
+  const capabilityOf = (member: string) => rustMemberCapability(member) ?? 'pages';
+  const SECOND = 'putPage';
+
+  test('NEGATIVE: a refusal that names a member the case already called, raised by another call, credits neither', async () => {
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    const fake = {
+      getPage: async () => 'row',
+      putPage: async () => { throw refusal(capabilityOf(SERVED), SERVED); },
+    } as never;
+    const engine = recordingEngine(fake, calls, refusals);
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED, SECOND] as never, declines: [{ member: SERVED, option: '(none)' }] }, calls, refusals,
+      run: async () => { await engine.getPage('a'); await engine.putPage('a', {} as never); },
+    }), t)).rejects.toThrow();
+    expect(t.refused).toBe(0);
+  });
+
+  test('NEGATIVE: a refusal caught on the way, whose capability no called member has, fails the case that returned', async () => {
+    await expect(checkRustArm(rustCase({
+      refusals: [refusal('some_other_capability', SERVED)],
+      run: async () => 'ok', reference: { backend: 'pglite', value: 'ok' },
+    }), tally())).rejects.toThrow();
+  });
+
+  test('NEGATIVE: a refusal caught on the way that the case does not list fails the case that ends on an accepted refusal', async () => {
+    const capability = rustMemberCapability(REFUSED)!;
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED, SERVED]),
+      refusals: [refusal('some_other_capability', SERVED)],
+      run: async () => { throw refusal(capability); },
+    }), tally())).rejects.toThrow();
+  });
+});

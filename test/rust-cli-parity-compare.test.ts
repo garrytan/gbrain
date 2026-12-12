@@ -121,3 +121,17 @@ describe('what the CLI parity comparator accepts', () => {
     expect(equal(factors(0.9996148646286338).replace('0.32', '0.3200001'), factors(0.9996148646286338), whoknows)).toBe(false);
   });
 });
+
+describe('what the comparator does not set aside', () => {
+  test('NEGATIVE: a value under a timestamp key that is not a timestamp is not replaced', () => {
+    expect(equal('{"updated_at":"2026-12-12T12:00:00.000Z"}\n', '{"updated_at":"invalid"}\n')).toBe(false);
+  });
+
+  test('NEGATIVE: a timestamp-shaped value under another key is not replaced', () => {
+    expect(equal('{"title":"2026-12-12T12:00:00.500Z"}\n', '{"title":"2026-12-13T09:30:01.500Z"}\n')).toBe(false);
+  });
+
+  test('a real timestamp under a timestamp key is still replaced', () => {
+    expect(equal('{"updated_at":"2026-12-12T12:00:00.500Z"}\n', '{"updated_at":"2026-12-13T09:30:01.500Z"}\n')).toBe(true);
+  });
+});

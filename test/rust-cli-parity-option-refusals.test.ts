@@ -116,3 +116,22 @@ describe('the list itself', () => {
     }
   });
 });
+
+describe('a refusal that names a longer option than the entry lists', () => {
+  const held: OptionRefusal = { command: 'list --json', member: 'countEmbeddingHeldPages', option: '(none: the member itself)', code: 'engine_capability_missing', reason: 'a SQL-only helper' };
+  const withHeld = { ...options, optionRefusals: [held] };
+  const text = (detail: string) => run(JSON.stringify({ code: 'engine_capability_missing', detail }), 1);
+
+  test('NEGATIVE: an option of several words does not pass as the member refusing itself', () => {
+    const verdict = classifyRustRun(text('member=countEmbeddingHeldPages (option custom scope) capability=raw_sql'), withHeld);
+    expect(verdict.failure).toContain('option-refusal list');
+  });
+
+  test('NEGATIVE: a parenthesised description that is not an option does not pass as the member refusing itself', () => {
+    expect(classifyRustRun(text('member=countEmbeddingHeldPages (custom scope) capability=raw_sql'), withHeld).failure).toContain('option-refusal list');
+  });
+
+  test('the member refusing itself, with no option, still passes', () => {
+    expect(classifyRustRun(text('member=countEmbeddingHeldPages capability=raw_sql'), withHeld).failure).toBeNull();
+  });
+});
