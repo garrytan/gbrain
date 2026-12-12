@@ -58,13 +58,13 @@ export function servedTargetFor(config: EngineConfig & { rust_server?: RustServe
 type EngineRecord = Record<string, unknown>;
 
 
-/** The stand-in for the store of a served engine (ref undefined) or transaction (served/store-returning.ts). */
+/** The stand-in for the store of a served engine (ref undefined) or transaction (served/store-returning.ts); routed as servedStore is. */
 function brainProxy(connection: ServedConnection, ref: string | undefined): object {
   return new Proxy({}, {
     get: (_target, prop) => {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
       return (...args: unknown[]) => ref
-        ? connection.request('call', `brain.${prop}`, args, { txn: ref })
+        ? connection.request('call', `brain.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })
         : connection.request('fn', SERVED_BRAIN_CALL, [prop, args]);
     },
   });
@@ -76,7 +76,8 @@ const STORE_KEYS: unique symbol = Symbol('gbrain.served-store-keys') as never;
 /**
  * The store a member returns, on a served client: an object with the owner store's method names as its own keys (so a
  * spread or a wrapper keeps every method), each crossing as `<member>.<method>` inside a transaction, or as the whole
- * operation `servedStoreCall` on the engine itself.
+ * operation `servedStoreCall` on the engine itself. From inside a nested callback each call goes to the innermost open
+ * nested transaction, as every forwarded member does (a call on the enclosing one waits for that nested transaction).
  */
 async function servedStore(connection: ServedConnection, member: string, ref: string | undefined): Promise<object> {
   const holder = connection as unknown as { [STORE_KEYS]?: Map<string, Promise<string[]>> };
@@ -90,7 +91,7 @@ async function servedStore(connection: ServedConnection, member: string, ref: st
   const store: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
   for (const prop of await keys) {
     store[prop] = (...args: unknown[]) => (ref
-      ? connection.request('call', `${member}.${prop}`, args, { txn: ref })
+      ? connection.request('call', `${member}.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })
       : connection.request('fn', SERVED_STORE_CALL, [member, prop, args])) as Promise<unknown>;
   }
   return store;
