@@ -32,6 +32,7 @@ import type { PageCountQuery } from '../../src/core/page-counts.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import type { Page, PageInput } from '../../src/core/types.ts';
 import { archiveSource, createSource, parityArms, pick, sorted } from './harness.ts';
+import { isInputRefusal } from './input-refusal.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -1091,6 +1092,38 @@ describe('engine parity: pages', () => {
       const alias = await engine.readPageSnapshot('people/alice-example', { sourceId: 'default', resolveAlias: true });
       const batch = await engine.readPageSnapshotsBatch([{ slug: 'people/alice-example', sourceId: 'default' }]);
       return { page: view(page), exact: shape(exact), alias: shape(alias), batch: shape(batch.snapshots.get(pageSnapshotKey('default', 'people/alice-example'))) };
+    },
+  );
+
+  // Gemini round 9 C6 (residual G4): listPages casts updated_after, the keyset's updatedAt and its slug as text, so a NUL byte in
+  // any is text Postgres cannot hold (22021), ahead of the timestamp it would be. The Rust store read the NUL as a bad
+  // timestamp (or, in the keyset slug, listed rows); PGLite (the real parser) and the Rust store are held to 22021 here.
+  parityTest(
+    'listPages refuses an updated_after or keyset bound with a NUL byte as text Postgres cannot hold, ahead of the timestamp it would be',
+    { methods: ['putPage', 'listPages'] },
+    async (engine, backend) => {
+      await seed(engine, [['notes/nul-bounds', NOTE]]);
+      const bounds: Array<{ updated_after?: string; updatedAfterKeyset?: { updatedAt: string; slug: string } }> = [
+        { updated_after: '2026-07-01T00:00:00Z\0' },
+        { updated_after: '\x002026-07-01T00:00:00Z' },
+        { updated_after: 'not a date\0' },
+        { updated_after: '2026-13-45T99:00:00Z\0' },
+        { updatedAfterKeyset: { updatedAt: '2026-07-01T00:00:00Z\0', slug: 'a' } },
+        { updatedAfterKeyset: { updatedAt: 'not a date\0', slug: 'a' } },
+        { updatedAfterKeyset: { updatedAt: '2020-01-01T00:00:00Z', slug: 'a\0' } },
+      ];
+      for (const bound of bounds) {
+        const outcome = await engine.listPages(bound).then(() => 'listed', (error: unknown) => {
+          if (!isInputRefusal(error)) throw error;
+          const e = error as { code?: string; message: string };
+          if (backend === 'pglite') expect({ bound, code: e.code }).toEqual({ bound, code: '22021' });
+          if (backend === 'rust') expect({ bound, nul: /NUL/.test(e.message) }).toEqual({ bound, nul: true });
+          return 'refused';
+        });
+        expect({ bound, outcome }).toEqual({ bound, outcome: 'refused' });
+      }
+      // A bound with no NUL still lists.
+      return (await engine.listPages({ updated_after: '2000-01-01T00:00:00Z' })).map((p) => p.slug);
     },
   );
 
