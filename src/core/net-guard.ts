@@ -11,8 +11,9 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import type { Transform } from 'node:stream';
 import { checkServerIdentity as tlsCheckServerIdentity, connect as tlsConnect, type TLSSocket } from 'node:tls';
-import { createBrotliDecompress, createGunzip, createInflate, type Transform } from 'node:zlib';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 export const NET_GUARD_V2_DEFAULT_TIMEOUT_MS = 10_000;
 export const NET_GUARD_V2_DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024;
@@ -906,7 +907,7 @@ async function decompressBounded(raw: Buffer, encodingHeader: string | undefined
       }
       out.push(chunk);
     });
-    decompressor.once('error', (err) => {
+    decompressor.once('error', (err: Error) => {
       fail(new NetGuardV2Error('malformed_compressed_response', 'Failed to decode ' + enc + ' response: ' + err.message));
     });
     decompressor.once('end', () => {

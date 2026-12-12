@@ -119,7 +119,9 @@ export interface ProjectOAuthClientGrantInput {
  * state into CoreAuthInfo. Private pages and private facts are ALWAYS computed
  * strictly from stored active sources, never from `--read-shared` expansion.
  */
-export function projectOAuthClientGrant(input: ProjectOAuthClientGrantInput): CoreAuthInfo {
+export type ProjectedClientAuthInfo = CoreAuthInfo & { resource?: URL };
+
+export function projectOAuthClientGrant(input: ProjectOAuthClientGrantInput): ProjectedClientAuthInfo {
   const { currentGrant, resolvedSources, readSharedExpansion } = input;
   const boundSlugPrefixes = Array.isArray(input.boundSlugPrefixesRaw)
     ? (input.boundSlugPrefixesRaw as string[])

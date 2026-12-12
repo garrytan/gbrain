@@ -16,6 +16,7 @@ import {
   projectOAuthClientGrant,
   resolveStoredClientGrantSources,
   type ClientReadSharedExpansion,
+  type ProjectedClientAuthInfo,
 } from '../grants/client-projection.ts';
 import { readSharedFromColumns } from '../grants/model.ts';
 import { sharedSetFromRows, type SharedRow } from '../grants/read-shared.ts';
@@ -64,7 +65,7 @@ export interface ExternalOidcIdentity {
   readonly matchedGroup: string;
 }
 
-export type OidcProjectedAuth = CoreAuthInfo & {
+export type OidcProjectedAuth = ProjectedClientAuthInfo & {
   readonly externalIdentity: ExternalOidcIdentity;
 };
 

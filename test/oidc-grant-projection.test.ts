@@ -46,7 +46,7 @@ describe('OIDC mapped-client grant projection (GST-6451)', () => {
 
   beforeAll(async () => {
     engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', data_dir: 'memory://' });
+    await engine.connect({});
     await engine.initSchema();
   }, 60_000);
 
