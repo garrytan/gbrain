@@ -9,7 +9,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, readFix } from './op-fix.ts';
 import { validateFilename, validatePageSlug, validateUploadPath } from './context.ts';
-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { FILE_LIST_LIMIT } from '../engine-sql/files-ops.ts';
 import { legacySpellings } from './slug-params.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
@@ -45,7 +45,7 @@ const file_list: Operation = {
   localOnly: true,
   handler: async (ctx, p) => {
     const slug = p.slug as string | undefined;
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     const rows = await listOverSpellings(slug, spelling => ctx.engine.listReadableFileRows(spelling, excludePrivate), row => [String(row.filename), Number(row.id)]);
     // Postgres returns size_bytes (BIGINT) as native BigInt — JSON.stringify
     // throws on those, breaking MCP callers. PGLite returns Number already.
@@ -83,7 +83,7 @@ const file_upload: Operation = {
     // Fix 1 / B5 / H5 / M4: validate path, slug, filename before any filesystem read.
     // Remote callers (MCP, agent) are confined to cwd (strict). Local CLI callers
     // can upload from anywhere on the filesystem (loose) — the user owns the machine.
-    // Default is strict when ctx.remote is undefined (defense-in-depth).
+    // Default is strict when the transport flag is undefined (defense-in-depth).
     const strict = ctx.remote !== false;
     validateUploadPath(filePath, hookSessionCwd(), strict);
     (await import('../owned-folder/paths.ts')).assertNotOwnedRoot(filePath, 'file_upload refuses');
@@ -195,7 +195,7 @@ const file_url: Operation = {
   scope: 'admin',
   localOnly: true,
   handler: async (ctx, p) => {
-    const file = await ctx.engine.readReadableFileForUrl(p.storage_path as string, await resolveExcludePrivatePages(ctx.engine, ctx.remote));
+    const file = await ctx.engine.readReadableFileForUrl(p.storage_path as string, await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)));
     if (file === null) {
       throw opError('storage_error', `File not found: ${p.storage_path}`, 'No file row has that storage_path. List stored files (fix) and use a storage_path from that list.',
         { fix: readFix('Lists stored files with their storage_path.', { argv: ['gbrain', 'files', 'list'], mcp: { tool: 'file_list', arguments: {} } }) });
@@ -256,7 +256,7 @@ function uploadLayoutPath(pageSlug: string | null, filename: string, hash: strin
 }
 
 async function readablePageId(ctx: OperationContext, slug: string, sourceId: string): Promise<number | undefined> {
-  return ctx.engine.readReadablePageId(slug, sourceId, await resolveExcludePrivatePages(ctx.engine, ctx.remote));
+  return ctx.engine.readReadablePageId(slug, sourceId, await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)));
 }
 
 const file_register: Operation = {
@@ -290,7 +290,7 @@ const file_register: Operation = {
     const sourceId = ctx.sourceId ?? 'default';
     const pageId = pageSlug ? await readablePageId(ctx, pageSlug, sourceId) : null;
     if (pageId === undefined) throw opError('page_not_found', `No page '${pageSlug}' in source '${sourceId}' is visible to this caller.`, 'Attach the file to a page this caller can read. Nothing was recorded.');
-    if (await ctx.engine.countUnreadableFilesAt(storagePath, await resolveExcludePrivatePages(ctx.engine, ctx.remote)) > 0) throw opError('page_not_found', `The file at ${storagePath} belongs to a page this caller cannot read.`, 'Nothing was recorded.');
+    if (await ctx.engine.countUnreadableFilesAt(storagePath, await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx))) > 0) throw opError('page_not_found', `The file at ${storagePath} belongs to a page this caller cannot read.`, 'Nothing was recorded.');
     if (await ctx.engine.countFilesRegisteredElsewhere({ storage_path: storagePath, page_slug: pageSlug, filename, source_id: sourceId, page_id: pageId }) > 0) throw opError('invalid_params', `${storagePath} is already registered to a different page, filename or source.`,
       'A registration never moves an existing row. Register under a path no other row uses. Nothing was recorded.');
     if (ctx.dryRun) return { dry_run: true, action: 'file_register', storage_path: storagePath };
@@ -324,7 +324,7 @@ const file_verify: Operation = {
   cliOnly: { argv: ['gbrain', 'files', 'verify'] },
   handler: async (ctx, p) => {
     const storage = await embeddedStorage(ctx, 'file_verify');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     if (p.storage_path !== undefined) {
       const row = await ctx.engine.readReadableFileForVerify(p.storage_path as string, excludePrivate);
       if (row === null) throw opError('storage_error', `File not found: ${p.storage_path}`, 'No file row this caller can read has that storage_path. List them with file_verify and no storage_path.');

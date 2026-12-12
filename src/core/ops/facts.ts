@@ -374,9 +374,9 @@ const recall: Operation = {
 
     // Visibility filter: remote callers see world-only facts; the local CLI and (GST-2059) the brain owner see all.
     const { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
-    const worldOnly = worldOnlyFacts(ctx.remote);
+    const worldOnly = worldOnlyFacts(appliesHiddenCitationPolicy(ctx));
     const visibility = worldOnly ? ['world'] as ('private' | 'world')[] : undefined;
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote); // #4352: fact and page arms alike
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)); // #4352: fact and page arms alike
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust }); // #5575 floor + quarantine/rederive hiding
     const factScope = { sourceIds: factSources, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged };
 
@@ -570,7 +570,7 @@ const recall: Operation = {
         ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx) }, { query: queryOps!.cleanQuery }));
         if (queryOps!.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps!);
       }
-      searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
+      searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(appliesHiddenCitationPolicy(ctx)));
       // D3: recall's page arm answers through the same hidden-citation filter as search (search/evidence.ts).
       searchResults = await withoutHiddenCitationHits(ctx, { query: queryText }, searchResults);
     } else if (activeFactOps) { const opMeta = safeOperatorsMeta(activeFactOps); if (opMeta) ctx.emitResponseMeta?.('retrieval', { operators: opMeta }); }
@@ -1258,7 +1258,7 @@ const delta: Operation = {
     // structured arrays reflect — the assembler's render predates both.
     let text = renderDelta(pages, facts, threads, effectiveSince);
     const diff = p.beliefs === true ? await (await import('../belief/changes.ts')).deltaBeliefs(ctx.engine, { sourceId, since: effectiveSince, until: horizon,
-      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: allEntityNames }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
+      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts((await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx)), takesHolders: readHolders(ctx), entities: allEntityNames }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
     if (diff) text = diff.text;
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 

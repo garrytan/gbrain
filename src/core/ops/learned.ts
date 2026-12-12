@@ -7,7 +7,7 @@
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { federatedSearchScope, sourceScopeOpts } from './context.ts';
+import { readerSourceScope, sourceScopeOpts } from './context.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { learningTablePresent } from '../learning/kinds.ts';
@@ -24,7 +24,7 @@ async function ledgerScope(ctx: OperationContext, name: string): Promise<string[
   }
   const untrusted = appliesHiddenCitationPolicy(ctx);
   // A `--as <member>` preview reads the member's own source scope, as the member's key does.
-  const scope = untrusted && ctx.remote === false ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
+  const scope = untrusted ? readerSourceScope(ctx) : sourceScopeOpts(ctx);
   if (untrusted && !scope.sourceId && !scope.sourceIds) {
     throw opError('permission_denied', `${name}: remote callers need a resolved source scope`,
       'Pass a source this connection can read (fix lists them).',

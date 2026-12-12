@@ -50,9 +50,9 @@ export interface LearnedItem {
 export interface CallerFilters { worldOnly: boolean; excludePrivate: boolean; pages: { p: string; lp: string }; full: boolean }
 
 export async function callerFilters(engine: BrainEngine, ctx: OperationContext): Promise<CallerFilters> {
-  const excludePrivate = await resolveExcludePrivatePages(engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(engine, appliesHiddenCitationPolicy(ctx));
   const policy = async (alias: string) => appliesHiddenCitationPolicy(ctx) ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
-  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: !appliesHiddenCitationPolicy(ctx) || callerIsOwner() };
+  return { worldOnly: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: !appliesHiddenCitationPolicy(ctx) || callerIsOwner() };
 }
 
 const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -135,7 +135,7 @@ const DUPLICATE_ROWS_READ = 500;
  * read every member page (the page read policy), in its own sources when remote; the row then carries that group. The preview is read
  * only when the window holds such a row.
  */
-async function withLiveDuplicates(engine: BrainEngine, f: CallerFilters, sourceIds: string[] | null, remote: boolean, rows: Row[]): Promise<Row[]> {
+async function withLiveDuplicates(engine: BrainEngine, f: CallerFilters, sourceIds: string[] | null, untrusted: boolean, rows: Row[]): Promise<Row[]> {
   const anchors = rows.filter(r => r.kind === 'duplicate_to_confirm').map(r => Number(r.anchor_id));
   if (!anchors.length) return rows;
   const { liveDuplicateGroups } = await import('./duplicates.ts');
@@ -145,7 +145,7 @@ async function withLiveDuplicates(engine: BrainEngine, f: CallerFilters, sourceI
   return rows.flatMap(r => {
     if (r.kind !== 'duplicate_to_confirm') return [r];
     const g = live.get(Number(r.anchor_id));
-    const visible = g?.members.every(m => readable.has(m.page_id) && (!remote || !sourceIds || sourceIds.includes(m.source_id)));
+    const visible = g?.members.every(m => readable.has(m.page_id) && (!untrusted || !sourceIds || sourceIds.includes(m.source_id)));
     return visible ? [{ ...r, duplicate: g }] : [];
   });
 }

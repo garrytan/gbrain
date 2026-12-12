@@ -220,7 +220,7 @@ const run_doctor: Operation = {
     const sourceIds = doctorSourceIds(ctx);
     const transport = ctx.remote === false ? 'cli' : ctx.transport ?? 'http';
     // A --as preview gets the remote report (no host paths or host config), as its member's key does.
-    return doctorReportRemote(ctx.engine, { sourceIds, remote: appliesHiddenCitationPolicy(ctx) ? true : ctx.remote,
+    return doctorReportRemote(ctx.engine, { sourceIds, remote: appliesHiddenCitationPolicy(ctx),
       render: { transport, isCallable: (op) => op === 'run_doctor', preapproved: () => false } });
   },
   scope: 'admin',
@@ -284,7 +284,7 @@ const get_versions: Operation = {
     if (p.diff !== undefined || p.source_id !== undefined) throw opError('invalid_params', 'get_versions: diff and source_id need known_as_of.', 'Pass known_as_of (an ISO 8601 instant) with them, or drop them for the snapshot list.');
     const opts = { ...(await readPolicyOpts(ctx)), limit: limit + 1 };
     const caller = currentCallerAccess();
-    const hideDeleted = (ctx.remote !== false || caller.applyRemoteReadPolicy || opts.excludePrivate === true) && !caller.owner;
+    const hideDeleted = (appliesHiddenCitationPolicy(ctx) || opts.excludePrivate === true) && !caller.owner;
     const page = <T>(rows: T[]): T[] => {
       reportVersionPage(ctx, p, { limit, clampedFrom, truncated: rows.length > limit });
       return rows.slice(0, limit);
@@ -336,7 +336,7 @@ const get_versions: Operation = {
         out.push({ ...rest, ...reason(v), body_unreadable: true });
         continue;
       }
-      const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline });
+      const omitRows = await heldRowsForCaller(ctx.engine, appliesHiddenCitationPolicy(ctx), { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline });
       const body = async (text: string) => {
         const clean = sanitizeRemoteBody(text, { omitRows });
         // The version body answers through the same hidden-source filter as the live page (ops/pages.ts): a public
@@ -382,7 +382,7 @@ async function remoteVersionSize<V extends { page_id: number; body_storage?: str
   if (readsFencesAsStored(ctx) || v.body_storage !== 'segmented') return v;
   const { body_bytes: _stored, ...rest } = v;
   try {
-    const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(ctx.remote) });
+    const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
     return { ...rest, total_bytes: (await segmentedReadDocument(ctx.engine, body)).total };
   } catch (error) {
     if (error instanceof OperationError && error.code === 'page_body_rows_unreadable') return { ...rest, body_unreadable: true };

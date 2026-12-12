@@ -25,6 +25,8 @@ import { screenWriteSecrets } from '../persistence/write-secrets.ts';
 import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
 import { normalizeSlug } from '../utils.ts';
 
+const readsUnderPolicy = async (ctx: OperationContext): Promise<boolean> => (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx);
+
 // ---------------------------------------------------------------------------
 // Extraction quarantine lane (issue #160)
 //
@@ -32,14 +34,14 @@ import { normalizeSlug } from '../utils.ts';
 // creates people/ + companies/ stub pages. These three ops are its ONLY
 // sanctioned surface:
 //   - extract_entities    — run extraction. Direct authoritative writes need
-//                           BOTH the trusted local CLI (ctx.remote === false)
+//                           BOTH the trusted local CLI (the local transport)
 //                           AND the explicit --trusted-extraction flag;
 //                           everything else lands in the quarantine lane
 //                           (frontmatter provenance/status markers).
 //   - extraction_pending  — list unverified stubs awaiting review.
 //   - extraction_review   — promote (status → verified) or reject
 //                           (soft-delete) in batch. Owner-only (fail-closed
-//                           on ctx.remote): THIS surface never lets a remote
+//                           on the transport flag): THIS surface never lets a remote
 //                           caller flip the status markers. Scope note: the
 //                           markers are ordinary frontmatter, so a caller who
 //                           already holds generic remote put_page write scope
@@ -69,7 +71,7 @@ const extract_entities: Operation = {
   scope: 'write',
   handler: async (ctx, p) => {
     // Trust rule (#160, fail-closed like the CV6 provenance gate above):
-    // `ctx.remote === false` is the ONLY truthy condition that can admit a
+    // A trusted local transport is the ONLY truthy condition that can admit a
     // direct authoritative write, and even then the caller must opt in
     // explicitly. Remote/unset trust → quarantine lane, flag ignored.
     const trusted = ctx.remote === false && p.trusted_extraction === true;
@@ -99,7 +101,7 @@ const extract_entities: Operation = {
     const found = extractEntities(screened.text as string);
     const capped = found.slice(0, MAX_EXTRACT_ENTITIES);
     // GBRA-431: a source page the remote caller cannot read is treated exactly as a missing one (no backlink to it).
-    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, sourceSlug);
+    const sourceHidden = await remoteTargetHidden(ctx.engine, await readsUnderPolicy(ctx), sourceId, sourceSlug);
     // A redacted source slug names no page: the trust the stub restates is read from the page the caller's own slug
     // names (by id, so that slug is never stored), when the caller may read it, and no backlink is made.
     const sourceRedacted = !redacted ? undefined : { pageId: await readableSourcePageId(ctx, sourceId, p.source_slug as string) };
@@ -155,7 +157,7 @@ const extraction_pending: Operation = {
     // owner-only), as the sibling lists below.
     const scope = sourceScopeOpts(ctx);
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, await readsUnderPolicy(ctx));
     const rows = await ctx.engine.listExtractionPendingPages({ ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}), ...(scope.sourceId ? { sourceId: scope.sourceId } : {}), limit, offset, excludePrivate });
     const out: Record<string, unknown> = { count: rows.length, pending: include.has('pending') ? rows : [], include: [...include] };
     const lists = await import('../review-lists.ts');
@@ -362,7 +364,7 @@ async function storedSourceSlug(ctx: OperationContext, sourceId: string, raw: st
   if (stored === null) return slug;
   const snapshot = await ctx.engine.readPageSnapshot(stored, { sourceId, includeDeleted: true });
   if (!snapshot || snapshot.page.deleted_at != null) return slug;
-  return await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, stored) ? slug : stored;
+  return await remoteTargetHidden(ctx.engine, await readsUnderPolicy(ctx), sourceId, stored) ? slug : stored;
 }
 
 /**
@@ -380,7 +382,7 @@ async function readableSourcePageId(ctx: OperationContext, sourceId: string, raw
   };
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = await idAt();
-    if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) return null;
+    if (await remoteTargetHidden(ctx.engine, await readsUnderPolicy(ctx), sourceId, slug)) return null;
     if (before === await idAt()) return before;
   }
   return null;
