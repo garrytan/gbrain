@@ -17,14 +17,15 @@
  *  - Seam: none. Real arms. A case stops on a Rust refusal: every call goes through `served`, which turns a refusal
  *    into a value the PGLite answer cannot equal (the harness also fails a case that caught a refusal).
  */
-import { expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
-import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, type ParityBackend, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -210,3 +211,11 @@ parityTest('listRefusalBreakerRows lists the slugs refused at least the threshol
     expect(abRow).toEqual({ slug: 'ab', error_code: 'revision_conflict', refusals: '3', last_request_id: requestId(3), cause: 'canonical_file_missing' });
     return answers;
   });
+
+// A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
+test('the Rust arm compares every carried-jobs-read case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/carried-jobs-reads.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 5, refused: 0, diverged: 0 });
+});

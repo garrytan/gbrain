@@ -18,8 +18,9 @@
  *  - Seam: none. A plain parity case passes when the Rust arm stops on a typed refusal, so each case here hands that
  *    refusal back as its value: a member Rust does not serve fails the case instead of passing it.
  */
-import { describe, expect } from 'bun:test';
-import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { createSource, parityArms, type ParityBackend, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { hashToken } from '../../src/core/utils.ts';
@@ -101,4 +102,12 @@ describe('member-key setup members (engine-sql/access-setup.ts)', () => {
     expect(counts).toEqual({ company: { pages: 4, calls: 1 }, other: { pages: 1, calls: 1 }, empty: { pages: 0, calls: 0 } });
     return counts;
   }));
+});
+
+// A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
+test('the Rust arm compares every access-setup-member case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/access-setup-members.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

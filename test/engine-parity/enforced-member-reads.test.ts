@@ -18,12 +18,13 @@
  *    no second source.
  *  - Seam: none. Real engines; the member record is the one remoteCallerAccess builds for the member.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { checkEnforcedSource, enforcedAccess, memberPageView, namesHiddenPage, type EnforcedAccess } from '../../src/cli/enforced-member.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { createMember, createSource, parityArms, restrictFolder } from './harness.ts';
+import { createMember, createSource, parityArms, restrictFolder, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
@@ -262,4 +263,12 @@ describe('engine parity: the enforced member CLI reads', () => {
     expect(out.vaultView).toBe('hidden');
     return out;
   });
+});
+
+// A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
+test('the Rust arm compares every enforced-member-read case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/enforced-member-reads.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 8, refused: 0, diverged: 0 });
 });

@@ -16,9 +16,10 @@
  *  - Seam: none. Real engines; the source row is made through the harness fixture; times are compared to the
  *    engine's own page times, never to a clock value.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -105,4 +106,12 @@ describe('engine parity: the managed sync checkpoint', () => {
       });
       return out;
     });
+});
+
+// A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
+test('the Rust arm compares every sync-checkpoint case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/sync-checkpoint.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
