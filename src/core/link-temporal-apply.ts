@@ -16,10 +16,10 @@
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import type { Page } from './types.ts';
 import { executeRawJsonb } from './sql-query.ts';
-import { datedLines, deriveTemporalEvidence, narrativeRefs, rowKey, temporalEvidenceFrom, type DerivedTransition, type TemporalEvidence, type TemporalInputs } from './link-temporal-evidence.ts';
+import { datedLines, narrativeRefs, rowKey, temporalEvidenceFrom, type DerivedTransition, type TemporalEvidence, type TemporalInputs } from './link-temporal-evidence.ts';
 import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
 import { temporalLinkTypes } from './link-validity.ts';
-import { inlineTransitions, inlineTransitionsFrom, rangedRelationLines, type InlineTransition, type RangedRelationLine } from './link-effective.ts';
+import { inlineTransitionsFrom, rangedRelationLines, type InlineTransition, type RangedRelationLine } from './link-effective.ts';
 import { pipelined } from './page-state/transactions.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
@@ -31,9 +31,10 @@ export const DERIVED_PRODUCERS = ['timeline', 'explicit', 'frontmatter', 'dream'
 export interface TemporalBody extends TemporalInputs { ranged: RangedRelationLine[] }
 
 /** The TemporalBody of a body held as strings. */
-export function temporalBodyOf(page: { compiled_truth: string; timeline?: string | null }): TemporalBody {
-  const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  return { lines: datedLines(content), narrative: narrativeRefs(page.compiled_truth), ranged: rangedRelationLines(content) };
+export function temporalBodyOf(page: { compiled_truth?: string | null; timeline?: string | null }): TemporalBody {
+  const truth = page.compiled_truth ?? '';
+  const content = `${truth}\n${page.timeline ?? ''}`;
+  return { lines: datedLines(content), narrative: narrativeRefs(truth), ranged: rangedRelationLines(content) };
 }
 
 export interface TemporalApplyResult {
@@ -81,12 +82,11 @@ export function temporalRowsFor(page: TemporalPage, rows: readonly LinkBatchInpu
   const sourceId = page.source_id ?? 'default';
   const owned = rows.map(r => ({ from_slug: r.from_slug, to_slug: r.to_slug, link_type: r.link_type, link_source: r.link_source ?? 'markdown', origin_field: r.origin_field ?? null }));
   const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
-  const evidence = opts.body ? temporalEvidenceFrom({ slug: page.slug, frontmatter }, opts.body, owned)
-    : deriveTemporalEvidence({ slug: page.slug, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '', frontmatter }, owned);
+  // A body held as strings parses through temporalBodyOf, the same lines deriveTemporalEvidence and inlineTransitions read.
+  const body = opts.body ?? temporalBodyOf(page);
+  const evidence = temporalEvidenceFrom({ slug: page.slug, frontmatter }, body, owned);
   const bodyRows = rows.filter(r => (r.link_source ?? 'markdown') !== 'frontmatter');
-  const inline = !opts.inlineRanges ? { transitions: [], unmatched: [] }
-    : opts.body ? inlineTransitionsFrom(page.slug, opts.body.ranged, bodyRows)
-    : inlineTransitions(page.slug, `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`, bodyRows);
+  const inline = !opts.inlineRanges ? { transitions: [], unmatched: [] } : inlineTransitionsFrom(page.slug, body.ranged, bodyRows);
   const tenseRows = rows.filter(r => evidence.tense.has(rowKey(r))).map(r => ({
     from_slug: r.from_slug, to_slug: r.to_slug, link_type: r.link_type ?? '', link_source: r.link_source ?? 'markdown',
     from_source_id: r.from_source_id ?? sourceId, to_source_id: r.to_source_id ?? sourceId,

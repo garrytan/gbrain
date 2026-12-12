@@ -430,7 +430,6 @@ src/core/import-screen.ts	screenImportContent	call:contentHash	META
 src/core/import-screen.ts	screenImportContent	field	STREAM	
 src/core/line-grammar-report.ts	grammarDiagnosticsForPage	field	INLINE	grammar_diagnostics parses inline bodies only; a segmented page gets the skip (segmentedGrammarSkip)
 src/core/link-reconciliation.ts	reconcileSourceLinks	field	INLINE	inline arm; a segmented page streams through extractSegmentedPageLinks (page-body/segment-links.ts)
-src/core/link-temporal-apply.ts	applyTemporalEvidence	field	STREAM	
 src/core/link-temporal-apply.ts	temporalBodyOf	field	INLINE	bodies held as strings; a segmented page collects its TemporalBody in extractSegmentedPageLinks
 src/core/link-temporal-evidence.ts	deriveTemporalEvidence	field	STREAM	
 src/core/links-fence.ts	linksFenceSection	field	SEGW	callers pass a page read whole (wholeBodySnapshot) or skip a segmented body they did not read
