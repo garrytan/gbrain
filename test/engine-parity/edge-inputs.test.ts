@@ -263,7 +263,7 @@ describe('engine parity: edge inputs', () => {
     'page write refusal: an empty body over a stored page',
     { methods: ['putPage', 'getPage'] },
     async (engine) => {
-      await engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: 'kept body' }));
+      await engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: `kept body ${GRINNING_FACE}` }));
       const written = await settle(() => engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: '' })));
       const read = await engine.getPage('notes/edge-refused');
       return { written: typeof written === 'string' ? written : 'ok', read: read && { title: units(read.title), body: units(read.compiled_truth) } };
