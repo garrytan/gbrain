@@ -9,6 +9,7 @@ import { scanLostFenceRows } from '../../src/core/repair/lost-fence-rows.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rejectionOf } from '../helpers/parity-rejections.ts';
+import { seedPageLifetime } from '../helpers/part7b-7375-seed.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -58,6 +59,39 @@ parityTest('readReplayedPage casts every recorded lifetime to a uuid whatever th
   // Page ids differ across the arms, so the found pages are compared by slug.
   const slugOf = (found: unknown) => (found as { value: { slug: string } }).value.slug;
   return { ...out, byHash: slugOf(out.byHash), byHashWithLedger: slugOf(out.byHashWithLedger) };
+});
+
+parityTest('readReplayedPage reads a lifetime in every spelling the uuid input takes (braces, no hyphens, capitals, a hyphen after any four digits) and refuses the rest with the SQL message', { methods: ['readReplayedPage', 'putPage'] }, async (e, b) => {
+  const stored = await e.putPage('notes/spelled', note('Spelled'));
+  const lifetime = await seedPageLifetime(e, b, 'default', 'notes/spelled', Number(stored.id));
+  const bare = lifetime.replace(/-/g, '');
+  const quads = bare.match(/.{4}/g)!;
+  const ask = (lifetimes: string[], ledger: boolean) => settle(b, 'readReplayedPage', () => e.readReplayedPage({ source_id: 'default', content_hashes: [], lifetimes, slug: 'notes/spelled' }, ledger));
+  const slugOf = (answer: unknown) => ('value' in (answer as object) ? (answer as { value: { slug: string } | null }).value?.slug ?? null : answer);
+  const accepted: Record<string, string[]> = {
+    hyphenated: [lifetime], capitals: [lifetime.toUpperCase()], braced: [`{${lifetime}}`], bare: [bare], 'bare capitals': [bare.toUpperCase()], 'braced bare': [`{${bare}}`],
+    'a hyphen after every four digits': [quads.join('-')], 'a hyphen after two groups': [`${quads[0]}${quads[1]}-${quads.slice(2).join('')}`], 'two spellings': [lifetime.toUpperCase(), `{${bare}}`],
+  };
+  const found: Record<string, unknown> = {};
+  for (const [label, lifetimes] of Object.entries(accepted)) {
+    found[`${label} (ledger)`] = slugOf(await ask(lifetimes, true));
+    found[`${label} (no ledger)`] = slugOf(await ask(lifetimes, false));
+  }
+  expect(Object.fromEntries(Object.entries(found).filter(([label]) => label.endsWith('(ledger)')))).toEqual(Object.fromEntries(Object.keys(accepted).map(label => [`${label} (ledger)`, 'notes/spelled'])));
+  expect(Object.fromEntries(Object.entries(found).filter(([label]) => label.endsWith('(no ledger)')))).toEqual(Object.fromEntries(Object.keys(accepted).map(label => [`${label} (no ledger)`, null])));
+  const refusedSpellings: Record<string, string> = {
+    'an opening brace only': `{${lifetime}`, 'a closing brace only': `${lifetime}}`, 'a leading space': ` ${lifetime}`, 'a trailing space': `${lifetime} `, 'two pairs of braces': `{{${lifetime}}}`,
+    'a thirty-third digit': `${lifetime}0`, 'thirty-one digits': bare.slice(1), 'a hyphen after five digits': `${bare.slice(0, 5)}-${bare.slice(5)}`, 'a doubled hyphen': `${lifetime.slice(0, 8)}--${lifetime.slice(9)}`,
+    'a leading hyphen': `-${bare}`, 'empty braces': '{}', 'an empty text': '', 'a character that is no hex digit': bare.replace(/.$/, 'g'),
+  };
+  // The lifetime differs on every engine, so the answer keeps the message with the spelled text taken out.
+  const refused: Record<string, unknown> = {};
+  for (const [label, text] of Object.entries(refusedSpellings)) {
+    const answer = await ask([text], true);
+    expect(answer, label).toEqual({ code: '22P02', message: `invalid input syntax for type uuid: "${text}"` });
+    refused[label] = { code: (answer as { code: string }).code, message: (answer as { message: string }).message.split(text).join('<text>') };
+  }
+  return { found, refused };
 });
 
 parityTest('listHeldFactRows casts the days text only for a row it produces, so a source with no held row answers an empty list whatever the text', { methods: ['listHeldFactRows', 'putPage', 'insertFacts'] }, async (e, b) => {

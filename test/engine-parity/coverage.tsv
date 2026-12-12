@@ -417,7 +417,7 @@ disablePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	serves
 restorePlannerNestLoop	part7b_7375_repair	yes	1	no	yes	yes	serves
 listProvenAttributionBatch	part7b_7375_repair	yes	3	no	yes	yes	serves
 fillProvenAttribution	part7b_7375_repair	yes	3	no	yes	yes	serves
-readReplayedPage	part7b_7375_repair	yes	2	no	yes	yes	serves
+readReplayedPage	part7b_7375_repair	yes	3	no	yes	yes	serves
 setWriteSources	part7b_7375_repair	yes	1	no	yes	yes	serves
 listFactsByFingerprint	part7b_7375_repair	yes	1	no	yes	yes	serves
 listTakesByFingerprint	part7b_7375_repair	yes	1	no	yes	yes	serves
@@ -1212,7 +1212,7 @@ getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	385	yes	yes	yes	serves
+putPage	pages	yes	386	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
