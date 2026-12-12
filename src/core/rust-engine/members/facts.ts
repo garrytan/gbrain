@@ -186,7 +186,7 @@ export const FACTS_MEMBERS = {
   updatePageBodyForPurge: 'facts',
 
   listHeldFenceCells: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readFenceOverlayRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  readFenceOverlayRows: 'facts',
   readLiveStoredBody: 'pages', // held: no Rust store member yet; served later as 'facts'
 
   // facts: purge, withdrawal, relink and fence repair (engine-sql/facts-purge.ts)

@@ -518,5 +518,5 @@ describe('engine parity: CLI import reads', () => {
 test('the Rust arm compares the page-metadata reads and refuses only the trust-row reads', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/cli-reads-import.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 10, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 11, refused: 9, diverged: 0 });
 });

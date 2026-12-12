@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1363 of 1635 members (83.4%)** run on the Rust engine: 303 lifecycle members the engine class handles itself and 1060 served by the store. 271 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1375 of 1635 members (84.1%)** run on the Rust engine: 303 lifecycle members the engine class handles itself and 1072 served by the store. 259 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -18,7 +18,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 |---|---:|---:|---|
 | access_control | 65 | 65 | yes |
 | belief_ledger | 19 | 28 | no |
-| chunks | 23 | 24 | no |
+| chunks | 24 | 24 | yes |
 | code_edges | 5 | 8 | no |
 | config | 11 | 11 | yes |
 | contradictions | 5 | 5 | yes |
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 14 | 14 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 42 | 42 | yes |
-| facts | 123 | 126 | no |
+| facts | 124 | 127 | no |
 | files | 19 | 19 | yes |
 | graph | 7 | 7 | yes |
 | health | 18 | 19 | no |
@@ -38,21 +38,21 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 7 | 7 | yes |
-| pages | 153 | 269 | no |
-| persistence_journal | 161 | 224 | no |
+| pages | 156 | 268 | no |
+| persistence_journal | 164 | 225 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 47 | no |
+| raw_sql | 1 | 43 | no |
 | salience | 5 | 5 | yes |
 | schema | 4 | 4 | yes |
-| sources | 66 | 66 | yes |
+| sources | 69 | 69 | yes |
 | tags | 5 | 5 | yes |
 | takes | 64 | 65 | no |
 | telemetry | 19 | 19 | yes |
-| timeline | 14 | 19 | no |
+| timeline | 15 | 19 | no |
 | transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (20): `access_control`, `config`, `contradictions`, `dream_verdicts`, `embeddings`, `entity_identities`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
+Capabilities the engine reports (21): `access_control`, `chunks`, `config`, `contradictions`, `dream_verdicts`, `embeddings`, `entity_identities`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
 
 Capabilities with no member in the table, so never reported: `postgres_admin`, `session_state`, `single_owner`.
 

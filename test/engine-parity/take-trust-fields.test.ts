@@ -221,9 +221,9 @@ describe('engine parity: take trust fields', () => {
   });
 });
 
-// Part 8.6 pin: the refused cases read the tier through readRowTrustRows (part 8.3) or write through upsertWriteGateReceipt and insertTrustProposal (part 8.5). A case that starts refusing, or stops refusing, fails here.
-test('the Rust arm compares 2 cases and stops on a typed refusal in 5', () => {
+// Part 8.6 pin: the refused cases write through upsertWriteGateReceipt and insertTrustProposal (part 8.5). A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 5 cases and stops on a typed refusal in 2', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-trust-fields.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 5, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 2, diverged: 0 });
 });

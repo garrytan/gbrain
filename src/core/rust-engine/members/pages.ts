@@ -85,9 +85,9 @@ export const PAGES_MEMBERS = {
   readOwnerOnlySourcesPresent: 'pages', // held: no Rust store member yet; served later as 'sources'
   readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'
   lockSourceRow: 'pages', // held: no Rust store member yet; served later as 'sources'
-  listGuestSourceIds: 'pages', // held: no Rust store member yet; served later as 'sources'
+  listGuestSourceIds: 'sources',
   hasGuestSource: 'sources',
-  readSourceState: 'pages', // held: no Rust store member yet; served later as 'sources'
+  readSourceState: 'sources',
   attachSourcePath: 'pages', // held: no Rust store member yet; served later as 'sources'
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.
   readOpCheckpointKeys: 'persistence_journal',

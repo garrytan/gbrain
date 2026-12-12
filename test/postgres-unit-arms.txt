@@ -184,6 +184,7 @@ test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-carry-reads.test.ts
+test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/calibration-profiles.test.ts
