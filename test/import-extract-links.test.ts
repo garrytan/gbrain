@@ -564,7 +564,9 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     expect(res.staleRemaining).toBe(5);
   }, 60_000);
 
-  test('extractImportLinks returns null cleanly when engine lacks raw_sql (Rust engine)', async () => {
+  // Only a managed brain skips the extractor without raw_sql now (src/commands/import-links.ts); an unmanaged Rust brain
+  // answers it through typed members.
+  test('extractImportLinks returns null cleanly for a managed brain whose engine lacks raw_sql (Rust engine)', async () => {
     const rawlessCaps = new Set([...(engine.capabilities ?? [])].filter(c => c !== 'raw_sql'));
     const rawless = new Proxy(engine, {
       get(target, prop, receiver) {
@@ -581,7 +583,7 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
 
     const res = await extractImportLinks(rawless, {
       sourceId: 'default',
-      managed: false,
+      managed: true,
       importedSlugs: ['companies/acme-example', 'people/alice-example'],
     });
     expect(res).toBeNull();
