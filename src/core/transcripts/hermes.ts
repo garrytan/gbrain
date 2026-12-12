@@ -105,6 +105,18 @@ const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION(?:\s*(?:—|--|-|:
 const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
 const HERMES_MERGED_SUMMARY_DELIMITER_RE = /^\[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW\][ \t]*\r?$/m;
 const HERMES_COMPACTION_END_MARKER_RE = /^--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---[ \t]*\r?$/m;
+const HERMES_BACKGROUND_PROCESS_RE = /^\[IMPORTANT:\s+Background process\s+\S+\s+(?:exited\b|completed normally\b)/;
+const HERMES_MODEL_SWITCH_RE = /^\[System:\s+The active model for this chat has changed\b/;
+const HERMES_INTERNAL_REASONING_RE = /^\[System:\s+Your previous response contained only internal reasoning\b/;
+const HERMES_SESSION_HANDOFF_RE = /^\[Session was just handed off from\b/;
+
+/** Synthetic `messages.display_kind` values injected by Hermes with `role = 'user'`. */
+const HERMES_SYNTHETIC_DISPLAY_KINDS = new Set([
+  'process_complete',
+  'model_switch',
+  'internal_notification',
+  'async_delegation_complete',
+]);
 
 function extractHermesSkillUserInstruction(text: string): string {
   const idx = text.lastIndexOf(HERMES_SKILL_INSTRUCTION_MARKER);
@@ -132,6 +144,14 @@ function normalizeHermesUserTurn(text: string, sessionSource: string | null): st
     if (!out) return null;
   }
   if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
+  if (
+    HERMES_BACKGROUND_PROCESS_RE.test(out) ||
+    HERMES_MODEL_SWITCH_RE.test(out) ||
+    HERMES_INTERNAL_REASONING_RE.test(out) ||
+    HERMES_SESSION_HANDOFF_RE.test(out)
+  ) {
+    return null;
+  }
   if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
     if (sessionSource === 'cron') return null;
     out = extractHermesSkillUserInstruction(out);
@@ -155,6 +175,7 @@ interface MessageRow {
   content: string | null;
   timestamp: number | null;
   tool_call_id: string | null;
+  display_kind: string | null;
 }
 
 /**
@@ -274,11 +295,12 @@ export const hermesAdapter: TranscriptAdapter = {
         // Older stores have no tool columns; they import user/assistant rows as before.
         const columns = new Set(db.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map(c => c.name));
         const toolColumns = columns.has('tool_name') && columns.has('tool_call_id');
+        const displayKindExpr = columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind';
         const msgQuery = db.query<MessageRow, [string]>(
           toolColumns
-            ? "SELECT role, content, timestamp, tool_call_id FROM messages WHERE session_id = ? " +
+            ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
               "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) ORDER BY timestamp, id"
-            : "SELECT role, content, timestamp, NULL AS tool_call_id FROM messages WHERE session_id = ? " +
+            : `SELECT role, content, timestamp, NULL AS tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
               "AND role IN ('user','assistant') ORDER BY timestamp, id",
         );
         for (const row of sessionRows) {
@@ -311,6 +333,7 @@ export const hermesAdapter: TranscriptAdapter = {
               if (!text) continue;
               let outText = text;
               if (role === 'user') {
+                if (m.display_kind && HERMES_SYNTHETIC_DISPLAY_KINDS.has(m.display_kind)) continue;
                 const normalized = normalizeHermesUserTurn(text, row.source);
                 if (!normalized) continue;
                 outText = normalized;
