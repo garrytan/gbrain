@@ -155,9 +155,10 @@ export async function submitEmbedBackfill(
   const queue = new MinionQueue(engine);
   let bypassed: number | undefined;
   try {
+    const idempotencyKey = `embed-backfill:${sourceId}:${bucketize(opts.nowMs ?? Date.now(), 5 * 60_000)}`;
     const job = await queue.add('embed-backfill', { sourceId, batchSize: 500, reason: opts.reason }, {
       priority: opts.priority ?? 5,
-      idempotency_key: `embed-backfill:${sourceId}:${bucketize(opts.nowMs ?? Date.now(), 5 * 60_000)}`,
+      idempotency_key: idempotencyKey,
       maxWaiting: 1,
     }, {
       admitInTransaction: (db, spec, policy) => db.transaction(async tx => {
