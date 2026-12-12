@@ -221,3 +221,36 @@ impl Brain {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::hex_key;
+
+    #[test]
+    fn a_retry_key_is_lowercase_hex_and_anything_else_refuses_without_unwinding() {
+        assert_eq!(hex_key("00ff10").unwrap(), vec![0x00, 0xff, 0x10]);
+        assert_eq!(hex_key("0a").unwrap(), vec![0x0a]);
+        for key in [
+            "\u{754c}a",
+            "a\u{754c}",
+            "\u{e9}",
+            "\u{e9}\u{e9}",
+            "aa\u{e9}a",
+            "\u{1f600}\u{1f600}",
+            "",
+            "a",
+            "abc",
+            "zz",
+            "+a",
+            "-1",
+            "A1",
+            "0A",
+            "0x",
+            " a",
+            "a ",
+        ] {
+            let error = hex_key(key).unwrap_err();
+            assert_eq!(error.code, "invalid_argument", "{key:?}");
+        }
+    }
+}
