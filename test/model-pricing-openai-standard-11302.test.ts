@@ -50,9 +50,9 @@ describe('#11302 — OpenAI gpt-5 and gpt-5.2 standard rates', () => {
     expect(gpt52.output_cost_usd).toBeCloseTo(14.0, 10);
     expect(gpt52.cache_read_cost_usd).toBeCloseTo(0.175, 10);
     expect(gpt52.cost_usd).toBeCloseTo(15.925, 10);
-    expect(CANONICAL_PRICING_VERSION).toBe('2026-12-09.v1');
-    expect(gpt5.pricing_version).toBe('2026-12-09.v1');
-    expect(gpt52.pricing_version).toBe('2026-12-09.v1');
+    expect(CANONICAL_PRICING_VERSION).toBe('2026-12-12.v1');
+    expect(gpt5.pricing_version).toBe('2026-12-12.v1');
+    expect(gpt52.pricing_version).toBe('2026-12-12.v1');
   });
 
   test('sibling OpenAI entries remain unchanged', () => {

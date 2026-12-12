@@ -165,7 +165,7 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
  * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
  * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
  */
-export const CANONICAL_PRICING_VERSION = '2026-12-09.v1' as const;
+export const CANONICAL_PRICING_VERSION = '2026-12-12.v1' as const;
 
 /**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
@@ -251,6 +251,14 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // resolver's model picker meters exactly. Tier discovery ignores the astra suffix.
   'openai:gpt-6-astra':                   { input: 10.00, output: 50.00 },
   'openai:gpt-6.2-astra':                 { input:  8.00, output: 40.00, cache_read: 0.40 },
+  // gpt-6.3-astra: list rates from developers.openai.com/api/docs/models/gpt-6.3-astra
+  // (checked 2026-12-12; standard tier + cached input). Same short-context rates as 6.2-astra.
+  // Above 272K input tokens the whole request bills at the long tier (16 / 60; its cached
+  // input, 0.80, is left to the input-rate fallback like every non-Anthropic tier).
+  'openai:gpt-6.3-astra':                 {
+    input: 8.00, output: 40.00, cache_read: 0.40,
+    long_prompt: { threshold_tokens: 272_000, input: 16.00, output: 60.00 },
+  },
   // gpt-6.1-terra: list rate from developers.openai.com/api/docs/models/gpt-6.1-terra
   // (checked 2026-12-01; standard tier + cached input).
   'openai:gpt-6.1-terra':                 { input:  1.00, output:  5.00, cache_read: 0.05 },

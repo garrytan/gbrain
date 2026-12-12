@@ -212,11 +212,11 @@ const EV_LEGACY_PRE_CACHE = makeEvent({
   cacheStatus: 'unknown-legacy',
 });
 
-export const WAVE1B_FIXTURES_SHA256 = '02cc2b46ef0dc96adf33a737fe765f293b03e00c37352b25fec0c14730940576';
+export const WAVE1B_FIXTURES_SHA256 = '45ebee6c99fb28435ca84ad9056d96ddefba42d6de60f7629ba5fa2ab00605ea';
 
 export const WAVE1B_FIXTURES = {
   contract_version: 'v1' as const,
-  pricing_version: '2026-12-09.v1' as const,
+  pricing_version: '2026-12-12.v1' as const,
   canonical_pricing_subset: {
     'anthropic:claude-opus-5-5': {
       input: 4,
@@ -259,7 +259,7 @@ export const WAVE1B_FIXTURES = {
       name: 'opus_5_5_ghome_client_measured_cache',
       event: EV_OPUS_GHOME,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'priced' as const,
         rates_per_mtok: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
         input_cost_usd: 0.04,
@@ -273,7 +273,7 @@ export const WAVE1B_FIXTURES = {
       name: 'haiku_5_5_exact_100k_threshold_stays_base_tier',
       event: EV_HAIKU_BASE,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'priced' as const,
         rates_per_mtok: { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
         input_cost_usd: 0.002,
@@ -287,7 +287,7 @@ export const WAVE1B_FIXTURES = {
       name: 'haiku_5_5_above_100k_uses_long_prompt_tier_claude_code_harness',
       event: EV_HAIKU_LONG_CC,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'priced' as const,
         rates_per_mtok: { input: 0.5, output: 2.5, cache_read: 0.05, cache_write: 0.625 },
         input_cost_usd: 0.0125,
@@ -301,7 +301,7 @@ export const WAVE1B_FIXTURES = {
       name: 'unknown_model_returns_null_cost_never_zero',
       event: EV_UNKNOWN,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'unknown' as const,
         rates_per_mtok: null,
         input_cost_usd: null,
@@ -315,7 +315,7 @@ export const WAVE1B_FIXTURES = {
       name: 'free_local_provider_returns_zero_cost_free_status',
       event: EV_FREE_LOCAL,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'free' as const,
         rates_per_mtok: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
         input_cost_usd: 0,
@@ -329,7 +329,7 @@ export const WAVE1B_FIXTURES = {
       name: 'legacy_pre_cache_row_unknown_legacy_markers',
       event: EV_LEGACY_PRE_CACHE,
       expected: {
-        pricing_version: '2026-12-09.v1',
+        pricing_version: '2026-12-12.v1',
         pricing_status: 'priced' as const,
         rates_per_mtok: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
         input_cost_usd: 0.024,
@@ -380,7 +380,7 @@ export const WAVE1B_FIXTURES = {
     summary_with_unknown_model: {
       ok: true,
       contract_version: 'v1',
-      pricing_version: '2026-12-09.v1',
+      pricing_version: '2026-12-12.v1',
       summary: {
         days: 30,
         timeZone: 'UTC',
@@ -441,7 +441,7 @@ export const WAVE1B_FIXTURES = {
     status: {
       ok: true,
       contract_version: 'v1',
-      pricing_version: '2026-12-09.v1',
+      pricing_version: '2026-12-12.v1',
       schema_version: 1,
       db_path: '$GBRAIN_HOME/.gbrain/usage.sqlite',
       harnesses: {
