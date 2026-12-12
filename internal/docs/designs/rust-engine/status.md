@@ -73,14 +73,14 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 
 | Part | Pull request | State | Date | What |
 |---|---|---|---|---|
-| 1 of 9 | #10877 | merged (53933ccc45ff) | 2026-12-02 | Rust store core brought up to date |
-| 2 to 4 of 9 | #10934 | merged (5c655c04178a) | 2026-12-05 | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
-| 5 of 9 | #11311 | merged (e36cf723f53e) | 2026-12-09 | Typed storage operations and explicit Rust capability boundaries |
-| fix, no part number | #11324 | merged (74678105be67) | 2026-12-10 | Rust temporal relationships stay current when links change (its PR body names no part) |
-| 6a of 9 | #11343 | merged (dc7d00abb86f) | 2026-12-10 | Rust serves diagnostics and source maintenance (builds on part 5; its PR body leaves remote MCP access to part 6b) |
-| 6b of 9 | #11378 | merged (d61ec4d5f38a) | 2026-12-11 | Remote MCP callers can use a Rust brain, with the same access rules as Postgres |
-| 7a of 9 | #11384 | merged (141cf550acd2) | 2026-12-11 | Rust serves the fact and repair members with the same answers as PGLite and Postgres |
-| 7b of 9 | #11510 | open | - | Rust answers fact, repair, purge and write-journal requests the same way PGLite and Postgres do |
+| 1 of 9 (selected milestone; not every Rust PR is listed) | #10877 | merged (53933ccc45ff) | 2026-12-02 | Rust store core brought up to date |
+| 2 to 4 of 9 (selected milestone) | #10934 | merged (5c655c04178a) | 2026-12-05 | Keyword search, vector search and guest pages (Rust crates only; no TypeScript member changes) |
+| 5 of 9 (selected milestone) | #11311 | merged (e36cf723f53e) | 2026-12-09 | Typed storage operations and explicit Rust capability boundaries |
+| fix, no part number (selected milestone) | #11324 | merged (74678105be67) | 2026-12-10 | Rust temporal relationships stay current when links change (its PR body names no part) |
+| 6a of 9 (selected milestone) | #11343 | merged (dc7d00abb86f) | 2026-12-10 | Rust serves diagnostics and source maintenance (builds on part 5; its PR body leaves remote MCP access to part 6b) |
+| 6b of 9 (selected milestone) | #11378 | merged (d61ec4d5f38a) | 2026-12-11 | Remote MCP callers can use a Rust brain, with the same access rules as Postgres |
+| 7a of 9 (selected milestone) | #11384 | merged (141cf550acd2) | 2026-12-11 | Rust serves the fact and repair members with the same answers as PGLite and Postgres |
+| 7b of 9 (selected milestone) | #11510 | open | - | Rust answers fact, repair, purge and write-journal requests the same way PGLite and Postgres do |
 
 ## Latest eval gate file
 
@@ -92,18 +92,19 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 
 | Item | Source | Must be fixed | State |
 |---|---|---|---|
-| Vector search memory on ties: a small result limit does not bound memory when many chunks share one embedding | PR 10877 named deferrals | before any opt-in engine swap | fixed on master by PR 11087 (merged 2026-12-05) |
-| Page-body purge memory: a purge reads every text record of a source into memory, once per purged chunk | PR 10877 named deferrals | before any opt-in engine swap | fixed on master by PR 11109 (merged 2026-12-06) |
-| Must-fix findings on the open Rust PRs (label rust-engine: 11505, 11507, 11508, 11510, 11554) | their PR bodies, read 2026-12-12 | before each PR lands | none named open; the Gemini carbon and neon review result for part 7b (PR 11510) is not in its PR body: not checked |
+| Vector search memory on ties: a small result limit does not bound memory when many chunks share one embedding | PR 10877, selected section: named deferrals | before any opt-in engine swap | fixed on master by PR 11087 (merged 2026-12-05) |
+| Page-body purge memory: a purge reads every text record of a source into memory, once per purged chunk | PR 10877, selected section: named deferrals | before any opt-in engine swap | fixed on master by PR 11109 (merged 2026-12-06) |
+| Opt-in switch hold, issue [gbrain#11110](https://github.com/garrytan/gbrain/issues/11110): fix or accept the Rust store limits that the purge memory fix (PR 11109) disclosed | issue 11110, read 2026-12-12 | before the opt-in Rust engine swap ships | open (filed 2026-12-06, no update since): 6 follow-ups, each needs a fix with a failing-then-passing test or a written decision to keep it as a disclosed limit; the opt-in swap does not ship until the issue is closed |
+| Must-fix findings on the open Rust PRs (label rust-engine: 11505, 11507, 11508, 11510, 11554) | selected review sections of their PR bodies (review notes and receipts), read 2026-12-12; not a count of every finding | before each PR lands | none named open; the Gemini carbon and neon review result for part 7b (PR 11510) is not in its PR body: not checked. The open counts in the review findings table below are not must-fix items |
 
 ## Open review findings
 
 | Source | Open | Summary |
 |---|---:|---|
-| PR 10877 (merged) | 5 | Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore; whether later PRs fixed them: not checked |
-| PR 10934 (merged) | 7 | Final review: 0 blocking findings on the PR's own diff; 7 blocking-labelled findings in master files the PR did not change were deferred to their owners, plus 6 noted; whether later PRs fixed them: not checked |
-| PR 11510 (open, part 7b) | 4 | Should-fixes the PR body lists as not fixed here: F11, F12, F15, F16 |
-| PR 11507 (open) | 9 | Named follow-ups the PR body lists as not fixed here (text rules, vector stale flag, refusal order, pgvector version); its receipt shows 0 deferred |
-| PR 11508 (open) | 8 | Known differences and defects the PR body lists as not fixed here, one a master defect (tab in a link type) the outside read marked blocking and the lane ruled out of scope; its receipt shows 0 deferred |
-| PR 11554 (open) | 2 | Findings the PR body lists as not fixed here: countEmbeddingHeldPages has no Rust member; keyword search changes after addTag on every engine |
-| PR 11505 (open) | 3 | Non-blocking findings the PR body leaves as follow-ups on its final tree |
+| PR 10877 (merged), selected section: "Review findings this part does not fix (named deferrals)" | 5 | The section names 7 deferrals; 2 are since fixed on master (vector ties by PR 11087, purge memory by PR 11109), so 5 are counted: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore. Not counted: the same section's docs debt and 3 informational test gaps, and the 8 critical findings that the section "Deferred review findings from the extract-atoms work" says stay deferred on that branch. Whether later PRs fixed any of them: not checked |
+| PR 10934 (merged), selected section: "Master findings" | 6 | 6 findings that readers raised as CRITICAL, in 5 bullets, all in master files the PR did not change and deferred to master's owners (the PR's agent notes count 7). Not counted: the 7 lower items the same section lists as also noted, and the "Deferred findings" section (round 8's 7 informational findings, round-7 item W1 and earlier items; none a must-fix). The PR's own diff had 0 blocking findings. Whether later PRs fixed them: not checked |
+| PR 11510 (open, part 7b), selected section: "Listed should-fixes (not fixed here)" | 4 | F11, F12, F15, F16. Not counted: "Named limits" (12 bullets), "Notes" (8 bullets) and the 4 rows of the "D1 follow-up table" marked named follow-up |
+| PR 11507 (open), selected section: "Named follow-ups (not fixed here)" | 9 | Text rules, vector stale flag, refusal order, pgvector version and 5 more. Not counted: the 8 bullets of "Named losses". Its receipt shows 0 deferred |
+| PR 11508 (open), selected section: "Known differences and defects, not fixed here" | 8 | One is a master defect (tab in a link type) that the outside read marked blocking and the lane ruled out of scope. Not counted: the 5 bullets of "Not verified". Its receipt shows 0 deferred |
+| PR 11554 (open), selected sections: the finding in "Findings and corrections" and "Keyword search after addTag (not fixed here)" | 2 | countEmbeddingHeldPages has no Rust member; keyword search changes after addTag on every engine. Not counted: the 18 notes of "Follow-ups (not fixed here)" (8 from the final review passes, 10 from the second outside audit, not re-checked at the PR head) |
+| PR 11505 (open), selected section: "Agent notes", outside voice on the final tree | 3 | 3 non-blocking findings on the final tree, left as follow-ups. Not counted: the 8 bullets of "Follow-ups (not in this PR)", one of which names 18 untested differences |
