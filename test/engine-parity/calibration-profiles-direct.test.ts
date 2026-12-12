@@ -140,3 +140,50 @@ parityTest('purgeCalibrationProfilesByWave counts a wave on a dry run and delete
     expect(after.alice).toBeNull();
     return { dry, unknownDry, unknownReal, purged, again, after };
   });
+
+parityTest('getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then',
+  { methods: ['getLatestCalibrationProfile'] }, async (engine, backend) => {
+    await seed(engine, backend);
+    // Default source: two alias holders and a non-alias holder whose profile is the newest of all.
+    await put(engine, backend, profile({ holder: 'garry', generatedAt: T(1), modelId: 'alias-a-old' }));
+    await put(engine, backend, profile({ holder: 'garry-tan', generatedAt: T(3), modelId: 'alias-b-newest' }));
+    await put(engine, backend, profile({ holder: 'stranger', generatedAt: T(5), modelId: 'stranger-newest' }));
+    // src-a: the aliases tie on one instant, so the later insert (higher id) wins; the non-alias row is older.
+    await put(engine, backend, profile({ sourceId: 'src-a', holder: 'garry', generatedAt: T(6), modelId: 'tie-first' }));
+    await put(engine, backend, profile({ sourceId: 'src-a', holder: 'garry-tan', generatedAt: T(6), modelId: 'tie-second' }));
+    await put(engine, backend, profile({ sourceId: 'src-a', holder: 'stranger', generatedAt: T(2), modelId: 'src-a-stranger' }));
+    // src-b: only the first alias has a profile.
+    await put(engine, backend, profile({ sourceId: 'src-b', holder: 'garry', generatedAt: T(4), modelId: 'src-b-alias-a' }));
+    const get = async (spec: Parameters<BrainEngine['getLatestCalibrationProfile']>[0]) =>
+      shown(await served(() => engine.getLatestCalibrationProfile(spec)));
+    const aliases = ['garry', 'garry-tan'];
+    const out = {
+      anySource: await get({ holder: 'garry', holders: aliases }),
+      holderIgnored: await get({ holder: 'stranger', holders: aliases }),
+      noHolder: await get({ holders: aliases }),
+      reversed: await get({ holder: 'garry', holders: ['garry-tan', 'garry'] }),
+      duplicated: await get({ holder: 'garry', holders: ['garry', 'garry', 'garry-tan'] }),
+      defaultSource: await get({ holder: 'garry', holders: aliases, sourceId: 'default' }),
+      tie: await get({ holder: 'garry', holders: aliases, sourceId: 'src-a' }),
+      oneHolderAlias: await get({ holder: 'garry', holders: aliases, sourceId: 'src-b' }),
+      sourceIds: await get({ holder: 'garry', holders: aliases, sourceIds: ['default', 'src-b'] }),
+      noSourceIds: await get({ holder: 'garry', holders: aliases, sourceIds: [] }),
+      oneNameUsesHolder: await get({ holder: 'garry', holders: ['garry-tan'] }),
+      emptyListUsesHolder: await get({ holder: 'stranger', holders: [] }),
+      unknownAliases: await get({ holder: 'garry', holders: ['nobody', 'nobody-else'] }),
+    };
+    expect(out.anySource?.model_id).toBe('tie-second');
+    expect(out.holderIgnored?.model_id).toBe('tie-second');
+    expect(out.noHolder?.model_id).toBe('tie-second');
+    expect(out.reversed?.model_id).toBe('tie-second');
+    expect(out.duplicated?.model_id).toBe('tie-second');
+    expect(out.defaultSource?.model_id).toBe('alias-b-newest');
+    expect(out.tie?.model_id).toBe('tie-second');
+    expect(out.oneHolderAlias?.model_id).toBe('src-b-alias-a');
+    expect(out.sourceIds?.model_id).toBe('src-b-alias-a');
+    expect(out.noSourceIds).toBeNull();
+    expect(out.oneNameUsesHolder?.model_id).toBe('tie-first');
+    expect(out.emptyListUsesHolder?.model_id).toBe('stranger-newest');
+    expect(out.unknownAliases).toBeNull();
+    return out;
+  });
