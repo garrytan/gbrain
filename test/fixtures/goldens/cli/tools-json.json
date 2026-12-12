@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 352363,
+    "stdoutSha256": "1e849da2083f8d680e3721c7664eb3929ffc4fc180611c4e5c0255fceb986249",
     "toolNames": [
       "remember",
       "entity",
@@ -239,7 +239,7 @@
     ],
     "tools": [
       {
-        "description": "Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
+        "description": "Save {fact, provenance, `entity`} or items[]. Skip no-change/meta. Update: new value + replaces. `status` write_pending: poll get_write_request.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,

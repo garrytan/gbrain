@@ -49,6 +49,7 @@ import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
+import { assertForcedFactsFenceUnchanged } from '../facts/preserve-put-fences.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
@@ -1238,6 +1239,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   }
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
+  const preserveRemoteFactsFence = row.authority.remote === true && row.operation === 'put_page' && projected && p.kind === undefined
+    && snapshot !== null && snapshot.page.deleted_at == null && !replacesTombstone && !bodyUnread(snapshot.page);
   const writer = replacesTombstone || ((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page'
     && (preparedIntent !== undefined || typeof p.expected_revision === 'string')) ? 'editing' : 'preserving';
   // #5969 (D3): only an ordinary put_page intent carries a timeline section; every other writer keeps the shared policy.
@@ -1245,8 +1248,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
   if (timelinePolicy && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: p, remote: row.authority.remote, writer,
     slug: row.slug, sourceId: row.source_id, content, prior: snapshot });
-  // #5567: database-only timeline rows are written back into the page before
-  // the no-op check, digest, rendering and chunking see the body.
+  // #5567: materialize database-only timeline rows before the no-op check, digest, rendering and chunking.
   if (projected && snapshot && !replacesTombstone && typeof content === 'string') {
     const parsed = parseMarkdown(content,row.slug);
     enterClaimStep(clock, 'materialize_timeline', undefined, 'db');
@@ -1254,8 +1256,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
   }
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
-  // Detect an exact canonical no-op before ingestion can invoke any provider.
-  // Revision/identity checks above still apply to stale identical replacements.
+  // Check exact no-ops after revision/identity checks and before ingestion can invoke a provider.
   if (snapshot && (snapshot.page.deleted_at != null) === targetDeleted && typeof content === 'string') {
     const incoming = parseMarkdown(content,row.slug,{ activePack });
     resolveParsedSubtype(incoming, snapshot.page);
@@ -1278,14 +1279,14 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const labelGuard = await privacyLabelGuard(engine, row, trust, snapshot?.page ?? null, storedTier, incoming);
   let heldLabels: HeldPrivacyLabels | null = null;
   const defaultSourceWriter = row.operation === 'restore_page' || row.operation === 'revert_version' ? null : await defaultSourceMemberWriter(engine, row.authority), defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter), ownerRewrite = ['put_page', 'edit_page', 'append_page'].includes(row.operation) ? await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page') : null;
-  // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
-  // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
+  // Reuse the publisher's locked read as the import base and one post-write read for verification, seal, core notice and receipt.
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const result = await importFromContent(engine, row.slug, content, {
     ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, restoreHeldRows: p.keep_hidden_rows === true || !await storedWriterReadsHeld(engine, row.authority), householdOwner: () => storedWriterReadsHeld(engine, row.authority), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
+    ...(preserveRemoteFactsFence ? { preserveRemoteFactsFence: true } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
     preserveGateMarkers: !row.authority.remote && (p.kind === 'managed_maintenance_page' || p.kind === 'managed_quarantine_clear'),
     forceRechunk: row.operation === 'restore_page' || row.operation === 'revert_version',
@@ -1341,6 +1342,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     },
       apply: async () => ({ status: 'duplicate', slug: duplicate.page.slug, duplicate_revision: duplicate.revision }) };
   }
+  if (preserveRemoteFactsFence && writer === 'preserving' && !ready.result.factsFencePreserved) await assertForcedFactsFenceUnchanged(engine, row, snapshot.page, ready.parsedPage);
   const tags = versionTags ?? [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage };
   const rendered = serializePageToMarkdown(renderedPage, tags);
@@ -1439,7 +1441,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     }
     const coreUsage = core?.usage();
     const gate = noop ? undefined : gateField(ready.result.gate, `p:${row.source_id}/${row.slug}`, null);
-    // #6722: a large or embed_skip page says what this write left its embedding in.
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
     return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
@@ -1450,7 +1451,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       ...sizeState,
       ...(ready.result.chunks === 0 && !projectionPending ? {chunk_skip_reason: noop ? 'write_skipped'
         : isEmbedSkipped(ready.parsedPage.frontmatter) || isQuarantined(ready.parsedPage.frontmatter) ? 'embed_skip' : 'empty_body'} : {}),
-      // #6259: say the gate hid the page, not only why it has no chunks.
+      ...(!noop && ready.result.factsFencePreserved ? { facts_fence_preserved: true } : {}), ...(!noop && ready.result.content_warning && !quarantineOutcome(ready.parsedPage.frontmatter) ? { content_warning: ready.result.content_warning } : {}),
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
       ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...fencesNormalized, ...fenceRepairOutcome,

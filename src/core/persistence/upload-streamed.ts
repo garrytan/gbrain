@@ -190,7 +190,8 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
       const final = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
       mutation.postimage = final;
       return { ...remoteLinkHint(row), status: prepared.noop ? 'skipped' : 'created_or_updated', slug: row.slug, source_id: row.source_id, noop: prepared.noop,
-        chunks: result.chunks, ...(prepared.noop ? {} : await sizeStateField(tx, row.source_id, row.slug, final?.page)) };
+        chunks: result.chunks, ...(prepared.noop ? {} : await sizeStateField(tx, row.source_id, row.slug, final?.page)),
+        ...(!prepared.noop && result.content_warning && !result.quarantined ? { content_warning: result.content_warning } : {}) };
     } };
   return mutation;
 }

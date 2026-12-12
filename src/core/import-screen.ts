@@ -40,6 +40,7 @@ import { CODE_FILE_MAX_BYTES, PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { sliceMemo } from './persistence/slice-memo.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold, READERS_FIX_EFFECT } from './persistence/readers-request.ts';
+import { buildContentWarningFromSanity, type ContentWarning } from './persistence/content-warning.ts';
 
 /** Largest Markdown page import admits: the Wave A ceiling (page-size-policy.ts). */
 export const MAX_FILE_SIZE = PAGE_MAX_BYTES;
@@ -128,6 +129,8 @@ export interface ContentDisposition {
   quarantined: boolean;
   flagged: boolean;
   flagReason?: 'markup_heavy' | 'oversized' | 'instruction_like';
+  /** Actionable content-sanity bloat warning for write receipts (never overwritten by write-gate markers). */
+  contentWarning?: ContentWarning;
   /** The write-gate assessment, when the caller passed `writeGate`. */
   gate: WriteGateAssessment | null;
   /** Records the gate's flag/quarantine receipt for the written page inside the publication transaction. */
@@ -172,6 +175,12 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   // default, or reject (throw → sync-failure) when the operator opts in.
   const junkDisposition = sanityCfg.junkDisposition;
   const sanityResult = await carryStoredQuarantineOverride(engine, parsed, assessImportSanity(parsed, sanityCfg, ctx.bodyBytes, ctx.defaultBytesBlock), { slug, sourceId, stripped: ctx.stripped });
+  const contentWarning = buildContentWarningFromSanity(sanityResult, {
+    disabled: sanityDisabled,
+    bytesWarn: sanityCfg.cs.bytes_warn,
+    bytesBlock: sanityCfg.cs.bytes_block,
+    defaultBytesBlock: ctx.defaultBytesBlock,
+  });
   if (!sanityDisabled && !sanityResult.shouldQuarantine && sanityResult.flag_reason !== 'oversized' && (parsed.frontmatter[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') {
     delete parsed.frontmatter[EMBED_SKIP_KEY];
     if ((parsed.frontmatter[CONTENT_FLAG_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') delete parsed.frontmatter[CONTENT_FLAG_KEY];
@@ -286,7 +295,8 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
     }
   }
   return {
-    quarantined: pageQuarantined, flagged: pageFlagged, ...(pageFlagReason ? { flagReason: pageFlagReason } : {}), gate,
+    quarantined: pageQuarantined, flagged: pageFlagged, ...(pageFlagReason ? { flagReason: pageFlagReason } : {}),
+    ...(contentWarning && !pageQuarantined ? { contentWarning } : {}), gate,
     persistReceipt: async (tx, page) => {
       // A page created by this write has a fresh id, so no receipt can name it yet (#6007: no delete on create).
       if (gate?.ran && page.existed) await clearStalePageGateReceipts(tx, { slug, sourceId: sourceId ?? 'default', contentHash: gate.contentHash });

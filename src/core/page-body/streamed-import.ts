@@ -494,7 +494,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     await segmentWriteScope(target, sourceId).then(writes => writes(exec => exec.sweepSegments({ pageId: applied.pageId }))).catch(() => undefined);
   };
   const imported: ImportResult = { slug, status: 'imported', chunks: prepared.rows.chunks,
-    ...(disposition.quarantined ? { quarantined: true } : {}), ...(disposition.flagged ? { flagged: true, flag_reason: disposition.flagReason } : {}),
+    ...(disposition.quarantined ? { quarantined: true } : {}), ...(disposition.flagged ? { flagged: true, flag_reason: disposition.flagReason } : {}), ...(disposition.contentWarning ? { content_warning: disposition.contentWarning } : {}),
     ...(disposition.gate ? { gate: disposition.gate } : {}), ...(typeWarning ? { type_warning: typeWarning } : {}) };
   if (opts.coordinated) {
     let applied: { pageId: number; complete: boolean } | null = null;

@@ -15,6 +15,7 @@ import { scanText } from '../secret-scan.ts';
 import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
+import { batchContentWarningNotice, parseContentWarning } from './content-warning.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -151,6 +152,8 @@ function pageEntry(result: PageResult): Record<string, unknown> {
       status: outcome.status, ...(typeof outcome.slug === 'string' && outcome.slug !== result.slug ? { duplicate_of: outcome.slug } : {}),
       ...(outcome.embedding_state !== undefined ? { embedding_state: outcome.embedding_state } : {}), ...warning,
       ...(outcome.fences_normalized ? { fences_normalized: outcome.fences_normalized } : {}),
+      ...(outcome.facts_fence_preserved ? { facts_fence_preserved: true } : {}),
+      ...(outcome.content_warning ? { content_warning: outcome.content_warning } : {}),
       ...(outcome.quarantined ? { quarantined: outcome.quarantined } : {}),
       ...(outcome.timeline_rows_removed ? { timeline_rows_removed: outcome.timeline_rows_removed } : {}),
       ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}) };
@@ -199,6 +202,11 @@ function batchReceipt(ctx: OperationContext, batchId: string, sourceId: string, 
   const hidden = pages.filter(page => page.quarantined);
   if (hidden.length) ctx.emitNotice?.(pageQuarantinedNotice(hidden.length === 1 ? String(hidden[0]!.slug) : `${hidden.length} pages (${hidden.slice(0, 3).map(page => page.slug).join(', ')}${hidden.length > 3 ? ', ...' : ''})`,
     hidden[0]!.quarantined as { reason: string; detail: string }, 'write'));
+  const warned = pages.flatMap(page => {
+    const warning = !page.quarantined ? parseContentWarning(page.content_warning) : null;
+    return warning ? [{ slug: String(page.slug), warning }] : [];
+  });
+  if (warned.length) ctx.emitNotice?.(batchContentWarningNotice(warned));
   return { batch_request_id: batchId, ...(clientRequestId ? { client_request_id: clientRequestId } : {}), source_id: sourceId, state, terminal: pending === 0, counts: { total: pages.length, committed, pending, failed },
     ...(retryAfterMs !== null ? { retry_after_ms: retryAfterMs } : {}), next, links, pages, ...(fences ? { fences_normalized: fences } : {}) };
 }

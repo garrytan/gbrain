@@ -42,7 +42,7 @@ const FENCE_PAIRS=[{begin:FACTS_FENCE_BEGIN,end:FACTS_FENCE_END},{begin:TAKES_FE
  * project nothing from it, so a real fence wrapped in code would silently
  * delete the rows it holds.
  */
-function quotedFenceRows(fields:Array<[FenceSection,string]>):{facts:Map<string,FenceSection>,takes:Map<string,FenceSection>} {
+export function quotedFenceRows(fields:Array<[FenceSection,string]>):{facts:Map<string,FenceSection>,takes:Map<string,FenceSection>} {
   const facts=new Map<string,FenceSection>(),takes=new Map<string,FenceSection>();
   for(const [section,field] of fields) for(const region of protectedRegions(field,FENCE_PAIRS).regions) {
     if(region.read) continue;

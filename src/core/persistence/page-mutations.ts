@@ -1,6 +1,7 @@
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
+import { pageContentWarningNotice, parseContentWarning } from './content-warning.ts';
 import { indexRestoredNotice } from './git-door.ts';
 import { fenceNormalizedNotice, type FencesNormalized } from '../fence-repair/report.ts';
 import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
@@ -247,6 +248,8 @@ export function emitFenceNotice(ctx: Pick<OperationContext, 'emitNotice'>, respo
   // #6259: a write the content-quality gate quarantined says so (`quarantined` plus one safety notice).
   const quarantined = response.quarantined as { reason: string; detail: string } | undefined;
   if (quarantined && slug) ctx.emitNotice?.(pageQuarantinedNotice(slug, quarantined, 'write'));
+  const contentWarning = !quarantined ? parseContentWarning(response.content_warning) : null;
+  if (contentWarning && slug) ctx.emitNotice?.(pageContentWarningNotice(slug, contentWarning));
   const restored = (response.persistence as { git_index_restored?: string[] } | undefined)?.git_index_restored;
   if (restored?.length) ctx.emitNotice?.(indexRestoredNotice(restored));
 }
