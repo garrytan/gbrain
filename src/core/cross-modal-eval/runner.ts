@@ -26,7 +26,7 @@ import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import {
   cacheBuckets, conservativeCapHoldMicros, evalChatCostMicros, extractChatUsageFromError,
-  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, type ChatCallUsage,
+  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, summarizeFailedCall, type ChatCallUsage,
 } from '../budget/chat-usage.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -134,7 +134,7 @@ export interface RunEvalOpts {
   canDispatch?: (slot: SlotConfig, context: { cycle: number; inputTokens: number }) => boolean;
   onCallSettled?: (event: {
     slot: SlotConfig; cycle: number; isRetry: boolean; reservedInputTokens: number;
-    usage?: ChatResult['usage']; unknownUsage: boolean; unbilled?: boolean;
+    usage?: ChatResult['usage']; unknownUsage: boolean; unbilled?: boolean; error?: unknown;
   }) => void;
 }
 
@@ -376,15 +376,16 @@ async function callSlot(
       return result;
     } catch (err) {
       const errUsage = extractChatUsageFromError(err);
-      const measuredIn = reportedInputTokens(errUsage);
-      if (!isRetry && measuredIn > 0) {
-        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, measuredIn));
+      const failed = summarizeFailedCall(err, slot.model, reservedInputTokens, callOpts.budgetedOutputTokens);
+      if (!isRetry && failed.maxReportedInputTokens > 0) {
+        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, failed.maxReportedInputTokens));
       }
       opts.onCallSettled?.({
         slot, cycle: opts.cycle, isRetry, reservedInputTokens,
         usage: errUsage ? { cache_read_tokens: 0, cache_creation_tokens: 0, ...errUsage } : undefined,
         unknownUsage: !knownChatUsage(errUsage),
         unbilled: isDefinitivelyUnbilledError(err),
+        error: err,
       });
       throw err;
     }
@@ -406,9 +407,10 @@ async function callSlot(
       const firstSafe = formatSafeSlotParseError(firstParseErr);
       const corrPrompt = buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions);
       const firstMeasured = reportedInputTokens(result.usage);
+      const baseMeasured = Math.max(firstMeasured, opts.measuredInputByModel.get(slot.model) ?? 0);
       const correctionInputTokens = Math.max(
         ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTextTokens(corrPrompt),
-        firstMeasured > 0 ? firstMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
+        baseMeasured > 0 ? baseMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
       );
       if (opts.abortSignal?.aborted || opts.canRetry?.(slot, {
         cycle: opts.cycle, correctionInputTokens, ...(firstMeasured > 0 ? { firstAttemptInputTokens: firstMeasured } : {}),
@@ -595,9 +597,12 @@ export function priceCrossModalCallMicros(model: string, usage?: ChatCallUsage |
 
 export function crossModalCapFloorMicros(
   slot: SlotConfig, maxTokens: number, reservedInputTokens: number,
-  usage?: ChatCallUsage | null, overrides?: PricingOverrides,
+  usage?: ChatCallUsage | null, overrides?: PricingOverrides, error?: unknown,
 ): number | null {
   const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
+  if (error !== undefined) {
+    return summarizeFailedCall(error, slot.model, reservedInputTokens, cap, overrides).totalCapMicros;
+  }
   return conservativeCapHoldMicros(slot.model, usage, reservedInputTokens, cap, overrides);
 }
 

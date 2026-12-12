@@ -257,7 +257,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
       const answer = await callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs });
-      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides).usd;
+      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);
@@ -313,7 +313,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
       const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
-      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides).usd;
+      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);

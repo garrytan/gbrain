@@ -256,9 +256,14 @@ export function estimateChatCallUsd(input: { model: string; inputTokens: number;
   return { ok: true, quote };
 }
 
-export function settleChatCallUsd(model: string, usage: ChatCallUsage | null | undefined, fallbackUsd: number, overrides?: PricingOverrides) {
+export function settleChatCallUsd(
+  model: string, usage: ChatCallUsage | null | undefined, fallbackUsd: number,
+  overrides?: PricingOverrides, reserved?: { inputTokens?: number; maxOutputTokens?: number },
+) {
   if (!knownChatUsage(usage)) {
-    const partial = usage ? conservativeCapHoldUsd(model, usage, 0, 0, overrides) : null;
+    const partial = usage
+      ? conservativeCapHoldUsd(model, usage, reserved?.inputTokens ?? 0, reserved?.maxOutputTokens ?? 0, overrides)
+      : null;
     return { usd: Math.max(fallbackUsd, partial ?? 0), estimated: true, source: 'fallback' as const };
   }
   return chatCallUsd(model, { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, ...cacheBuckets(usage) }, overrides);

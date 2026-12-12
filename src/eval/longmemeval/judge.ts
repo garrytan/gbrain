@@ -404,7 +404,9 @@ export async function judgeRow(
           const measuredProj = estimateJudgeCallUsd(ctx.model, s.reportedInputTokens, JUDGE_MAX_TOKENS, ctx.overrides);
           if (measuredProj !== null && (retryProjected === null || measuredProj > retryProjected)) retryProjected = measuredProj;
         }
-        const unknownFloor = s.knownCostUsd === null && !s.unbilled ? Math.max(holdUsd ?? 0, s.unknownHoldUsd) : 0;
+        const unknownFloor = s.unbilled ? 0
+          : s.unknownHoldUsd > 0 ? Math.max(s.knownCostUsd === null ? (holdUsd ?? 0) : 0, s.unknownHoldUsd)
+          : (s.knownCostUsd === null ? (holdUsd ?? 0) : 0);
         ctx.ledger.settleAttempt(holdUsd ?? 0, s.knownCostUsd, unknownFloor);
       },
     });

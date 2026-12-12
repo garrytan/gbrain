@@ -153,7 +153,19 @@ export function conservativeCapHoldUsd(
   return ceiling;
 }
 
-export function extractChatUsageFromError(err: unknown): ChatCallUsage | null {
+function collectErrorAttempts(err: unknown, seen = new Set<unknown>()): unknown[] {
+  if (!err || typeof err !== 'object' || seen.has(err)) return [err];
+  seen.add(err);
+  for (const layer of wrappedErrorLayers(err)) {
+    const errs = (layer as { errors?: unknown }).errors;
+    if (Array.isArray(errs) && errs.length > 0) {
+      return errs.flatMap(e => collectErrorAttempts(e, seen));
+    }
+  }
+  return [err];
+}
+
+function extractSingleErrorUsage(err: unknown): ChatCallUsage | null {
   for (const layer of wrappedErrorLayers(err)) {
     const rec = layer as Record<string, unknown>;
     const data = rec.data as Record<string, unknown> | undefined;
@@ -167,7 +179,7 @@ export function extractChatUsageFromError(err: unknown): ChatCallUsage | null {
     const meta = rec.providerMetadata ?? data?.providerMetadata ?? resp?.providerMetadata;
     const n = normalizeChatSdkUsage(rawUsage, meta);
     const hasReportedCount = n.totalInputTokens > 0 || n.outputTokens > 0 || n.cacheReadTokens > 0 || n.cacheWriteTokens > 0;
-    if (n.unknownUsage && !hasReportedCount && !('unknown_usage' in (rawUsage as Record<string, unknown>))) continue;
+    if (n.unknownUsage && !hasReportedCount && !('unknown_usage' in rawRec)) continue;
     const rawUnknown = (rawUsage as { unknown_usage?: unknown }).unknown_usage === true;
     const ttl = (rawUsage as { cache_write_ttl?: unknown }).cache_write_ttl;
     return {
@@ -183,11 +195,91 @@ export function extractChatUsageFromError(err: unknown): ChatCallUsage | null {
   return null;
 }
 
-export function isDefinitivelyUnbilledError(err: unknown): boolean {
-  if (extractChatUsageFromError(err)) return false;
+function isSingleErrorDefinitivelyUnbilled(err: unknown): boolean {
+  if (extractSingleErrorUsage(err)) return false;
+  let sawUnbilled = false;
   for (const layer of wrappedErrorLayers(err)) {
     const status = numericStatusOf(layer);
-    if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 499) return true;
+    if (status === undefined) continue;
+    if (status >= 400 && status < 500 && status !== 408 && status !== 499) sawUnbilled = true;
+    else return false;
   }
-  return false;
+  return sawUnbilled;
+}
+
+function addUsageTotals(total: ChatCallUsage | null, next: ChatCallUsage): ChatCallUsage {
+  if (!total) return { ...next };
+  const merged: ChatCallUsage = {
+    input_tokens: reportedInputTokens(total) + reportedInputTokens(next),
+    output_tokens: reportedOutputTokens(total) + reportedOutputTokens(next),
+  };
+  for (const k of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
+    const sum = (total[k] ?? 0) + (next[k] ?? 0);
+    if (sum > 0 || total[k] !== undefined || next[k] !== undefined) merged[k] = sum;
+  }
+  const ttl = next.cache_write_ttl ?? total.cache_write_ttl;
+  if (ttl) merged.cache_write_ttl = ttl;
+  if (total.unknown_usage || next.unknown_usage) merged.unknown_usage = true;
+  return merged;
+}
+
+export interface FailedCallSummary {
+  usage: ChatCallUsage | null;
+  unbilled: boolean;
+  hasUnknownAttempt: boolean;
+  knownCostUsd: number | null;
+  unknownHoldUsd: number;
+  totalCapMicros: number | null;
+  maxReportedInputTokens: number;
+}
+
+export function summarizeFailedCall(
+  err: unknown, modelId: string, reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
+): FailedCallSummary {
+  const parsed = collectErrorAttempts(err).map(a => ({ err: a, usage: extractSingleErrorUsage(a) }));
+  let usage: ChatCallUsage | null = null;
+  let unbilled = parsed.length > 0;
+  let hasUnknownAttempt = false;
+  let knownCostUsd: number | null = 0;
+  let unknownHoldUsd = 0;
+  let totalCapMicros: number | null = 0;
+  const maxReportedInputTokens = parsed.reduce((m, p) => Math.max(m, reportedInputTokens(p.usage)), 0);
+  const inputFloor = Math.max(reservedInputTokens, maxReportedInputTokens);
+  for (const { err: a, usage: u } of parsed) {
+    if (u) usage = addUsageTotals(usage, u);
+    if (knownChatUsage(u)) {
+      unbilled = false;
+      const usd = evalChatCostUsd(modelId, u.input_tokens, u.output_tokens, overrides, cacheBuckets(u));
+      const micros = evalChatCostMicros(modelId, u.input_tokens, u.output_tokens, overrides, cacheBuckets(u));
+      if (usd === null || micros === null) { knownCostUsd = null; totalCapMicros = null; hasUnknownAttempt = true; }
+      else { if (knownCostUsd !== null) knownCostUsd += usd; if (totalCapMicros !== null) totalCapMicros += micros; }
+      continue;
+    }
+    if (!u && isSingleErrorDefinitivelyUnbilled(a)) continue;
+    unbilled = false;
+    hasUnknownAttempt = true;
+    const holdUsd = conservativeCapHoldUsd(modelId, u, inputFloor, budgetedOutputTokens, overrides);
+    const holdMicros = conservativeCapHoldMicros(modelId, u, inputFloor, budgetedOutputTokens, overrides);
+    if (holdUsd === null || holdMicros === null) { knownCostUsd = null; totalCapMicros = null; }
+    else { unknownHoldUsd += holdUsd; if (totalCapMicros !== null) totalCapMicros += holdMicros; }
+  }
+  if (usage && hasUnknownAttempt) usage = { ...usage, unknown_usage: true };
+  return { usage, unbilled, hasUnknownAttempt, knownCostUsd, unknownHoldUsd, totalCapMicros, maxReportedInputTokens };
+}
+
+export function extractChatUsageFromError(err: unknown): ChatCallUsage | null {
+  let total: ChatCallUsage | null = null;
+  let hasUnknownBilled = false;
+  for (const a of collectErrorAttempts(err)) {
+    const u = extractSingleErrorUsage(a);
+    if (u) total = addUsageTotals(total, u);
+    else if (!isSingleErrorDefinitivelyUnbilled(a)) hasUnknownBilled = true;
+  }
+  if (total && hasUnknownBilled) total = { ...total, unknown_usage: true };
+  return total;
+}
+
+export function isDefinitivelyUnbilledError(err: unknown): boolean {
+  const attempts = collectErrorAttempts(err);
+  return attempts.length > 0 && attempts.every(isSingleErrorDefinitivelyUnbilled);
 }

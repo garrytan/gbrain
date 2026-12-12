@@ -495,4 +495,169 @@ describe('daily repair and people caps', () => {
     expect(unknownRes.spentUsd).toBeGreaterThan(0.1);
     expect(calls).toBe(1);
   });
+
+  test('daily repair partial long-tier usage retains reserved output ceiling and blocks follow-up call', async () => {
+    const partialHaiku = { ...usage(100_001, 0), unknown_usage: true };
+    expect(settleChatCallUsd(haiku, partialHaiku, 0.011548, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+      .toBeCloseTo((100_001 * 0.5 + 4_096 * 2.5) / 1e6, 10);
+    const partialAstra = { input_tokens: 300_000, output_tokens: 0, unknown_usage: true };
+    expect(settleChatCallUsd(astra, partialAstra, 2.16, undefined, { inputTokens: 250_000, maxOutputTokens: 4_000 }).usd)
+      .toBeCloseTo(5.04, 10);
+
+    // End-to-end through runTier3: partial Haiku 100,001 input without output must hold
+    // 100,001 * $0.50/1M ($0.0500005) + reserved maxOutputTokens * $2.50/1M (>= $0.0525),
+    // exhausting a $0.052 daily cap so a second page is blocked before dispatch.
+    const fixed = `${header}\n| 1 | partial-cap-a | fact | 0.8 | private | low | 2026-02-01 |  |  |  |`;
+    const ledger = dailyLedger(engine, FENCE_REPAIR_LEDGER, { now: () => new Date('2026-12-20T12:00:00Z') });
+    const runWithCap = async (claim: string) => {
+      const slug = `test/fence-${claim}`;
+      const page = {
+        compiled_truth: `<!--- gbrain:facts:begin -->\n${header}\n| 1 | ${claim} | fact | 0.8 | private | low | 2026-02-01 |\n<!--- gbrain:facts:end -->\n`,
+        timeline: '',
+      };
+      const target = {
+        mode: 'db', sourceId: 'default', key: slug, slug, path: null, sourcePath: null, page, content: null,
+        before: pageSha(page), snapshot: null, hold: null, ctx: { pageVisibility: 'private' },
+      } as FenceTarget;
+      const analysis = await analyzeFences(engine, target, { pageId: null });
+      if (analysis.status !== 'llm') throw new Error(`unexpected fixture analysis: ${analysis.status}`);
+      return runTier3(target, analysis, incarnation, {
+        ledger, store: attemptStore(engine), model: haiku, capSource: 'user',
+        perPageUsd: 1, perDayUsd: 0.052, timeoutMs: 30_000, now: () => new Date('2026-12-20T12:00:00Z'),
+      });
+    };
+    __setChatTransportForTests(async () => { calls++; return reply(haiku, fixed, partialHaiku); });
+    const first = await runWithCap('partial-cap-a');
+    expect(first.ok).toBe(true);
+    expect(first.spentUsd).toBeGreaterThan(0.052);
+    const second = await runWithCap('partial-cap-b');
+    expect(second).toMatchObject({ ok: false, reason: 'budget_exhausted', spentUsd: 0 });
+    expect(calls).toBe(1);
+  });
 });
+
+test('SDK RetryError.errors accounts for mixed 503+429, earlier usage, and multiple billed attempts under judgeRow cap', async () => {
+  const longRow = { ...row, hypothesis: 'x'.repeat(1_200_000) };
+  // 1A: billed 503 followed by terminal 429 without usage must NOT be treated as unbilled.
+  let c1 = 0;
+  const l1 = new BudgetLedger(5.0, null);
+  const out1 = await judgeRow(longRow, {
+    model: astra, ledger: l1, configHashFor: () => 'retry-1a', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      c1++;
+      const err503 = Object.assign(new Error('upstream 503'), { status: 503 });
+      const err429 = Object.assign(new Error('rate limit 429'), { status: 429 });
+      throw Object.assign(new Error('Failed after 2 attempts: rate limit 429'), {
+        name: 'AI_RetryError', lastError: err429, errors: [err503, err429],
+      });
+    },
+  });
+  expect(out1.judge_error).toBe('rate_limit');
+  expect(c1).toBe(1);
+  expect(l1.unknownHoldUsd).toBeGreaterThanOrEqual(4.8);
+
+  // 1B: billed 503 carrying exact 300k usage followed by terminal 429 preserves $4.80 and stops retry.
+  let c2 = 0;
+  const l2 = new BudgetLedger(5.0, null);
+  await judgeRow(longRow, {
+    model: astra, ledger: l2, configHashFor: () => 'retry-1b', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      c2++;
+      const err503 = Object.assign(new Error('upstream 503'), { status: 503, usage: usage(300_000, 0) });
+      const err429 = Object.assign(new Error('rate limit 429'), { status: 429 });
+      throw Object.assign(new Error('Failed after 2 attempts: rate limit 429'), {
+        name: 'AI_RetryError', lastError: err429, errors: [err503, err429],
+      });
+    },
+  });
+  expect(c2).toBe(1);
+  expect(l2.actualUsd).toBeCloseTo(4.8, 10);
+
+  // 1C: two billed 503 attempts in one SDK RetryError hold 2x reservations, stopping a 3rd call under $10 cap.
+  let c3 = 0;
+  const l3 = new BudgetLedger(10.0, null);
+  await judgeRow(longRow, {
+    model: astra, ledger: l3, configHashFor: () => 'retry-1c', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      c3++;
+      const a = Object.assign(new Error('timeout 503 a'), { status: 503 });
+      const b = Object.assign(new Error('timeout 503 b'), { status: 503 });
+      throw Object.assign(new Error('Failed after 2 attempts: timeout'), {
+        name: 'AI_RetryError', lastError: b, errors: [a, b],
+      });
+    },
+  });
+  expect(c3).toBe(1);
+  expect(l3.unknownHoldUsd).toBeGreaterThanOrEqual(9.6);
+
+  // 1D: two short-tier 150k Astra attempts in one RetryError settle at 2x $1.20 = $2.40 (not 300k long tier $4.80).
+  const l4 = new BudgetLedger(10.0, null);
+  await judgeRow({ ...row, hypothesis: 'short' }, {
+    model: astra, ledger: l4, configHashFor: () => 'retry-1d', retries: 0, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      const a = Object.assign(new Error('503 a'), { status: 503, usage: usage(150_000, 0) });
+      const b = Object.assign(new Error('503 b'), { status: 503, usage: usage(150_000, 0) });
+      throw Object.assign(new Error('Failed after 2 attempts: 503'), { name: 'AI_RetryError', lastError: b, errors: [a, b] });
+    },
+  });
+  expect(l4.actualUsd).toBeCloseTo(2.4, 10);
+  expect(l4.unknownHoldUsd).toBe(0);
+
+  // 1E: mixed billed 300k + unknown 503 in one RetryError records both $4.80 actual and >=$4.80 unknown hold.
+  const l5 = new BudgetLedger(12.0, null);
+  await judgeRow(longRow, {
+    model: astra, ledger: l5, configHashFor: () => 'retry-1e', retries: 0, backoffMs: 0, sleep: async () => {},
+    client: async () => {
+      const a = Object.assign(new Error('503 a'), { status: 503, usage: usage(300_000, 0) });
+      const b = Object.assign(new Error('503 b'), { status: 503 });
+      throw Object.assign(new Error('Failed after 2 attempts: 503'), { name: 'AI_RetryError', lastError: b, errors: [a, b] });
+    },
+  });
+  expect(l5.actualUsd).toBeCloseTo(4.8, 10);
+  expect(l5.unknownHoldUsd).toBeGreaterThanOrEqual(4.8);
+});
+
+test('cross-modal cycle 2 unknown usage retains cycle 1 measured floor plus correction suffix and blocks above cap', async () => {
+  const failJson = JSON.stringify({ scores: { QUALITY: { score: 5, feedback: 'needs work' } }, improvements: ['fix'] });
+  const batchPath = join(dir, 'cycle2-unknown-corr.jsonl');
+  writeFileSync(batchPath, JSON.stringify({ ...row, question_id: 'q0', hypothesis: 'dense' }));
+  // Cycle 1: 3 slots return valid failing score at 100,000 Haiku tokens ($0.010 each = $0.030).
+  // Cycle 2: 3 slots return malformed output with unknown usage (holds $0.0105 each = $0.0315).
+  // Total = $0.0615. Under --max-usd 0.08, remaining $0.0185 would admit a short-tier correction
+  // (~$0.0105) if the historical 100k floor + suffix were dropped, but long-tier (>100k = $0.0525+) must be rejected.
+  __setChatTransportForTests(async () => {
+    calls++;
+    if (calls <= 3) return reply(haiku, failJson, usage(100_000, 0));
+    return reply(haiku, 'bad', { ...usage(0), unknown_usage: true });
+  });
+  const code = await runEvalCrossModal([
+    '--batch', batchPath, '--output', join(dir, 'summary-c2-unknown.json'), '--max-usd', '0.08', '--concurrent', '1',
+    '--limit', '1', '--dimensions', 'QUALITY', '--cycles', '2', '--max-tokens', '1000',
+    '--slot-a-model', haiku, '--slot-b-model', haiku, '--slot-c-model', haiku,
+  ], { useConfiguredGateway: true });
+  expect(code).toBe(2);
+  expect(calls).toBe(6);
+});
+
+test('takes-quality cycle 2 unknown usage adds correction suffix to cycle 1 measured floor and blocks above cap', async () => {
+  const takesLow = JSON.stringify({ scores: Object.fromEntries(RUBRIC_DIMENSIONS.map(k => [k, { score: 5 }])), improvements: ['more detail'] });
+  let step = 0;
+  // Cycle 1 (2 slots): valid low scores at 100,000 Haiku tokens ($0.010 each = $0.020).
+  // Cycle 2 (2 slots): malformed outputs with unknown usage (holds 100k + 4096 out at short tier = $0.012048 each = $0.024096).
+  // Spent + held = $0.044096. Under budgetUsd 0.075, remaining $0.030904 fits a 100k short-tier correction ($0.012048),
+  // but 100,000 + correction suffix crosses >100k into long tier ($0.06024+) and must be skipped before dispatch.
+  __setChatTransportForTests(async () => {
+    step++;
+    if (step <= 2) return reply(haiku, takesLow, usage(100_000, 0));
+    return reply(haiku, 'bad', { ...usage(0), unknown_usage: true });
+  });
+  const engine = {
+    getConfig: async () => null,
+    executeRaw: async () => [{ claim: 'short', kind: 'fact', holder: 'world', weight: 1 }],
+  } as unknown as BrainEngine;
+  const res = await runTakes(engine, { models: [haiku, haiku], budgetUsd: 0.075, cycles: 2 });
+  expect(res.receipt.cycles_run).toBe(2);
+  expect(step).toBe(4);
+  expect(res.receipt.corrections?.map(c => c.skipped_reason)).toEqual(['budget', 'budget']);
+});
+

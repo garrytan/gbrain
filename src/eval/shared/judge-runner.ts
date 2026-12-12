@@ -26,8 +26,8 @@
 import type { ChatOpts, ChatResult } from '../../core/ai/gateway.ts';
 import { canonicalLookup } from '../../core/model-pricing.ts';
 import {
-  cacheBuckets, conservativeCapHoldUsd, evalChatCostUsd, extractChatUsageFromError,
-  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, type ChatCallUsage,
+  cacheBuckets, conservativeCapHoldUsd, evalChatCostUsd, knownChatUsage,
+  reportedInputTokens, summarizeFailedCall, type ChatCallUsage,
 } from '../../core/budget/chat-usage.ts';
 import { overrideFor, type PricingOverrides } from '../../core/budget/reservation-cost.ts';
 
@@ -141,29 +141,48 @@ export function isJudgeModelPriced(model: string, overrides?: PricingOverrides):
  * failure — every path returns a `JudgeOutcome`. Only the caller's
  * `AbortSignal` (already-aborted) or a bug in `parse` can surface as a throw.
  */
+function accumulateUsage(target: JudgeUsage, src: ChatCallUsage): void {
+  target.input_tokens += src.input_tokens;
+  target.output_tokens += src.output_tokens;
+  for (const key of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
+    if (src[key]) target[key] = (target[key] ?? 0) + src[key];
+  }
+  if (src.cache_write_ttl) target.cache_write_ttl = src.cache_write_ttl;
+}
+
 function settleAttemptAccounting(
   opts: RunJudgeOpts, usage: JudgeUsage, attemptUsage: JudgeUsage | null | undefined,
-  err?: unknown,
 ): { cost: number | null; markUnknown: boolean; settlement: JudgeAttemptSettlement } {
   const estIn = opts.estimatedInputTokens ?? 0;
   if (knownChatUsage(attemptUsage)) {
-    usage.input_tokens += attemptUsage.input_tokens;
-    usage.output_tokens += attemptUsage.output_tokens;
-    for (const key of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
-      if (attemptUsage[key]) usage[key] = (usage[key] ?? 0) + attemptUsage[key];
-    }
-    if (attemptUsage.cache_write_ttl) usage.cache_write_ttl = attemptUsage.cache_write_ttl;
+    accumulateUsage(usage, attemptUsage);
     const cost = judgeCallCostUsd(opts.model, attemptUsage, opts.overrides);
     const hold = cost === null ? (conservativeCapHoldUsd(opts.model, attemptUsage, estIn, opts.maxTokens, opts.overrides) ?? 0) : 0;
     return { cost, markUnknown: false, settlement: { knownCostUsd: cost, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: attemptUsage.input_tokens } };
   }
-  if (err !== undefined && !attemptUsage) {
-    const unbilled = isDefinitivelyUnbilledError(err);
-    const hold = unbilled ? 0 : (conservativeCapHoldUsd(opts.model, null, estIn, opts.maxTokens, opts.overrides) ?? 0);
-    return { cost: unbilled ? 0 : null, markUnknown: false, settlement: { knownCostUsd: unbilled ? 0 : null, unknownHoldUsd: hold, unbilled, reportedInputTokens: 0 } };
-  }
   const hold = conservativeCapHoldUsd(opts.model, attemptUsage, estIn, opts.maxTokens, opts.overrides) ?? 0;
   return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: reportedInputTokens(attemptUsage) } };
+}
+
+function settleFailedAttemptAccounting(
+  opts: RunJudgeOpts, usage: JudgeUsage, err: unknown,
+): { cost: number | null; markUnknown: boolean; recordCost: boolean; settlement: JudgeAttemptSettlement } {
+  const failed = summarizeFailedCall(err, opts.model, opts.estimatedInputTokens ?? 0, opts.maxTokens, opts.overrides);
+  if (failed.usage) accumulateUsage(usage, failed.usage);
+  const hasKnown = failed.knownCostUsd !== null && (failed.knownCostUsd > 0 || !failed.hasUnknownAttempt);
+  const markUnknown = failed.hasUnknownAttempt && (failed.usage !== null || (failed.knownCostUsd ?? 0) > 0);
+  const cost = failed.unbilled ? 0 : (failed.hasUnknownAttempt || failed.knownCostUsd === null ? null : failed.knownCostUsd);
+  return {
+    cost,
+    markUnknown,
+    recordCost: failed.usage !== null || markUnknown,
+    settlement: {
+      knownCostUsd: failed.unbilled ? 0 : (hasKnown ? failed.knownCostUsd : null),
+      unknownHoldUsd: failed.unbilled ? 0 : failed.unknownHoldUsd,
+      unbilled: failed.unbilled,
+      reportedInputTokens: failed.maxReportedInputTokens,
+    },
+  };
 }
 
 export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
@@ -198,10 +217,9 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
         allowFallback: false,
       });
     } catch (err) {
-      const failedUsage = extractChatUsageFromError(err);
-      const { cost, markUnknown, settlement } = settleAttemptAccounting(opts, usage, failedUsage, err);
+      const { cost, markUnknown, recordCost, settlement } = settleFailedAttemptAccounting(opts, usage, err);
       if (markUnknown) usage.unknown_usage = true;
-      if (failedUsage || markUnknown) costUsd = costUsd === null || cost === null ? null : costUsd + cost;
+      if (recordCost) costUsd = costUsd === null || cost === null ? null : costUsd + cost;
       opts.onAttemptSettled?.(attempt, currentHold, settlement);
       currentHold = null;
       const cls = classifyJudgeTransportError(err);

@@ -207,7 +207,7 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
     return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
   }
   const answer = await askJudgment(input, { model, timeoutMs: opts.timeoutMs });
-  const actual = settleChatCallUsd(model, answer.result?.usage, estimate, opts.overrides).usd;
+  const actual = settleChatCallUsd(model, answer.result?.usage, estimate, opts.overrides, budget).usd;
   const settle = await ledger.settle(reserved.reservation.id, actual);
   const spent = settle.settled ? settle.actualUsd : actual;
   const done = await store.settled(claim);

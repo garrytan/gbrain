@@ -928,12 +928,14 @@ function makeBatchBudgetGate(
       remainingMicros -= micros;
       return true;
     },
-    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage, unbilled }) {
+    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage, unbilled, error }) {
       const reserved = estimateSlotCallMicros(slot, maxTokens, reservedInputTokens, overrides);
       if (reserved === null) return;
-      const settled = unknownUsage
-        ? (unbilled ? 0 : crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides))
-        : priceCrossModalCallMicros(slot.model, usage, overrides);
+      const settled = error !== undefined
+        ? crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides, error)
+        : unknownUsage
+          ? (unbilled ? 0 : crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides))
+          : priceCrossModalCallMicros(slot.model, usage, overrides);
       if (settled !== null && settled > reserved) remainingMicros -= settled - reserved;
     },
   });
