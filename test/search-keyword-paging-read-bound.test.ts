@@ -16,13 +16,14 @@ const QUERY = 'marigold ledger';
 const ctx = { remote: false } as unknown as OperationContext;
 
 /** `total` ranked keyword matches: page ids 1..total in rank order (score falls with the rank). */
-function rankedEngine(total: number, calls: number[] = []): BrainEngine {
+function rankedEngine(total: number, calls: number[] = [], lengths: number[] = []): BrainEngine {
   return {
     searchKeywordPages: async (_q: string, _o: unknown, page: { limit: number; offset?: number; after?: { score: number; page_id: number } }) => {
       const start = page.after ? page.after.page_id : page.offset ?? 0;
       calls.push(start);
       const rows: SearchResult[] = [];
       for (let id = start + 1; id <= Math.min(total, start + page.limit); id++) rows.push({ page_id: id, score: total - id + 1, slug: `notes/p${id}`, chunk_text: '' } as unknown as SearchResult);
+      lengths.push(rows.length);
       return rows;
     },
   } as unknown as BrainEngine;
@@ -127,5 +128,15 @@ describe('keyword paging read bound', () => {
     const calls: number[] = [];
     await readKeywordPage(rankedEngine(KEYWORD_COUNT_CAP * 3, calls), { query: QUERY, match: 'keyword' }, {}, { match: 'keyword', offset: 0, cursor: null }, 5, null, visibleOn(new Set()));
     expect(Math.max(...calls)).toBeLessThan(KEYWORD_COUNT_CAP + 6);
+  });
+
+  test('the bound counts raw rows read, not batch starts: a deep offset reads at most KEYWORD_COUNT_CAP rows before it stops', async () => {
+    const lengths: number[] = [];
+    const offset = KEYWORD_COUNT_CAP - 7;
+    const page = await readKeywordPage(rankedEngine(KEYWORD_COUNT_CAP * 3, [], lengths), { query: QUERY, match: 'keyword', limit: 5, offset },
+      {}, { match: 'keyword', offset, cursor: null }, 5, null, visibleOn(new Set()));
+    expect(lengths.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(KEYWORD_COUNT_CAP);
+    // The stop is a bound, not the end: the page still says there is more.
+    expect(page.meta.next).toBeDefined();
   });
 });
