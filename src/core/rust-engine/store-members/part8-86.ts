@@ -35,7 +35,7 @@ export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ pr
   checkTakePreimageRead(read);
   if (!read.gone.length && !read.incoming.length) return [];
   return storeCall({ member: 'readTakePreimages' }, () => brain.readTakePreimages({
-    pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ ...take })),
+    pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ row_num: take.row_num, claim: take.claim, kind: take.kind, holder: take.holder })),
   }));
 };
 
