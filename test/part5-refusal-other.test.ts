@@ -303,7 +303,7 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     }
   });
 
-  test('operation-level guards retain SQL results and named Rust losses', async () => {
+  test('operation-level guards retain SQL results and named Rust losses, and the claim-conflict sweep answers alike on all three engines', async () => {
     const selection = { source_id: 'default', created_before: new Date(0).toISOString(), classes: [], ids: null, ids_file: null, after: 0, undo: null };
     const row = { source_id: 'default', page_id: 1, content_hash: 'missing', extractor_version: 2, slug: 'missing', state: 'pending' } as ChronicleLedgerRow;
     for (const engine of [sql, postgres]) {
@@ -312,10 +312,19 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
       expect(await claimChronicleRow(engine, row)).toBeNull();
       expect((await runClaimConflicts(engine, { dryRun: true })).status).toBeDefined();
     }
+    // The claim-conflict sweep reads through typed members now, so the Rust engine answers it like the SQL engines.
+    // Earlier tests in this file add other sources to some brains only, so the compare is on the shared default source.
+    const conflictRun = async (engine: Parameters<typeof runClaimConflicts>[0]) => {
+      const run = await runClaimConflicts(engine, { dryRun: true });
+      return { status: run.status, warnings: run.warnings, default: run.sources.filter(entry => entry.source_id === 'default') };
+    };
+    const sqlConflicts = await conflictRun(sql);
+    expect(sqlConflicts).toEqual({ status: 'complete', warnings: [], default: [{ source_id: 'default', status: 'complete', pairs: [], proposals_written: 0, already_proposed: 0, deferred: 0 }] });
+    expect(await conflictRun(postgres)).toEqual(sqlConflicts);
+    expect(await conflictRun(rust.engine)).toEqual(sqlConflicts);
     expectRawSqlMember(await refusalOf(() => planWindow(rust.engine, selection, 1, null)), 'listOpenFactsWindow');
     expectRawSqlMember(await refusalOf(() => tightenDatabaseFacts(rust.engine, 'default', [])), 'tightenDatabaseFactVisibility');
     expectRawSqlMember(await refusalOf(() => claimChronicleRow(rust.engine, row)), 'chronicleStore');
-    expectRawSqlMember(await refusalOf(() => runClaimConflicts(rust.engine, { dryRun: true })), 'listActiveSourceIds');
   });
 
   test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {
