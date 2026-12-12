@@ -207,15 +207,15 @@ fn delivery_batch_outside_the_replay_window_is_unread_and_pruned() {
 }
 
 #[test]
-fn follow_sources_skip_archived_and_filter_by_both_lists() {
+fn enrollable_sources_skip_archived_and_filter_by_both_lists() {
     let b = brain("ssm-sources");
-    let all = b.list_shared_skill_follow_sources(None, None).unwrap();
+    let all = b.list_shared_skill_enrollable_sources(None, None).unwrap();
     assert_eq!(
         all,
         json!([{"id": "default", "incarnation": all[0]["incarnation"]}])
     );
     let none = b
-        .list_shared_skill_follow_sources(Some(&["other".to_string()]), None)
+        .list_shared_skill_enrollable_sources(Some(&["other".to_string()]), None)
         .unwrap();
     assert_eq!(none, json!([]));
 }

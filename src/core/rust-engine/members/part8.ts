@@ -72,7 +72,7 @@ export const PART8_MEMBERS = {
   leaveSharedSkillMember: 'persistence_journal',
   listSharedMemberMigrationRows: 'persistence_journal',
   listSharedSkillCatalogHeads: 'persistence_journal',
-  listSharedSkillFollowSources: 'persistence_journal',
+  listSharedSkillEnrollableSources: 'persistence_journal',
   lockSharedSkillBrainId: 'persistence_journal',
   readSharedSkillDeliveryBatch: 'persistence_journal',
   readSharedSkillMember: 'persistence_journal',
