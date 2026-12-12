@@ -19,9 +19,9 @@ export const getTags: StoreMember<[slug: string, opts?: GetTagsOpts], string[]> 
   // An id that names no source (an empty string) matches nothing in PGLite; the store would read it as "no scope".
   const sourceIds = namedSourceIds((scope.sourceIds as unknown[] | undefined)?.length ? (scope.sourceIds as unknown[]) : [scope.sourceId ?? 'default']);
   if (!sourceIds.length) return [];
-  const tags: string[] = await storeCall({ member: 'getTags', slug }, () =>
-    brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true }));
-  return tags.sort();
+  // The store already lists the tags in UTF-8 byte order, as PGLite does; `.sort()` would re-sort by UTF-16 code unit.
+  return await storeCall({ member: 'getTags', slug }, () =>
+    brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true })) as string[];
 };
 
 /** Removes the page's import-claimed tags that are not in `keep`; a missing page is no error. */
