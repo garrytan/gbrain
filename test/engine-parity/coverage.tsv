@@ -386,7 +386,7 @@ listHeldHomeRows	part7b_72	yes	1	no	yes	yes	serves
 listInlineVersionTexts	part7b_72	yes	2	no	yes	yes	serves
 listLiveEntityPages	part7b_72	yes	2	no	yes	yes	serves
 listLivePersonTitles	part7b_72	yes	1	no	yes	yes	serves
-listOrphanedFenceHoldRows	part7b_72	yes	1	no	yes	yes	serves
+listOrphanedFenceHoldRows	part7b_72	yes	2	no	yes	yes	serves
 listOrphanedFenceRows	part7b_72	yes	1	no	yes	yes	serves
 listPageAliasNames	part7b_72	yes	1	no	yes	yes	serves
 listPageStates	part7b_72	yes	1	no	yes	yes	serves
@@ -401,8 +401,8 @@ readPageKind	part7b_72	yes	1	no	yes	yes	serves
 readPageVersion	part7b_72	yes	1	no	yes	yes	serves
 readProposalTargetRevision	part7b_72	yes	1	no	yes	yes	serves
 readFactTrustTier	part7b_72	yes	2	no	yes	yes	serves
-readFenceHoldFiles	part7b_72	yes	1	no	yes	yes	serves
-readFenceOriginGone	part7b_72	yes	1	no	yes	yes	serves
+readFenceHoldFiles	part7b_72	yes	2	no	yes	yes	serves
+readFenceOriginGone	part7b_72	yes	2	no	yes	yes	serves
 readLiveFactRowTier	part7b_72	yes	2	no	yes	yes	serves
 readReviewAcceptedMark	part7b_72	yes	1	no	yes	yes	serves
 readRowTrustTier	part7b_72	yes	3	no	yes	yes	serves
@@ -874,7 +874,7 @@ readSyncAdmissionSettingRow	admission_setting_direct	yes	2	no	yes	yes	serves
 advanceSyncCheckpoint	source_checkpoint_direct	yes	2	no	yes	yes	serves
 listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
-listFenceHoldRows	fence_holds_direct	yes	5	no	yes	yes	serves
+listFenceHoldRows	fence_holds_direct	yes	7	no	yes	yes	serves
 lockGenerationKey	fence_holds_direct	yes	3	no	yes	yes	serves
 readFactPreimages	fact_preimages_direct	yes	8	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
@@ -888,7 +888,7 @@ readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	7	no	yes	yes	serves
 readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
-readLegacyClaimFingerprints	belief_tombstones_direct	yes	1	no	yes	yes	refuses:belief_ledger
+readLegacyClaimFingerprints	belief_tombstones_direct	yes	3	no	yes	yes	serves
 readLatestVersionId	version_purge_reads_direct	yes	5	no	yes	yes	serves
 stampVersionChangeReason	version_purge_reads_direct	yes	4	no	yes	yes	serves
 listPurgeVersionBodies	version_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -912,7 +912,7 @@ readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
-computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
+computeFactFingerprints	fact_write_reads_direct	yes	4	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -1256,13 +1256,13 @@ getPage	pages	yes	104	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	416	yes	yes	yes	serves
+putPage	pages	yes	418	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	117	yes	yes	yes	serves
+softDeletePage	pages	yes	118	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
