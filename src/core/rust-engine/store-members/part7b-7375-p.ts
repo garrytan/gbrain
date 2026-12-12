@@ -1,20 +1,17 @@
 /**
  * Part 7b (7.3 purge reads): the Rust store adapters for the members in engine-members/part7b-7375-p.ts, over the native
  * methods of facts/purge.rs, facts/repair.rs, facts/repair_applies.rs, repair_versions.rs, sources/archive.rs,
- * jobs/oauth_clients.rs and repair_scans.rs. An id list binds as `bigint[]` on the SQL engines, so an id that is not an
- * integer refuses rather than guess at its cast error. Provenance: store-members/{facts-repair,facts-purge,versions,
+ * jobs/oauth_clients.rs and repair_scans.rs. An id list binds as `bigint[]` on the SQL engines, so an id is checked as that
+ * cast reads it (pg-integer.ts). Provenance: store-members/{facts-repair,facts-purge,versions,
  * repair-applies,source-archive,cli-sources,belief-purge,repair-page-scans}.ts of origin/rust-engine/main.
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { FileTombstone, PurgedCandidateRow, SourceDeleteImpact, VersionReasonRow } from '../../engine-members/part7b-7375-p.ts';
+import { checkPgIntegers, checkPgIntegersTheStoreTakes, checkPgLimit, LARGEST_ROW_LIMIT } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { resolveRegclassName } from './regclass-names.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
-
-function wholeIds(member: string, ids: readonly number[] | null): void {
-  for (const id of ids ?? []) if (!Number.isSafeInteger(id)) refuseMember(member, 'a fact id that is not an integer');
-}
 
 export const listWithdrawalSlugs: Member<'listWithdrawalSlugs'> = (brain, sourceId, visibility, factHash, subject) =>
   storeCall({ member: 'listWithdrawalSlugs' }, () => brain.listWithdrawalSlugs({ sourceId, visibility, factHash, subject }));
@@ -22,9 +19,9 @@ export const listWithdrawalSlugs: Member<'listWithdrawalSlugs'> = (brain, source
 /** The store lists, for up to `limit` gone-page facts, whether a purge record is the evidence; this keeps the first `cap` and counts them as the SQL does. */
 export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = async (brain, sourceIds, cap) => {
   const m = 'countPurgedPageFacts';
-  if (!Number.isSafeInteger(cap) || cap + 1 < 0) refuseMember(m, 'a cap that is not an integer of -1 or more');
+  checkPgLimit(cap + 1);
   return storeCall({ member: m }, async () => {
-    const rows = (await brain.countPurgedPageFacts({ sourceIds, limit: cap + 1 })) as boolean[];
+    const rows = (await brain.countPurgedPageFacts({ sourceIds, limit: Math.min(cap + 1, LARGEST_ROW_LIMIT) })) as boolean[];
     const kept = rows.slice(0, Math.max(cap, 0));
     const evidenced = kept.filter(Boolean).length;
     return { evidenced, ambiguous: kept.length - evidenced, capped: rows.length > cap };
@@ -33,7 +30,7 @@ export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = async (brain
 
 /** `purged` reads the store's page-purge ledger, which `replayPagePurges` writes. */
 export const listPurgedPageFactCandidates: Member<'listPurgedPageFactCandidates'> = async (brain, sourceIds, ids) => {
-  wholeIds('listPurgedPageFactCandidates', ids);
+  checkPgIntegersTheStoreTakes('listPurgedPageFactCandidates', 'int8', 'serde', ...(ids ?? []));
   return storeCall({ member: 'listPurgedPageFactCandidates' }, async () => (await brain.listPurgedPageFactCandidates({ sourceIds, ids })) as PurgedCandidateRow[]);
 };
 
@@ -73,7 +70,7 @@ export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (bra
 };
 
 export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = async (brain, ids) => {
-  wholeIds('listActivePositionedFactIds', ids);
+  checkPgIntegers('int8', ...ids);
   return (await storeCall({ member: 'listActivePositionedFactIds' }, () => brain.listActivePositionedFactIds([...ids]))) as number[];
 };
 

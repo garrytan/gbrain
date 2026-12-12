@@ -12,12 +12,12 @@
  */
 import type { Part7b74DMembers } from '../../engine-members/part7b-74-d.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
+import { checkPgIntegers, checkPgLimit, LARGEST_ROW_LIMIT } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 
 type Member<K extends keyof Part7b74DMembers> = Part7b74DMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = async <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
-const whole = (member: string, id: number, what: string) => { if (!Number.isSafeInteger(id)) refuseMember(member, `${what} that is not an integer`); };
 
 /** One native read answers every pair under one snapshot: the pairs that name a live segmented page, once per pair, in order. */
 export const listSegmentedPageSlugs: Member<'listSegmentedPageSlugs'> = (brain, pages) => guarded(async () => {
@@ -35,10 +35,10 @@ export const listLiveSlugSources: Member<'listLiveSlugSources'> = (brain, slug, 
   storeCall({ member: 'listLiveSlugSources', slug }, () => brain.listLiveSlugSources({ slug, sourceIds: [...sourceIds] })));
 
 export const listRetainedVersionBodies: Member<'listRetainedVersionBodies'> = (brain, pageId, limit) => guarded(async () => {
-  whole('listRetainedVersionBodies', pageId, 'a page id');
-  whole('listRetainedVersionBodies', limit, 'a limit');
+  checkPgIntegers('int4', pageId);
+  checkPgLimit(limit);
   const rows: Array<{ id: number | string; compiled_truth: string }> = await storeCall({ member: 'listRetainedVersionBodies' }, () =>
-    brain.listRetainedVersionBodies({ pageId, limit }));
+    brain.listRetainedVersionBodies({ pageId, limit: Math.min(limit, LARGEST_ROW_LIMIT) }));
   return rows.map(row => ({ id: Number(row.id), compiled_truth: row.compiled_truth }));
 });
 
@@ -49,7 +49,7 @@ export const readPageSourcePath: Member<'readPageSourcePath'> = (brain, sourceId
 });
 
 export const readPageInlineBody: Member<'readPageInlineBody'> = (brain, pageId) => guarded(async () => {
-  whole('readPageInlineBody', pageId, 'a page id');
+  checkPgIntegers('int4', pageId);
   const row: { id: number | string; compiled_truth: string | null; timeline: string | null; body_storage: string | null } | null =
     await storeCall({ member: 'readPageInlineBody' }, () => brain.readPageInlineBody(pageId));
   return row === null || row === undefined ? null : { id: Number(row.id), compiled_truth: row.compiled_truth, timeline: row.timeline, body_storage: row.body_storage };
@@ -82,7 +82,7 @@ export const restoreUnwithdrawnFact: Member<'restoreUnwithdrawnFact'> = (brain, 
 });
 
 export const deleteOrphanedFenceHoldRow: Member<'deleteOrphanedFenceHoldRow'> = (brain, row) => guarded(async () => {
-  whole('deleteOrphanedFenceHoldRow', row.id, 'a hold row id');
+  checkPgIntegers('int8', row.id);
   return storeCall({ member: 'deleteOrphanedFenceHoldRow', sourceId: row.sourceId }, () => brain.deleteOrphanedFenceHoldRow({
     id: row.id, sourceId: row.sourceId, kind: row.kind, ownerKey: row.ownerKey, holdId: row.holdId,
   }));
