@@ -510,7 +510,7 @@ readHeldGenerationProposal	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readLastFinishedJobAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readOldestSyncHoldAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readRepairBusyRows	part7b_74_c2	yes	3	no	yes	yes	serves
-readReindexSpendInputs	part7b_74_c2	yes	1	no	yes	yes	serves
+readReindexSpendInputs	part7b_74_c2	yes	2	no	yes	yes	serves
 listFactRowsByIds	part7b_74_c2	yes	7	no	yes	yes	serves
 listSegmentedPageSlugs	part7b_74_d	yes	2	no	yes	yes	serves
 listLivePageIdsBySlugs	part7b_74_d	yes	1	no	yes	yes	serves
