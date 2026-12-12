@@ -27,6 +27,14 @@ Postgres arm: from this checkpoint on, the Postgres arm runs on the pinned image
 | logs/item8-green.log | 8fefb79af0 | 13 pass / 0 fail; Rust 11 equal, 0 refused, 0 diverged |
 | logs/item8-revert-red.log | 8fefb79af0 with `git diff e046d2830d 8fefb79af0 -- src rust` reversed | 0 pass / 13 fail; Rust 0/0/0 |
 
+Rerun on the pinned Postgres digest (484e8380, glibc 2.36), same trees and addon:
+
+| Log | Tree | Result |
+|---|---|---|
+| logs/item8-red-pin.log | as item8-red.log | 0 pass / 13 fail (11 `is not a function`); Rust 0/0/0 |
+| logs/item8-green-pin.log | 8fefb79af0 | 13 pass / 0 fail; Rust 11 equal, 0 refused, 0 diverged |
+| logs/item8-revert-red-pin.log | as item8-revert-red.log | 0 pass / 13 fail (11 `is not a function`); Rust 0/0/0 |
+
 The previous owner's red log (evidence-7, logs/item8-red.log) showed 0/12; the test file now has 13 tests
 (the includeMarked refusal unit test), so this red is 0/13.
 
