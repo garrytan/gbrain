@@ -81,9 +81,9 @@ use crate::error::{Result, StoreError};
 use crate::journal::RequestRecord;
 use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, scan_prefix};
-use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::persistence::read_counter;
+use crate::pg_input::no_nul_pg;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -680,14 +680,11 @@ impl Store {
     /// `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`.
     pub fn read_conversation_slot_value_hash(&self, a: &SlotValueArgs) -> Result<Value> {
         const OP: &str = "readConversationSlotValueHash";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", &a.source_id),
-                ("entitySlug", &a.entity_slug),
-                ("dimension", &a.dimension),
-            ],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.entity_slug.as_str(),
+            a.dimension.as_str(),
+        ])?;
         let at = parse_iso(&a.valid_from).ok_or_else(|| {
             StoreError::invalid(format!(
                 "{OP}: invalid input syntax for type timestamp with time zone: \"{}\"",
@@ -757,10 +754,12 @@ impl Store {
 
     /// `findSameClaimFenceRow(sourceId, slug, fact, source)`.
     pub fn find_same_claim_fence_row(&self, a: &SameClaimArgs) -> Result<Value> {
-        no_nul(
-            "findSameClaimFenceRow",
-            &[("sourceId", &a.source_id), ("slug", &a.slug)],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.slug.as_str(),
+            a.fact.as_str(),
+            a.source.as_deref().unwrap_or(""),
+        ])?;
         let Some(source) = a.source.as_deref() else {
             return Ok(Value::Null);
         };
@@ -782,7 +781,7 @@ impl Store {
     /// `findOntologyTwin(sourceId, slug, factId)`.
     pub fn find_ontology_twin(&self, a: &OntologyTwinArgs) -> Result<Value> {
         const OP: &str = "findOntologyTwin";
-        no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
+        no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
         let read = self.read()?;
         let Some(m) = fact_by_number(&*read, OP, "factId", a.fact_id)? else {
             return Ok(Value::Null);
@@ -880,6 +879,7 @@ impl Store {
 
     /// `readFactContext(sourceId, id)`: `{ context }` of the fact `id` of the source, null for none.
     pub fn read_fact_context(&self, a: &FactContextArgs) -> Result<Value> {
+        no_nul_pg(&[a.source_id.as_str()])?;
         let id = super::bigint("readFactContext", "id", a.id)?;
         let read = self.read()?;
         let Ok(id) = u64::try_from(id) else {

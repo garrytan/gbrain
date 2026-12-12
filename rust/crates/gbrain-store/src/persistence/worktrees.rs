@@ -1140,6 +1140,7 @@ impl Store {
     /// incarnation, the worktree's owner host and manifest, and the owner host's binding path. Any missing
     /// piece is no row.
     pub fn read_content_receipt_binding(&self, source_id: &str) -> Result<Option<Value>> {
+        crate::pg_input::no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let Some(source) = read_source(&*read, source_id)? else {
             return Ok(None);

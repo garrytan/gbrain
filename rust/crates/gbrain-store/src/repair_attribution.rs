@@ -288,6 +288,8 @@ impl Store {
         last: i64,
     ) -> Result<Value> {
         let table = checked_table(table)?;
+        let source_texts: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+        crate::pg_input::no_nul_pg(&source_texts)?;
         let read = self.read()?;
         let rows = proven_in_range(&*read, table, source_ids, first, last)?;
         Ok(Value::Array(

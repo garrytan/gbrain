@@ -16,6 +16,9 @@ use crate::error::{
     INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT, VALUE_OUT_OF_RANGE,
 };
 
+/// The bytes Postgres keeps for the fields of a timestamp text (`MAXDATELEN + MAXDATEFIELDS`), each field with its NUL; a
+/// text that needs more is refused with 22007 before any field is read.
+const FIELD_BUFFER: usize = 153;
 /// The smallest timestamp Postgres stores (4714-11-24 BC 00:00:00), in microseconds since 1970-01-01.
 const MIN_US: i128 = -210_866_803_200_000_000;
 /// The first instant past the range Postgres stores (294277-01-01 00:00:00), in microseconds since 1970-01-01.
@@ -34,7 +37,7 @@ pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
 
 /// The white space Postgres skips around a date or time field (`isspace` in the C locale: bytes 9 to 13 and 32). U+0085
 /// and the other Unicode spaces are not.
-fn is_c_space(c: char) -> bool {
+pub(crate) fn is_c_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
@@ -86,6 +89,9 @@ pub(crate) fn parse_timestamptz(text: &str) -> Result<i64> {
         });
     }
     let fields = Fields::read(t).ok_or_else(|| unmodeled(text))?;
+    if fields.too_long {
+        return Err(bad_syntax(text));
+    }
     // Postgres checks the time of day, then the zone, then the date, then the range; the first fault is the one it reports.
     if fields.time_out_of_range {
         return Err(field_overflow(text));
@@ -124,6 +130,8 @@ struct Fields {
     zone_seconds: i64,
     zone_out_of_range: bool,
     time_out_of_range: bool,
+    /// The text does not fit Postgres's field buffer, so it is not read at all (22007).
+    too_long: bool,
 }
 
 impl Fields {
@@ -144,13 +152,17 @@ impl Fields {
             zone_seconds: 0,
             zone_out_of_range: false,
             time_out_of_range: false,
+            too_long: false,
         };
+        // The bytes Postgres copies into its field buffer, one NUL after each field: the date field first.
+        let mut buffered = at + 1;
         if at == b.len() {
             return Some(fields);
         }
         // The separator: one `T` / `t`, or white space.
         if matches!(b[at], b'T' | b't') {
             at += 1;
+            buffered += 2;
         } else if is_c_space(b[at] as char) {
             while at < b.len() && is_c_space(b[at] as char) {
                 at += 1;
@@ -158,6 +170,7 @@ impl Fields {
         } else {
             return None;
         }
+        let time_start = at;
         let hour = digits(b, &mut at, 1, 2)?;
         take(b, &mut at, b':')?;
         let minute = digits(b, &mut at, 1, 2)?;
@@ -172,19 +185,22 @@ impl Fields {
                 micros = fraction_us(&t[start..at]);
             }
         }
-        fields.time_out_of_range = hour > 24
-            || minute > 59
-            || second > 60
-            || (hour == 24 && (minute > 0 || second > 0 || micros > 0));
         fields.time_us = ((hour * 60 + minute) * 60 + second) * 1_000_000 + micros;
+        // A time of day past 24:00:00 is out of range, which also covers `:60.5` and `24:00:00.000001`.
+        fields.time_out_of_range =
+            hour > 24 || minute > 59 || second > 60 || fields.time_us > 86_400_000_000;
+        buffered += at - time_start + 1;
         while at < b.len() && is_c_space(b[at] as char) {
             at += 1;
         }
         if at == b.len() {
+            fields.too_long = buffered > FIELD_BUFFER;
             return Some(fields);
         }
         let zone = &t[at..];
         let zone = zone.trim_end_matches(is_c_space);
+        buffered += zone.len() + 1;
+        fields.too_long = buffered > FIELD_BUFFER;
         if zone == "Z" || zone == "z" {
             return Some(fields);
         }

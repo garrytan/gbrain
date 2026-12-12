@@ -109,6 +109,25 @@ parityTest('listHeldFactRows casts the days text only for a row it produces, so 
   return { empty, held: { ...held, plain: (held.plain as { value: unknown[] }).value.length, wide: (held.wide as { value: unknown[] }).value?.length ?? held.wide } };
 });
 
+parityTest('listHeldFactRows reads the days text as the interval cast does: a sign, spaces around the number, a bare fraction and a trailing point are days, and a text with no day number is refused', { methods: ['listHeldFactRows', 'putPage', 'insertFacts'] }, async (e, b) => {
+  await e.putPage('memory/unattributed', note('Held'));
+  await e.insertFacts([{ fact: 'held', row_num: 1, source_markdown_slug: 'memory/unattributed', entity_slug: 'people/live', kind: 'fact', visibility: 'world', source: 'fence', embedding: null }] as never, { source_id: 'default' });
+  const olds = async (days: string) => {
+    const got = await settle(b, 'listHeldFactRows', () => e.listHeldFactRows('default', days));
+    return 'value' in got ? { old: got.value.map(r => r.old) } : got;
+  };
+  const spellings = ['30', '+30', '+0.5', ' 30 ', '\t30\n', '.5', '30.', '-30.', '- 3', '+ 30', '-1', '- 1', '-0.5', '.', '0.0', '1000000'];
+  const accepted = Object.fromEntries(await Promise.all(spellings.map(async days => [days, await olds(days)])));
+  for (const days of spellings) expect(accepted[days], JSON.stringify(days)).toHaveProperty('old');
+  // A day count with a sign and no digit before the point, two bare numbers, an exponent, a word and a non-breaking space are not intervals.
+  const refused = ['+.5', '-.5', '3 4', '1 2 3', '1e+21', '1.5e-7', 'Infinity', '-Infinity', '', ' ', '+', '30\u00a0', '\u00a030', 'hour', 'ago', '++3', '-+3', '+-3'];
+  const errors = Object.fromEntries(await Promise.all(refused.map(async days => [days, await olds(days)])));
+  for (const days of refused) expect(errors[days], JSON.stringify(days)).toMatchObject({ code: '22007' });
+  expect(accepted['+30'], 'a plus sign reads as the same days').toEqual(accepted['30']);
+  expect(accepted['-1'], 'a negative day count moves the cutoff into the future').toEqual({ old: [true] });
+  return { accepted, errors };
+});
+
 /** The four members the Rust adapters answered without touching the store. */
 const calls = (e: BrainEngine, b: string, text = 'default') => ({
   lockFactRows: () => settle(b, 'lockFactRows', () => e.lockFactRows(text, [1])),

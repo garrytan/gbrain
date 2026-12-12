@@ -124,6 +124,8 @@ mod receipt_list;
 mod refresh_store;
 mod retained_sources;
 mod retention_purge;
+#[cfg(test)]
+mod single_snapshot_tests;
 mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;

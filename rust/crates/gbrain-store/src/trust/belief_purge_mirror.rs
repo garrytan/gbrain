@@ -14,7 +14,6 @@ use crate::error::{Result, StoreError};
 use crate::facts::purge::outcome_marker;
 use crate::facts::source_rows;
 use crate::jsonb::ordered;
-use crate::links::no_nul;
 use crate::pages::all_pages;
 use crate::pg_input::no_nul_pg;
 use crate::sources::all_sources;
@@ -107,15 +106,7 @@ impl Store {
         visibility: &str,
         subject: &str,
     ) -> Result<Value> {
-        no_nul(
-            "listFactsByFingerprint",
-            &[
-                ("sourceId", source_id),
-                ("factHash", fact_hash),
-                ("visibility", visibility),
-                ("subject", subject),
-            ],
-        )?;
+        no_nul_pg(&[source_id, fact_hash, visibility, subject])?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut rows: Vec<_> = source_rows(&*read, source_id)?
@@ -143,14 +134,7 @@ impl Store {
         claim_hash: &str,
         subject: &str,
     ) -> Result<Value> {
-        no_nul(
-            "listTakesByFingerprint",
-            &[
-                ("sourceId", source_id),
-                ("claimHash", claim_hash),
-                ("subject", subject),
-            ],
-        )?;
+        no_nul_pg(&[source_id, claim_hash, subject])?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut rows = Vec::new();
@@ -180,7 +164,10 @@ impl Store {
         slugs: &[String],
         page_ids: &[i64],
     ) -> Result<Value> {
-        no_nul("listPagesBySlugsOrIds", &[("sourceId", source_id)])?;
+        let texts: Vec<&str> = std::iter::once(source_id)
+            .chain(slugs.iter().map(String::as_str))
+            .collect();
+        no_nul_pg(&texts)?;
         let read = self.read()?;
         let slugs: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
         let ids: BTreeSet<i64> = page_ids.iter().copied().collect();
@@ -206,7 +193,7 @@ impl Store {
     /// event of the source with the claim fingerprint (any incarnation), or null.
     pub fn read_known_fact_belief_key(&self, source_id: &str, claim_fp: &str) -> Result<Value> {
         const OP: &str = "readKnownFactBeliefKey";
-        no_nul(OP, &[("sourceId", source_id), ("claimFp", claim_fp)])?;
+        no_nul_pg(&[source_id, claim_fp])?;
         let read = self.read()?;
         let prefix = part_key(&[keys::TRUST, CLAIMS], &[source_id, claim_fp], None);
         for (incarnation, id) in index_entries(&*read, id_range(&prefix, 0, None), true)? {
@@ -223,6 +210,7 @@ impl Store {
 
     /// `hasPurgeTombstoneForRequest(requestId)`: whether a fact, take or page purge tombstone carries the request.
     pub fn has_purge_tombstone_for_request(&self, request_id: &str) -> Result<bool> {
+        no_nul_pg(&[request_id])?;
         let request = request_uuid("hasPurgeTombstoneForRequest", request_id)?;
         let read = self.read()?;
         let named = |rows: Vec<Value>| rows.iter().any(|r| r["request"] == request.as_str());
@@ -233,7 +221,7 @@ impl Store {
 
     /// `hasCoverageBeliefEvent(sourceId, incarnation)`: whether the source incarnation has a coverage belief event.
     pub fn has_coverage_belief_event(&self, source_id: &str, incarnation: &str) -> Result<bool> {
-        no_nul("hasCoverageBeliefEvent", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id, incarnation])?;
         let incarnation = canonical_uuid(incarnation)?;
         let read = self.read()?;
         let prefix = subject_prefix(source_id, "coverage", COVERAGE_KEY);

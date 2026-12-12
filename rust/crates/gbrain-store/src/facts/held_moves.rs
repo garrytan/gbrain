@@ -24,8 +24,8 @@ use crate::env::is_uuid;
 use crate::error::{Result, StoreError};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
-use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::pg_input::no_nul_pg;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -106,20 +106,14 @@ fn edited_count(outcome: Option<&Value>) -> Result<i64> {
 impl Store {
     /// `heldEntityPageDeleted(sourceId, slug)`: whether the entity's page exists and is soft-deleted.
     pub fn held_entity_page_deleted(&self, q: &HeldPageArgs) -> Result<bool> {
-        no_nul(
-            "heldEntityPageDeleted",
-            &[("sourceId", &q.source_id), ("slug", &q.slug)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.slug.as_str()])?;
         let read = self.read()?;
         Ok(read_page(&*read, &q.source_id, &q.slug)?.is_some_and(|p| p.deleted_at_us.is_some()))
     }
 
     /// `heldTargetPageLive(sourceId, slug)`: whether a live page holds the slug.
     pub fn held_target_page_live(&self, q: &HeldPageArgs) -> Result<bool> {
-        no_nul(
-            "heldTargetPageLive",
-            &[("sourceId", &q.source_id), ("slug", &q.slug)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.slug.as_str()])?;
         let read = self.read()?;
         Ok(read_page(&*read, &q.source_id, &q.slug)?.is_some_and(|p| p.deleted_at_us.is_none()))
     }
@@ -128,10 +122,7 @@ impl Store {
     /// store has no row-level security), whether a rule or pending prefix is exactly the entity, and whether a folder
     /// rule or pending prefix covers it. The entity is the page args' `slug`.
     pub fn read_held_access_state(&self, q: &HeldPageArgs) -> Result<Vec<Value>> {
-        no_nul(
-            "readHeldAccessState",
-            &[("sourceId", &q.source_id), ("entity", &q.slug)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.slug.as_str()])?;
         let unreadable = self.read_access_state_unreadable()?;
         let read = self.read()?;
         let page_rule = has_exact_prefix(&*read, &q.source_id, &q.slug)?;
@@ -144,7 +135,7 @@ impl Store {
 
     /// `listHeldMoveRows(sourceId)`: every live held row on every holding page, by holding page, entity, then id.
     pub fn list_held_move_rows(&self, source_id: &str) -> Result<Vec<Value>> {
-        no_nul("listHeldMoveRows", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let mut rows = Vec::new();
         for r in source_rows(&*read, source_id)? {
@@ -173,7 +164,7 @@ impl Store {
     /// `listStruckHeldRows(sourceId)`: one expired held row for each holding page and row number that no active fact
     /// reuses: the newest by id, by holding page then row number.
     pub fn list_struck_held_rows(&self, source_id: &str) -> Result<Vec<Value>> {
-        no_nul("listStruckHeldRows", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let all = source_rows(&*read, source_id)?;
         let active: std::collections::BTreeSet<(&String, i32)> = all
@@ -207,10 +198,7 @@ impl Store {
     /// `readHeldRowVisibility(sourceId, slug)`: `{ visible }` for the live page under the world page policy, null for
     /// none.
     pub fn read_held_row_visibility(&self, q: &HeldVisibilityArgs) -> Result<Option<Value>> {
-        no_nul(
-            "readHeldRowVisibility",
-            &[("sourceId", &q.source_id), ("slug", &q.slug)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.slug.as_str()])?;
         let read = self.read()?;
         let Some(page) =
             read_page(&*read, &q.source_id, &q.slug)?.filter(|p| p.deleted_at_us.is_none())
@@ -226,7 +214,7 @@ impl Store {
     /// rule ids are not all among the holding page's, or a pending prefix covers the entity and not the holding page.
     /// Expired rows count: the SQL does not filter them.
     pub fn held_move_due(&self, source_id: &str) -> Result<bool> {
-        no_nul("heldMoveDue", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let rule_ids = |slug: &str| -> Result<BTreeSet<String>> {
             Ok(folder_rules(&*read, source_id, slug)?
@@ -260,10 +248,7 @@ impl Store {
 
     /// `readHeldPageLocation(sourceId, slug)`: the live page's file path and URI, null for none.
     pub fn read_held_page_location(&self, q: &HeldPageArgs) -> Result<Option<Value>> {
-        no_nul(
-            "readHeldPageLocation",
-            &[("sourceId", &q.source_id), ("slug", &q.slug)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.slug.as_str()])?;
         let read = self.read()?;
         Ok(read_page(&*read, &q.source_id, &q.slug)?
             .filter(|p| p.deleted_at_us.is_none())
@@ -298,7 +283,7 @@ impl Store {
     /// `scanUnfencedFactRows(sourceId)`: the unexpired rows with no fence position, by entity (none first), then id,
     /// with their ontology dimension and whether the entity page is live or soft-deleted.
     pub fn scan_unfenced_fact_rows(&self, source_id: &str) -> Result<Vec<Value>> {
-        no_nul("scanUnfencedFactRows", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let mut rows: Vec<FactRecord> = source_rows(&*read, source_id)?
             .into_iter()
@@ -320,10 +305,7 @@ impl Store {
     /// `listHeldFactRows(sourceId, days)`: the unexpired held rows, by entity then id, with when each started waiting
     /// (UTC, to the second) and whether that is more than `days` days ago.
     pub fn list_held_fact_rows(&self, q: &HeldAgeArgs) -> Result<Vec<Value>> {
-        no_nul(
-            "listHeldFactRows",
-            &[("sourceId", &q.source_id), ("days", &q.days)],
-        )?;
+        no_nul_pg(&[q.source_id.as_str(), q.days.as_str()])?;
         let now = self.env.now_micros();
         let read = self.read()?;
         let mut rows = Vec::new();
@@ -359,7 +341,7 @@ impl Store {
     /// `listFencedFactsOfMissingPages(sourceId)`: `{ id, slug }` for each unexpired fenced row whose page is missing or
     /// soft-deleted, by id.
     pub fn list_fenced_facts_of_missing_pages(&self, source_id: &str) -> Result<Vec<Value>> {
-        no_nul("listFencedFactsOfMissingPages", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let mut out = Vec::new();
         let mut rows = source_rows(&*read, source_id)?;

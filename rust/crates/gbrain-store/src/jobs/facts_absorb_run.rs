@@ -6,6 +6,7 @@ use super::*;
 impl Store {
     /// `{ status, data }` of the highest-id job named `facts-absorb` whose idempotency key is `key`, or null.
     pub fn read_facts_absorb_run(&self, key: &str) -> Result<Value> {
+        crate::pg_input::no_nul_pg(&[key])?;
         let read = self.read()?;
         let newest = all_rows(&*read)?
             .into_iter()
