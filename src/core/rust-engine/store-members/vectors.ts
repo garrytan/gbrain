@@ -24,16 +24,18 @@ import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.t
 const VECTOR_FILTERS = [
   'limit', 'offset', 'type', 'types', 'exclude_slugs', 'exclude_slug_prefixes', 'include_slug_prefixes', 'detail',
   'language', 'symbolKind', 'sourceId', 'sourceIds', 'source_boosts', 'embeddingColumn', 'requireSafeChunks', 'excludePrivate',
+  'vectorLegacyGuard',
 ] as const;
 
 /**
- * Keys the vector statement never reads, or reads only to steer its HNSW candidate pool (`vectorLegacyGuard`,
- * `hnswIterativeScan`, `onVectorPoolMeta`), which an exact scan does not have. A date bound's `*Inclusive` flag does
- * nothing without the bound. `where`, `afterDate`, `beforeDate`, `minTrust` and `suppressFlagged` are absent: the store
+ * Keys the vector statement never reads, or reads only to steer its HNSW candidate pool (`hnswIterativeScan`,
+ * `onVectorPoolMeta`), which an exact scan does not have. `vectorLegacyGuard` is applied, not ignored: it picks the statement form,
+ * and with it the refusals an offset gets (an exact scan ranks the same either way). A date bound's `*Inclusive` flag
+ * does nothing without the bound. `where`, `afterDate`, `beforeDate`, `minTrust` and `suppressFlagged` are absent: the store
  * applies none of them, so a set one refuses. `excludePrivate` is served as the page policy (private-provenance.ts).
  */
 const VECTOR_IGNORED = [
-  'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
+  'onVectorPoolMeta', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase',
   'afterDateInclusive', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget',
   'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
@@ -45,7 +47,7 @@ const VECTOR_IGNORED = [
 const TAKES_IGNORED = [
   'minTrust', 'suppressFlagged', 'requireSafeChunks', 'offset', 'type', 'types', 'where', 'exclude_slugs',
   'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'embeddingColumn', 'afterDate', 'beforeDate', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
+  'embeddingColumn', 'afterDate', 'beforeDate', 'vectorLegacyGuard', ...VECTOR_IGNORED.filter((key) => key !== 'takesHoldersAllowList'),
 ] as const;
 
 /** The SQL module's source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */
@@ -119,6 +121,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
     require_safe_chunks: requiresSafeChunks(o),
     exclude_private: policy ?? null,
+    vector_legacy_guard: o.vectorLegacyGuard === true,
   };
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
