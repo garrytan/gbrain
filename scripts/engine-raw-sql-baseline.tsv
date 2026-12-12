@@ -493,7 +493,7 @@ src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	1
-src/core/facts/forget.ts	execute_raw	3
+src/core/facts/forget.ts	execute_raw	2
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
