@@ -87,6 +87,9 @@ fn a_version_reads_every_column_of_select_star_for_its_own_page_only() {
     assert_eq!(row["is_deleted"], json!(false));
     assert_eq!(row["trust_tier"], json!("unknown"));
     assert_eq!(row["body_storage"], json!("inline"));
+    // An inline snapshot leaves `content_hash` NULL (`INSERT INTO page_versions` in `createVersion` names no hash);
+    // only a segmented snapshot copies the page's.
+    assert_eq!(row["content_hash"], Value::Null);
     assert_eq!(row["successor_pruned"], Value::Null);
     assert!(
         row["snapshot_at"]

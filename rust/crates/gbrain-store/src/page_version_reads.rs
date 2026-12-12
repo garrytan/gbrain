@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 impl VersionRecord {
     /// The row `SELECT *` reads from `page_versions`, every column in the table's order. A column
     /// the record does not set reads as the table leaves it: `body_storage` `inline`, `trust_tier`
-    /// `unknown`, `successor_pruned` NULL until a prune marks it.
+    /// `unknown`, `content_hash` NULL on an inline snapshot, `successor_pruned` NULL until a prune marks it.
     fn to_select_star_row(&self) -> Value {
         let written = self.receipt.written.clone();
         let archived = self.receipt.archived.clone();
@@ -45,7 +45,12 @@ impl VersionRecord {
             "body_storage": self.body_storage.as_deref().unwrap_or("inline"),
             "body_generation": self.body_generation,
             "body_bytes": self.body_bytes,
-            "content_hash": self.content_hash,
+            // Only a segmented snapshot copies the page's hash; an inline one leaves the column NULL.
+            "content_hash": self
+                .body_storage
+                .as_deref()
+                .filter(|storage| *storage == "segmented")
+                .and(self.content_hash.as_ref()),
             "change_reason": self.change_reason,
             "successor_pruned": self.successor_pruned.then_some(true),
         })
