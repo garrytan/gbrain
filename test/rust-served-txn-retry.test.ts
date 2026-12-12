@@ -19,6 +19,10 @@
  * 6. Also protects: a rollback the server answers with a lost commit (the doomed transaction kept nothing, so its
  *    outcome is known) is not a rollback failure: a doomed call still runs the client callback again (found by the
  *    served set, repair-history-kinds under wait-die, after the rollback-failure fix below).
+ * 7. Also protects (neon round 7 N4): only the lost commit the brain server answers (revision_conflict, reason
+ *    transaction_conflict) is a known rollback; a rollback answered `write_conflict` is a rollback failure, top level or
+ *    nested, and the client callback is not run again. The server never answers a rollback `write_conflict`
+ *    (session-calls.ts: a doomed run's rollback reruns its callback, which ends servedTransactionConflict).
  * 5. Also protects: a rollback the server's store cannot finish ends the client's transaction call (top level or nested)
  *    with that failure, the callback's own error as its `cause`, as in process (rust-transaction-rollback-failure.test.ts);
  *    the client dropped it (`.catch(() => undefined)`), so its caller read the store as rolled back.
@@ -54,6 +58,8 @@ let nextAge = 0;
 let rollbackFails = false;
 /** True: after a failed callback the fake's transaction ends as a lost commit (nothing kept), as the brain server answers a doomed one. */
 let rollbackLostCommit = false;
+/** True: after a failed callback the fake's rollback fails `write_conflict`, which the brain server never answers for a kept-nothing end. */
+let rollbackWriteConflict = false;
 /** Writes the fake took outside any transaction (a call on the engine itself, not on the transaction handle). */
 const outside: string[] = [];
 
@@ -76,6 +82,7 @@ const fake = {
       } };
       const value = await fn(tx).catch((error: unknown) => {
         if (rollbackFails) throw Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
+        if (rollbackWriteConflict) throw Object.assign(new Error('write conflict on key 6d2a'), { code: 'write_conflict' });
         if (rollbackLostCommit) throw Object.assign(new Error('The transaction lost its commit to another writer, so nothing it wrote was kept.'), { code: 'revision_conflict', reason: 'transaction_conflict' });
         throw error;
       });
@@ -105,7 +112,7 @@ afterAll(async () => {
 });
 
 const undo: Array<() => void> = [];
-afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; rollbackLostCommit = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
+afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; rollbackLostCommit = false; rollbackWriteConflict = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
 
 async function servedEngine(): Promise<BrainEngine> {
   const engine = { kind: 'rust', capabilities: new Set<string>() };
@@ -243,5 +250,34 @@ describe('a rollback the server answers with a lost commit', () => {
     let runs = 0;
     const value = await engine.transaction(async tx => { runs++; await tx.putPage(`notes/lost-${runs}`, {} as never); return runs; });
     expect({ runs, value, committed }).toEqual({ runs: 2, value: 2, committed: ['notes/lost-2'] });
+  });
+});
+
+describe('a rollback the server answers write_conflict (neon round 7 N4)', () => {
+  const callbackError = () => Object.assign(new Error('the callback failed'), { code: 'invalid_argument' });
+  async function failure(run: () => Promise<unknown>): Promise<Error & { code?: string; cause?: unknown }> {
+    try { await run(); } catch (error) { return error as Error & { code?: string; cause?: unknown }; }
+    throw new Error('the call resolved');
+  }
+
+  test('ends the top-level transaction call with that rollback failure, the callback error as its cause, and runs it once', async () => {
+    const engine = await servedEngine();
+    rollbackWriteConflict = true;
+    const thrown = callbackError();
+    let runs = 0;
+    const error = await failure(() => engine.transaction(async tx => { runs++; await tx.putPage('notes/rolled-wc', {} as never); throw thrown; }));
+    expect({ code: error.code, cause: error.cause === thrown, runs, committed }).toEqual({ code: 'write_conflict', cause: true, runs: 1, committed: [] });
+  });
+
+  test('ends a nested transaction call with that rollback failure, the callback error as its cause', async () => {
+    const engine = await servedEngine();
+    const thrown = callbackError();
+    const outcome = await engine.transaction(async tx => {
+      rollbackWriteConflict = true;
+      const error = await failure(() => tx.transaction(async () => { throw thrown; }));
+      rollbackWriteConflict = false;
+      return { code: error.code, cause: error.cause === thrown };
+    });
+    expect(outcome).toEqual({ code: 'write_conflict', cause: true });
   });
 });
