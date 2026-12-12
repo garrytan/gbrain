@@ -10,7 +10,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { installFenceTriggers } from '../engine-sql/graduation-fence.ts';
+import { foreignPartitionLeaves, installFenceTriggers } from '../engine-sql/graduation-fence.ts';
 import { beginReadCommitted } from '../engine-sql/transaction-settings.ts';
 import {
   assertTransition, SOURCE_ROW_STATES, SOURCE_TRANSITIONS, TARGET_ROW_STATES, TARGET_TRANSITIONS,
@@ -274,7 +274,7 @@ export interface FenceStatus {
   tables: number;
   /** Tables with the fence trigger set to ALWAYS. */
   fenced: number;
-  /** Tables without a fence trigger, or with one not set to ALWAYS. */
+  /** Tables without a fence trigger, or with one not set to ALWAYS, and partition leaves outside the current schema (`schema.table`). */
   unfenced: readonly string[];
 }
 
@@ -283,6 +283,8 @@ export async function graduationFenceStatus(engine: BrainEngine): Promise<FenceS
     `SELECT c.relname, t.tgenabled::text AS tgenabled FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = '${GRADUATION_FENCE_TRIGGER}'
      WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') ORDER BY c.relname COLLATE "C"`);
-  const unfenced = rows.filter(r => r.tgenabled !== 'A').map(r => r.relname);
-  return { tables: rows.length, fenced: rows.length - unfenced.length, unfenced };
+  // A partition leaf in another schema is never fenced (the fence covers the current schema), so it counts as unfenced.
+  const foreign = await foreignPartitionLeaves(engine);
+  const unfenced = [...rows.filter(r => r.tgenabled !== 'A').map(r => r.relname), ...foreign];
+  return { tables: rows.length + foreign.length, fenced: rows.length - (unfenced.length - foreign.length), unfenced };
 }

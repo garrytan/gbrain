@@ -13,11 +13,12 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { readAccessRuleCount, readActiveAccessTokenCount, readOauthClientCount, readSourceLocalPaths } from '../../core/engine-sql/engine-swap.ts';
 import type { EngineCapabilities } from '../../core/engine-capabilities.ts';
 import { servedCapabilities } from '../../core/rust-engine/store-capabilities.ts';
+import { foreignPartitionLeaves } from '../../core/engine-sql/graduation-fence.ts';
 import { swapRefusal } from '../../core/engine-swap/refusals.ts';
 import type { OperationError } from '../../core/ops/contract.ts';
 
 export interface SwapBlocker {
-  reason: 'folder_rules_unserved' | 'remote_access_unserved';
+  reason: 'folder_rules_unserved' | 'remote_access_unserved' | 'unsupported_partition_layout';
   /** What was found, as counts and file names only. */
   detail: string;
 }
@@ -62,11 +63,18 @@ export async function swapBlockers(
   if (tokens > 0 || clients > 0 || opts.remoteMcpConfigured) {
     out.push({ reason: 'remote_access_unserved', detail: `${tokens} active access token(s); ${clients} OAuth client(s); remote MCP ${opts.remoteMcpConfigured ? 'configured' : 'not configured'}` });
   }
+  // The write fence and the final digest cover the current schema; a leaf elsewhere would take writes the fence cannot refuse.
+  const leaves = await foreignPartitionLeaves(engine);
+  if (leaves.length) out.push({ reason: 'unsupported_partition_layout', detail: `${leaves.length} partition leaf(s) outside the current schema (names only): ${leaves.join(', ')}` });
   return out;
 }
 
 /** The refusal for the first blocker (the plan lists them all). */
 export function blockerRefusal(b: SwapBlocker): OperationError {
+  if (b.reason === 'unsupported_partition_layout') {
+    return swapRefusal('unsupported_partition_layout', `a partitioned table of this brain has a partition leaf in another schema (${b.detail}).`,
+      'The write fence and the final digest cover the current schema only, so that leaf could take writes the fence does not refuse. Move the leaf into the brain\'s schema (ALTER TABLE ... SET SCHEMA) or detach it, then read the plan again.');
+  }
   return b.reason === 'folder_rules_unserved'
     ? swapRefusal('folder_rules_unserved', `this brain has folder rules (${b.detail}), which the Rust engine cannot edit yet.`,
       'gbrain access rule add, rm, revert and import refuse on this build\'s Rust engine (it does not report access_control), so a swapped brain could not change who reads its folders.')

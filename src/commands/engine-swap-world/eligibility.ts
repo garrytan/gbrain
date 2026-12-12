@@ -42,5 +42,5 @@ export function eligibleRunGate(gate: ManagedRunGate, inputs: () => EligibilityI
 /** True for the refusal `blockerRefusal` makes (code, reason). */
 export function eligibilityRefusal(error: unknown): error is OperationError & { reason: SwapBlocker['reason'] } {
   return error instanceof OperationError && error.code === 'engine_swap_refused'
-    && (error.reason === 'folder_rules_unserved' || error.reason === 'remote_access_unserved');
+    && (error.reason === 'folder_rules_unserved' || error.reason === 'remote_access_unserved' || error.reason === 'unsupported_partition_layout');
 }

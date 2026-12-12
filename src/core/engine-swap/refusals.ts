@@ -32,6 +32,7 @@ export const SWAP_REFUSAL_REASONS = [
   'failback_unavailable',
   'failback_mismatch',
   'evidence_epoch_changed',
+  'unsupported_partition_layout',
 ] as const;
 export type SwapRefusalReason = typeof SWAP_REFUSAL_REASONS[number];
 
@@ -76,6 +77,7 @@ export const SWAP_RECOVERY: Readonly<Record<SwapRefusalReason, SwapRecoveryRow>>
   failback_unavailable: { class: 'caller', exit: 1, blocker: 'There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).', authority: 'Authority stays where it is (normally the Rust engine); nothing was written.', side_effects: 'None: failback checks this before any write.', next: 'report', retry: 'Never on a timer: read `gbrain engine swap --status` first.', anchor: `${SWAP_GUIDE}#failback_unavailable` },
   failback_mismatch: { class: 'unavailable', exit: 1, blocker: 'After the copy, a read call returned a different answer on the old primary than on the Rust engine (a page part, a fact, an open loop, a config key or a source), so the copy cannot be proved complete.', authority: 'The Rust engine keeps authority; the old primary stays fenced and holds the partial copy.', side_effects: 'Rows were written to the fenced old primary only; no client reads them.', next: 'run', retry: 'Once: run the failback plan again (a write on Rust during the copy is the usual cause); report a second mismatch.', anchor: `${SWAP_GUIDE}#failback_mismatch` },
   evidence_epoch_changed: { class: 'retryable', exit: 1, blocker: 'A new shadow evidence epoch opened while the plan was read (between the settled shadow status and the last storage-mode check), so the readiness evidence the plan read is no longer current.', authority: KEPT, side_effects: NONE, next: 'run', retry: 'Up to 3 times, right away: read the plan again; if the epoch keeps changing, report it.', anchor: `${SWAP_GUIDE}#evidence_epoch_changed` },
+  unsupported_partition_layout: { class: 'unavailable', exit: 1, blocker: 'A partitioned table of this brain has a partition leaf in another schema. The write fence and the final digest cover the current schema\'s tables only, so that leaf could take writes the fence does not refuse while its parent still reads it.', authority: KEPT, side_effects: NONE, next: 'report', retry: 'Never on a timer: move the leaf into the brain\'s schema (ALTER TABLE ... SET SCHEMA) or detach it, then read the plan again.', anchor: `${SWAP_GUIDE}#unsupported_partition_layout` },
 };
 
 export function planArgv(): string[] { return ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']; }

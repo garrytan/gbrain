@@ -742,6 +742,15 @@ Not retried until a release lifts this gate. The refusal gives counts only, neve
 For a brain with an OAuth client, the refusal also stays until the Rust engine keeps refresh-token families: on Rust,
 OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.
 
+<a id="unsupported_partition_layout"></a>
+### `unsupported_partition_layout`
+
+A partitioned table of the brain has a partition leaf in another schema. The write fence and the final digest cover the
+current schema's tables only, so that leaf could take writes the fence does not refuse while its parent still reads it.
+The plan lists the blocker (names only, never row data), a run refuses before it fences anything, and the fence install
+refuses the layout too. Move the leaf into the brain's schema (`ALTER TABLE ... SET SCHEMA`) or detach it, then read the
+plan again. Not retried on a timer.
+
 <a id="brain_in_use"></a>
 ### `brain_in_use`
 
