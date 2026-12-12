@@ -242,13 +242,14 @@ export function dispatchArgv(run: RunInfo, failures: Failure[]): string[] {
   return argv;
 }
 
-const sanitizeError = (e: string) => inert(redactCredentials(e), 400);
+const ERROR_EXCERPT_LIMIT = 400;
+const sanitizeError = (e: string) => inert(redactCredentials(e), ERROR_EXCERPT_LIMIT);
 
 const isOwnerOnlyFailure = (f: Failure): boolean =>
   !f.incomplete_annotations
   && f.steps.length <= 1
-  && f.uncovered_errors.length > 0
-  && f.uncovered_errors.every(e => OWNER_SIGNAL.test(e));
+  && f.errors.length > 0
+  && f.errors.every(e => OWNER_SIGNAL.test(e));
 
 const prioritizedErrors = (f: Failure): string[] => {
   if (!f.uncovered_errors.length) return f.errors;
@@ -257,13 +258,12 @@ const prioritizedErrors = (f: Failure): string[] => {
 };
 
 const failureDigest = (f: Failure): string | undefined => {
-  const hasExtra = f.steps.length > 1 || f.incomplete_annotations || f.uncovered_errors.length > 3 || f.uncovered_errors.length !== f.errors.length;
+  const steps = f.steps.map(s => inert(s, Infinity));
+  const uncovered = f.uncovered_errors.map(e => inert(redactCredentials(e), Infinity));
+  const hasExtra = steps.length > 1 || f.incomplete_annotations || uncovered.length > 3 || uncovered.length !== f.errors.length
+    || steps.some(s => s.length > 200) || uncovered.some(e => e.length > ERROR_EXCERPT_LIMIT);
   if (!hasExtra) return undefined;
-  const payload = JSON.stringify({
-    steps: f.steps.map(s => inert(s)),
-    incomplete: f.incomplete_annotations,
-    uncovered: f.uncovered_errors.map(e => inert(redactCredentials(e), 4000)).sort(),
-  });
+  const payload = JSON.stringify({ steps, incomplete: f.incomplete_annotations, uncovered: uncovered.sort() });
   return createHash('sha256').update(payload).digest('hex').slice(0, 16);
 };
 
@@ -329,9 +329,9 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
       lines.push('', '</details>', '');
     }
     for (const f of assessment.failures.filter(x => x.errors.length)) {
-      const shown = prioritizedErrors(f);
+      const shown = prioritizedErrors(f).slice(0, 3).map(e => inertBlock(redactCredentials(e), ERROR_EXCERPT_LIMIT));
       const extra = f.uncovered_errors.length > 3 ? ` (+${f.uncovered_errors.length - 3} more uncovered)` : '';
-      lines.push(`Errors in \`${inert(f.job)}\` (sanitized excerpts${extra}):`, '~~~text', inertBlock(shown.slice(0, 3).map(redactCredentials).join('\n')), '~~~', '');
+      lines.push(`Errors in \`${inert(f.job)}\` (sanitized excerpts${extra}):`, '~~~text', shown.join('\n'), '~~~', '');
     }
   }
   for (const m of assessment.matched.filter(x => x.row.kind === 'known-skipped')) {

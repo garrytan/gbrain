@@ -439,6 +439,76 @@ describe('nightly-watch incidents', () => {
     expect(String(manyBClient.calls.find(c => c.path.endsWith('/comments'))?.body?.body ?? '')).toContain('Failing set changed');
   });
 
+  async function watchScaleErrors(messages: string[], previous?: IncidentRecord, step?: string) {
+    const fixture = scaleRun('');
+    if (step) fixture.jobs.jobs[0]!.steps[0]!.name = step;
+    const { client, calls } = fakeClient({
+      ...fixture,
+      annotations: { 1: messages.map(message => ({ annotation_level: 'failure', message })) },
+      issues: previous ? [{ ...issueWith('open', previous), title: 'Nightly red: Scale tier' }] : [],
+    });
+    const { plan, evidence } = await watchRun({ client, repo: REPO, runId: 1, rows: [scaleRow], today: TODAY, dryRun: false });
+    expect(evidence.complete).toBe(true);
+    return { plan, calls, failure: plan.record!.failing[0]! };
+  }
+
+  test('a known code error and an uncovered owner signal in one step still require a code fix', async () => {
+    const { plan } = await watchScaleErrors(['phase watchdog: vectors', 'secret is empty']);
+    expect(plan.record!.next_step).toBe('code_fix');
+    expect(plan.body).not.toContain('Do not open a code PR for this');
+    expect(plan.body).not.toContain('not a code fix');
+  });
+
+  test('generic exit boilerplate does not disqualify a single owner-only step', async () => {
+    const { plan, failure } = await watchScaleErrors(['secret is empty', 'secrets are missing', 'Process completed with exit code 1.']);
+    expect(failure.errors).toEqual(['secret is empty', 'secrets are missing']);
+    expect(plan.record!.next_step).toBe('owner_action');
+  });
+
+  test('a changed diagnostic beyond character 4000 on page two triggers a comment without exposing the tail', async () => {
+    const dbUrl = ['postgresql', '://', 'u', ':', 'synthetic-tail-pw', '@127.0.0.1:5432/db'].join('');
+    const pageOne = Array.from({ length: 50 }, (_, i) => `check-${i} @attacker ${dbUrl}`);
+    const messages = (suffix: string, url = dbUrl) => [
+      ...pageOne, ` page two @attacker ${url} tail-diagnostic-${suffix}`.padStart(4420, 'x'),
+    ];
+    expect(messages('A')[50]).toHaveLength(4420);
+    const before = await watchScaleErrors(messages('A'));
+    const after = await watchScaleErrors(messages('B'), before.plan.record);
+    for (const { plan, calls, failure } of [before, after]) {
+      expect(calls.some(c => c.path.endsWith('/annotations?per_page=50&page=2'))).toBe(true);
+      expect(failure.errors).toHaveLength(3);
+      expect(failure.errors[0]).toContain('‹redacted›');
+      expect(failure.uncovered_digest).toMatch(/^[a-f0-9]{16}$/);
+      expect(JSON.stringify({ plan, calls })).not.toMatch(/tail-diagnostic|page two|synthetic-tail-pw|@attacker|check-3\b|x{400}/);
+    }
+    expect(after.failure.errors).toEqual(before.failure.errors);
+    expect(after.plan.reason).toBe('failing set changed');
+    expect(after.failure.uncovered_digest).not.toBe(before.failure.uncovered_digest);
+    expect(after.calls.find(c => c.path.endsWith('/comments'))?.body?.body).toContain('Failing set changed');
+    const redactedOnly = await watchScaleErrors(messages('B', dbUrl.replace('tail-pw', 'tail-xx')), after.plan.record);
+    expect(redactedOnly.plan.reason).toBe('same failing set');
+    expect(redactedOnly.failure.uncovered_digest).toBe(after.failure.uncovered_digest);
+  });
+
+  test('a single error remains distinct beyond its 400-character excerpt', async () => {
+    const prefix = 'x'.repeat(400);
+    const before = await watchScaleErrors([`${prefix}\nhidden-tail-A`]);
+    const after = await watchScaleErrors([`${prefix}\nhidden-tail-B`], before.plan.record);
+    expect(after.failure.errors).toEqual(before.failure.errors);
+    expect(after.failure.errors[0]).toHaveLength(400);
+    expect(after.plan.comment).toContain('Failing set changed');
+    expect(after.plan.body).not.toContain('hidden-tail');
+  });
+
+  test('a single step remains distinct beyond its 200-character excerpt', async () => {
+    const prefix = 's'.repeat(200);
+    const before = await watchScaleErrors(['failure'], undefined, `${prefix}A`);
+    const after = await watchScaleErrors(['failure'], before.plan.record, `${prefix}B`);
+    expect(after.failure.step).toEqual(before.failure.step);
+    expect(after.failure.step).toHaveLength(200);
+    expect(after.plan.comment).toContain('Failing set changed');
+  });
+
   test('a known-skipped row (the keyless Hermes leg) keeps the run from reading green: the run is not green and the issue stays open with an owner action', async () => {
     const h = heavy();
     const jobs = h.jobs.jobs.map(j => j.name.startsWith('Hermes') ? { ...j, conclusion: 'success', steps: j.steps!.map(s => ({ ...s, conclusion: s.name === 'Run hermes door tests' ? 'skipped' : 'success' })) }
