@@ -22,6 +22,7 @@ import type { Chunk, ChunkInput } from '../../src/core/types.ts';
 import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks, seedPage } from './chunk-fixtures.ts';
+import { withStoredSlug } from '../../src/core/utils.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -634,6 +635,37 @@ describe('engine parity: chunks', () => {
       const resealed = view(await engine.getChunks('notes/harbour')).map((c) => c.chunk_text);
       expect(resealed).toEqual(['first', 'middle']);
       return { sealed, upserted, afterSeal, afterUpsert, resealed };
+    },
+  );
+
+  parityTest(
+    'deleteChunks matches the slug it is given: a differently cased spelling leaves the stored page\'s chunks and seal alone',
+    { methods: ['putPage', 'sealChunks', 'deleteChunks', 'getChunks'] },
+    async (engine, backend) => {
+      await seedPage(engine, { slug: 'notes/harbour', input: PAGE('Harbour', 'kept body'), chunks: [chunk(0, 'kept zero'), chunk(1, 'kept one')] });
+      await seedPage(engine, { slug: 'notes/other', input: PAGE('Other', 'other body'), chunks: [chunk(0, 'other zero')] });
+      const texts = async (slug: string) => (await engine.getChunks(slug)).map((c) => c.chunk_text);
+      const unsealed = async (slug: string) => (await engine.getChunks(slug, { includeUnsealed: true })).map((c) => c.chunk_text);
+
+      await engine.deleteChunks('Notes/Harbour');
+      const kept = { sealed: await texts('notes/harbour'), unsealed: await unsealed('notes/harbour'), other: await texts('notes/other') };
+      expect(kept).toEqual({ sealed: ['kept zero', 'kept one'], unsealed: ['kept zero', 'kept one'], other: ['other zero'] });
+
+      if (backend !== 'rust') {
+        // Two pages whose slugs differ only in case: the SQL engines can hold both (a legacy page keeps its spelling), the
+        // Rust store cannot be given one through its typed members, so its twin case is the chunks.rs unit test.
+        await withStoredSlug('Notes/Harbour', async () => {
+          await seedPage(engine, { slug: 'Notes/Harbour', input: PAGE('Harbour caps', 'caps body'), chunks: [chunk(0, 'caps zero')] });
+          await engine.deleteChunks('Notes/Harbour');
+          expect(await texts('Notes/Harbour')).toEqual([]);
+        });
+        expect(await texts('notes/harbour')).toEqual(['kept zero', 'kept one']);
+      }
+
+      await engine.deleteChunks('notes/harbour');
+      const removed = { sealed: await texts('notes/harbour'), unsealed: await unsealed('notes/harbour'), other: await texts('notes/other') };
+      expect(removed).toEqual({ sealed: [], unsealed: [], other: ['other zero'] });
+      return { kept, removed };
     },
   );
 });
