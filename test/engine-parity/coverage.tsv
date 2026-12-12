@@ -1123,7 +1123,7 @@ blankPurgeCoreEditNotices	fact_purge_writes	yes	1	no	yes	yes	refuses:facts
 deletePurgedFacts	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgedChunks	fact_purge_writes	yes	1	no	yes	yes	serves
 readWriteRequestProgress	journal_receipt_reads	yes	4	no	yes	yes	serves
-countOutstandingBySource	journal_receipt_reads	yes	3	no	yes	yes	serves
+countOutstandingBySource	journal_receipt_reads	yes	5	no	yes	yes	serves
 listTopologyRecoveries	journal_receipt_reads	yes	2	no	yes	yes	serves
 readTopologyChange	journal_receipt_reads	yes	4	no	yes	yes	serves
 listLocalWriters	journal_receipt_reads	yes	2	no	yes	yes	serves
@@ -1153,7 +1153,7 @@ readWorktreeAdmission	worktree_admission	yes	3	no	yes	yes	serves
 completeSyncedRefresh	worktree_admission	yes	3	no	yes	yes	serves
 hasDeferralRoom	worktree_admission	yes	2	no	yes	yes	refuses:managed_persistence
 readRefreshTiming	worktree_admission	yes	3	no	yes	yes	serves
-countHeldBehindImport	worktree_admission	yes	3	no	yes	yes	serves
+countHeldBehindImport	worktree_admission	yes	4	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	4	no	yes	yes	serves
 upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
@@ -1274,16 +1274,16 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	4	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
-lockPersistenceCounters	persistence_journal	yes	27	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	29	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	29	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	31	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	14	no	yes	yes	serves
+stampWriteClaim	persistence_journal	yes	15	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	38	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	40	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1696,7 +1696,7 @@ readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	6	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	8	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves

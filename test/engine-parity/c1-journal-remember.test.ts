@@ -32,12 +32,12 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { admitWrite, assertLifetimeIdHeadroom, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
-import type { Principal } from '../../src/core/persistence/model.ts';
+import type { JournalLimits, Principal } from '../../src/core/persistence/model.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { STORAGE_ROLE } from '../../src/core/storage-manifest/door.ts';
 import { setTargetState, withGraduationRun } from '../../src/core/persistence/graduation-schema.ts';
-import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { createSource, parityArms, rustArmTally, type ParityBackend } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
@@ -79,17 +79,32 @@ async function strictly<T>(run: () => Promise<T>): Promise<T> {
 const outcome = (run: () => Promise<unknown>) =>
   strictly(run).then(() => 'ok', (e: { code?: string; message?: string }) => `${e.code ?? 'no code'}: ${e.message ?? ''}`);
 
-/** Admits one queued remember request for the local writer outside a transaction. */
-async function admit(engine: BrainEngine, requestId: string): Promise<void> {
-  const source = await engine.readSourceMembership('default');
+/** Admits one queued remember request for the local writer on `sourceId` outside a transaction; the request row id. */
+async function admit(engine: BrainEngine, requestId: string, sourceId = 'default'): Promise<string> {
+  const source = await engine.readSourceMembership(sourceId);
   await engine.lockPersistenceCounters(KEYS);
-  await engine.insertWriteRequest({
-    principalKind: 'local_cli', principalId: WRITER, requestId, operation: 'remember', sourceId: 'default',
+  const row = await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId: WRITER, requestId, operation: 'remember', sourceId,
     sourceIncarnation: source!.incarnation, pageId: null, slug: 'people/alice-example', worktreeId: null, topologyGeneration: null,
     digest: 'd'.repeat(64), intent: { kind: 'remember', slug: 'people/alice-example' }, authority: { scopes: ['write'] }, intentBytes: 100,
     terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
     clientRequestId: null, state: 'queued', deferredRefreshId: null,
   });
+  return row.id;
+}
+
+/** Claims request `id` and holds it deferred for its source's import, as the consumer does (the hold is a seed on the SQL arms). */
+async function holdForImport(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
+  const token = 'd0000000-0000-4000-8000-0000000c1ef0';
+  await engine.stampWriteClaim(id, token, 60_000, '{}');
+  if (backend === 'rust') {
+    const { brain } = (engine as RustEngine).openStore('held for import fixture');
+    await brain.refreshWrite({ kind: 'hold_for_import', id, token, importFrom: '' });
+    return;
+  }
+  await engine.executeRaw(`UPDATE persistence_requests SET state='deferred',deferred_import_from='',deferred_refresh_id=NULL,execution_token=NULL,
+    claim_expires_at=NULL,blocked_reason=NULL,claim_phase=NULL,updated_at=now() WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running'
+    AND set_config('gbrain.persistence_protocol','2',true)='2' AND set_config('gbrain.refresh_barrier','1',true)='1'`, [id, token]);
 }
 
 describe('engine parity: C1 journal reads before a remember admits', () => {
@@ -231,6 +246,62 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     return answers;
   });
 
+  // A local_cli principal over its cap is still admitted on a source below its fair share; a refusal names the source that
+  // holds the most requests, the first in byte order on a tie. 'a-c' sorts before 'ab' in bytes, after it in en_US.
+  parityTest('a local writer over its outstanding cap is refused naming the top source, the byte-first source on a tie', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'countOutstandingBySource'],
+  }, async (engine, backend) => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: { ...GRANT, sourceIds: ['*'] } });
+    for (const id of ['a-c', 'ab']) await createSource(engine, backend, id);
+    let next = 0;
+    const seed = async (sourceId: string, n: number) => {
+      for (let i = 0; i < n; i++) await admit(engine, `b0000000-0000-4000-8000-0000000c1e${String(++next).padStart(2, '0')}`, sourceId);
+    };
+    const onSource = async (sourceId: string, requestId: string, principalOutstanding: number) => {
+      const incarnation = (await engine.readSourceMembership(sourceId))!.incarnation;
+      const base = rememberAdmission(incarnation, requestId);
+      return outcome(() => admitWrite(engine, { ...base, sourceId, authority: { ...base.authority, sourceId } } as WriteAdmission, { principalOutstanding }));
+    };
+    await seed('a-c', 2);
+    await seed('ab', 2);
+    const tie = await onSource('a-c', 'b0000000-0000-4000-8000-0000000c1ea1', 4);
+    await seed('ab', 1);
+    const top = await onSource('ab', 'b0000000-0000-4000-8000-0000000c1ea2', 5);
+    const share = await onSource('default', 'b0000000-0000-4000-8000-0000000c1ea3', 5);
+    const answers = { tie, top, share };
+    expect(answers).toEqual({
+      tie: 'queue_capacity: Write capacity exhausted: principal outstanding requests (source a-c holds 2).',
+      top: 'queue_capacity: Write capacity exhausted: principal outstanding requests (source ab holds 3).',
+      share: 'ok',
+    });
+    return answers;
+  });
+
+  // GST-1623: a managed sync job is admitted past a cap by the writes it holds for its import, on the brain counter
+  // (every principal's held writes) and on its principal's counter (that principal's only).
+  parityTest('a managed sync job is admitted past the brain or principal cap by the writes held for its import', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim',
+      'countHeldBehindImport', 'countOutstandingBySource'],
+  }, async (engine, backend) => {
+    // The managed sync job is a submit_job outside people/: a grant with no operation or prefix limit admits it.
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: { ...GRANT, operations: null, slugPrefixes: null } });
+    const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+    await holdForImport(engine, backend, await admit(engine, 'b0000000-0000-4000-8000-0000000c1eb0'));
+    const job = (requestId: string, over: Partial<JournalLimits>) => outcome(() => admitWrite(engine, rememberAdmission(incarnation, requestId, {
+      operation: 'submit_job', slug: '__managed_sync__', intent: { kind: 'managed_sync_import', passId: requestId },
+      callerIntent: { kind: 'managed_sync_import', passId: requestId } }), over));
+    const answers = {
+      brainForm: await job('b0000000-0000-4000-8000-0000000c1eb1', { brainOutstanding: 1 }),
+      principalForm: await job('b0000000-0000-4000-8000-0000000c1eb2', { principalOutstanding: 2 }),
+      pastHeld: await job('b0000000-0000-4000-8000-0000000c1eb3', { principalOutstanding: 1 }),
+      held: { brain: await engine.countHeldBehindImport('default', null), writer: await engine.countHeldBehindImport('default', local(WRITER)) },
+    };
+    expect(answers).toEqual({ brainForm: 'ok', principalForm: 'ok',
+      pastHeld: 'queue_capacity: Write capacity exhausted: principal outstanding requests (source default holds 3).',
+      held: { brain: { count: 1, bytes: 100 }, writer: { count: 1, bytes: 100 } } });
+    return answers;
+  });
+
   parityTest('admitWrite admits a local remember once, replays it, and refuses a lifecycle id or a replaced source', {
     // The graduation gate members (hasPersistenceTable, readGraduationGateRow) are not declared: SQL arms call them and
     // Rust never does (a Rust brain cannot hold a custody record); the fork case below pins both sides.
@@ -336,5 +407,5 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
 });
