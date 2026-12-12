@@ -20,7 +20,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { PageInput } from '../../src/core/types.ts';
+import type { Link, PageInput } from '../../src/core/types.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
 import { parityArms, pick, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -88,24 +88,63 @@ function page(title: string, extra: Partial<PageInput> = {}): PageInput {
   return { type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra };
 }
 
+/** A link as the graph reads show it, with every field that identifies the edge. */
+const edge = (l: Link) => ({
+  from: l.from_slug, to: l.to_slug, type: l.link_type, source: l.link_source ?? null, origin: l.origin_slug ?? null,
+  originField: l.origin_field ?? null, context: units(l.context),
+});
+
+/** The graph around one origin page, in the order the reads return it. */
+async function graphAround(engine: BrainEngine, originSlug: string) {
+  return {
+    fromPerson: (await engine.getLinks('people/edge-person')).map(edge),
+    fromOrigin: (await engine.getLinks(originSlug)).map(edge),
+    toOrigin: (await engine.getBacklinks(originSlug)).map(edge),
+  };
+}
+
 /**
- * Attendance origins: a source page whose frontmatter `subtype` is "meeting" may author
- * person --attended--> origin links; anything else is refused. JavaScript `trim` removes
- * U+FEFF and U+00A0 and keeps U+0085, so the engines must decide the same way.
+ * Attendance origins: a page whose type is meeting, transcript, conversation or call, or a source page whose frontmatter
+ * `subtype` or `legacy_type` is meeting, transcript or call (or whose slug has a meeting prefix), or a note page whose
+ * `legacy_type` is one of those, may author person --attended--> origin links; anything else is refused. JavaScript
+ * `trim` removes U+FEFF and U+00A0 and keeps U+0085, so the engines must decide the same way.
+ *
+ * Two edges exist before the replacement: a manual person --cites--> note edge, which no replacement touches, and a
+ * derived origin --cites--> note edge that the origin owns, which an accepted replacement drops. The graph is read
+ * before and after, so an accepted replacement must leave exactly the intended edges, and a refusal must leave
+ * the graph as it was.
  */
 async function attendanceVerdict(
   engine: BrainEngine,
   origin: { type: string; slug: string; frontmatter: Record<string, unknown> },
-): Promise<string> {
+) {
   await engine.putPage('people/edge-person', page('Edge Person', { type: 'person' }));
+  await engine.putPage('notes/edge-kept', page('Kept'));
   await engine.putPage(origin.slug, page(origin.slug, { type: origin.type, frontmatter: origin.frontmatter }));
+  await engine.addLink('people/edge-person', 'notes/edge-kept', 'manual edge', 'cites', 'manual');
+  const seedSnap = await engine.readPageSnapshot(origin.slug, { sourceId: 'default' });
+  expect(seedSnap).not.toBeNull();
+  await engine.replaceDerivedLinks(
+    { slug: origin.slug, sourceId: 'default', expectedRevision: seedSnap!.revision, sourceIncarnation: seedSnap!.sourceIncarnation },
+    [{ from_slug: origin.slug, to_slug: 'notes/edge-kept', link_type: 'cites', link_source: 'frontmatter', origin_slug: origin.slug }],
+  );
+  const before = await graphAround(engine, origin.slug);
   const snap = await engine.readPageSnapshot(origin.slug, { sourceId: 'default' });
   expect(snap).not.toBeNull();
   const result = await settle(() => engine.replaceDerivedLinks(
     { slug: origin.slug, sourceId: 'default', expectedRevision: snap!.revision, sourceIncarnation: snap!.sourceIncarnation },
     [{ from_slug: 'people/edge-person', to_slug: origin.slug, link_type: 'attended', link_source: 'frontmatter', origin_slug: origin.slug }],
   ));
-  return typeof result === 'string' ? result : `accepted ${JSON.stringify(result)}`;
+  const after = await graphAround(engine, origin.slug);
+  if (typeof result === 'string') {
+    // A refusal changed nothing.
+    expect(after).toEqual(before);
+    return { verdict: result, after };
+  }
+  // An accepted replacement left the attended edge, read from both ends, and dropped the origin's old derived edge.
+  expect(after.toOrigin.filter((l) => l.type === 'attended')).toHaveLength(1);
+  expect(after.fromOrigin).toEqual([]);
+  return { verdict: `accepted ${JSON.stringify(result)}`, after };
 }
 
 test('settle compares the error class and code as well as the message', async () => {
