@@ -21,8 +21,11 @@ interface CapturedCall {
   params: unknown[];
 }
 
-function mkEngine(legacyCount: number): { calls: CapturedCall[]; engine: BrainEngine } {
+function mkEngine(legacyCount: number): { calls: CapturedCall[]; fenceHoldReads: unknown[][]; sourceReads: unknown[][]; groupCounts: unknown[][]; engine: BrainEngine } {
   const calls: CapturedCall[] = [];
+  const fenceHoldReads: unknown[][] = [];
+  const sourceReads: unknown[][] = [];
+  const groupCounts: unknown[][] = [];
   const engine = {
     async executeRaw(sql: string, params: unknown[] = []) {
       calls.push({ sql: sql.trim().replace(/\s+/g, ' '), params });
@@ -34,6 +37,12 @@ function mkEngine(legacyCount: number): { calls: CapturedCall[]; engine: BrainEn
     // The legacy-row gate's count moved off executeRaw onto the typed countLegacyFactsPending; the stub answers it with the same one row.
     async listDeletedPageSlugsWithActiveFacts() { return []; },
     async listOntologyObservationSlugs() { return []; },
+    // The held fence read moved off executeRaw onto the typed listFenceHoldRows; the raw stub answered it with no rows.
+    async listFenceHoldRows(...args: unknown[]) { fenceHoldReads.push(args); return []; },
+    // The unfenced-facts scan read the sources table through executeRaw; it is the typed listSourceRoutingRows now, and the stub answers it with no rows.
+    async listSourceRoutingRows(...args: unknown[]) { sourceReads.push(args); return []; },
+    // The same scan counted its unfenced groups through executeRaw; the typed count answers no groups.
+    async countUnfencedFactGroups(...args: unknown[]) { groupCounts.push(args); return []; },
     async listHeldMoveRows() { return []; },
     async listStruckHeldRows() { return []; },
     async countLegacyFactsPending() { return [{ n: String(legacyCount) }]; },
@@ -44,7 +53,7 @@ function mkEngine(legacyCount: number): { calls: CapturedCall[]; engine: BrainEn
     // Unmanaged fact expiry runs in a maintenance transaction; the stub is its own transaction engine.
     async transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> { return fn(engine); },
   } as unknown as BrainEngine;
-  return { calls, engine };
+  return { calls, fenceHoldReads, sourceReads, groupCounts, engine };
 }
 
 function rollupCalls(calls: CapturedCall[]): CapturedCall[] {
@@ -55,7 +64,7 @@ describe('extract_facts rollup telemetry (#3683)', () => {
   // GBRA-190 G4: a page the empty-fence guard holds is skipped while every other page reconciles, so the run still
   // books its one rollup (the #3683 fix) as a completed round, not an integrity_guard halt.
   test('guard-triggered run books one completed-round rollup for facts.fence', async () => {
-    const { calls, engine } = mkEngine(3);
+    const { calls, fenceHoldReads, sourceReads, groupCounts, engine } = mkEngine(3);
     const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default' });
     expect(r.guardTriggered).toBe(true);
 
@@ -67,10 +76,13 @@ describe('extract_facts rollup telemetry (#3683)', () => {
     expect(p[1]).toBe('default');
     expect(p[4]).toBe(0); // halt_delta
     expect(p[7]).toBe(1); // round_completed_delta
+    expect(fenceHoldReads).toEqual([[['default'], ['fact_fence', 'take_fence'], undefined]]);
+    expect(sourceReads).toEqual([[]]); // the unfenced-facts scan reads the source routing rows once, with no arguments
+    expect(groupCounts).toEqual([[{ sourceId: 'default' }]]); // and counts the unfenced groups of this source once
   });
 
   test('healthy run books round_completed_delta=1, halt_delta=0', async () => {
-    const { calls, engine } = mkEngine(0);
+    const { calls, fenceHoldReads, sourceReads, groupCounts, engine } = mkEngine(0);
     const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default' });
     expect(r.guardTriggered).toBe(false);
 
@@ -80,12 +92,17 @@ describe('extract_facts rollup telemetry (#3683)', () => {
     expect(p[0]).toBe('facts.fence');
     expect(p[4]).toBe(0); // halt_delta
     expect(p[7]).toBe(1); // round_completed_delta
+    expect(fenceHoldReads).toEqual([[['default'], ['fact_fence', 'take_fence'], undefined]]);
+    expect(sourceReads).toEqual([[]]); // the unfenced-facts scan reads the source routing rows once, with no arguments
+    expect(groupCounts).toEqual([[{ sourceId: 'default' }]]); // and counts the unfenced groups of this source once
   });
 
   test('dry-run guard trigger books nothing', async () => {
-    const { calls, engine } = mkEngine(3);
+    const { calls, fenceHoldReads, sourceReads, groupCounts, engine } = mkEngine(3);
     const r = await runExtractFacts(engine, { slugs: [], sourceId: 'default', dryRun: true });
     expect(r.guardTriggered).toBe(true);
     expect(rollupCalls(calls).length).toBe(0);
+    expect(fenceHoldReads).toEqual([]); // a dry run reads no held fences
+    expect([sourceReads, groupCounts]).toEqual([[], []]); // nor scans for unfenced facts
   });
 });
