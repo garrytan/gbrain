@@ -33,7 +33,7 @@ import {
   assertSourceInCallerScope,
 } from './context.ts';
 import { listWantedPages } from '../wanted-links-store.ts';
-import { appliesHiddenCitationPolicy, currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
@@ -207,8 +207,8 @@ const remove_link: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
     await refuseGuestSourceWrite(ctx.engine, writeSource, () => requestPrincipalForContext(ctx), 'remove_link');
-    if (await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.from as string)
-      || await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, p.to as string)) return { status: 'ok', removed: 0 };
+    if (await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), writeSource, p.from as string)
+      || await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), writeSource, p.to as string)) return { status: 'ok', removed: 0 };
     await primeRelationSemantics(ctx.engine);
     const linkOpts = ctx.sourceId
       ? { fromSourceId: ctx.sourceId, toSourceId: ctx.sourceId }
@@ -319,7 +319,7 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = ctx.remote === false && !appliesHiddenCitationPolicy(ctx) && policy.sourceIds
+  const scopes: PageReadPolicy[] = !appliesHiddenCitationPolicy(ctx) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
@@ -372,7 +372,7 @@ async function readLinkEdges(
   } while ((listing.all || kept.length === 0) && nextId !== undefined);
   reportTemporal(ctx, opName, p, temporal, hidden);
   if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
-  const links = await worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge);
+  const links = await worldLinkContexts(ctx.engine, appliesHiddenCitationPolicy(ctx), kept, storedEdge);
   return { links, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: kept.length, nextId }) };
 }
 
@@ -481,8 +481,7 @@ const list_link_sources: Operation = {
   params: {},
   handler: async (ctx) => {
     const policy = await readPolicyOpts(ctx);
-    const caller = currentCallerAccess();
-    if (ctx.remote === false && !caller.applyRemoteReadPolicy && !policy.excludePrivate) {
+    if (!appliesHiddenCitationPolicy(ctx) && !policy.excludePrivate) {
       return ctx.engine.listLinkSources(sourceScopeOpts(ctx));
     }
     const scope = linkReadScopeOpts(ctx);
@@ -566,10 +565,10 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
-  const remote = ctx.remote !== false;
+  const remote = appliesHiddenCitationPolicy(ctx);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
-  const contexts = (await worldLinkContexts(ctx.engine, ctx.remote,
+  const contexts = (await worldLinkContexts(ctx.engine, appliesHiddenCitationPolicy(ctx),
     answers.flatMap(r => r.best_path.edges.map(e => ({ ...e, source_id: r.source_id }))), chainStoredEdge)).map(e => e.context);
   let next = 0;
   const rawHops = p.hops as Array<Record<string, unknown>>;
@@ -634,12 +633,12 @@ const traverse_graph: Operation = {
     const slug = p.slug as string;
     if (p.hops !== undefined) return traverseChain(ctx, p, slug);
     const linkType = p.link_type as string | undefined;
-    // #4666: remote callers (ctx.remote !== false — fail-closed) default to
+    // #4666: member-policy callers (a remote caller or a --as preview; fail-closed) default to
     // direction=both, so a node with only INBOUND typed edges stops reading
     // as nodes=1/links=0 (indistinguishable from edge absence). An explicit
     // direction param still wins for callers that want outbound-only.
     const requestedDirection = p.direction as 'in' | 'out' | 'both' | undefined;
-    const directionDefaultedToBoth = requestedDirection === undefined && ctx.remote !== false;
+    const directionDefaultedToBoth = requestedDirection === undefined && appliesHiddenCitationPolicy(ctx);
     const direction = requestedDirection ?? (directionDefaultedToBoth ? 'both' : undefined);
     // Depth default follows the direction default: a remote call that did not
     // ask for a direction (so walks `both`) AND did not ask for a depth gets
@@ -667,7 +666,7 @@ const traverse_graph: Operation = {
     // GraphNode[] shape used by `gbrain graph`. Remote MCP callers need the
     // natural no-filter invocation to surface inbound-only typed edges too,
     // so they default to direction=both and get explicit GraphPath[] edges.
-    if (linkType === undefined && requestedDirection === undefined && ctx.remote === false) {
+    if (linkType === undefined && requestedDirection === undefined && !appliesHiddenCitationPolicy(ctx)) {
       return ctx.engine.traverseGraph(slug, depth, scope);
     }
     const { paths, truncated } = await ctx.engine.traversePathsDetailed(slug, { depth, linkType, direction, ...scope });
@@ -687,7 +686,7 @@ const traverse_graph: Operation = {
       }) : undefined;
       ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(fix ? { fix } : {}) });
     }
-    return worldLinkContexts(ctx.engine, ctx.remote, paths, storedEdge);
+    return worldLinkContexts(ctx.engine, appliesHiddenCitationPolicy(ctx), paths, storedEdge);
   },
   scope: 'read',
   cliHints: { name: 'graph', positional: ['slug'] },
