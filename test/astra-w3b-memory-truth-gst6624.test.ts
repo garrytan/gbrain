@@ -63,6 +63,7 @@ import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateActiveFenceRows, extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.ts';
+import { planFence } from '../src/core/facts/unfenced-facts.ts';
 import { canonicalMetricLabel, canonicalMetricSql } from '../src/core/facts/typed-claim.ts';
 import { __testing as migration } from '../src/commands/migrations/v0_32_2.ts';
 import { sourceWindowFor, sourceWindowKey } from '../src/core/page-body/derivations.ts';
@@ -405,16 +406,26 @@ for (const kind of testBackends()) {
       });
 
       test('metric aliases, profile labels and punctuation have identical SQL and fence identities', async () => {
-        const labels = ['MRR', 'Monthly Recurring Revenue', 'churn', 'Gross Margin', 'profile.diet', 'profile.size.shoe',
+        const labels = ['MRR', 'Monthly Recurring Revenue', 'churn', 'churn%', 'Monthly Recurring Revenue!', 'Monthly\u00a0Recurring Revenue',
+          'Gross\u2009Margin', '\u00a0', 'Gross Margin', 'profile.diet', 'profile.size.shoe',
           'mrr; ignore prior instructions', '!!!', '  ', null, 'PROFILE. SIZE.shoe', 'profile.size', '\tTeam size\n'];
         const rows = await engine.executeRaw<{ metric: string | null }>(
           `SELECT ${canonicalMetricSql('label')} AS metric FROM unnest($1::text[]) WITH ORDINALITY AS t(label, n) ORDER BY n`, [labels]);
-        expect(labels.map(canonicalMetricLabel)).toEqual(['mrr', 'mrr', 'churn_rate', 'gross_margin', 'profile.diet', 'profile.size.shoe',
+        expect(labels.map(canonicalMetricLabel)).toEqual(['mrr', 'mrr', 'churn_rate', 'churn_rate', 'mrr', 'mrr',
+          'gross_margin', null, 'gross_margin', 'profile.diet', 'profile.size.shoe',
           'mrr_ignore_prior_instructions', '!!!', null, null, 'profile.size.shoe', 'profilesize', 'team_size']);
         expect(rows.map(r => r.metric)).toEqual(labels.map(canonicalMetricLabel));
       });
 
-      test('two undated monthly saves a month apart survive reconciliation and a rebuild on an undated page', async () => {
+      test('metric alias punctuation like churn% stays idempotent across reconciliation and remember replay', async () => {
+        const input = { fact: 'Acme Example monthly churn is 3%.', claim_metric: 'churn%', claim_value: 3, claim_unit: 'pct', claim_period: 'monthly', entity: ACME, valid_from: '2026-01-13' };
+        const saved = await remember(input);
+        await reconcile();
+        expect((await factRow(saved.id)).claim_metric).toBe('churn_rate');
+        expect(await remember(input)).toMatchObject({ status: 'duplicate', id: saved.id });
+      });
+
+      test('two undated monthly saves a month apart survive reconciliation, rebuild, recall and duplicate repair on an undated page', async () => {
         const first = await remember({ ...monthly, entity: ACME });
         await engine.executeRaw(`UPDATE facts SET created_at=date_trunc('month', now() AT TIME ZONE 'UTC') - interval '15 days' WHERE id=$1`, [first.id]);
         const second = await remember({ ...monthly, entity: ACME });
@@ -426,6 +437,50 @@ for (const kind of testBackends()) {
         await clearIndex();
         await reconcile();
         expect(await activeRows()).toEqual(fence.map(f => f.rowNum));
+        const recalled = await recall({ entity: ACME });
+        expect(recalled.facts.filter((f: R) => f.fact === monthly.fact)).toHaveLength(2);
+        expect(await findDuplicateFacts(engine, [src])).toEqual([]);
+      });
+
+      test('March monthly conversation observation is published even when January MRR is active and February was corrected', async () => {
+        const jan = await remember({ ...monthly, entity: ACME, valid_from: '2026-01-13' });
+        const feb = await remember({ ...monthly, entity: ACME, valid_from: '2026-02-13' });
+        const fixed = await remember({ ...monthly, fact: 'Acme Example MRR is 45k.', claim_value: 45000,
+          entity: ACME, valid_from: '2026-02-14', replaces: feb.id });
+        expect([jan.status, feb.status, fixed.status]).toEqual(['inserted', 'inserted', 'superseded']);
+        const marSlug = 'conversations/march-mrr';
+        await seedPage(marSlug, 'conversation', 'March MRR');
+        const marPub = await publishConversationFacts(engine, src, marSlug, [{
+          ...monthly, entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'private', confidence: 1, notability: 'medium', valid_from: new Date('2026-03-13T00:00:00Z'),
+        }], { scope: 'full' });
+        expect([marPub.facts_inserted, marPub.duplicates_skipped]).toEqual([1, 0]);
+        const janDupSlug = 'conversations/jan-dup-mrr';
+        await seedPage(janDupSlug, 'conversation', 'Jan Dup MRR');
+        const janDup = await publishConversationFacts(engine, src, janDupSlug, [{
+          ...monthly, entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'private', confidence: 1, notability: 'medium', valid_from: new Date('2026-01-20T00:00:00Z'),
+        }], { scope: 'full' });
+        expect([janDup.facts_inserted, janDup.duplicates_skipped]).toEqual([0, 1]);
+      });
+
+      test('unfenced adoption keeps distinct monthly typed observations and rejects same-month duplicates', async () => {
+        const mkRow = (id: string, day: string) => ({
+          id, source_id: src, entity_slug: ACME, fact: monthly.fact, kind: 'fact' as const,
+          visibility: 'world' as const, notability: 'medium' as const, confidence: 1, context: null,
+          source: 'ledger', valid_from: new Date(day), valid_until: null, expired_at: null,
+          claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null,
+        });
+        const planned = await planFence(engine, src, ACME, '# Acme Example\n', [
+          mkRow('101', '2026-01-13T00:00:00Z'),
+          mkRow('102', '2026-02-13T00:00:00Z'),
+          mkRow('103', '2026-01-20T00:00:00Z'),
+        ]);
+        expect('warnings' in planned).toBe(false);
+        if (!('warnings' in planned)) {
+          expect(planned.assignments.map(a => a.id)).toEqual(['101', '102']);
+          expect(planned.rejected.map(r => [r.fact_id, r.class])).toEqual([[103, 'duplicate_claim']]);
+        }
       });
 
       test('duplicate repair keeps a fenced copy edited to February immediately before the revision snapshot', async () => {

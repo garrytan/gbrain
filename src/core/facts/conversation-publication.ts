@@ -570,7 +570,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const newEvidence = row.valid_from != null || opts.scope === 'window';
     const slotChanged = newEvidence && prior && prior.value_hash !== valueHash(row.value!);
     if (OUTCOME_SOURCES.has(row.source) || slotChanged || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
-      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
+      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null,
+      claimMetric: row.claim_metric ?? null, claimValue: row.claim_value ?? null, claimUnit: row.claim_unit ?? null,
+      claimPeriod: row.claim_period ?? null, validFrom: row.valid_from ?? null })) published.push(entry);
     else duplicates++;
   }
   const { deleted, ids, purged, superseded } = await withWriteTrust(tx, derivation.trust, async () => {

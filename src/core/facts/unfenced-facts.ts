@@ -62,7 +62,8 @@ import { factsFenceHeld } from '../generations/fence-evidence.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
-import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { FENCE_SOURCE_DEFAULT, parseValidDate } from './extract-from-fence.ts';
+import { typedClaimObservationKey } from './typed-claim.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
@@ -463,19 +464,25 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   // and a world row with one text are two facts and both adopt, as before.
   // GST-2492: on a holding page a row also names its entity, and two entities' rows with one claim are two facts.
   const cellEntity = (entity: string | null | undefined) => isHoldingSlug(entitySlug) && entity && entity !== entitySlug ? entity : '';
-  const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string) => `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}`;
+  const fenceObs = (f: ParsedFact) => typedClaimObservationKey({ row_num: f.rowNum, claim_metric: f.claimMetric, claim_value: f.claimValue,
+    claim_unit: f.claimUnit, claim_period: f.claimPeriod, valid_from: parseValidDate(f.validFrom) ?? null });
+  const rowObs = (row: UnfencedFactRow) => typedClaimObservationKey({ id: row.id, claim_metric: row.claim_metric, claim_value: row.claim_value,
+    claim_unit: row.claim_unit, claim_period: row.claim_period, valid_from: row.valid_from });
+  const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string, obs: string) =>
+    `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}${obs ? `\u0000${obs}` : ''}`;
   const planned = new Set<string>();
   const ownedKeys = new Set(existingFence.facts.filter(f => {
     const owner = occupied.get(f.rowNum);
     return f.active && owner !== undefined && owner.fact === f.claim && (owner.source ?? '') === (f.source ?? '');
-  }).map(f => dupKey(f.claim, f.source, f.visibility, f.entity ?? '')));
+  }).map(f => dupKey(f.claim, f.source, f.visibility, f.entity ?? '', fenceObs(f))));
   for (const row of group) {
     const oracle = adoptableClaim(row);
     if ('rejected' in oracle) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'fence_unrenderable', class: oracle.rejected });
       continue;
     }
-    const key = dupKey(oracle.claim, row.source, row.visibility, cellEntity(row.entity_slug));
+    const obs = rowObs(row);
+    const key = dupKey(oracle.claim, row.source, row.visibility, cellEntity(row.entity_slug), obs);
     if (planned.has(key) || ownedKeys.has(key)) {
       rejected.push({ source_id: sourceId, slug: entitySlug, fact_id: Number(row.id), reason: 'duplicate_claim', class: 'duplicate_claim' });
       continue;
@@ -490,7 +497,7 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
       const owner = occupied.get(f.rowNum);
       return f.active && !claimed.has(f.rowNum) && f.claim === oracle.claim && (f.entity ?? '') === cellEntity(row.entity_slug) &&
         (f.source ?? '') === (row.source ?? '') && (f.visibility === row.visibility || row.visibility === 'private') &&
-        (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
+        fenceObs(f) === obs && (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
     });
     if (existingAt >= 0) {
       const at = existingFence.facts[existingAt].rowNum;

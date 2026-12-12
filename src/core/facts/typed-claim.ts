@@ -67,6 +67,12 @@ export const METRIC_NORMALIZATION_MAP: ReadonlyMap<string, string> = new Map([
  * empty / whitespace-only input so the caller can treat it as "no
  * metric set" without an extra null check.
  */
+const SNAKE_METRIC_ALIASES: ReadonlyMap<string, string> = new Map(
+  [...METRIC_NORMALIZATION_MAP]
+    .map(([label, metric]) => [label.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''), metric] as const)
+    .filter(([snake, metric]) => snake !== metric),
+);
+
 export function normalizeMetricLabel(raw: string | undefined | null): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   const trimmed = raw.trim().toLowerCase();
@@ -77,26 +83,26 @@ export function normalizeMetricLabel(raw: string | undefined | null): string | u
   const seed = METRIC_NORMALIZATION_MAP.get(trimmed);
   if (seed) return seed;
   // Collapse runs of whitespace to single underscore, strip non-alphanumeric
-  // edges. Allows users to write "Net Promoter Score" → `net_promoter_score`
-  // without registering it.
-  return trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+  // edges, then re-check the alias table so normalization is idempotent.
+  const cleaned = trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+  return SNAKE_METRIC_ALIASES.get(cleaned) ?? cleaned;
 }
 
 export function canonicalMetricLabel(raw: string | undefined | null): string | null {
   return normalizeMetricLabel(raw) || raw?.trim().toLowerCase() || null;
 }
 
-const METRIC_ALIASES_SQL = [...METRIC_NORMALIZATION_MAP]
-  .filter(([label, metric]) => label !== metric)
+const METRIC_ALIASES_SQL = [...SNAKE_METRIC_ALIASES]
   .map(([label, metric]) => `WHEN '${label}' THEN '${metric}'`).join(' ');
+const UNICODE_WS_SQL = "E'[\\t\\n\\r\\f\\013\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]'";
 
 export function canonicalMetricSql(col: string): string {
-  const label = `lower(btrim(${col}, E' \\t\\n\\r\\f\\013'))`;
+  const label = `lower(btrim(regexp_replace(${col}, ${UNICODE_WS_SQL}, ' ', 'g')))`;
+  const cleaned = `regexp_replace(regexp_replace(${label}, ' +', '_', 'g'), '[^a-z0-9_]', '', 'g')`;
   return `(CASE WHEN ${col} IS NULL THEN NULL
-    WHEN ${label} ~ '${PROFILE_METRIC_SQL_PATTERN}' THEN regexp_replace(${label}, '\\s+', '', 'g')
-    ELSE CASE ${label} ${METRIC_ALIASES_SQL}
-      ELSE COALESCE(NULLIF(regexp_replace(regexp_replace(${label}, '\\s+', '_', 'g'), '[^a-z0-9_]', '', 'g'), ''), NULLIF(${label}, ''))
-    END END)`;
+    WHEN ${label} ~ '${PROFILE_METRIC_SQL_PATTERN}' THEN regexp_replace(${label}, ' +', '', 'g')
+    ELSE COALESCE(NULLIF(CASE ${cleaned} ${METRIC_ALIASES_SQL} ELSE ${cleaned} END, ''), NULLIF(${label}, ''))
+  END)`;
 }
 
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
@@ -250,6 +256,8 @@ export function sameClaimSlot(a: SlotRow, b: SlotRow): boolean {
 }
 
 export function typedClaimObservationKey(row: {
+  id?: number | string | null;
+  row_num?: number | string | null;
   claim_metric?: string | null;
   claim_value?: number | string | null;
   claim_unit?: string | null;
@@ -259,7 +267,11 @@ export function typedClaimObservationKey(row: {
 }): string {
   const metric = canonicalMetricLabel(row.claim_metric);
   if (!metric) return '';
-  const asOf = row.valid_from ?? row.created_at ?? new Date();
   const val = row.claim_value === undefined || row.claim_value === null ? null : Number(row.claim_value);
-  return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, asOf)]);
+  if (row.valid_from == null) {
+    const undatedId = row.row_num ?? row.id;
+    return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null,
+      undatedId != null ? `undated:${undatedId}` : claimBucket(row.claim_period, row.created_at ?? new Date())]);
+  }
+  return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, row.valid_from)]);
 }

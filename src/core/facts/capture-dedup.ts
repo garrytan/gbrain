@@ -35,7 +35,7 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
-import { typedClaimObservationKey } from './typed-claim.ts';
+import { canonicalMetricLabel, claimBucket, typedClaimObservationKey } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
@@ -213,6 +213,11 @@ export interface CaptureCandidate {
   entityInferred?: unknown;
   /** Speaker of the candidate; a fact another known speaker asserted never matches. */
   attributedTo?: FactAttribution | null;
+  claimMetric?: string | null;
+  claimValue?: number | null;
+  claimUnit?: string | null;
+  claimPeriod?: string | null;
+  validFrom?: Date | string | null;
 }
 export interface CaptureScope {
   engine: BrainEngine;
@@ -226,20 +231,43 @@ export interface CaptureScope {
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
 
+function typedClaimCompatibleForCaptureDedup(
+  row: { claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null; created_at: Date | string },
+  candidate: CaptureCandidate,
+): boolean {
+  const candMetric = canonicalMetricLabel(candidate.claimMetric);
+  const rowMetric = canonicalMetricLabel(row.claim_metric);
+  if (!candMetric && !rowMetric) return true;
+  if (candMetric && rowMetric) {
+    const rowVal = row.claim_value === null || row.claim_value === undefined ? null : Number(row.claim_value);
+    const candVal = candidate.claimValue === null || candidate.claimValue === undefined ? null : Number(candidate.claimValue);
+    if (candMetric !== rowMetric || rowVal !== candVal
+      || (row.claim_unit ?? null) !== (candidate.claimUnit ?? null)
+      || (row.claim_period ?? null) !== (candidate.claimPeriod ?? null)) return false;
+    if (candidate.validFrom == null) return true;
+    return claimBucket(candidate.claimPeriod, candidate.validFrom) === claimBucket(row.claim_period, row.valid_from ?? row.created_at);
+  }
+  if (candidate.validFrom == null) return true;
+  const period = candMetric ? candidate.claimPeriod : row.claim_period;
+  return claimBucket(period, candidate.validFrom) === claimBucket(period, row.valid_from ?? row.created_at);
+}
+
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
-    `SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
+  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string;
+    claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null }>(
+    `SELECT id,entity_slug,source,source_session,created_at,claim_metric,claim_value,claim_unit,claim_period,valid_from FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
       AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
       AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
       AND NOT ${onOwnedMemoryPageSql('facts')}
       ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
+  const compatible = rows.filter(row => typedClaimCompatibleForCaptureDedup(row, candidate));
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
-  const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
+  const recent = anchor === null ? compatible : compatible.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
   const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
   if (same) return { id: Number(same.id), rule: 'same_entity' };
