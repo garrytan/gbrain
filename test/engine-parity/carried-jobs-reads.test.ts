@@ -5,7 +5,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the admin clients list returns every client (deleted ones included) as its inspection columns, newest
- *    `created_at` first and then by byte order of client id; the webhook's legacy-ingest read returns `{ data }` of the
+ *    `created_at` first and then by client id in the database collation, with master's statement text on the SQL
+ *    engines (byte order on PGLite, collation C, and on the Rust store); the webhook's legacy-ingest read returns `{ data }` of the
  *    job holding an idempotency key whatever its status, and null for a key no job holds; the liveness round trip
  *    answers while the store is open (default lane, direct lane, a live signal) and rejects for an aborted signal or a
  *    closed store; the refusal breaker's read returns the `submit_job` slugs of one source refused at least `threshold`
@@ -21,6 +22,8 @@ import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
+import { ADMIN_CLIENT_ROWS_SQL } from '../../src/core/engine-sql/oauth-clients.ts';
+import { CLIENT_INSPECTION_COLUMNS } from '../../src/core/harness/client-setup.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
@@ -47,8 +50,21 @@ const INSPECTION_COLUMNS = ['client_id', 'client_name', 'redirect_uris', 'grant_
   'bound_tools', 'bound_source_id', 'bound_brain_id', 'delegated_slug_prefixes', 'delegated_namespace', 'bound_max_concurrent',
   'budget_usd_per_day', 'surface', 'surface_set_by', 'token_ttl', 'grant_profile', 'grant_revision', 'grant_repair_reasons'];
 
-parityTest('listAdminClientRows lists every client newest first, a created_at tie by byte client id, deleted ones included',
-  { methods: ['insertOauthClient', 'listAdminClientRows'] }, async (engine) => {
+/** The statement master's `GET /admin/api/clients` ran (src/commands/serve-http-clients.ts on master), text for text. */
+const MASTER_ADMIN_CLIENTS_SQL = `SELECT ${CLIENT_INSPECTION_COLUMNS} FROM oauth_clients ORDER BY created_at DESC, client_id`;
+
+test('the SQL engines list admin clients with master\'s statement, text for text (no COLLATE "C" on the Postgres arm)', () => {
+  expect(ADMIN_CLIENT_ROWS_SQL).toBe(MASTER_ADMIN_CLIENTS_SQL);
+});
+
+/** Newest `created_at` first, then byte order of client id: the order PGLite (collation C) and the Rust store list in. */
+function byteOrdered(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  const at = (r: Record<string, unknown>) => new Date(r.created_at as string | Date).getTime();
+  return [...rows].sort((a, b) => at(b) - at(a) || Buffer.compare(Buffer.from(String(a.client_id)), Buffer.from(String(b.client_id))));
+}
+
+parityTest('listAdminClientRows lists every client newest first, a created_at tie by the database collation of client id (byte order on PGLite and Rust), deleted ones included',
+  { methods: ['insertOauthClient', 'listAdminClientRows'] }, async (engine, backend) => {
     const tie = new Date('2026-01-02T03:04:05Z');
     for (const id of CLIENT_IDS) await engine.insertOauthClient({ client_id: id, client_name: `name ${id}`, created_at: tie });
     await engine.insertOauthClient({ client_id: 'newest', client_name: 'newest', created_at: new Date('2026-02-03T04:05:06Z') });
@@ -56,10 +72,18 @@ parityTest('listAdminClientRows lists every client newest first, a created_at ti
     const rows = await served(() => engine.listAdminClientRows());
     expect(Array.isArray(rows)).toBe(true);
     const listed = rows as Array<Record<string, unknown>>;
-    expect(listed.map(r => r.client_id)).toEqual(['newest', ...BYTE_CLIENT_IDS, 'oldest-gone']);
+    if (backend === 'rust' || backend === 'pglite') {
+      expect(listed.map(r => r.client_id)).toEqual(['newest', ...BYTE_CLIENT_IDS, 'oldest-gone']);
+    } else {
+      // Byte-identical to master on this database: the same rows, columns and order as master's own statement, whose
+      // created_at tie sorts by the database collation (en_US here: not byte order).
+      expect(listed).toEqual(await engine.executeRaw<Record<string, unknown>>(MASTER_ADMIN_CLIENTS_SQL));
+    }
     expect(Object.keys(listed[0]!)).toEqual(INSPECTION_COLUMNS);
     expect(listed[listed.length - 1]!.deleted_at).not.toBeNull();
-    return listed;
+    // The arms compare in byte order: a Postgres brain on a non-C collation lists the tie in its own order (a named
+    // reorder in the swap report, engine-swap/collation-report.ts).
+    return byteOrdered(listed);
   });
 
 parityTest('listAdminClientRows answers an empty brain with no rows', { methods: ['listAdminClientRows'] }, async (engine) => {

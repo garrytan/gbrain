@@ -40,6 +40,8 @@ export const COLLATION_SITES: readonly CollationSite[] = [
     note: 'aliases with case, accents or punctuation change order' },
   { command: 'gbrain doctor entity-duplicates', site: 'src/core/engine-sql/entity-keys.ts:77', key: 'source_id, slug (keyset pages of 5000)', class: 'capped',
     note: 'a page boundary can fall at another row; the whole scan still covers every row' },
+  { command: 'gbrain serve --http admin clients list (GET /admin/api/clients)', site: 'src/core/engine-sql/oauth-clients.ts:267', key: 'created_at DESC, client_id', class: 'reordered',
+    note: 'clients created in the same instant whose ids differ in case or punctuation change order' },
   { command: 'decide review lane (internal queue)', site: 'src/core/engine-sql/decide-proposals.ts:272', key: 'next_attempt_at, created_at, a_ref, b_ref', class: 'untraced',
     note: 'internal review queue; ties on time break on text refs' },
 ];

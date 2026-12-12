@@ -71,6 +71,13 @@ describe('the collation_order_differs report', () => {
     expect(r.lines.join('\n')).toContain('gbrain extract mentions --explain --json (aliases): alias_norm (src/core/engine-sql/mention-reads.ts:64); aliases with case, accents or punctuation change order');
   });
 
+  test('the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id', () => {
+    const site = COLLATION_SITES.find(s => s.command === 'gbrain serve --http admin clients list (GET /admin/api/clients)');
+    expect(site).toMatchObject({ key: 'created_at DESC, client_id', class: 'reordered', site: 'src/core/engine-sql/oauth-clients.ts:267' });
+    const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
+    expect(r.sites.reordered.map(s => s.command)).toContain('gbrain serve --http admin clients list (GET /admin/api/clients)');
+  });
+
   test('every site names its command, its sort and one class; the unchanged sites are counted, not listed', () => {
     for (const s of COLLATION_SITES) {
       expect(s.command.length).toBeGreaterThan(3);

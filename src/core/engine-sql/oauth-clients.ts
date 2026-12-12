@@ -264,9 +264,12 @@ export const ADMIN_CLIENT_ROWS_SQL = `SELECT client_id, client_name, redirect_ur
   scope, source_id, federated_read, bound_slug_prefixes, allowed_operations, bound_tools,
   bound_source_id, bound_brain_id, delegated_slug_prefixes, delegated_namespace,
   bound_max_concurrent, budget_usd_per_day, surface, surface_set_by, token_ttl,
-  grant_profile, grant_revision, grant_repair_reasons FROM oauth_clients ORDER BY created_at DESC, client_id COLLATE "C"`;
+  grant_profile, grant_revision, grant_repair_reasons FROM oauth_clients ORDER BY created_at DESC, client_id`;
 
-/** The inspection columns of every client, deleted ones included, newest first and then by byte order of client id. */
+/**
+ * The inspection columns of every client, deleted ones included, newest first and then by client id in the database
+ * collation, as master sorted them (byte order on PGLite; a non-C Postgres collation is a named swap reorder).
+ */
 export function listAdminClientRows(tx: Raw): Promise<Array<Record<string, unknown>>> {
   return tx.executeRaw<Record<string, unknown>>(ADMIN_CLIENT_ROWS_SQL);
 }
