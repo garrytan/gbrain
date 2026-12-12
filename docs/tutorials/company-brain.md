@@ -571,6 +571,8 @@ gbrain init --mcp-only \
   --oauth-client-secret <their client_secret>
 ```
 
+To keep the secret out of command-line arguments and shell history on a shared host, omit `--oauth-client-secret` and put `GBRAIN_REMOTE_CLIENT_SECRET=<their client_secret>` (plain `KEY=VALUE`, no `export`) in `chmod 600 ~/.gbrain/.env` or the process environment instead; `init --mcp-only` does not save an env-sourced secret to `config.json` or create `~/.gbrain/.env` (see [Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
+
 Bun's installer needs `unzip` and stops with `error: unzip is required to install bun` without it. Check with `command -v unzip`; if it prints nothing, install it first: `apt-get update && apt-get install -y unzip` (Debian, Ubuntu), `dnf install -y unzip` (Fedora, RHEL) or `apk add unzip` (Alpine), with `sudo` in front unless you are root. No way to install packages? Use the [no-unzip route](../../INSTALL_FOR_AGENTS.md#no-unzip), not an improvised one.
 
 The thin-client install creates a local config that knows how to talk to your brain but never opens its own database. From then on, plain CLI commands (`gbrain search`, `gbrain query`, `gbrain think`, `gbrain whoami`, ...) route through your remote server transparently, as that teammate's OAuth client. Local-only commands (`gbrain sync`, `gbrain serve`, `gbrain embed`, ...) are refused with a hint — those run on the brain host, not on teammate laptops.
