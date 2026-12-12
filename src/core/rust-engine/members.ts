@@ -127,6 +127,7 @@ export const RUST_ENGINE_MEMBERS = {
   getSource: 'sources',
   listSourceLocalPaths: 'sources',
   listCapacityCounters: 'persistence_journal',
+  listSourceBindingsForMovement: 'persistence_journal',
   listLocalPathSources: 'sources',
   holdPageEmbedding: 'sources',
   insertSource: 'sources',

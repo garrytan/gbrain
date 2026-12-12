@@ -25,6 +25,8 @@ export interface DoctorMembers {
   readRequestIndexStates(names: readonly string[]): Promise<DoctorPersistenceSql.RequestIndexRow[]>;
   readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
+  /** Every active source bound to a worktree, with the worktree's owner host, in source id order (of `sourceIds` when given). */
+  listSourceBindingsForMovement(sourceIds: string[] | null): Promise<DoctorPersistenceSql.MovementBindingRow[]>;
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
   listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
   /** Every derived-origin park whose page is still a tombstone, oldest first. */

@@ -377,9 +377,9 @@ export async function listStuckWorktreeRefreshes(raw: EngineRawRead, minutes: nu
 // ---- sync-movement.ts / consumer-diagnostics.ts ------------------------------------------------------------------------------------
 
 export interface MovementBindingRow { source_id: string; worktree_id: string; source_incarnation: string; owner_host_id: string | null }
-const SOURCE_BINDINGS_MOVEMENT_SQL = `SELECT b.source_id, b.worktree_id::text AS worktree_id, b.source_incarnation::text AS source_incarnation, w.owner_host_id::text AS owner_host_id
+export const SOURCE_BINDINGS_MOVEMENT_SQL = `SELECT b.source_id, b.worktree_id::text AS worktree_id, b.source_incarnation::text AS source_incarnation, w.owner_host_id::text AS owner_host_id
     FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation
-    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id COLLATE "C"`;
+    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id`;
 /** Every active source's binding with its worktree owner (of `sourceIds` when given). */
 export async function listSourceBindingsForMovement(raw: EngineRawRead, sourceIds: string[] | null): Promise<MovementBindingRow[]> {
   return raw<MovementBindingRow>(SOURCE_BINDINGS_MOVEMENT_SQL, [sourceIds]);

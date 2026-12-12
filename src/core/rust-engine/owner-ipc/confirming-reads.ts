@@ -278,7 +278,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
-  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
+  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters', 'listSourceBindingsForMovement',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',

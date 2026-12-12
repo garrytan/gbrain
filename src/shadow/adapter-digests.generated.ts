@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "954c12edeba72f716186be8e40079d8689999e30396429785a2329cdf71f9ae1"],
+  ["members.ts", "97d6a9ebc87f6aab6667f9c5ba0a0118619419dafc21c8cf199ec1d1c47abc9a"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -137,7 +137,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-facts-trust.ts", "5a53c6968e9e7fe0cd5adcdc6eb97de21b5ceeddaf9358a1f30674d706ec2a6f"],
 
-  ["store-members/doctor-persistence.ts", "041cf75928da5da76db54520b4982749de8dbdfcbd48bdbb29593fa497280a40"],
+  ["store-members/doctor-persistence.ts", "f5402e156f4e18c03be74862ed0457baf10c483c53696ffa075c589aeea72b2c"],
 
   ["store-members/doctor-search.ts", "53b15ab862b519a0b2a0f721655bb5940987a29a726a07540416b744e3e86e3e"],
 
