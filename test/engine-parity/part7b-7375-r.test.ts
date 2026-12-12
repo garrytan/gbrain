@@ -410,6 +410,77 @@ parityTest('the purge tombstone reads list what names a request, and hasPurgeTom
   return { facts, takes, pages, has, incarnations };
 });
 
+/** Every spelling the `uuid` input reads (case, no hyphens, braces, hyphens after any group of four digits), and the ones it refuses. */
+function uuidSpellings(id: string): Record<string, string> {
+  const bare = id.replace(/-/g, '');
+  return {
+    canonical: id, upper: id.toUpperCase(), bare, bareUpper: bare.toUpperCase(), braced: `{${id}}`, bracedBare: `{${bare}}`, bracedUpper: `{${id.toUpperCase()}}`,
+    grouped: `${bare.slice(0, 4)}-${bare.slice(4, 8)}-${bare.slice(8, 12)}-${bare.slice(12, 16)}-${bare.slice(16, 20)}-${bare.slice(20, 24)}-${bare.slice(24, 28)}-${bare.slice(28)}`,
+    notHex: `${bare.slice(0, 31)}g`, short: bare.slice(1), unclosedBrace: `{${id}`, padded: ` ${id}`, empty: '', words: 'not-a-uuid',
+  };
+}
+const REFUSED_SPELLINGS = ['notHex', 'short', 'unclosedBrace', 'padded', 'empty', 'words'];
+
+parityTest('hasPurgeTombstoneForRequest reads a request id spelled in any form the uuid input takes, and refuses the rest with the SQL error', {
+  methods: ['hasPurgeTombstoneForRequest'],
+}, async (e, b) => {
+  const request = uuid(41);
+  await seedFactPurge(e, b, { sourceId: 'default', visibility: 'world', subject: 'people/x', factHash: 'fact-hash-41', requestId: request, actor: 'operator', reason: 'asked' });
+  const ask = async (spelled: string) => settleRejectionExact(() => strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(spelled)));
+  const out: Record<string, unknown> = {};
+  for (const [name, spelled] of Object.entries(uuidSpellings(request))) out[name] = await ask(spelled);
+  const other = uuidSpellings(uuid(49));
+  for (const name of ['upper', 'bare', 'braced']) out[`unknown ${name}`] = await ask(other[name]!);
+  for (const [name, answer] of Object.entries(out)) {
+    if (REFUSED_SPELLINGS.includes(name)) expect(answer, name).toMatchObject({ rejected: true, code: '22P02', message: `invalid input syntax for type uuid: "${uuidSpellings(request)[name]}"` });
+    else expect(answer, name).toEqual({ value: !name.startsWith('unknown') });
+  }
+  return out;
+});
+
+parityTest('listLaterRequestCounts and listSupersedingRequests read request ids spelled in any form the uuid input takes, answer the stored spelling, and refuse the rest with the SQL error', {
+  methods: ['listLaterRequestCounts', 'listSupersedingRequests'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  const labels = new Labels();
+  const guard = { state: 'failed' as const, errorCode: 'writer_coordinator_required', errorMessage: 'held' };
+  const committed = { state: 'committed' as const, outcome: { status: 'created_or_updated' } };
+  const r = (digest: string, done: Parameters<typeof journalRequest>[2]['done']) => ({ operation: 'put_page', sourceId: 'work', slug: 'notes/spelled', digest, done });
+  const refused = await seed(e, b, labels, 'refused', 1, r(sha('a'), guard));
+  await seed(e, b, labels, 'later', 2, r(sha('b'), committed));
+  const spellings = uuidSpellings(refused.id);
+  const later = (ids: string[]) => settleRejectionExact(() => strict(b, 'listLaterRequestCounts', () => e.listLaterRequestCounts(ids)));
+  const superseding = (ids: string[]) => settleRejectionExact(() => strict(b, 'listSupersedingRequests', () => e.listSupersedingRequests(ids)));
+  const view = (answer: Awaited<ReturnType<typeof superseding>>) => 'value' in answer ? answer.value.map(s => ({ ...s, id: labels.id(s.id) })) : answer;
+  const out: Record<string, unknown> = {};
+  for (const [name, spelled] of Object.entries(spellings)) {
+    out[`later ${name}`] = await later([spelled]);
+    out[`superseding ${name}`] = view(await superseding([spelled]));
+  }
+  out['later mixed'] = await later([spellings.canonical!, spellings.bracedBare!, spellings.upper!]);
+  out['superseding mixed'] = view(await superseding([spellings.canonical!, spellings.bracedBare!, spellings.upper!]));
+  out['later accepted then refused'] = await later([spellings.canonical!, spellings.words!]);
+  out['superseding accepted then refused'] = view(await superseding([spellings.canonical!, spellings.words!]));
+  const wantLater = { value: [{ source_id: 'work', slug: 'notes/spelled', later: 1 }] };
+  const wantSuperseding = [{ id: 'refused', state: 'committed', operation: 'put_page', same_intent: false }];
+  for (const name of Object.keys(spellings)) {
+    const refusedText = { rejected: true, code: '22P02', message: `invalid input syntax for type uuid: "${spellings[name]}"` };
+    expect(out[`later ${name}`], `later ${name}`).toMatchObject(REFUSED_SPELLINGS.includes(name) ? refusedText : wantLater);
+    expect(out[`superseding ${name}`], `superseding ${name}`).toMatchObject(REFUSED_SPELLINGS.includes(name) ? refusedText : wantSuperseding);
+  }
+  expect(out['later mixed']).toMatchObject(wantLater);
+  expect(out['superseding mixed']).toEqual(wantSuperseding);
+  expect(out['later accepted then refused']).toMatchObject({ rejected: true, code: '22P02', message: 'invalid input syntax for type uuid: "not-a-uuid"' });
+  // The refused spellings quote a request id each engine minted for itself: compare them with the id masked.
+  for (const name of REFUSED_SPELLINGS) {
+    for (const kind of ['later', 'superseding']) {
+      const answer = out[`${kind} ${name}`] as { message: string };
+      out[`${kind} ${name}`] = { ...answer, message: answer.message.split(`"${spellings[name]}"`).join(`"<${name}>"`) };
+    }
+  }
+  return out;
+});
+
 parityTest('the restore coverage reads list the newest restored event of each source and tell whether an incarnation has coverage', {
   methods: ['listRestoreCoverageEvents', 'hasCoverageBeliefEvent', 'readKnownFactBeliefKey'],
 }, async (e, b) => {
