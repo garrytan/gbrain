@@ -65,7 +65,7 @@ describe('rust-addon-required tests the commit under review', () => {
           mkdirSync(join(dir, 'test'));
           writeFileSync(join(dir, 'test', 'newer.test.ts'), '');
         }
-        const result = spawnSync('bash', ['-e', '-c', `set -euo pipefail\npool=${join(dir, 'pool')}\n${check}`], { cwd: dir, encoding: 'utf8' });
+        const result = spawnSync('bash', ['-e', '-c', `set -euo pipefail\n${check}`], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH!, pool: join(dir, 'pool') } });
         return { status: result.status, output: result.stdout + result.stderr };
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -81,6 +81,7 @@ describe('rust-addon-required tests the commit under review', () => {
       expect(result.status).not.toBe(0);
       expect(result.output).toContain('test/newer.test.ts');
       expect(result.output).toContain('merge master into it');
+      expect(result.output).toContain('renamed or removed');
     });
   });
 

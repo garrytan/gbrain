@@ -220,7 +220,7 @@ jobs:
             [ -f "$(cat "$pool/$id.file")" ] || missing+=("$(cat "$pool/$id.file")")
           done < "$pool/order.txt"
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::The checked-out commit has no ${missing[*]}, which this workflow's lane list names. This branch was cut before master added them, so merge master into it and push again."
+            echo "::error::The checked-out commit has no ${missing[*]}, which this workflow's lane list names. If the branch was cut before master added them, merge master into it and push again; if a file was renamed or removed, update the lane list in this workflow."
             exit 1
           fi
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
