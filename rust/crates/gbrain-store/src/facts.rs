@@ -2723,6 +2723,8 @@ mod contest_entity_scan_tests;
 #[cfg(test)]
 mod owner_only_once_tests;
 #[cfg(test)]
+mod purge_key_shape_tests;
+#[cfg(test)]
 mod replacement_target_snapshot_tests;
 #[cfg(test)]
 mod tombstone_matches_tests;
