@@ -58,5 +58,11 @@
     "x"
    ]
   ]
+ },
+ "slugHolders": {
+  "text": "SELECT source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL ORDER BY source_id",
+  "params": [
+   "people/x"
+  ]
  }
 }

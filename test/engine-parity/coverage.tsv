@@ -8,9 +8,9 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1010/1249
+# covered: 1011/1250
 # part7b_71b_embed: 2/2
-# part7b_71b_closure: 4/4
+# part7b_71b_closure: 5/5
 # part7b_71b: 33/33
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
@@ -274,6 +274,7 @@ listExistingPageFacts	part7b_71b_closure	yes	1	no	yes	yes	serves
 listPageDateFields	part7b_71b_closure	yes	1	no	yes	yes	serves
 listAdmittedPageDateFields	part7b_71b_closure	yes	1	no	yes	yes	serves
 listReadableEntityPages	part7b_71b_closure	yes	1	no	yes	yes	serves
+listSlugHolderSourceIds	part7b_71b_closure	yes	1	no	yes	yes	serves
 listFreshExtractionOutcomes	part7b_71b	yes	2	no	yes	yes	serves
 listFenceRowGroups	part7b_71b	yes	1	no	yes	yes	serves
 countLegacyFactsPending	part7b_71b	yes	1	no	yes	yes	serves
@@ -994,7 +995,7 @@ findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	89	yes	yes	yes	serves
+softDeletePage	pages	yes	90	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves

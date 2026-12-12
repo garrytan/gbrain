@@ -54,6 +54,7 @@ export class Part7b71bSqlMembers {
   readFactWrittenDates(ids: readonly number[]) { return cycle.readFactWrittenDates(this._part7b71bRaw, ids); }
   listReadablePageSlugs(sourceId: string, slugs: readonly string[], scope: PageReadScope, limit: number) { return cycle.listReadablePageSlugs(this._part7b71bRaw, sourceId, slugs, scope, limit); }
   listExistingPageFacts(sourceId: string, slug: string) { return cycle.listExistingPageFacts(this._part7b71bRaw, sourceId, slug); }
+  listSlugHolderSourceIds(slug: string) { return cycle.listSlugHolderSourceIds(this._part7b71bRaw, slug); }
   listPageDateFields(ids: readonly number[]) { return cycle.listPageDateFields(this._part7b71bRaw, ids); }
   listAdmittedPageDateFields(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: PageReadScope | undefined) { return cycle.listAdmittedPageDateFields(this._part7b71bRaw, refs, scope); }
   listReadableEntityPages(slugs: readonly string[], scope: PageReadScope | undefined) { return cycle.listReadableEntityPages(this._part7b71bRaw, slugs, scope); }

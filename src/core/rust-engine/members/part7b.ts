@@ -9,6 +9,7 @@ export const PART7B_MEMBERS = {
   lockFactEmbeddingConfig: 'implemented',
   listExistingPageFacts: 'implemented',
   listPageDateFields: 'implemented',
+  listSlugHolderSourceIds: 'implemented',
   listAdmittedPageDateFields: 'implemented',
   listReadableEntityPages: 'implemented',
   countClaimConflictPairs: 'implemented',

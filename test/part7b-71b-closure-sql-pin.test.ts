@@ -22,6 +22,12 @@ test('listExistingPageFacts retains master\'s statement and binds', async () => 
   expect(calls).toEqual([master.existingPageFacts]);
 });
 
+test('listSlugHolderSourceIds retains master\'s statement (no COLLATE) and the slug bind', async () => {
+  const { raw, calls } = recorder();
+  await sql.listSlugHolderSourceIds(raw, 'people/x');
+  expect(calls).toEqual([master.slugHolders]);
+});
+
 test('listPageDateFields retains master\'s page-date-header statement and the id array bind', async () => {
   const { raw, calls } = recorder();
   await sql.listPageDateFields(raw, [3, 4]);

@@ -116,6 +116,9 @@ export const listReadablePageSlugs: Member<'listReadablePageSlugs'> = async (bra
   const wire = { excludePrivate, minTrust: scope.minTrust || null, suppressFlagged: scope.suppressFlagged === true };
   return call(member, sourceId, () => brain.listReadablePageSlugs({ sourceId, slugs: [...slugs], scope: wire, limit }));
 };
+/** Byte order of the source id, which is `ORDER BY source_id` on a C-collated database ("byte-order on non-C Postgres"). */
+export const listSlugHolderSourceIds: Member<'listSlugHolderSourceIds'> = async (brain, slug) =>
+  (await call('listSlugHolderSourceIds', undefined, () => brain.listLiveSlugSourceIds(slug))) as string[];
 const EXISTING_FACT_DATES = ['expired_at', 'valid_from', 'valid_until'] as const;
 export const listExistingPageFacts: Member<'listExistingPageFacts'> = async (brain, sourceId, slug) =>
   dated(await call('listExistingPageFacts', sourceId, () => brain.listFactsForPage({ sourceId, slug })), EXISTING_FACT_DATES);

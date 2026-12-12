@@ -24,7 +24,7 @@ const MEMBERS = [
   'listHeldMoveRows', 'listStruckHeldRows', 'readHeldRowVisibility', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldVersionsEdited',
   'listClaimConflictPairs', 'countClaimConflictPairs', 'listUnarchivedSourceRows', 'listAllUnarchivedSourceIds', 'readLiveFactEntityPage',
   'listContestedProposalPairs', 'listFactSourcePages', 'listTypedClaimFactsAtPages', 'listFactHoldingRefs', 'readFactWrittenDates', 'listReadablePageSlugs',
-  'listExistingPageFacts', 'listPageDateFields', 'listAdmittedPageDateFields', 'listReadableEntityPages',
+  'listExistingPageFacts', 'listPageDateFields', 'listAdmittedPageDateFields', 'listReadableEntityPages', 'listSlugHolderSourceIds',
 ] as const;
 const MEMBER_SET: ReadonlySet<string> = new Set(MEMBERS);
 const onlyMember = process.env.P7B71B_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
@@ -983,5 +983,19 @@ parityTest('listReadableEntityPages lists the live pages of any source with the 
   expect(out.listed).toEqual(['other:people/a']);
   expect(out.excludePrivate).toEqual(['default:people/a', 'other:people/a']);
   expect(out.none).toEqual([]);
+  return out;
+}));
+
+parityTest('listSlugHolderSourceIds lists the sources holding a live page of the slug, ordered by source id, and not a deleted or other page', { methods: ['listSlugHolderSourceIds', 'softDeletePage'] }, tracked(async (e, b) => {
+  // Source ids whose en_US and byte orders agree (lowercase letters only), so the SQL arms and the Rust arm list them alike.
+  for (const id of ['bravo', 'alpha', 'delta', 'charlie']) await createSource(e, b, id);
+  await e.putPage('people/x', note('X', {}, 'person'), { sourceId: 'delta' });
+  await e.putPage('people/x', note('X', {}, 'person'), { sourceId: 'alpha' });
+  await e.putPage('people/x', note('X', {}, 'person'), { sourceId: 'bravo' });
+  await e.putPage('people/x', note('X', {}, 'person'), { sourceId: 'charlie' });
+  await e.putPage('people/y', note('Y', {}, 'person'), { sourceId: 'alpha' });
+  await e.softDeletePage('people/x', { sourceId: 'charlie' });
+  const out = { holders: await e.listSlugHolderSourceIds('people/x'), other: await e.listSlugHolderSourceIds('people/y'), none: await e.listSlugHolderSourceIds('people/missing') };
+  expect(out).toEqual({ holders: ['alpha', 'bravo', 'delta'], other: ['alpha'], none: [] });
   return out;
 }));

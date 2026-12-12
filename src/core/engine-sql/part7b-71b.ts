@@ -354,3 +354,9 @@ export async function listReadableEntityPages(raw: EngineRawRead, slugs: readonl
   const filter = pageReadFilter('p', scope, params, true);
   return raw<ReadableEntityPageRow>(`SELECT p.slug, p.source_id FROM pages p WHERE p.slug = ANY($1::text[]) AND ${filter}`, params);
 }
+
+/** Master's --grammar holder read (src/commands/extract-conversation-facts.ts resolveGrammarSource at 509054b0be): no COLLATE, so the order is the database's own (`listLiveSlugSourceIds` orders by COLLATE "C"). */
+export async function listSlugHolderSourceIds(raw: EngineRawRead, slug: string): Promise<string[]> {
+  const rows = await raw<{ source_id: string }>('SELECT source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL ORDER BY source_id', [slug]);
+  return rows.map(r => r.source_id);
+}

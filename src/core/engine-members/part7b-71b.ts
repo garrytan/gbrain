@@ -48,6 +48,8 @@ export interface Part7b71bMembers {
   listAdmittedPageDateFields(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: PageReadScope | undefined): Promise<Cycle.AdmittedPageDateFieldRow[]>;
   /** `{ slug, source_id }` of the live pages of any source with one of `slugs` that the scope's read policy admits. */
   listReadableEntityPages(slugs: readonly string[], scope: PageReadScope | undefined): Promise<Cycle.ReadableEntityPageRow[]>;
+  /** The source ids holding a live page of `slug`, ordered as the database orders them (no COLLATE); on Rust, byte order. */
+  listSlugHolderSourceIds(slug: string): Promise<string[]>;
   /** Share-locks the embedding model, dimensions and switch rows until the transaction ends (the fact backfill's install). */
   lockFactEmbeddingConfig(): Promise<void>;
 }
