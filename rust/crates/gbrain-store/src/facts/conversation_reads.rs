@@ -333,14 +333,16 @@ fn norm_cron_job(text: &str) -> String {
 
 /// Whether `cronExcludedPageSql('p', excludeCron, allowJobs)` drops the page: an OpenClaw transcript archive page that is
 /// a cron page (a `cron_job` in its archive, else a cron slug) and whose job is not one of `allow_jobs` (the normalized
-/// `cron_job`, else, with no `cron_job`, the 1-22 character slug label).
+/// `cron_job`, else, with no `cron_job`, the 1-22 character slug label). A missing or JSON-null harness makes the SQL's
+/// `harness = 'openclaw'` unknown, not false: `NOT (unknown AND rest)` drops the page when the rest is true and keeps it
+/// when the rest is false, so only a present harness other than `openclaw` keeps a cron page outright.
 fn cron_page_excluded(page: &PageHead, allow_jobs: &[String]) -> bool {
     let archive = page
         .frontmatter
         .get("transcript_archive")
         .and_then(Value::as_object);
     let field = |name: &str| archive.and_then(|a| a.get(name)).and_then(jsonb_field_text);
-    if field("harness").as_deref() != Some("openclaw") {
+    if field("harness").is_some_and(|harness| harness != "openclaw") {
         return false;
     }
     let cron_job = field("cron_job");
