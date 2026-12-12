@@ -52,6 +52,11 @@ const ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), '..');
 const EXTRA_FLAGS: Record<string, string[]> = {
   // embed's pace knobs resolve inside src/core/pace-mode.ts (two levels deep).
   embed: ['--pace', '--pace-max-concurrency'],
+  // features keeps master's --force/--embedding-model: they reached the row from
+  // embed.ts's keyless-refusal hint argv, which now prints readiness.ts's
+  // enablement instead (a Rust brain has no enable command). Dropping them would
+  // turn `gbrain features --force` into an unknown-flag error.
+  features: ['--embedding-model', '--force'],
   // sync shares the same pace surface via env/config plus CLI passthrough.
   sync: ['--pace', '--pace-max-concurrency'],
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;

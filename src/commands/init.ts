@@ -21,6 +21,7 @@ import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-firs
 import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain, requestsEmbeddingUpgrade } from './init-existing-engine.ts';
 import { printKeylessContinueNotice, printNoEmbeddingProviderHint, type KeylessEngine } from './init-keyless-notice.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
+import { RUST_ENGINE_FLAG } from './init-engine-flag.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { promptLineStderr } from '../core/interaction.ts';
@@ -55,7 +56,7 @@ async function runInitBranches(args: string[]) {
   searchModeChoice = (await import('./init-mode-picker.ts')).searchModeChoiceFromArgs(args, failInitFlag);
   const isSupabase = args.includes('--supabase');
   const isPGLite = args.includes('--pglite');
-  const isRust = args.includes('--rust');
+  const isRust = args.includes(RUST_ENGINE_FLAG);
   const isMcpOnly = args.includes('--mcp-only');
   const isForce = args.includes('--force');
   const isNonInteractive = args.includes('--non-interactive');
@@ -86,11 +87,11 @@ async function runInitBranches(args: string[]) {
   const schemaPack = schemaPackIdx !== -1 && args[schemaPackIdx + 1]
     ? args[schemaPackIdx + 1]
     : (fileState.kind === 'present' ? fileState.config.schema_pack : undefined) ?? 'gbrain-base-v2';
-  if (isRust && (isPGLite || isSupabase || isMcpOnly || isMigrateOnly || manualUrl || args.includes('--prefer-postgres'))) failInitFlag('--rust cannot be combined with another engine or init mode.', jsonOutput);
-  if (isRust && (contentRootIndex !== -1 || args.includes('--git') || args.includes('--no-git'))) failInitFlag('--rust does not support managed content options.', jsonOutput);
+  if (isRust && (isPGLite || isSupabase || isMcpOnly || isMigrateOnly || manualUrl || args.includes('--prefer-postgres'))) failInitFlag(`${RUST_ENGINE_FLAG} cannot be combined with another engine or init mode.`, jsonOutput);
+  if (isRust && (contentRootIndex !== -1 || args.includes('--git') || args.includes('--no-git'))) failInitFlag(`${RUST_ENGINE_FLAG} does not support managed content options.`, jsonOutput);
   if (isRust && fileState.kind === 'present' && !isForce) {
     if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput, args);
-    failInitFlag('--rust requires a fresh brain or --force.', jsonOutput);
+    failInitFlag(`${RUST_ENGINE_FLAG} requires a fresh brain or --force.`, jsonOutput);
   }
   // Multi-topology v1: thin-client init. Skips local engine entirely; writes
   // remote_mcp config that the CLI dispatch guard reads to refuse DB-bound ops.
@@ -249,7 +250,7 @@ async function runInitBranches(args: string[]) {
 
 const INIT_BOOLEAN_FLAGS = new Set([
   '--pglite',
-  '--rust',
+  RUST_ENGINE_FLAG,
   '--supabase',
   '--mcp-only',
   '--force',
