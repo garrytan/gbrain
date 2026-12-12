@@ -77,6 +77,41 @@ describe('keyword paging read bound', () => {
     expect(page.meta.next).toBeDefined();
   });
 
+  test('an offset the bound ends inside keeps its unconsumed skip in the cursor: following next never returns a row the offset skips', async () => {
+    const late = KEYWORD_COUNT_CAP + 3;
+    const engine = rankedEngine(KEYWORD_COUNT_CAP + 100);
+    const visible = visibleOn(new Set([1, late]));
+    // The complete visible list is [1, late]; offset 2 skips both, so the whole enumeration is empty.
+    let p: Record<string, unknown> = { query: QUERY, match: 'keyword', limit: 5, offset: 2 };
+    const pages: KeywordPage[] = [];
+    for (let i = 0; i < 6; i++) {
+      const page = await readKeywordPage(engine, p, {}, parseSearchPaging(ctx, p), 5, null, visible);
+      pages.push(page);
+      if (!page.meta.next) break;
+      p = page.meta.next as Record<string, unknown>;
+    }
+    expect(pages.flatMap(ids)).toEqual([]);
+    expect(pages[pages.length - 1]!.meta.next).toBeUndefined();
+  });
+
+  test('an offset of one over two visible rows split by the bound returns the second row once, numbered as the second', async () => {
+    const late = KEYWORD_COUNT_CAP + 3;
+    const engine = rankedEngine(KEYWORD_COUNT_CAP + 100);
+    const visible = visibleOn(new Set([1, late]));
+    let p: Record<string, unknown> = { query: QUERY, match: 'keyword', limit: 5, offset: 1 };
+    const pages: KeywordPage[] = [];
+    for (let i = 0; i < 6; i++) {
+      const page = await readKeywordPage(engine, p, {}, parseSearchPaging(ctx, p), 5, null, visible);
+      pages.push(page);
+      if (!page.meta.next) break;
+      p = page.meta.next as Record<string, unknown>;
+    }
+    expect(pages.flatMap(ids)).toEqual([late]);
+    const hit = pages.find(page => page.rows.length > 0)!;
+    expect(hit.meta.shown_from).toBe(2);
+    expect(hit.meta.shown_to).toBe(2);
+  });
+
   test('controls: matches that end inside the bound end the listing; a full page under the bound still pages by its own last row', async () => {
     const some = new Set([2, 4, 6, 8, 10, 12]);
     const done = await pageThrough(rankedEngine(40), visibleOn(some), 4);
