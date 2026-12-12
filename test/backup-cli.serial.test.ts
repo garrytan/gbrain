@@ -20,6 +20,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrainEngine } from '../src/core/engine.ts';
+import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
+import type { RawQuery } from '../src/core/engine-sql/executor.ts';
 import { runBackupCli } from '../src/commands/backup.ts';
 import { DEFAULT_CLI_OPTIONS, setCliOptions, _resetCliOptionsForTest } from '../src/core/cli-options.ts';
 import { __resetBackupRefreshForTests } from '../src/core/backup/coverage.ts';
@@ -108,6 +110,8 @@ function stubEngine(opts: {
       }
       return [];
     },
+    // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+    listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
     disconnect: async () => {},
   } as unknown as BrainEngine;
 }
