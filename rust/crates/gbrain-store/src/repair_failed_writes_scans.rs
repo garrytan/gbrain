@@ -28,9 +28,13 @@ fn rules() -> TerminalRules {
         grandfather_retired: String::new(),
         fixed_knock_on: String::new(),
         fixed_fence_unrenderable: String::new(),
-        connector_kinds: ["connector_v2_import", "connector_v2_delete", "connector_v2_checkpoint"]
-            .map(String::from)
-            .to_vec(),
+        connector_kinds: [
+            "connector_v2_import",
+            "connector_v2_delete",
+            "connector_v2_checkpoint",
+        ]
+        .map(String::from)
+        .to_vec(),
         page_removal_operations: ["delete_page", "purge_page"].map(String::from).to_vec(),
         connector_lineage_max_depth: 32,
     }
@@ -69,7 +73,8 @@ impl Store {
                         && scope.contains(r.source_id.as_str())
                         && !extra_bool(r, "compacted")
                         && !r.intent.is_null()
-                        && text_of(Some(&r.intent), "kind").as_deref() == Some("managed_facts_entity")
+                        && text_of(Some(&r.intent), "kind").as_deref()
+                            == Some("managed_facts_entity")
                         && text_of(Some(&r.intent), "inputDigest")
                             .is_some_and(|d| digests.contains(d.as_str()))
                 })
@@ -240,7 +245,9 @@ impl Store {
         let all = all_requests(&*read)?;
         let mut earliest: BTreeMap<(&str, &str), u64> = BTreeMap::new();
         for r in all.iter().filter(|r| ids.contains(&r.id.to_lowercase())) {
-            let at = earliest.entry((&r.source_id, &r.slug)).or_insert(r.sequence);
+            let at = earliest
+                .entry((&r.source_id, &r.slug))
+                .or_insert(r.sequence);
             *at = (*at).min(r.sequence);
         }
         Ok(Value::Array(
@@ -249,9 +256,12 @@ impl Store {
                 .filter_map(|((source_id, slug), sequence)| {
                     let later = all
                         .iter()
-                        .filter(|c| c.source_id == source_id && c.slug == slug && c.sequence > sequence)
+                        .filter(|c| {
+                            c.source_id == source_id && c.slug == slug && c.sequence > sequence
+                        })
                         .count();
-                    (later > 0).then(|| json!({ "source_id": source_id, "slug": slug, "later": later }))
+                    (later > 0)
+                        .then(|| json!({ "source_id": source_id, "slug": slug, "later": later }))
                 })
                 .collect(),
         ))

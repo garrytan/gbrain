@@ -16,11 +16,11 @@ use crate::error::{Result, StoreError};
 use crate::facts::{read_fact, source_rows, store_fact_attribution};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
-use crate::write_receipt::ActorColumns;
-use crate::{keys, put_json};
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use crate::persistence::all_requests;
 use crate::trust::tier_reads::all_versions;
+use crate::write_receipt::ActorColumns;
+use crate::{keys, put_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,7 +144,6 @@ fn unfilled_entries(read: &dyn KvRead, table: &str, source_ids: &[String]) -> Re
                 {
                     let proofs = proofs
                         .get(&(f.source_id.clone(), f.id))
-                        
                         .cloned()
                         .unwrap_or_default();
                     out.push(Entry {
@@ -329,7 +328,10 @@ impl Store {
                         }
                         None => false,
                     },
-                    "page_versions" => match all_versions(&*tx)?.into_iter().find(|v| v.id == entry.id) {
+                    "page_versions" => match all_versions(&*tx)?
+                        .into_iter()
+                        .find(|v| v.id == entry.id)
+                    {
                         Some(mut version) => {
                             version.receipt.written = actor;
                             put_json(tx, &keys::version(version.page_id, version.id), &version)?;

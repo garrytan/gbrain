@@ -11,6 +11,9 @@ impl Store {
             .into_iter()
             .filter(|r| r.name == "facts-absorb" && r.idempotency_key.as_deref() == Some(key))
             .max_by_key(|r| r.id);
-        Ok(newest.map_or(Value::Null, |r| json!({ "status": r.status, "data": r.data })))
+        Ok(newest.map_or(
+            Value::Null,
+            |r| json!({ "status": r.status, "data": r.data }),
+        ))
     }
 }

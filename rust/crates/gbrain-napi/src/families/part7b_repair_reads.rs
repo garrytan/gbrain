@@ -96,7 +96,9 @@ impl Brain {
         slug: String,
         at: String,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_page_updated_after(&source_id, &slug, &at))
+        self.run(env, move |s| {
+            s.read_page_updated_after(&source_id, &slug, &at)
+        })
     }
 
     /// `listSupersedingRequests(ids)`.
@@ -151,7 +153,13 @@ impl Brain {
         ledger: bool,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_replayed_page(&source_id, &content_hashes, &lifetimes, slug.as_deref(), ledger)
+            s.read_replayed_page(
+                &source_id,
+                &content_hashes,
+                &lifetimes,
+                slug.as_deref(),
+                ledger,
+            )
         })
     }
 
@@ -206,7 +214,9 @@ impl Brain {
         source_id: String,
         claim_fp: String,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_known_fact_belief_key(&source_id, &claim_fp))
+        self.run(env, move |s| {
+            s.read_known_fact_belief_key(&source_id, &claim_fp)
+        })
     }
 
     /// `hasPurgeTombstoneForRequest(requestId)`.
@@ -227,42 +237,47 @@ impl Brain {
         source_id: String,
         incarnation: String,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.has_coverage_belief_event(&source_id, &incarnation))
+        self.run(env, move |s| {
+            s.has_coverage_belief_event(&source_id, &incarnation)
+        })
     }
 
     /// `listRestoreCoverageEvents()`.
     #[napi]
-    pub fn list_restore_coverage_events<'env>(
-        &self,
-        env: &'env Env,
-    ) -> napi::Result<Object<'env>> {
+    pub fn list_restore_coverage_events<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.list_restore_coverage_events())
     }
 
     /// `listFactPurgeTombstones()` (native `listNamedFactPurgeTombstones`).
     #[napi]
-    pub fn list_named_fact_purge_tombstones<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+    pub fn list_named_fact_purge_tombstones<'env>(
+        &self,
+        env: &'env Env,
+    ) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.list_named_fact_purge_tombstones())
     }
 
     /// `listTakePurgeTombstones()` (native `listNamedTakePurgeTombstones`).
     #[napi]
-    pub fn list_named_take_purge_tombstones<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+    pub fn list_named_take_purge_tombstones<'env>(
+        &self,
+        env: &'env Env,
+    ) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.list_named_take_purge_tombstones())
     }
 
     /// `listPagePurgeTombstones()` (native `listNamedPagePurgeTombstones`).
     #[napi]
-    pub fn list_named_page_purge_tombstones<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+    pub fn list_named_page_purge_tombstones<'env>(
+        &self,
+        env: &'env Env,
+    ) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.list_named_page_purge_tombstones())
     }
 
     /// `listAllSourceIncarnations()`.
     #[napi]
-    pub fn list_all_source_incarnations<'env>(
-        &self,
-        env: &'env Env,
-    ) -> napi::Result<Object<'env>> {
+    pub fn list_all_source_incarnations<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.list_all_source_incarnations())
     }
 }

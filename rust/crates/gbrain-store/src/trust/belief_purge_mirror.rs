@@ -80,9 +80,10 @@ impl Store {
             })
             .collect();
         found.sort_by_key(|p| (Some(p.slug.as_str()) != slug, p.id));
-        Ok(found.first().map_or(Value::Null, |p| {
-            json!({ "id": p.id, "slug": p.slug, "source_path": p.source_path })
-        }))
+        Ok(found.first().map_or(
+            Value::Null,
+            |p| json!({ "id": p.id, "slug": p.slug, "source_path": p.source_path }),
+        ))
     }
 
     /// `listFactsByFingerprint(sourceId, factHash, visibility, subject)`: `{ id, fact, slug }` of each fact of the
