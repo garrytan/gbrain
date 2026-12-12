@@ -26,3 +26,15 @@ export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): 
   console.log(`Existing rust brain at ${config.database_path ?? '(default location)'} kept; ${configPath()} is unchanged.`);
   console.log('To switch engines, pass --pglite, --supabase or --url.');
 }
+
+/**
+ * The config a local-engine init writes over an existing file: every independent setting of the old file stays
+ * (publication and upgrade preferences, install stamp, API keys, explicit opt-outs); only the routing fields of
+ * the previous topology are cleared, so a conversion never silently drops an unrelated choice.
+ */
+export function convertedLocalConfig(existing: GBrainConfig | null, next: GBrainConfig): GBrainConfig {
+  const config: GBrainConfig = { ...(existing ?? {}), ...next };
+  delete config.remote_mcp;
+  delete config.database_url;
+  return config;
+}

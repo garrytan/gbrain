@@ -18,7 +18,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { printKeylessContinueNotice, printNoEmbeddingProviderHint, type KeylessEngine } from './init-keyless-notice.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
@@ -1187,8 +1187,7 @@ export async function initPGLite(opts: {
     await writeNewInstallRerankerDefault(engine, resolvedModel);
 
     const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
-    const config: GBrainConfig = {
-      ...existingFile,
+    const config: GBrainConfig = convertedLocalConfig(existingFile, {
       engine: 'pglite',
       database_path: dbPath,
       ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}),
@@ -1203,9 +1202,7 @@ export async function initPGLite(opts: {
       // time. Existing config.schema_pack survives (...existingFile spread)
       // unless explicitly overridden by --schema-pack on re-init.
       ...(opts.schemaPack ? { schema_pack: opts.schemaPack } : {}),
-    };
-    delete config.remote_mcp;
-    delete config.database_url;
+    });
     // v0.46.3: leaving deferred-setup mode — a resolved (model, dims) tuple must
     // also CLEAR a stale embedding_disabled sentinel inherited via the
     // ...existingFile spread, or the documented recovery command

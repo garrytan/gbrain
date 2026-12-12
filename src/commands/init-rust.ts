@@ -1,12 +1,14 @@
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { createEngine } from '../core/engine-factory.ts';
-import { gbrainPath, saveConfig, type GBrainConfig } from '../core/config.ts';
+import { gbrainPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
+import { preserveConversionConfig } from '../core/agent-install/init-state.ts';
 import { configureGateway } from '../core/ai/gateway.ts';
 import { resolveSchemaEmbeddingDim } from '../core/embedding-dim-check.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { recordInitEmbedding } from './init-embedding-plane.ts';
 import { setInitJsonResult } from './init-json.ts';
+import { convertedLocalConfig } from './init-existing-engine.ts';
 import type { ResolvedAIOptions } from './init.ts';
 
 /** Explicit opt-in creates a local store only: managed content requires its own Rust capability. */
@@ -25,17 +27,22 @@ export async function initRust(opts: {
   const embedding_check = await runInitEmbedCheck({ resolvedModel: identity.embedding_model, resolvedDim: identity.embedding_dimensions,
     expansionModel: ai.expansion_model, chatModel: ai.chat_model, noEmbedding: ai.noEmbedding,
     skipFlag: opts.skipEmbedCheck, apiKey: opts.apiKey ?? undefined });
-  const config: GBrainConfig = { engine: 'rust', database_path, ...identity,
+  // Forced conversion: the new store's own identity replaces the old one; every independent setting of the existing file stays.
+  const existingFile = loadConfigFileOnly();
+  const config: GBrainConfig = convertedLocalConfig(existingFile, { engine: 'rust', database_path, ...identity,
     ...(ai.noEmbedding ? { embedding_disabled: true } : {}),
     ...(ai.expansion_model ? { expansion_model: ai.expansion_model } : {}),
     ...(ai.chat_model ? { chat_model: ai.chat_model } : {}),
-    ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}), schema_pack: opts.schemaPack };
+    ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}), schema_pack: opts.schemaPack });
+  if (!identity.embedding_model) { delete config.embedding_model; delete config.embedding_dimensions; }
+  if (!ai.noEmbedding) delete config.embedding_disabled;
   const engine = await createEngine(config);
   try {
     await engine.connect(config);
     await engine.initSchema();
     if (identity.embedding_model && identity.embedding_dimensions) await recordInitEmbedding(engine, identity.embedding_model, identity.embedding_dimensions);
     const pages = (await engine.getStats()).page_count;
+    preserveConversionConfig(false);
     saveConfig(config);
     if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check });
     else console.log(`Rust brain ready at ${database_path}. Managed storage is not enabled.`);
