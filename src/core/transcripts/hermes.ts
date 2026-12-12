@@ -24,6 +24,7 @@ import { basename, join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { classifyItemFailure } from '../item-failure.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import type {
   FileDiagnostics,
   ParsedSession,
@@ -136,7 +137,7 @@ function extractAfterCompactionEndMarker(text: string): string {
   return text.slice(match.index + match[0].length).trim();
 }
 
-function normalizeHermesUserTurn(text: string, sessionSource: string | null): string | null {
+function stripHermesCompactionWrapper(text: string): string | null {
   let out = text;
   if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out)) {
     const delimMatch = HERMES_MERGED_SUMMARY_DELIMITER_RE.exec(out);
@@ -149,6 +150,10 @@ function normalizeHermesUserTurn(text: string, sessionSource: string | null): st
     out = extractAfterCompactionEndMarker(out);
     if (!out) return null;
   }
+  return out;
+}
+
+function normalizeHermesUserBody(out: string, sessionSource: string | null): string | null {
   if (
     HERMES_ASYNC_DELEGATION_RE.test(out) ||
     HERMES_BG_PROCESS_RE.test(out) ||
@@ -161,10 +166,19 @@ function normalizeHermesUserTurn(text: string, sessionSource: string | null): st
   }
   if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
     if (sessionSource === 'cron') return null;
-    out = extractHermesSkillUserInstruction(out);
-    if (!out) return null;
+    const instruction = extractHermesSkillUserInstruction(out);
+    if (!instruction) return null;
+    return instruction;
   }
   return out;
+}
+
+function recordFilteredHermesNotice(target: Set<string>, timestamp: string, rawText: string, afterCompaction?: string | null): void {
+  if (!timestamp || !rawText) return;
+  target.add(archiveMessageId({ role: 'user', timestamp, text: rawText }));
+  if (afterCompaction && afterCompaction !== rawText) {
+    target.add(archiveMessageId({ role: 'user', timestamp, text: afterCompaction }));
+  }
 }
 
 interface SessionRow {
@@ -252,6 +266,8 @@ export const hermesAdapter: TranscriptAdapter = {
     const copyPath = join(tmp, basename(path));
     let sessions = 0;
     let skippedLines = 0;
+    let filteredSyntheticRows = 0;
+    let unexplainedEmptyRows = 0;
     let partialError: string | undefined;
     try {
       let vacuumed = false;
@@ -315,6 +331,7 @@ export const hermesAdapter: TranscriptAdapter = {
           let built: ParsedSession | null = null;
           try {
             const messages: TranscriptMessage[] = [];
+            const filteredMessageIds = new Set<string>();
             const raw: Record<string, unknown> = {
               session_id: row.id,
               source: row.source ?? null,
@@ -336,16 +353,31 @@ export const hermesAdapter: TranscriptAdapter = {
               }
               const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
               if (!role) continue;
-              if (role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind)) continue;
               const text = contentToText(m.content);
-              if (!text) continue;
+              const ts = epochToIso(m.timestamp);
+              if (role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind)) {
+                filteredSyntheticRows++;
+                if (text) {
+                  recordFilteredHermesNotice(filteredMessageIds, ts, text, stripHermesCompactionWrapper(text));
+                }
+                continue;
+              }
+              if (!text) {
+                if (typeof m.content === 'string' && m.content.trim().length > 0) unexplainedEmptyRows++;
+                continue;
+              }
               let outText = text;
               if (role === 'user') {
-                const normalized = normalizeHermesUserTurn(text, row.source);
-                if (!normalized) continue;
+                const afterCompaction = stripHermesCompactionWrapper(text);
+                const normalized = afterCompaction ? normalizeHermesUserBody(afterCompaction, row.source) : null;
+                if (!normalized) {
+                  filteredSyntheticRows++;
+                  recordFilteredHermesNotice(filteredMessageIds, ts, text, afterCompaction);
+                  continue;
+                }
                 outText = normalized;
               }
-              messages.push({ role, timestamp: epochToIso(m.timestamp), text: outText });
+              messages.push({ role, timestamp: ts, text: outText });
             }
             if (messages.length) {
               built = {
@@ -359,6 +391,7 @@ export const hermesAdapter: TranscriptAdapter = {
                   raw,
                 },
                 messages,
+                ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
               };
             }
           } catch (err) {
@@ -380,14 +413,25 @@ export const hermesAdapter: TranscriptAdapter = {
       rmSync(tmp, { recursive: true, force: true });
     }
 
+    const expectedEmpty =
+      sessions === 0 &&
+      skippedLines === 0 &&
+      !partialError &&
+      filteredSyntheticRows > 0 &&
+      unexplainedEmptyRows === 0;
     return {
       bytesRead: size,
       skippedLines,
       truncated: false,
       sessions,
       ...(partialError ? { partialError } : {}),
+      ...(expectedEmpty ? { expectedEmpty: true } : {}),
       zeroSessionsReason:
-        sessions === 0 ? 'no sessions with user/assistant text messages in store' : undefined,
+        sessions === 0
+          ? expectedEmpty
+            ? 'all user turns in store were filtered synthetic notices'
+            : 'no sessions with user/assistant text messages in store'
+          : undefined,
     };
   },
 };

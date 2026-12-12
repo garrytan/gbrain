@@ -1,11 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { hermesAdapter } from '../src/core/transcripts/hermes.ts';
+import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
-import type { ParsedSession } from '../src/core/transcripts/types.ts';
+import type { FileDiagnostics, ParsedSession } from '../src/core/transcripts/types.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 
 let dir = '';
 let modernSessions: ParsedSession[] = [];
@@ -462,3 +468,277 @@ describe('hermes display_kind and legacy synthetic notice filtering (#11431)', (
     ]);
   });
 });
+
+async function drainHermes(path: string): Promise<{ sessions: ParsedSession[]; diag: FileDiagnostics }> {
+  const sessions: ParsedSession[] = [];
+  const gen = hermesAdapter.parse(path);
+  while (true) {
+    const step = await gen.next();
+    if (step.done) return { sessions, diag: step.value };
+    sessions.push(step.value);
+  }
+}
+
+describe('Hermes #11431 archive reconciliation and expectedEmpty drift separation', () => {
+  let engine: PGLiteEngine;
+  let extraDir = '';
+
+  beforeAll(async () => {
+    extraDir = mkdtempSync(join(tmpdir(), 'hermes-reconcile-11431-'));
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  });
+
+  afterAll(async () => {
+    await engine.disconnect();
+    if (extraDir) rmSync(extraDir, { recursive: true, force: true });
+  });
+
+  test('filtering a previously archived synthetic notice lets later same-day turns archive and preserves the lost-history guard', async () => {
+    await resetPgliteState(engine);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+
+    const t1Sec = Math.floor(Date.parse('2026-12-10T10:00:00.000Z') / 1000);
+    const t2Sec = t1Sec + 10;
+    const t3Sec = t1Sec + 20;
+    const t4Sec = t1Sec + 30;
+    const t5Sec = t1Sec + 40;
+    const t1 = new Date(t1Sec * 1000).toISOString();
+    const t2 = new Date(t2Sec * 1000).toISOString();
+    const t3 = new Date(t3Sec * 1000).toISOString();
+
+    const u1Text = 'Check acme-example staging health.';
+    const a1Text = 'Started the staging check.';
+    const noticeText = '[IMPORTANT: Background process proc_701 exited (exit code 0)]\nOutput: all checks passed.';
+    const u2Text = 'Now deploy widget-co to production.';
+    const u3Text = 'Confirm post-deploy metrics.';
+
+    // 1) Simulate pre-fix archive run: noticeText was archived as a regular user turn.
+    const preFix = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [
+        staticReader('hermes', [
+          conversation('hermes', 's-reconcile-live', [
+            ['user', t1, u1Text],
+            ['assistant', t2, a1Text],
+            ['user', t3, noticeText],
+          ]),
+        ]),
+      ],
+      now: new Date('2026-12-10T11:00:00.000Z'),
+    });
+    expect(preFix.written).toBe(1);
+
+    // 2) Create real Hermes state.db holding [u1, a1, tagged synthetic notice, new u2] on the same day.
+    const hermesRoot = join(extraDir, 'live-hermes');
+    mkdirSync(hermesRoot, { recursive: true });
+    const dbPath = join(hermesRoot, 'state.db');
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT
+      );
+    `);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-reconcile-live', 'cli', t1Sec);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)',
+    );
+    ins.run('s-reconcile-live', 'user', u1Text, t1Sec, null);
+    ins.run('s-reconcile-live', 'assistant', a1Text, t2Sec, null);
+    ins.run('s-reconcile-live', 'user', noticeText, t3Sec, 'process_complete');
+    ins.run('s-reconcile-live', 'user', u2Text, t4Sec, null);
+    db.close();
+
+    const reader = fileReader({ format: 'hermes', root: hermesRoot, extension: '.db' });
+    const postFix = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [reader],
+      now: new Date('2026-12-10T12:00:00.000Z'),
+    });
+    expect(postFix.written).toBe(1);
+    expect(postFix.days[0]?.status).toBe('written');
+
+    const pages = await archivedPages(engine);
+    const dayPage = pages.find(p => p.slug.startsWith('conversations/hermes/2026-12-10/'))!;
+    expect(dayPage).toBeDefined();
+    expect(dayPage.body).toContain(u1Text);
+    expect(dayPage.body).toContain(u2Text);
+    expect(dayPage.body).not.toContain('proc_701');
+
+    const ledgerAfter = await readArchiveLedger(engine, 'conversations');
+    expect(ledgerAfter).toHaveLength(1);
+    expect(ledgerAfter[0]!.messages).toBe(3);
+
+    // 3) Lost-history guard must STILL protect against genuinely missing human turns.
+    const dbLoss = new Database(dbPath);
+    dbLoss.prepare('DELETE FROM messages WHERE content = ?').run(u1Text);
+    dbLoss.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)',
+    ).run('s-reconcile-live', 'user', u3Text, t5Sec, null);
+    dbLoss.close();
+
+    const afterLoss = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [reader],
+      now: new Date('2026-12-10T13:00:00.000Z'),
+    });
+    expect(afterLoss.written).toBe(0);
+    expect(afterLoss.days[0]?.status).toBe('kept');
+
+    const pagesAfterLoss = await archivedPages(engine);
+    const keptPage = pagesAfterLoss.find(p => p.slug.startsWith('conversations/hermes/2026-12-10/'))!;
+    expect(keptPage.body).toContain(u1Text);
+    expect(keptPage.body).not.toContain(u3Text);
+  }, 60_000);
+
+  test('backfill reconciles a previously archived legacy heartbeat notice once and becomes unchanged on the next run', async () => {
+    await resetPgliteState(engine);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+
+    const t1Sec = Math.floor(Date.parse('2026-12-09T09:00:00.000Z') / 1000);
+    const t2Sec = t1Sec + 10;
+    const t3Sec = t1Sec + 60;
+    const t1 = new Date(t1Sec * 1000).toISOString();
+    const t2 = new Date(t2Sec * 1000).toISOString();
+    const t3 = new Date(t3Sec * 1000).toISOString();
+
+    const u1Text = 'Track fund-a follow-ups.';
+    const a1Text = 'Logged fund-a follow-ups.';
+    const hbText = '[Heartbeat — recurring instruction, fires every 30m]\nCheck inbox for urgent pings.';
+
+    // Pre-fix archive of a completed day containing the legacy untagged repeating heartbeat.
+    const preFix = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [
+        staticReader('hermes', [
+          conversation('hermes', 's-backfill-hb', [
+            ['user', t1, u1Text],
+            ['assistant', t2, a1Text],
+            ['user', t3, hbText],
+          ]),
+        ]),
+      ],
+      now: new Date('2026-12-11T10:00:00.000Z'),
+    });
+    expect(preFix.written).toBe(1);
+
+    const legacyRoot = join(extraDir, 'backfill-legacy-hermes');
+    mkdirSync(legacyRoot, { recursive: true });
+    const dbPath = join(legacyRoot, 'state.db');
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL
+      );
+    `);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-backfill-hb', 'cli', t1Sec);
+    const ins = db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)');
+    ins.run('s-backfill-hb', 'user', u1Text, t1Sec);
+    ins.run('s-backfill-hb', 'assistant', a1Text, t2Sec);
+    ins.run('s-backfill-hb', 'user', hbText, t3Sec);
+    db.close();
+
+    const reader = fileReader({ format: 'hermes', root: legacyRoot, extension: '.db' });
+    const firstBackfill = await runTranscriptArchive(engine, {
+      mode: 'backfill',
+      from: '2026-12-09',
+      to: '2026-12-09',
+      readers: [reader],
+      now: new Date('2026-12-12T10:00:00.000Z'),
+    });
+    expect(firstBackfill.written).toBe(1);
+    expect(firstBackfill.days[0]?.status).toBe('written');
+
+    const secondBackfill = await runTranscriptArchive(engine, {
+      mode: 'backfill',
+      from: '2026-12-09',
+      to: '2026-12-09',
+      readers: [reader],
+      now: new Date('2026-12-12T10:05:00.000Z'),
+    });
+    expect(secondBackfill.written).toBe(0);
+    expect(secondBackfill.unchanged).toBe(1);
+  }, 60_000);
+
+  test('synthetic-only Hermes store reports expectedEmpty (no ingest drift), while unexplained empty user content still flags drift', async () => {
+    await resetPgliteState(engine);
+    const baseTs = Math.floor(Date.parse('2026-12-12T08:00:00Z') / 1000);
+
+    // 1) Valid store containing ONLY recognized synthetic notices (modern + legacy) -> expectedEmpty=true, drift=false
+    const synthOnlyPath = join(extraDir, 'synthetic-only-state.db');
+    const sdb = new Database(synthOnlyPath);
+    sdb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT
+      );
+    `);
+    sdb.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-only-notices', 'cli', baseTs);
+    const sIns = sdb.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)',
+    );
+    sIns.run('s-only-notices', 'user', '[Heartbeat — recurring instruction, fires every 30m]\nPing.', baseTs + 1, 'heartbeat');
+    sIns.run('s-only-notices', 'user', '[IMPORTANT: Background process proc_900 exited (exit code 0)]', baseTs + 2, null);
+    sdb.close();
+
+    const parsedSynth = await drainHermes(synthOnlyPath);
+    expect(parsedSynth.sessions).toHaveLength(0);
+    expect(parsedSynth.diag.expectedEmpty).toBe(true);
+
+    const ingestSynth = await runTranscriptsIngest(engine, { paths: [synthOnlyPath], sourceId: 'default' });
+    expect(ingestSynth.driftFiles).toBe(0);
+    expect(ingestSynth.cleanScan).toBe(true);
+    expect(ingestSynth.files[0]?.drift).toBe(false);
+
+    // 2) Store with a synthetic notice PLUS an unexplained empty-content user turn (schema drift) -> expectedEmpty falsy, drift=true
+    const driftPath = join(extraDir, 'drift-empty-state.db');
+    const ddb = new Database(driftPath);
+    ddb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT
+      );
+    `);
+    ddb.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-drift', 'cli', baseTs);
+    const dIns = ddb.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)',
+    );
+    dIns.run('s-drift', 'user', '[Heartbeat — recurring instruction, fires every 30m]\nPing.', baseTs + 1, 'heartbeat');
+    dIns.run('s-drift', 'user', 'json:[{"type":"unknown_v99_block","body":"unrecognized"}]', baseTs + 2, null);
+    ddb.close();
+
+    const parsedDrift = await drainHermes(driftPath);
+    expect(parsedDrift.sessions).toHaveLength(0);
+    expect(parsedDrift.diag.expectedEmpty).toBeFalsy();
+
+    const ingestDrift = await runTranscriptsIngest(engine, { paths: [driftPath], sourceId: 'default' });
+    expect(ingestDrift.driftFiles).toBe(1);
+    expect(ingestDrift.cleanScan).toBe(false);
+    expect(ingestDrift.files[0]?.drift).toBe(true);
+  }, 60_000);
+});
+

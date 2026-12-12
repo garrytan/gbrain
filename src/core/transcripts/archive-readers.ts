@@ -90,6 +90,7 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
   const bases = new Set<string | undefined>();
   const seen = new Set<string>();
   const messages: TranscriptMessage[] = [];
+  const filteredIds = new Set<string>();
   let allMutableClean = paths.length > 0;
   for (const path of paths) {
     let matchedPath = false;
@@ -108,6 +109,7 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
         seen.add(id);
         messages.push(m);
       }
+      for (const id of session.filteredMessageIds ?? []) filteredIds.add(id);
     }
     if (!matchedPath) allMutableClean = false;
   }
@@ -118,7 +120,7 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
     meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
   }
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-  return { harness, conversationKey: sessionId, session: { meta, messages }, via: 'file' };
+  return { harness, conversationKey: sessionId, session: { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) }, via: 'file' };
 }
 
 export function fileArchiveReaders(roots?: HarnessRoot[]): ArchiveReader[] {
