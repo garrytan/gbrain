@@ -158,7 +158,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	466	no	yes	yes	serves
+transaction	lifecycle	yes	467	no	yes	yes	serves
 transactionDirect	lifecycle	yes	31	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -855,8 +855,8 @@ readPersistenceBrainId	import_guards	yes	34	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	17	no	yes	yes	serves
 listLocalWriters	import_guards	yes	5	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	18	no	yes	yes	serves
-readTransactionSettings	import_guards	yes	26	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	137	no	yes	yes	serves
+readTransactionSettings	import_guards	yes	27	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	138	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
 readCurrentWriteTrust	import_guards	yes	1	no	yes	yes	serves
 setWriteContext	import_guards	yes	4	no	yes	yes	serves
@@ -898,7 +898,7 @@ writeDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 refreshDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 releaseDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	2	no	yes	yes	serves
-declarePersistence	persistence_journal	yes	50	no	yes	yes	serves
+declarePersistence	persistence_journal	yes	51	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	2	no	yes	yes	serves
 readHeldPageRows	persistence_journal	yes	3	no	yes	yes	serves

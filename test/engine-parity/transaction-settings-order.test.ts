@@ -92,6 +92,24 @@ describe('engine parity: one ordered transaction stream', () => {
     return { ended, settings: fold(await tx.readTransactionSettings([PROTOCOL])) };
   }));
 
+  // The declaration is held while the first nested transaction is open; a nested transaction opened after it is held
+  // behind it, so it opens with the declaration already made, as the next statement on one connection does.
+  parityTest('a nested transaction opened after a held parent declaration opens after it', {
+    methods: ['transaction', 'applyTransactionSettings', 'declarePersistence', 'readTransactionSettings'],
+  }, async (engine) => engine.transaction(async (tx) => {
+    await tx.applyTransactionSettings([PROTOCOL], ['1']);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = tx.transaction(async () => { await gate; });
+    await pause(20);
+    const declared = tx.declarePersistence();
+    const second = tx.transaction(async (inner) => fold(await inner.readTransactionSettings([PROTOCOL])));
+    await pause(20);
+    release();
+    const [, , insideSecond] = await Promise.all([first, declared, second]);
+    return { insideSecond, settings: fold(await tx.readTransactionSettings([PROTOCOL])) };
+  }));
+
   parityTest('a setting made through the parent handle from inside the nested callback runs inside the nested transaction', {
     methods: ['transaction', 'applyTransactionSettings', 'readTransactionSettings'],
   }, async (engine) => engine.transaction(async (tx) => {
