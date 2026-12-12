@@ -190,6 +190,7 @@ test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
+test/engine-parity/caller-typed-reads.test.ts
 test/engine-parity/carried-jobs-reads.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts
 test/engine-parity/chain-anchors-direct.test.ts
