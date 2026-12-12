@@ -1,0 +1,310 @@
+/**
+ * BrainEngine parity: edge text and number inputs.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: the same odd text or number (a byte-order mark, a next-line
+ *    character, a no-break space, a lone surrogate, a capital dotted I, the
+ *    Kelvin sign, -0, NaN, integer-like JSON keys, NFC vs NFD) is stored,
+ *    read, matched and refused the same way on every engine arm.
+ *  - Regression: an engine that trims, folds, sorts or normalizes text with a
+ *    different rule than JavaScript (for example Rust `str::trim` keeps U+FEFF
+ *    and drops U+0085, JavaScript `trim` does the opposite).
+ *  - Why existing coverage misses it: the other parity files feed plain
+ *    ASCII and ordinary accented text, so a different trim or fold rule never
+ *    shows.
+ *  - Known finding: a text that starts with a BOM comes back without it from PGLite and with it from Postgres and Rust;
+ *    one case pins each arm's own answer (PGLite is not changed).
+ *  - Seam: none. Real engines, typed methods only.
+ *  - Every odd character is built with String.fromCharCode so the source stays
+ *    ASCII and no editor or tool can rewrite it.
+ */
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { PageInput } from '../../src/core/types.ts';
+import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
+import { parityArms, pick, type ParityBackend } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { chunk, seedPage } from './chunk-fixtures.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const ch = (code: number) => String.fromCharCode(code);
+const BOM = ch(0xfeff);
+const NEL = ch(0x85);
+const NBSP = ch(0xa0);
+const LINE_SEP = ch(0x2028);
+const IDEOGRAPHIC_SPACE = ch(0x3000);
+const DOTTED_CAPITAL_I = ch(0x130);
+const KELVIN = ch(0x212a);
+const HIGH_SURROGATE = ch(0xd800);
+const LOW_SURROGATE = ch(0xdc00);
+const NFC = 'caf' + ch(0xe9);
+const NFD = 'cafe' + ch(0x301);
+
+/** Edge texts that every arm stores and reads back unchanged, used in titles, bodies, timelines, tags, fact text and link context. */
+const PAGE_TEXTS: Array<[string, string]> = [
+  ['trailing BOM', `end${BOM}`],
+  ['NEL', `one${NEL}two`],
+  ['no-break space', `one${NBSP}two${NBSP}`],
+  ['dotted capital I', `Istanbul ${DOTTED_CAPITAL_I}stanbul`],
+  ['Kelvin sign', `${KELVIN}elvin`],
+  ['NFC', NFC],
+  ['NFD', NFD],
+];
+
+/** Lone surrogates: every arm stores them as U+FFFD, and compares equal on tags, facts and link context. */
+const LONE_SURROGATES: Array<[string, string]> = [
+  ['lone high surrogate', `half ${HIGH_SURROGATE} pair`],
+  ['lone low surrogate', `half ${LOW_SURROGATE} pair`],
+];
+
+const EDGE_TEXTS: Array<[string, string]> = [...PAGE_TEXTS, ...LONE_SURROGATES];
+
+/** The value, or the refusal's message: an engine that refuses odd input must refuse it on every arm. */
+async function settle<T>(run: () => Promise<T>): Promise<T | string> {
+  try {
+    return await run();
+  } catch (e) {
+    return `refused: ${(e as Error).message}`;
+  }
+}
+
+/** Code units of a string, so a lone surrogate or a lost BOM shows in the diff instead of vanishing. */
+const units = (text: string | null | undefined) =>
+  text == null ? text : Array.from(text, (c) => c.charCodeAt(0).toString(16)).join(' ');
+
+function page(title: string, extra: Partial<PageInput> = {}): PageInput {
+  return { type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra };
+}
+
+/**
+ * Attendance origins: a source page whose frontmatter `subtype` is "meeting" may author
+ * person --attended--> origin links; anything else is refused. JavaScript `trim` removes
+ * U+FEFF and U+00A0 and keeps U+0085, so the engines must decide the same way.
+ */
+async function attendanceVerdict(
+  engine: BrainEngine,
+  origin: { type: string; slug: string; frontmatter: Record<string, unknown> },
+): Promise<string> {
+  await engine.putPage('people/edge-person', page('Edge Person', { type: 'person' }));
+  await engine.putPage(origin.slug, page(origin.slug, { type: origin.type, frontmatter: origin.frontmatter }));
+  const snap = await engine.readPageSnapshot(origin.slug, { sourceId: 'default' });
+  expect(snap).not.toBeNull();
+  try {
+    const result = await engine.replaceDerivedLinks(
+      { slug: origin.slug, sourceId: 'default', expectedRevision: snap!.revision, sourceIncarnation: snap!.sourceIncarnation },
+      [{ from_slug: 'people/edge-person', to_slug: origin.slug, link_type: 'attended', link_source: 'frontmatter', origin_slug: origin.slug }],
+    );
+    return `accepted ${JSON.stringify(result)}`;
+  } catch (e) {
+    return `refused: ${(e as Error).message}`;
+  }
+}
+
+describe('engine parity: edge inputs', () => {
+  const subtypes: Array<[string, string]> = [
+    ['plain', 'meeting'],
+    ['padded with ASCII spaces', '  Meeting  '],
+    ['leading BOM', `${BOM}meeting`],
+    ['trailing BOM', `meeting${BOM}`],
+    ['leading NEL', `${NEL}meeting`],
+    ['trailing NEL', `meeting${NEL}`],
+    ['leading no-break space', `${NBSP}meeting`],
+    ['trailing line separator', `meeting${LINE_SEP}`],
+    ['ideographic space', `${IDEOGRAPHIC_SPACE}call${IDEOGRAPHIC_SPACE}`],
+    ['dotted capital I inside', `transcr${DOTTED_CAPITAL_I}pt`],
+  ];
+  for (const [label, subtype] of subtypes) {
+    parityTest(
+      `attendance origin: source subtype ${label}`,
+      { methods: ['replaceDerivedLinks', 'readPageSnapshot', 'putPage'] },
+      async (engine) => attendanceVerdict(engine, { type: 'source', slug: 'sources/edge-origin', frontmatter: { subtype } }),
+    );
+  }
+
+  // Page text comes back unchanged (titles, body, timeline), or every arm refuses it.
+  for (const [label, text] of PAGE_TEXTS) {
+    parityTest(
+      `page text round-trips: ${label}`,
+      { methods: ['putPage', 'getPage'] },
+      async (engine) => {
+        const written = await settle(() => engine.putPage('notes/edge-text', page(text, { compiled_truth: text, timeline: `- 2026-01-01 | ${text}` })));
+        if (typeof written === 'string') return written;
+        const read = await engine.getPage('notes/edge-text');
+        return read && { ...pick(read, ['slug', 'content_hash']), title: units(read.title), body: units(read.compiled_truth), timeline: units(read.timeline) };
+      },
+    );
+  }
+
+  // Known finding, pinned per arm: a text that STARTS with U+FEFF. PGLite (the reference arm) returns it without the
+  // BOM, because its result decoder (a TextDecoder) drops a leading BOM when it reads text back; the stored bytes are
+  // intact. Postgres and Rust return it unchanged, so Rust differs from the reference here. PGLite is not changed, so
+  // the text is not compared across arms: each arm is checked against its own pinned answer, and the case fails if any
+  // arm's answer changes (including PGLite starting to keep the BOM). What every arm still agrees on (slug, content
+  // hash, a BOM inside the timeline line, the tag-add and link-add results) is compared across arms as usual.
+  const WITHOUT_BOM_UNITS = '73 74 61 72 74';
+  const LEADING_BOM_PINS: Record<ParityBackend, string> = {
+    pglite: WITHOUT_BOM_UNITS,
+    postgres: `feff ${WITHOUT_BOM_UNITS}`,
+    rust: `feff ${WITHOUT_BOM_UNITS}`,
+  };
+  parityTest(
+    'leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it)',
+    { methods: ['putPage', 'getPage', 'addTag', 'getTags', 'addLink', 'getLinks'] },
+    async (engine, backend) => {
+      const text = `${BOM}start`;
+      const written = await engine.putPage('notes/edge-leading-bom', page(text, { compiled_truth: text, timeline: `- 2026-01-01 | ${text}` }));
+      const read = await engine.getPage('notes/edge-leading-bom');
+      expect(read).not.toBeNull();
+      await engine.addTag('notes/edge-leading-bom', text);
+      await engine.putPage('notes/edge-leading-bom-to', page('To'));
+      await engine.addLink('notes/edge-leading-bom', 'notes/edge-leading-bom-to', text, 'cites', 'manual');
+      const links = await engine.getLinks('notes/edge-leading-bom');
+      expect(links).toHaveLength(1);
+      const tags = await engine.getTags('notes/edge-leading-bom');
+      expect(tags).toHaveLength(1);
+      // The stored text comes back as this arm's own pinned answer.
+      expect({ backend, title: units(read!.title), body: units(read!.compiled_truth), tag: units(tags[0]), context: units(links[0]!.context) })
+        .toEqual({ backend, title: LEADING_BOM_PINS[backend], body: LEADING_BOM_PINS[backend], tag: LEADING_BOM_PINS[backend], context: LEADING_BOM_PINS[backend] });
+      // The rest agrees on every arm.
+      return { slug: written.slug, content_hash: read!.content_hash, timeline: units(read!.timeline) };
+    },
+  );
+
+  // Frontmatter keys: integer-like keys sort numerically in a JS object, odd text keys stay distinct.
+  parityTest(
+    'frontmatter keeps integer-like and odd text keys the same on every arm',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      const frontmatter = { '10': 'ten', '2': 'two', b: 'bee', [`${BOM}key`]: 'bom key', [`k${NEL}`]: 'nel key', [KELVIN]: 'kelvin key', [NFC]: 'nfc key', [NFD]: 'nfd key' };
+      const written = await settle(() => engine.putPage('notes/edge-frontmatter', page('Frontmatter', { frontmatter })));
+      const read = await engine.getPage('notes/edge-frontmatter');
+      if (typeof written === 'string' || !read) return { written: typeof written === 'string' ? written : 'ok', read: read && 'found' };
+      return { keys: Object.keys(read.frontmatter).map(units), text: JSON.stringify(read.frontmatter), hash: read.content_hash };
+    },
+  );
+
+  // Frontmatter numbers: -0 stores as 0 and NaN as null in JSON, so every arm must answer the same.
+  parityTest(
+    'frontmatter -0 is stored the same on every arm',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      const written = await settle(() => engine.putPage('notes/edge-negzero', page('Negative zero', { frontmatter: { neg_zero: -0, list: [-0, 1] } })));
+      const read = await engine.getPage('notes/edge-negzero');
+      if (typeof written === 'string' || !read) return { written: typeof written === 'string' ? written : 'ok', read: read && 'found' };
+      return { text: JSON.stringify(read.frontmatter), hash: read.content_hash };
+    },
+  );
+  // Tags are stored, deduplicated and listed with the same text.
+  parityTest(
+    'tags with edge text are stored and listed the same on every arm',
+    { methods: ['putPage', 'addTag', 'getTags'] },
+    async (engine) => {
+      await engine.putPage('notes/edge-tags', page('Tags'));
+      const results: Record<string, unknown> = {};
+      for (const [label, text] of EDGE_TEXTS) results[label] = await settle(() => engine.addTag('notes/edge-tags', text));
+      const tags = await engine.getTags('notes/edge-tags');
+      // getTags lists in the database's collation (Postgres en_US differs from byte order), so compare the set by code units.
+      return { results, tags: tags.map(units).sort() };
+    },
+  );
+
+  // Fact text and the confidence number.
+  parityTest(
+    'fact text and confidence edge values read back the same on every arm',
+    { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+    async (engine) => {
+      await engine.putPage('people/edge-fact', page('Fact Person', { type: 'person' }));
+      const inserted: Record<string, unknown> = {};
+      for (const [label, text] of EDGE_TEXTS) {
+        const r = await settle(() => engine.insertFact({ fact: `fact ${text}`, source: 'parity', entity_slug: 'people/edge-fact' }, { source_id: 'default' }));
+        inserted[label] = typeof r === 'string' ? r : r.status;
+      }
+      for (const [label, confidence] of [['negative zero', -0], ['NaN', NaN]] as Array<[string, number]>) {
+        const r = await settle(() => engine.insertFact({ fact: `confidence ${label}`, source: 'parity', entity_slug: 'people/edge-fact', confidence }, { source_id: 'default' }));
+        inserted[`confidence ${label}`] = typeof r === 'string' ? r : r.status;
+      }
+      const rows = await engine.listFactsByEntity('default', 'people/edge-fact', { activeOnly: false });
+      return { inserted, rows: rows.map((r) => ({ fact: units(r.fact), confidence: Object.is(r.confidence, -0) ? '-0' : String(r.confidence) })).sort((a, b) => (a.fact! < b.fact! ? -1 : 1)) };
+    },
+  );
+
+  // Link context text.
+  parityTest(
+    'link context with edge text is stored the same on every arm',
+    { methods: ['putPage', 'addLink', 'getLinks'] },
+    async (engine) => {
+      await engine.putPage('notes/edge-from', page('From'));
+      const results: Record<string, unknown> = {};
+      for (const [i, [label, text]] of EDGE_TEXTS.entries()) {
+        await engine.putPage(`notes/edge-to-${i}`, page(`To ${i}`));
+        results[label] = await settle(() => engine.addLink('notes/edge-from', `notes/edge-to-${i}`, text, 'cites', 'manual'));
+      }
+      const links = await engine.getLinks('notes/edge-from');
+      return { results, contexts: links.map((l) => [l.to_slug, units(l.context)]).sort() };
+    },
+  );
+
+  // Keyword search folds case and compatibility forms the same way on every arm.
+  const queries: Array<[string, string, string]> = [
+    ['Kelvin sign in the page, ASCII k in the query', `${KELVIN}elvin scale`, 'kelvin'],
+    ['ASCII k in the page, Kelvin sign in the query', 'kelvin scale', `${KELVIN}elvin`],
+    ['dotted capital I in the page', `${DOTTED_CAPITAL_I}stanbul guide`, 'istanbul'],
+    ['dotted capital I in the query', 'istanbul guide', `${DOTTED_CAPITAL_I}stanbul`],
+    ['NFC page, NFD query', `${NFC} menu`, NFD],
+    ['NFD page, NFC query', `${NFD} menu`, NFC],
+    ['BOM before the query word', 'plain word list', `${BOM}plain`],
+    ['no-break space between query words', 'plain word list', `plain${NBSP}word`],
+    ['next-line between query words', 'plain word list', `plain${NEL}word`],
+    ['lone surrogate in the query', 'plain word list', `plain ${HIGH_SURROGATE}`],
+  ];
+  for (const [label, text, query] of queries) {
+    parityTest(
+      `keyword search: ${label}`,
+      { methods: ['putPage', 'sealChunks', 'searchKeyword'] },
+      async (engine) => {
+        await seedPage(engine, { slug: 'notes/edge-search', input: page('Search', { compiled_truth: text }), chunks: [chunk(0, text)] });
+        const found = await settle(() => engine.searchKeyword(query, { limit: 5 }));
+        return typeof found === 'string' ? found : found.map((r) => [r.slug, units(r.chunk_text)]);
+      },
+    );
+  }
+
+  // Slugs with odd characters are accepted or refused the same way.
+  const slugs: Array<[string, string]> = [
+    ['BOM', `notes/${BOM}edge`],
+    ['NEL', `notes/edge${NEL}x`],
+    ['no-break space', `notes/edge${NBSP}x`],
+    ['lone surrogate', `notes/edge${HIGH_SURROGATE}`],
+  ];
+  for (const [label, slug] of slugs) {
+    parityTest(
+      `slug with ${label}`,
+      { methods: ['putPage', 'getPage'] },
+      async (engine) => {
+        const written = await settle(() => engine.putPage(slug, page('Slug edge')));
+        const byOriginal = await engine.getPage(slug);
+        const byStored = typeof written === 'string' ? null : await engine.getPage(written.slug);
+        return {
+          stored: typeof written === 'string' ? written : units(written.slug),
+          byOriginal: byOriginal && units(byOriginal.slug),
+          byStored: byStored && units(byStored.slug),
+        };
+      },
+    );
+  }
+
+  // The 1 MiB inline body boundary, in bytes: a body of two-byte characters sits exactly at the limit, then one byte over.
+  for (const [label, tail] of [['at the limit', ''], ['one byte over', 'a']] as Array<[string, string]>) {
+    parityTest(
+      `body ${label} of the 1 MiB inline limit`,
+      { methods: ['putPage', 'getPage'] },
+      async (engine) => {
+        const body = ch(0xe9).repeat(PAGE_INLINE_MAX_BYTES / 2) + tail;
+        const written = await settle(() => engine.putPage('notes/edge-big', page('Big', { compiled_truth: body })));
+        const read = await engine.getPage('notes/edge-big');
+        return { written: typeof written === 'string' ? written : 'ok', storage: read?.body_storage ?? 'inline', chars: read && read.body_storage !== 'segmented' ? read.compiled_truth.length : null };
+      },
+    );
+  }
+});
