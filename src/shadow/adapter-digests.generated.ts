@@ -315,7 +315,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sync-run-reads.ts", "f8fe8510542dfa4467fad2346ce0a7a895eaaf9231f0008286ee1e89104c8f59"],
 
-  ["store-members/tags.ts", "9c52dd16755fd41eab2d0afcddb196a17e8864e59ce823d6a42717f1f8085521"],
+  ["store-members/tags.ts", "91dd4fe16bb0f8217e514c70023ace2f601e2c229aab5150f31f7f2fd2e7be6b"],
 
   ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
