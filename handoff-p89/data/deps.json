@@ -1,0 +1,744 @@
+{
+ "8.1": {
+  "6.8": [
+   "countAtomExtractionBacklog",
+   "readExtractKindRollup7d"
+  ],
+  "6.2": [
+   "countMentionLinksTo",
+   "listFrontmatterAliasNorms",
+   "listRejectedDeclarationPages",
+   "readExplainPage",
+   "readExplainScanPage",
+   "readPageNameText",
+   "readPageRevisionForShare"
+  ],
+  "5.10": [
+   "listDreamAtomPages",
+   "listSynthesisPageBodies"
+  ],
+  "5.1h": [
+   "scrubGenerationPageRows",
+   "scrubGenerationTextRows"
+  ],
+  "5.3": [
+   "listAttendanceMatches",
+   "listExtractionPendingPages"
+  ],
+  "5.2": [
+   "readProjectionBacklog"
+  ]
+ },
+ "8.2": {
+  "5.1h": [
+   "countArchivedEmbeddingWork",
+   "readPageProvenanceComplete"
+  ],
+  "6.8": [
+   "countStaleFactEmbeddings",
+   "listBudgetLimitedRows",
+   "readBudgetHoldAge"
+  ],
+  "6.1": [
+   "backfillSearchVectors",
+   "ensureFactsKeywordIndex",
+   "probePageTypes",
+   "readLongPageSizes",
+   "replaceSearchVectorTriggerFunction"
+  ],
+  "8.5": [
+   "deleteEdgeProposalError",
+   "deleteHeldEdgeProposalErrors",
+   "edgeClosureLanded",
+   "listAppliedEdgeProposalIds",
+   "listEdgeContradictionCandidates",
+   "listEdgeProposalCliRows",
+   "listKnownEdgeProposals",
+   "listLinkContexts",
+   "markEdgeProposalDated",
+   "markEdgeProposalStale",
+   "markEdgeProposalUndone",
+   "markRevertedEdgeProposals",
+   "readEdgeProposal",
+   "readEdgeProposalEvidence",
+   "readEdgeProposalHash",
+   "readEdgeProposalSourceId",
+   "readLastContradictionsPromptVersion",
+   "recordEdgeProposal",
+   "rejectOpenEdgeProposal",
+   "setEdgeProposalStatus"
+  ],
+  "5.2": [
+   "codeChunksExist"
+  ],
+  "7.1": [
+   "listReadablePageSlugs",
+   "readFactWrittenDates"
+  ],
+  "8.1": [
+   "clearChunkEmbeddingsByIds",
+   "writeChunkInputHashes"
+  ],
+  "5.1g": [
+   "readChunkInputHashes"
+  ],
+  "5.4": [
+   "readAdmittedPageRefs",
+   "readPageSynopses",
+   "readSeedTitleSlugs"
+  ],
+  "?": [
+   "readUnslottedTransitionRows"
+  ]
+ },
+ "8.3": {
+  "5.10": [
+   "listFactsForPage",
+   "listFileRowsForVerify",
+   "readPageIdInSource",
+   "readTextMentionPages"
+  ],
+  "5.1h": [
+   "readDoctorSources",
+   "readRetiredChunkVectors"
+  ],
+  "5.8": [
+   "listOpenTwinRows",
+   "writeOpCheckpointRecord"
+  ],
+  "5.3": [
+   "listEmailAliasPages",
+   "listQualifiedSymbolNames",
+   "listSupportedChunkIds",
+   "listSymbolLanguages",
+   "readMeetingPage"
+  ],
+  "6.4": [
+   "readSoleSourceId"
+  ],
+  "6.1": [
+   "countDatedMeetingPages",
+   "countEntityPages",
+   "entityFeatureCoverage",
+   "readCanonicalTwin",
+   "readImageSealProbe"
+  ],
+  "6.8": [
+   "listPageTypePairs",
+   "probeSlugSources"
+  ],
+  "5.4": [
+   "listAliasTargets"
+  ]
+ },
+ "8.4": {
+  "8.3": [
+   "countGitGapFactsOnPages",
+   "countGitGapLivePages",
+   "countGitGapTimelineOnPages",
+   "countGitGapUnreadFacts",
+   "listGitGapNewestPages",
+   "listSourcePathPages",
+   "listSourcePathRows",
+   "readGitGapPageBatch",
+   "readGitGapSourceRow",
+   "readGitGapSourceRows",
+   "readHeadBlockerRows",
+   "readPlainSyncSource",
+   "readRecoveringHeadRow",
+   "readSourcesNotReadable",
+   "writeConnectorDbCursor",
+   "writeSourceSyncHeartbeat"
+  ],
+  "5.8": [
+   "readRenameIdentityRows"
+  ],
+  "7.5": [
+   "countLiveFileBackedPages",
+   "listLegacyOriginPairs",
+   "listOriginTwinGroups"
+  ],
+  "5.4": [
+   "listRepairScanPages"
+  ],
+  "6.7": [
+   "listLiveOriginPages"
+  ],
+  "5.6": [
+   "detachPageOrigin"
+  ],
+  "5.3": [
+   "listLiveSlugOrigins",
+   "listPathTwinSlugs",
+   "listSymbolChunkIds",
+   "listWalkChunkRows",
+   "readFirstLiveSlugAtPath"
+  ],
+  "5.1h": [
+   "countChunksBySource",
+   "countLivePagesBySource",
+   "readDoctorSources"
+  ],
+  "6.4": [
+   "readFirstDue"
+  ],
+  "6.3": [
+   "countJobsByStatus",
+   "readEmbedBackfillBySource",
+   "readLastSyncJob",
+   "readSourceJobCounts"
+  ],
+  "6.8": [
+   "listPendingRoster",
+   "readEmbedBacklogRows"
+  ]
+ },
+ "8.5": {
+  "8.2": [
+   "hasHiddenFactCopy",
+   "isFactEntityUnbacked",
+   "listEvalCandidateQueries",
+   "ownerReachesFact",
+   "readForgetTarget",
+   "readLinkedFactCopies",
+   "readRemoteForgetTier"
+  ],
+  "5.9": [
+   "addWakeCron",
+   "countWakeWatches",
+   "hasWakeCron",
+   "listWakeCrons",
+   "recordWakeCronRun",
+   "removeWakeCron"
+  ],
+  "6.3": [
+   "addWakeCron",
+   "countWakeWatches",
+   "findActiveAccessTokens",
+   "hasWakeCron",
+   "listWakeCrons",
+   "recordWakeCronRun",
+   "removeWakeCron",
+   "setAccessTokenMinTrust"
+  ],
+  "5.10": [
+   "getJob",
+   "listOrphanLifetimes",
+   "pendingTrustProposalsFor",
+   "readFactForOwnerAction"
+  ],
+  "5.3": [
+   "deleteChunksForPages",
+   "readBeliefCoverageEvents"
+  ],
+  "6.1": [
+   "readPrefixAnchoredPages"
+  ],
+  "5.1h": [
+   "listFactWithdrawalDates",
+   "listWithdrawalChunks"
+  ],
+  "7.3": [
+   "listWithdrawalSlugs"
+  ],
+  "6.8": [
+   "countClaimLiftedRows",
+   "countPageTrustTiers",
+   "countRowTrustTiers",
+   "listTrustClaimTargets",
+   "listTrustColumns"
+  ],
+  "6.7": [
+   "addTrustAllowRule",
+   "deleteStalePageWriteGateReceipts",
+   "removeTrustAllowRule"
+  ],
+  "7.2": [
+   "readRowTrustTier"
+  ],
+  "?": [
+   "listActivationSuppressedPageIds",
+   "listFlaggedPages"
+  ],
+  "8.1": [
+   "readOntologyRival"
+  ]
+ },
+ "8.6": {
+  "8.5": [
+   "writeOpCheckpointDoc"
+  ],
+  "5.10": [
+   "readTakePreimages"
+  ]
+ },
+ "8.7": {
+  "5.1h": [
+   "readSharedSkillRevision"
+  ],
+  "8.3": [
+   "listOwnedContentRows"
+  ],
+  "5.7": [
+   "readLocalWriterMemberGrant",
+   "readOAuthClientMemberGrant"
+  ],
+  "6.3": [
+   "expireAllOauthCredentials"
+  ]
+ },
+ "9.1": {
+  "5.4": [
+   "readRowAttribution"
+  ]
+ },
+ "9.2": {
+  "5.10": [
+   "addJobTokens",
+   "addLoopSuppression",
+   "cancelJobs",
+   "claimNextJob",
+   "closeMutedLoops",
+   "closeThreadLoops",
+   "closedLoopWithActiveFact",
+   "completeJob",
+   "delayActiveJob",
+   "deleteEventProjections",
+   "deleteJobAttachment",
+   "deleteOauthClientRow",
+   "deleteTerminalJob",
+   "detachChildJob",
+   "dispatchBudgetReservation",
+   "failJob",
+   "failParentJob",
+   "insertJobAttachment",
+   "insertOauthGrantAudit",
+   "killTimedOutJobs",
+   "killWallClockJobs",
+   "loopFactDrift",
+   "lowerTrustTier",
+   "markSpendUsageUnknown",
+   "maxFenceRowNumOfPage",
+   "moveFactToPage",
+   "pageHasTimelineEntries",
+   "pageSlugExists",
+   "pauseJob",
+   "pendingTrustProposalsFor",
+   "postInboxMessage",
+   "promoteDelayedJobs",
+   "pruneJobs",
+   "pruneMcpRequestLogBatch",
+   "reclaimBudgetReservations",
+   "reclaimStalledJobs",
+   "recordDreamBreakerReset",
+   "refreshConsolidatedTakeSource",
+   "releaseBudgetReservation",
+   "releaseWatchdogClaim",
+   "removeLoopSuppression",
+   "renewJobLease",
+   "renewPrivateQueueLease",
+   "repointInboundLinks",
+   "repointOutboundLinks",
+   "requeueMutedLoops",
+   "reserveBudgetReservation",
+   "restoreEventProjection",
+   "resumeJob",
+   "retryJob",
+   "setConsolidatedFactValidUntil",
+   "setOauthClientRevision",
+   "settleBudgetReservation",
+   "settleMuteRecheck",
+   "stampPageFrontmatter",
+   "updateJobProgress"
+  ],
+  "8.3": [
+   "claimFilePage",
+   "registerFileRow",
+   "sourceIdExists",
+   "upsertOpFileRow",
+   "writeConnectorDbCursor"
+  ],
+  "6.3": [
+   "addJobTokens",
+   "addWakeCron",
+   "assertCycleLease",
+   "cancelJobs",
+   "claimEffectRecovery",
+   "coalesceOnIdempotencyKey",
+   "completeSubagentToolExecution",
+   "deferClaimForQuietHours",
+   "delayActiveJob",
+   "deleteJobAttachment",
+   "deleteOauthClientRow",
+   "deleteTerminalJob",
+   "deleteVolunteerEventsOlderThan",
+   "detachChildJob",
+   "expireAllOauthCredentials",
+   "expireSpendReservations",
+   "failParentJob",
+   "failSubagentToolExecution",
+   "insertJobAttachment",
+   "insertLeasePressure",
+   "insertOauthGrantAudit",
+   "insertOauthToken",
+   "insertSpendLog",
+   "insertSpendReservation",
+   "insertSubagentMessage",
+   "insertVolunteerEvents",
+   "killTimedOutJobs",
+   "killWallClockJobs",
+   "lockContentDriftState",
+   "lockOAuthClient",
+   "logChatUsage",
+   "markJobWatchdogSuspect",
+   "markSpendUsageUnknown",
+   "pauseJob",
+   "postInboxMessage",
+   "promoteDelayedJobs",
+   "pruneJobs",
+   "recordSubagentToolExecutions",
+   "recordWakeCronRun",
+   "refreshDrainLeaseHolder",
+   "releaseClaimForPause",
+   "releaseDrainLeaseHolder",
+   "releaseWatchdogClaim",
+   "removeWakeCron",
+   "renewPrivateQueueLease",
+   "replaceSourceConfig",
+   "reserveClientSpend",
+   "reserveGroupSpend",
+   "resumeJob",
+   "retryJob",
+   "setAccessTokenMinTrust",
+   "setOauthClientRevision",
+   "settleSpendReservation",
+   "settleSpendWithLog",
+   "startSubagentToolExecution",
+   "updateJobProgress",
+   "updateOauthClientBudget",
+   "writeDrainLeaseHolder"
+  ],
+  "5.8": [
+   "claimGuestNotePublication",
+   "deleteChunksByIds",
+   "insertGuestMark",
+   "linkGuestPromotion",
+   "lockOverdueHold",
+   "markSecretEntryAllowed",
+   "restoreConsolidationTie",
+   "setRawDataValue",
+   "setRedactedPageFields",
+   "setRedactedRowText",
+   "setRetainedVersionBody",
+   "tightenDatabaseFactVisibility",
+   "tightenFencedFactVisibility",
+   "upsertGuestSource",
+   "writeOpCheckpointRecord"
+  ],
+  "6.1": [
+   "applyGazetteerEntryChanges",
+   "applyLinkTemporalRows",
+   "backfillSearchVectors",
+   "clearMentionSourceIndex",
+   "deleteDerivedAliasesForSlugs",
+   "deleteLinksById",
+   "deleteSourceMentionLinks",
+   "edgeValidityCounts",
+   "ensureFactsKeywordIndex",
+   "entityFeatureCoverage",
+   "entityGraphCoverage",
+   "inboundLinkCoverage",
+   "insertDerivedAliasRows",
+   "linkRelationshipKeysForOrigin",
+   "linkRelationshipKeysForPages",
+   "lockMentionEntries",
+   "lockMentionSources",
+   "manualLinkStore",
+   "probePageTypes",
+   "recountMentionIndexStatus",
+   "removeManualLinkTransitions",
+   "replaceSearchVectorTriggerFunction",
+   "resetMentionRevisions",
+   "resetSourceMentionIndexRevisions",
+   "staleLinkRelationshipKeys",
+   "upsertPageAliasState",
+   "upsertPageMentionState",
+   "writeLinkRelationshipState",
+   "writeManualLinkTransitions",
+   "writeMentionIndexStatus"
+  ],
+  "5.1g": [
+   "replaceSourceConfig",
+   "restorePageTrust",
+   "setSourceContextualMode",
+   "trueUpReservations"
+  ],
+  "6.5": [
+   "declareSyncImportPageCursor",
+   "fetchSyncImportPageCursor",
+   "lockEffectRow",
+   "recordAtomGenerationBump"
+  ],
+  "5.7": [
+   "deleteUnreferencedSecretEntry",
+   "insertAccessMigration",
+   "insertAccessReadLogRows",
+   "insertBackupSecretEntry",
+   "insertBackupSecretOccurrence",
+   "insertSecretEntry",
+   "insertSecretOccurrence",
+   "linkEntityIdentityRow",
+   "pruneAccessReadLog",
+   "recordAccessMigrationPhase",
+   "recordTokenSetupReads",
+   "revokeAccessTokenById",
+   "secretEntryExists",
+   "stampDreamPageProvenance",
+   "switchAccessMigration",
+   "tallyAccessReadsOfPages",
+   "unlinkEntityIdentityRow",
+   "writeCheckpointManifest"
+  ],
+  "6.7": [
+   "addTrustAllowRule",
+   "advanceSourceCommit",
+   "applyManagedSyncRetireLimits",
+   "carryConceptIncomingLinks",
+   "deleteFactPurgesByRequests",
+   "deleteManagedSyncFailureObservation",
+   "deleteManagedSyncFailureRow",
+   "deleteManagedSyncManifest",
+   "deleteOrphanBinding",
+   "deleteOrphanConnectorCheckpoint",
+   "deletePagePurgeTombstones",
+   "deletePageSegmentTexts",
+   "deleteStalePageWriteGateReceipts",
+   "deleteTakePurgesByRequests",
+   "expireSourceFactNow",
+   "factReadableUnder",
+   "lockAllSourceRows",
+   "lockFactForWithdrawal",
+   "lockHeldConcept",
+   "lockLiveConceptMembers",
+   "movePageVersions",
+   "moveTwinFacts",
+   "moveTwinPageChildren",
+   "moveTwinRelationships",
+   "recordTakeHoldersUsed",
+   "removeTrustAllowRule",
+   "retireManagedSyncCursor",
+   "retireManagedSyncPassSlugMode",
+   "retireSupersededFact",
+   "setSourceChunkerVersion",
+   "stampTakeResolvedAt",
+   "writeSourceUpstreamObservation"
+  ],
+  "5.3": [
+   "deleteChunksForPages",
+   "lockBodyStagingState",
+   "rankEntities"
+  ],
+  "5.6": [
+   "bindPageOrigin",
+   "bumpPageKnowledgeRevision",
+   "clearImageSealVectors",
+   "detachPageOrigin",
+   "readPageViewDigest",
+   "removePageFrontmatterKeys",
+   "sealImagePages",
+   "setPageType",
+   "stampPageIngest",
+   "writePageViewDigest"
+  ],
+  "5.1h": [
+   "ageOutSessionState",
+   "capSessionStatePerClient",
+   "claimCoalescedGitEffects",
+   "claimNotifierLease",
+   "deleteAccessMemberLink",
+   "deleteConsumerRow",
+   "deletePurgeParkRecord",
+   "deleteUnstagedSegmentChunks",
+   "dropRearmedPurgeParks",
+   "gitEffectStore",
+   "insertAccessMemberLink",
+   "invalidateQueryCacheRows",
+   "lockSegmentedGenerationPage",
+   "pagePrefixSamples",
+   "pageTypeTotals",
+   "pingStore",
+   "probeLiveConsumerRows",
+   "probeRetypeRows",
+   "probeUntypedPathPrefix",
+   "publishRebuiltGeneration",
+   "purgeStaleCheckpoints",
+   "refreshStore",
+   "releaseNotifierLease",
+   "renewConsumerRow",
+   "scrubGenerationPageRows",
+   "scrubGenerationTextRows",
+   "selectProjectionWindowJobs",
+   "setAccessMemberLabelledOnly",
+   "swapFactsFtsIndex",
+   "upsertSessionState",
+   "writePageLabelGuard",
+   "writeSharedSkillPolicy",
+   "writeSharedSkillRevision"
+  ],
+  "6.8": [
+   "clearPageChildOrphans",
+   "deleteFactRelinkMemos",
+   "factRelinkAttemptsTableExists",
+   "originIndexPresent",
+   "probeSlugSources",
+   "probeTornPages",
+   "upsertExtractRollupDay",
+   "upsertFactRelinkAttempt",
+   "writeDoctorLastKnown"
+  ],
+  "5.2": [
+   "claimSegmentedProjection",
+   "codeChunksExist",
+   "currentCodeChunksExist",
+   "deferProjectionJob",
+   "markProjectionRebuildFailed",
+   "probeProjectionWindowCandidates",
+   "recentWriterVersions",
+   "rekeyProjectionJob",
+   "releaseSegmentedProjectionClaim",
+   "renewSegmentedProjectionClaim",
+   "stampDeferredProjectionJob",
+   "touchUnclaimedProjectionJob"
+  ],
+  "6.4": [
+   "addSoakCounterEvent",
+   "attachWantedMarkerJob",
+   "clearWantedMarker",
+   "holdsNotifierLease",
+   "settleFreshnessMarker",
+   "upsertWantedMarker",
+   "writeNotifierCoverage",
+   "writeNotifierState"
+  ],
+  "5.9": [
+   "addWakeCron",
+   "recordWakeCronRun",
+   "removeWakeCron"
+  ],
+  "8.1": [
+   "activateGenerationRows",
+   "bumpGenerationValve",
+   "clearGenerationAttempts",
+   "heldGenerationRowsForInput",
+   "liveGenerationForOperation",
+   "recordHeldGenerationRow",
+   "upsertExtractRollupDay"
+  ],
+  "8.5": [
+   "appendFactForgetReason",
+   "decideWriteGateHold",
+   "deleteStaleWriteGateReceipts",
+   "insertBeliefRedaction",
+   "releaseBeliefRedactions"
+  ],
+  "5.4": [
+   "clearCodeEdgesLeavingChunks",
+   "deleteOrphanedAliases",
+   "invalidateContentDriftChunks",
+   "retireStaleSegmentChunks"
+  ],
+  "5.1c": [
+   "selectProjectionWindowJobs"
+  ],
+  "7.6": [
+   "deleteTakeHorizon",
+   "upsertTakeHorizon"
+  ]
+ },
+ "9.3": {
+  "5.3": [
+   "readHiddenPageSlugs",
+   "readMemberPageReadable",
+   "readStoredPageLabels"
+  ],
+  "5.1h": [
+   "pingStore",
+   "readSlugFolderRules"
+  ],
+  "5.7": [
+   "countCompanyPages",
+   "listKeysReadingSource",
+   "listUnboundClientIds",
+   "readLiveAccessToken",
+   "recordTokenSetupReads",
+   "revokeAccessTokenById"
+  ],
+  "5.5": [
+   "listAdminClientRows"
+  ],
+  "6.3": [
+   "coalesceOnIdempotencyKey",
+   "listAdminClientRows",
+   "readJobDataByIdempotencyKey"
+  ],
+  "6.8": [
+   "listRefusalBreakerRows"
+  ]
+ },
+ "9.4": {
+  "6.3": [
+   "cancelJobs",
+   "countJobsByStatus",
+   "countTtlExpiredWaiting",
+   "killTimedOutJobs",
+   "killWallClockJobs",
+   "listRecentSourceCycleFailures",
+   "readLastAutopilotCycles",
+   "readLastCompletedJobAt",
+   "readWaitingQueueDepths",
+   "retryJob"
+  ],
+  "5.10": [
+   "cancelJobs",
+   "completeJob",
+   "failJob",
+   "killTimedOutJobs",
+   "killWallClockJobs",
+   "reclaimStalledJobs",
+   "retryJob"
+  ],
+  "5.3": [
+   "findCodeDefinitions",
+   "findCodeRefChunks",
+   "listSymbolTypesForName",
+   "readCompanyBrainEvidenceRows"
+  ],
+  "6.8": [
+   "countChunkColumnCoverage",
+   "readOldestPageCreatedAt",
+   "readPersistenceBrainIdText"
+  ],
+  "5.2": [
+   "readMigrationRederiveState"
+  ],
+  "7.1": [
+   "listFenceRowGroups"
+  ],
+  "6.1": [
+   "listLivePageSummaries"
+  ],
+  "8.6": [
+   "listWaveAppliedTakeIds",
+   "purgeTakeNudgesByWave",
+   "revertWaveTakeResolutions",
+   "unapplyWaveTakeGrades"
+  ],
+  "5.4": [
+   "readPageRevisionAttribution"
+  ],
+  "7.4": [
+   "readReindexSpendInputs",
+   "readSourceCloneRow"
+  ]
+ }
+}

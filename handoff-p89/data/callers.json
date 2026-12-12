@@ -1,0 +1,432 @@
+{
+ "8": {
+  "readExtractKindRollup7d": [
+   "src/commands/extract-explain.ts"
+  ],
+  "countMentionLinksTo": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "listRejectedDeclarationPages": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "listFrontmatterAliasNorms": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "readExplainPage": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "readExplainScanPage": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "readPageNameText": [
+   "src/commands/extract-mentions-explain.ts"
+  ],
+  "readPageRevisionForShare": [
+   "src/commands/extract.ts"
+  ],
+  "countAtomExtractionBacklog": [
+   "src/core/cycle/extract-atoms.ts"
+  ],
+  "listDreamAtomPages": [
+   "src/core/cycle/synthesize-concepts.ts"
+  ],
+  "listSynthesisPageBodies": [
+   "src/core/cycle/synthesize-generations.ts"
+  ],
+  "scrubGenerationPageRows": [
+   "src/core/generations/ledger-scrub.ts"
+  ],
+  "scrubGenerationTextRows": [
+   "src/core/generations/ledger-scrub.ts"
+  ],
+  "listAttendanceMatches": [
+   "src/core/link-extraction.ts"
+  ],
+  "listExtractionPendingPages": [
+   "src/core/ops/extraction.ts"
+  ],
+  "backfillSearchVectors": [
+   "src/commands/reindex-search-vector.ts"
+  ],
+  "ensureFactsKeywordIndex": [
+   "src/commands/reindex-search-vector.ts"
+  ],
+  "replaceSearchVectorTriggerFunction": [
+   "src/commands/reindex-search-vector.ts"
+  ],
+  "readPageProvenanceComplete": [
+   "src/core/embed-stale.ts"
+  ],
+  "listBudgetLimitedRows": [
+   "src/core/held-embedding.ts"
+  ],
+  "readBudgetHoldAge": [
+   "src/core/held-embedding.ts"
+  ],
+  "readFactWrittenDates": [
+   "src/core/ops/qm-memory.ts"
+  ],
+  "probePageTypes": [
+   "src/core/ops/search-type-filter.ts"
+  ],
+  "readChunkInputHashes": [
+   "src/core/page-state/contextual-proof.ts"
+  ],
+  "readLongPageSizes": [
+   "src/core/search/evidence-delivery.ts"
+  ],
+  "readSeedTitleSlugs": [
+   "src/core/search/relational-recall.ts"
+  ],
+  "readPageSynopses": [
+   "src/core/search/relational-recall.ts"
+  ],
+  "readAdmittedPageRefs": [
+   "src/core/search/relational-recall.ts"
+  ],
+  "listReadablePageSlugs": [
+   "src/core/search/slot-history.ts"
+  ],
+  "listFileRowsForVerify": [
+   "src/commands/files.ts"
+  ],
+  "readDoctorSources": [
+   "src/commands/google.ts",
+   "src/core/source-health.ts"
+  ],
+  "listOpenTwinRows": [
+   "src/core/access/open-twins.ts"
+  ],
+  "listFactsForPage": [
+   "src/core/bootstrap/verify.ts"
+  ],
+  "listSymbolLanguages": [
+   "src/core/code-intel/recursive-walk.ts"
+  ],
+  "listQualifiedSymbolNames": [
+   "src/core/code-intel/recursive-walk.ts"
+  ],
+  "listSupportedChunkIds": [
+   "src/core/code-intel/recursive-walk.ts"
+  ],
+  "writeOpCheckpointRecord": [
+   "src/core/connectors/api-source.ts"
+  ],
+  "readSoleSourceId": [
+   "src/core/context/corpus-source.ts"
+  ],
+  "listEmailAliasPages": [
+   "src/core/google/counterparty.ts"
+  ],
+  "readCanonicalTwin": [
+   "src/core/google/counterparty.ts"
+  ],
+  "readRetiredChunkVectors": [
+   "src/core/import-chunk-reuse.ts"
+  ],
+  "readImageSealProbe": [
+   "src/core/import-file.ts"
+  ],
+  "readMeetingPage": [
+   "src/core/meetings/meetings-source.ts"
+  ],
+  "probeSlugSources": [
+   "src/core/multi-source-drift.ts"
+  ],
+  "countEntityPages": [
+   "src/core/onboard/checks.ts"
+  ],
+  "listAliasTargets": [
+   "src/core/onboard/checks.ts"
+  ],
+  "entityFeatureCoverage": [
+   "src/core/onboard/checks.ts",
+   "src/core/onboard/impact-capture.ts"
+  ],
+  "listPageTypePairs": [
+   "src/core/onboard/checks.ts"
+  ],
+  "countDatedMeetingPages": [
+   "src/core/onboard/checks.ts"
+  ],
+  "readPageIdInSource": [
+   "src/core/ops/files.ts"
+  ],
+  "readTextMentionPages": [
+   "src/core/ops/put-page-revision-source.ts"
+  ],
+  "readRenameIdentityRows": [
+   "src/commands/sync/holds.ts",
+   "src/commands/sync/rename-reconcile.ts"
+  ],
+  "countLiveFileBackedPages": [
+   "src/core/repair/legacy-twins.ts",
+   "src/core/repair/origin-twins.ts"
+  ],
+  "listRepairScanPages": [
+   "src/core/repair/legacy-twins.ts",
+   "src/core/repair/origin-twins.ts"
+  ],
+  "detachPageOrigin": [
+   "src/core/repair/origin-twins.ts"
+  ],
+  "listLiveOriginPages": [
+   "src/core/repair/origin-twins.ts"
+  ],
+  "listOriginTwinGroups": [
+   "src/core/repair/origin-twins.ts"
+  ],
+  "listLegacyOriginPairs": [
+   "src/core/repair/origin-twins.ts"
+  ],
+  "listWalkChunkRows": [
+   "src/core/search/two-pass.ts"
+  ],
+  "listSymbolChunkIds": [
+   "src/core/search/two-pass.ts"
+  ],
+  "countChunksBySource": [
+   "src/core/source-health.ts"
+  ],
+  "readSourceJobCounts": [
+   "src/core/source-health.ts"
+  ],
+  "countLivePagesBySource": [
+   "src/core/source-health.ts"
+  ],
+  "readLastSyncJob": [
+   "src/core/sync-attempt.ts"
+  ],
+  "countJobsByStatus": [
+   "src/core/sync-cost-gate.ts"
+  ],
+  "listLiveSlugOrigins": [
+   "src/core/sync-git.ts"
+  ],
+  "listPathTwinSlugs": [
+   "src/core/sync-git.ts"
+  ],
+  "readFirstLiveSlugAtPath": [
+   "src/core/sync-git.ts"
+  ],
+  "readEmbedBacklogRows": [
+   "src/core/sync-pending.ts"
+  ],
+  "listPendingRoster": [
+   "src/core/sync-pending.ts"
+  ],
+  "readFirstDue": [
+   "src/core/sync-pending.ts"
+  ],
+  "readEmbedBackfillBySource": [
+   "src/core/sync-status-report.ts"
+  ],
+  "removeWakeCron": [
+   "src/commands/wakeshift.ts"
+  ],
+  "listWakeCrons": [
+   "src/commands/wakeshift.ts"
+  ],
+  "countWakeWatches": [
+   "src/commands/wakeshift.ts"
+  ],
+  "addWakeCron": [
+   "src/commands/wakeshift.ts"
+  ],
+  "readBeliefCoverageEvents": [
+   "src/core/belief/coverage-report.ts"
+  ],
+  "listOrphanLifetimes": [
+   "src/core/belief/coverage-report.ts"
+  ],
+  "listWithdrawalChunks": [
+   "src/core/facts/withdrawal-discovery.ts"
+  ],
+  "listWithdrawalSlugs": [
+   "src/core/facts/withdrawal.ts"
+  ],
+  "listFactWithdrawalDates": [
+   "src/core/facts/withdrawal.ts"
+  ],
+  "deleteChunksForPages": [
+   "src/core/facts/withdrawal.ts"
+  ],
+  "hasWakeCron": [
+   "src/core/ops/wakeshift.ts"
+  ],
+  "getJob": [
+   "src/core/ops/wakeshift.ts"
+  ],
+  "countClaimLiftedRows": [
+   "src/core/trust/backfill.ts"
+  ],
+  "countRowTrustTiers": [
+   "src/core/trust/backfill.ts"
+  ],
+  "listTrustClaimTargets": [
+   "src/core/trust/backfill.ts"
+  ],
+  "countPageTrustTiers": [
+   "src/core/trust/backfill.ts"
+  ],
+  "listTrustColumns": [
+   "src/core/trust/backfill.ts"
+  ],
+  "setAccessTokenMinTrust": [
+   "src/core/trust/min-trust.ts"
+  ],
+  "findActiveAccessTokens": [
+   "src/core/trust/min-trust.ts"
+  ],
+  "readFactForOwnerAction": [
+   "src/core/trust/owner-actions.ts"
+  ],
+  "readRowTrustTier": [
+   "src/core/trust/page-handlers.ts"
+  ],
+  "pendingTrustProposalsFor": [
+   "src/core/trust/proposals.ts"
+  ],
+  "listActivationSuppressedPageIds": [
+   "src/core/trust/review.ts"
+  ],
+  "listFlaggedPages": [
+   "src/core/trust/review.ts"
+  ],
+  "recordWakeCronRun": [
+   "src/core/wakeshift/spool.ts"
+  ],
+  "deleteStalePageWriteGateReceipts": [
+   "src/core/write-gate-store.ts"
+  ],
+  "readTakePreimages": [
+   "src/core/generations/adapters/take-rows.ts"
+  ],
+  "readSharedSkillRevision": [
+   "src/core/shared-skills/catalog.ts"
+  ],
+  "readLocalWriterMemberGrant": [
+   "src/core/shared-skills/membership-authority.ts"
+  ],
+  "readOAuthClientMemberGrant": [
+   "src/core/shared-skills/membership-authority.ts"
+  ],
+  "expireAllOauthCredentials": [
+   "src/core/shared-skills/restore.ts"
+  ]
+ },
+ "9": {
+  "readRowAttribution": [
+   "src/core/engine-swap/failback-read.ts"
+  ],
+  "readStoredPageLabels": [
+   "src/cli/enforced-member.ts"
+  ],
+  "readSlugFolderRules": [
+   "src/cli/enforced-member.ts"
+  ],
+  "readHiddenPageSlugs": [
+   "src/cli/enforced-member.ts"
+  ],
+  "readMemberPageReadable": [
+   "src/cli/enforced-member.ts"
+  ],
+  "recordTokenSetupReads": [
+   "src/commands/access-serves.ts"
+  ],
+  "revokeAccessTokenById": [
+   "src/commands/access-serves.ts"
+  ],
+  "listKeysReadingSource": [
+   "src/commands/access-serves.ts"
+  ],
+  "countCompanyPages": [
+   "src/commands/access-serves.ts"
+  ],
+  "listUnboundClientIds": [
+   "src/commands/access-serves.ts"
+  ],
+  "readLiveAccessToken": [
+   "src/commands/access-serves.ts"
+  ],
+  "listAdminClientRows": [
+   "src/commands/serve-http-clients.ts"
+  ],
+  "pingStore": [
+   "src/commands/serve-http-metrics.ts"
+  ],
+  "readJobDataByIdempotencyKey": [
+   "src/commands/serve-http-webhooks.ts"
+  ],
+  "listRefusalBreakerRows": [
+   "src/core/persistence/refusal-breaker.ts"
+  ],
+  "listRecentSourceCycleFailures": [
+   "src/commands/autopilot-fanout.ts"
+  ],
+  "countJobsByStatus": [
+   "src/commands/autopilot.ts",
+   "src/commands/status.ts"
+  ],
+  "listSymbolTypesForName": [
+   "src/commands/code-def.ts"
+  ],
+  "findCodeDefinitions": [
+   "src/commands/code-def.ts"
+  ],
+  "findCodeRefChunks": [
+   "src/commands/code-refs.ts"
+  ],
+  "countChunkColumnCoverage": [
+   "src/commands/config.ts"
+  ],
+  "readMigrationRederiveState": [
+   "src/commands/migrate-needs-rederive.ts"
+  ],
+  "listFenceRowGroups": [
+   "src/commands/migrations/v0_32_2.ts"
+  ],
+  "listLivePageSummaries": [
+   "src/commands/orphans.ts"
+  ],
+  "readLastCompletedJobAt": [
+   "src/commands/status.ts"
+  ],
+  "readLastAutopilotCycles": [
+   "src/commands/status.ts"
+  ],
+  "readWaitingQueueDepths": [
+   "src/commands/status.ts"
+  ],
+  "readPersistenceBrainIdText": [
+   "src/commands/upgrade.ts"
+  ],
+  "revertWaveTakeResolutions": [
+   "src/core/calibration/undo-wave.ts"
+  ],
+  "listWaveAppliedTakeIds": [
+   "src/core/calibration/undo-wave.ts"
+  ],
+  "unapplyWaveTakeGrades": [
+   "src/core/calibration/undo-wave.ts"
+  ],
+  "purgeTakeNudgesByWave": [
+   "src/core/calibration/undo-wave.ts"
+  ],
+  "readCompanyBrainEvidenceRows": [
+   "src/core/company-brain/evidence.ts"
+  ],
+  "readOldestPageCreatedAt": [
+   "src/core/maintenance/status.ts"
+  ],
+  "readPageRevisionAttribution": [
+   "src/core/policy/store.ts"
+  ],
+  "readReindexSpendInputs": [
+   "src/core/reindex-consent.ts"
+  ],
+  "readSourceCloneRow": [
+   "src/core/url-clone.ts"
+  ]
+ }
+}

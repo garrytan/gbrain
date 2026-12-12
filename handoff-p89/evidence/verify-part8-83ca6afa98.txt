@@ -1,0 +1,1 @@
+[verify-parallel] elapsed=59s | pass=111 fail=0 skip=1 | all checks green
