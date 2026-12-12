@@ -8,8 +8,10 @@ use gbrain_store::facts::InsertFactsArgs;
 use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::TakeInput;
 use gbrain_store::timeline::{AddTimelineOptions, TimelineInput};
+use gbrain_store::trust::proposals::NewProposal;
 use gbrain_store::trust::tier_reads::{
-    CorePageRowQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery, TrustScanQuery, VersionIdsQuery,
+    CorePageRowQuery, FlaggedPagesQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery,
+    TrustScanQuery, VersionIdsQuery, VersionTiersQuery,
 };
 use gbrain_store::trust::write_gate::ReceiptFields;
 use memory_env::{Brain, brain};
@@ -44,14 +46,20 @@ fn page(
     tier: Option<&str>,
     page_type: &str,
     frontmatter: Value,
-) {
+) -> i64 {
+    let mut page_id = None;
     declared(b, tier, |tx| {
         let input: gbrain_store::pages::PageInput = args(json!({
             "type": page_type, "title": format!("T {slug}"), "compiled_truth": format!("body {slug}"),
             "timeline": "", "frontmatter": frontmatter }));
-        tx.put_page(slug, &input, &args(json!({ "sourceId": source })))
-            .unwrap();
+        page_id = Some(
+            tx.put_page(slug, &input, &args(json!({ "sourceId": source })))
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap(),
+        );
     });
+    page_id.unwrap()
 }
 
 fn core(b: &Brain, source: &str, slug: &str, tier: Option<&str>, extra: Value) {
@@ -63,6 +71,10 @@ fn core(b: &Brain, source: &str, slug: &str, tier: Option<&str>, extra: Value) {
 }
 
 fn flag(b: &Brain, slug: &str) {
+    flag_in(b, "default", slug);
+}
+
+fn flag_in(b: &Brain, source: &str, slug: &str) {
     let fields = ReceiptFields {
         content_hash: "h1".into(),
         tier: "agent_written".into(),
@@ -74,7 +86,7 @@ fn flag(b: &Brain, slug: &str) {
         request_id: None,
     };
     assert!(
-        b.upsert_page_write_gate_receipt("default", slug, fields)
+        b.upsert_page_write_gate_receipt(source, slug, fields)
             .unwrap()
             .is_some()
     );
@@ -84,6 +96,16 @@ fn other_source(b: &Brain) {
     b.upsert_source(&SourceInput {
         id: "other".into(),
         name: Some("other".into()),
+        ..SourceInput::default()
+    })
+    .unwrap();
+}
+
+fn source(b: &Brain, id: &str, config: Value) {
+    b.upsert_source(&SourceInput {
+        id: id.into(),
+        name: Some(id.into()),
+        config: Some(args(config)),
         ..SourceInput::default()
     })
     .unwrap();
@@ -326,6 +348,130 @@ fn core_rows_refuse_a_nul_source() {
             "excludePrivate": null, "eligible": false, "minTrust": null, "suppressFlagged": false, "limit": 1 })))
         .unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
+}
+
+fn unused_flagged_pages_query(source_id: Option<&str>) -> FlaggedPagesQuery {
+    FlaggedPagesQuery {
+        source_id: source_id.map(str::to_owned),
+        since: None,
+        owner_floor: "operator_curated".into(),
+        connector_kinds: vec!["imessage".into()],
+    }
+}
+
+#[test]
+fn flagged_pages_and_activation_suppressed_ids_keep_their_review_controls() {
+    let b = brain("tier-reads-flagged-pages");
+    source(
+        &b,
+        "claimed",
+        json!({ "trust_claimed_at": "2026-01-01T00:00:00Z", "trust_tier": "operator_curated" }),
+    );
+    source(
+        &b,
+        "connector",
+        json!({ "trust_claimed_at": "2026-01-01T00:00:00Z", "trust_tier": "operator_curated", "kind": "imessage" }),
+    );
+    other_source(&b);
+    let mut page_ids = std::collections::BTreeMap::new();
+    for (source, slug, tier, frontmatter) in [
+        ("default", "review/agent", Some("agent_written"), json!({})),
+        (
+            "default",
+            "review/private",
+            Some("agent_written"),
+            json!({ "visibility": "private" }),
+        ),
+        (
+            "default",
+            "review/quarantined",
+            Some("agent_written"),
+            json!({ "quarantine": true }),
+        ),
+        (
+            "default",
+            "review/unflagged",
+            Some("agent_written"),
+            json!({}),
+        ),
+        ("claimed", "review/claimed", None, json!({})),
+        ("connector", "review/connector", None, json!({})),
+        ("other", "review/other", Some("agent_written"), json!({})),
+        (
+            "default",
+            "review/deleted",
+            Some("agent_written"),
+            json!({}),
+        ),
+    ] {
+        page_ids.insert(
+            slug.to_owned(),
+            page(&b, source, slug, tier, "note", frontmatter),
+        );
+    }
+    for (source, slug) in [
+        ("default", "review/agent"),
+        ("default", "review/private"),
+        ("default", "review/quarantined"),
+        ("claimed", "review/claimed"),
+        ("connector", "review/connector"),
+        ("other", "review/other"),
+        ("default", "review/deleted"),
+    ] {
+        flag_in(&b, source, slug);
+    }
+    b.soft_delete_page("review/deleted", Some("default"))
+        .unwrap();
+    b.insert_trust_proposal(&args::<NewProposal>(json!({
+        "action": "forget", "sourceId": "default",
+        "target": { "table": "pages", "id": page_ids["review/agent"] },
+        "before": {}, "proposer": "test",
+    })))
+    .unwrap();
+
+    let listed = b
+        .list_flagged_pages(&unused_flagged_pages_query(None))
+        .unwrap();
+    let slugs: Vec<&str> = listed
+        .iter()
+        .map(|row| row["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        slugs,
+        ["review/private", "review/connector", "review/other"]
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|row| row["slug"] == json!("review/private")
+                && row["trust_tier"] == json!("agent_written"))
+    );
+    assert_eq!(
+        b.list_flagged_pages(&unused_flagged_pages_query(Some("other")))
+            .unwrap()[0]["slug"],
+        json!("review/other")
+    );
+
+    let suppressed = b
+        .list_activation_suppressed_page_ids(&PageIdsQuery {
+            ids: vec![
+                page_ids["review/unflagged"],
+                page_ids["review/private"],
+                page_ids["review/quarantined"],
+                page_ids["review/deleted"],
+                page_ids["review/private"],
+                -1,
+            ],
+        })
+        .unwrap();
+    assert_eq!(
+        suppressed,
+        vec![
+            page_ids["review/private"] as u64,
+            page_ids["review/quarantined"] as u64,
+            page_ids["review/deleted"] as u64,
+        ]
+    );
 }
 
 fn scan(b: &Brain, table: &str, after: i64, limit: u64, tiers: &[&str]) -> Vec<Value> {
@@ -584,6 +730,10 @@ fn ids(v: &[i64]) -> VersionIdsQuery {
     args(json!({ "ids": v }))
 }
 
+fn tiers_of(v: &[i64]) -> VersionTiersQuery {
+    args(json!({ "ids": v }))
+}
+
 #[test]
 fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
     let b = brain("tier-reads-versions");
@@ -641,7 +791,7 @@ fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
     );
 
     let tiers = b
-        .list_version_trust_tiers(&ids(&[a2, 987_654, -1, a1, b1]))
+        .list_version_trust_tiers(&tiers_of(&[a2, 987_654, -1, a1, b1]))
         .unwrap();
     assert_eq!(
         tiers,
@@ -651,7 +801,30 @@ fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
             json!({ "id": a2, "trust_tier": "operator_curated" }),
         ]
     );
-    assert!(b.list_version_trust_tiers(&ids(&[])).unwrap().is_empty());
+    assert!(
+        b.list_version_trust_tiers(&tiers_of(&[]))
+            .unwrap()
+            .is_empty()
+    );
+
+    // With `writeOrigin` each row also carries the version's own stored origin; an unstamped one reads null.
+    let with_origin =
+        |v: &[i64]| -> VersionTiersQuery { args(json!({ "ids": v, "writeOrigin": true })) };
+    assert_eq!(
+        b.list_version_trust_tiers(&with_origin(&[a2, 987_654, a1, b1]))
+            .unwrap(),
+        [
+            json!({ "id": a1, "trust_tier": "agent_written", "write_origin": { "channel": "agent_written" } }),
+            json!({ "id": b1, "trust_tier": "operator_curated", "write_origin": { "channel": "operator_curated" } }),
+            json!({ "id": a2, "trust_tier": "operator_curated", "write_origin": { "channel": "operator_curated" } }),
+        ]
+    );
+    page(&b, "default", "hist/c", None, "note", json!({}));
+    let c1 = snapshot(&b, "hist/c");
+    assert_eq!(
+        b.list_version_trust_tiers(&with_origin(&[c1])).unwrap(),
+        [json!({ "id": c1, "trust_tier": "unknown", "write_origin": null })]
+    );
 
     let writers = b
         .list_version_reason_writers(&ids(&[a3, a2, b1, a1, 987_654]))
