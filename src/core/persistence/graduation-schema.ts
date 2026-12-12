@@ -10,6 +10,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { installFenceTriggers } from '../engine-sql/graduation-fence.ts';
 import { beginReadCommitted } from '../engine-sql/transaction-settings.ts';
 import {
   assertTransition, SOURCE_ROW_STATES, SOURCE_TRANSITIONS, TARGET_ROW_STATES, TARGET_TRANSITIONS,
@@ -246,9 +247,6 @@ export async function setSourceState(tx: BrainEngine, runId: string, to: SourceR
   await writeRow(tx, 'source', runId, to, patch, false);
 }
 
-const FENCED_TABLES_SQL = `SELECT c.oid AS relid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition`;
-
 /**
  * Install `gbrain_graduation_fence` (statement-level BEFORE INSERT OR UPDATE
  * OR DELETE OR TRUNCATE, `ENABLE ALWAYS` so it also fires under
@@ -260,13 +258,7 @@ export async function installGraduationFence(target: BrainEngine, runId: string)
   if (!row || row.role !== 'target' || row.run_id !== runId) {
     throw new Error(`The graduation fence needs the target row of run ${runId} first.`);
   }
-  await target.executeRaw(`DO $install$ DECLARE r record; BEGIN
-    FOR r IN ${FENCED_TABLES_SQL} LOOP
-      IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.relid AND t.tgname = '${GRADUATION_FENCE_TRIGGER}') THEN
-        EXECUTE format('CREATE TRIGGER ${GRADUATION_FENCE_TRIGGER} BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION gbrain_graduation_fence()', r.relname);
-      END IF;
-      EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER ${GRADUATION_FENCE_TRIGGER}', r.relname);
-    END LOOP; END $install$`);
+  await installFenceTriggers(target);
 }
 
 /** Drop every fence trigger. The authority transaction calls this in the same transaction that grants authority. */

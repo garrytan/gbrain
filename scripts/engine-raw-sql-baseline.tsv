@@ -821,7 +821,7 @@ src/core/persistence/graduation-digest.ts	execute_raw	5	digestQuery: the shadow 
 src/core/persistence/graduation-drain.ts	execute_raw	11
 src/core/persistence/graduation-inventory.ts	execute_raw	2
 src/core/persistence/graduation-losses.ts	execute_raw	5
-src/core/persistence/graduation-schema.ts	execute_raw	10
+src/core/persistence/graduation-schema.ts	execute_raw	9
 src/core/persistence/graduation-target.ts	driver_call	2
 src/core/persistence/graduation-target.ts	execute_raw	5
 src/core/persistence/graduation-verify.ts	execute_raw	15

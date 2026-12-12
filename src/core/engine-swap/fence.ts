@@ -9,16 +9,14 @@
  * left behind it.
  */
 import type { BrainEngine } from '../engine.ts';
+import { installFenceTriggers } from '../engine-sql/graduation-fence.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { ManagedRunGate } from './plan.ts';
 import { drainForGraduation } from '../persistence/graduation-drain.ts';
 import {
-  GRADUATION_FENCE_TRIGGER, graduationFenceStatus, readGraduationRow, setSourceState, withGraduationRun,
+  graduationFenceStatus, readGraduationRow, setSourceState, withGraduationRun,
 } from '../persistence/graduation-schema.ts';
 import type { GraduationBlocker } from '../persistence/engine-graduation.types.ts';
-
-const FENCED_TABLES_SQL = `SELECT c.oid AS relid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition`;
 
 export interface FenceResult {
   drained: readonly string[];
@@ -57,13 +55,7 @@ export async function fencePrimary(primary: BrainEngine, runId: string, opts: { 
   if (result.blockers.length) throw new DrainBlockedError(result.blockers);
   await withGraduationRun(primary, runId, async tx => {
     if (!ours) await setSourceState(tx, runId, 'quiesced');
-    await tx.executeRaw(`DO $install$ DECLARE r record; BEGIN
-      FOR r IN ${FENCED_TABLES_SQL} LOOP
-        IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.relid AND t.tgname = '${GRADUATION_FENCE_TRIGGER}') THEN
-          EXECUTE format('CREATE TRIGGER ${GRADUATION_FENCE_TRIGGER} BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION gbrain_graduation_fence()', r.relname);
-        END IF;
-        EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER ${GRADUATION_FENCE_TRIGGER}', r.relname);
-      END LOOP; END $install$`);
+    await installFenceTriggers(tx);
     await opts.gate?.(tx, 'in_fence');
   }, { readCommitted: true });
   const status = await graduationFenceStatus(primary);

@@ -11,6 +11,7 @@
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { capabilitiesForEngineKind, ENGINE_CAPABILITIES, type Capability } from '../engine-capabilities.ts';
 import type { BrainEngine } from '../engine.ts';
+import { readEstimatedRows, readPendingRequestCount } from '../engine-sql/engine-swap.ts';
 import { RUST_ENGINE_MEMBERS } from '../rust-engine/members.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import { STORE_MEMBERS } from '../rust-engine/store-members/index.ts';
@@ -49,10 +50,9 @@ export interface WritePauseEstimate {
   basis: string;
 }
 
-async function scalar(engine: BrainEngine, sql: string): Promise<number> {
+async function scalar(read: () => Promise<number | string | null | undefined>): Promise<number> {
   try {
-    const [row] = await engine.executeRaw<{ n: number | string }>(sql);
-    return Math.max(0, Math.round(Number(row?.n ?? 0)));
+    return Math.max(0, Math.round(Number((await read()) ?? 0)));
   } catch (error) {
     rethrowCapabilityRefusal(error);
     if (/does not exist/i.test(String((error as Error)?.message ?? error))) return 0;
@@ -62,9 +62,8 @@ async function scalar(engine: BrainEngine, sql: string): Promise<number> {
 
 /** The planner's row estimates (no table scan) and the pending request count. */
 export async function estimateWritePause(engine: BrainEngine): Promise<WritePauseEstimate> {
-  const rows = await scalar(engine, `SELECT COALESCE(sum(GREATEST(c.reltuples, 0)), 0)::bigint AS n FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r'`);
-  const pending = await scalar(engine, `SELECT count(*)::int AS n FROM persistence_requests WHERE state IN ('queued', 'deferred', 'running', 'recovering')`);
+  const rows = await scalar(() => readEstimatedRows(engine));
+  const pending = await scalar(() => readPendingRequestCount(engine));
   const ms = pending * DRAIN_MS_PER_REQUEST + (2 * rows * 1000) / DIGEST_ROWS_PER_SECOND;
   return {
     seconds: Math.max(1, Math.ceil(ms / 1000)),

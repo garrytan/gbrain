@@ -10,6 +10,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SeedPlan } from '../rust-engine/store.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 import { countSeedGaps } from '../../shadow/seed-gaps.ts';
+import { readSharedSkillStateCount, runSeedGapCount } from '../engine-sql/engine-swap.ts';
 
 export interface SeedGapReading {
   /** Every gap by name, zero counts included (countSeedGaps). */
@@ -62,15 +63,14 @@ export type GapEvidenceReader = (engine: BrainEngine) => Promise<SeedGapReading 
 
 export async function freshGapEvidence(engine: BrainEngine, readPlan: () => Promise<SeedPlan>, now: () => Date = () => new Date()): Promise<SeedGapReading & { plan_digest: string }> {
   const plan = await readPlan();
-  const gaps = await countSeedGaps(plan, (sql, params) => engine.executeRaw<Record<string, unknown>>(sql, params));
+  const gaps = await countSeedGaps(plan, (sql, params) => runSeedGapCount(engine, sql, params));
   return { gaps, total: Object.values(gaps).reduce((a, b) => a + b, 0), observed_at: now().toISOString(), plan_digest: seedPlanDigest(plan) };
 }
 
 /** True when the primary holds a `shared_skill_state` row; a primary without the table holds none. A read that fails otherwise names the loss (it may apply). */
 export async function holdsSharedSkillState(engine: BrainEngine): Promise<boolean> {
   try {
-    const rows = await engine.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM shared_skill_state');
-    return Number(rows[0]?.n ?? 0) > 0;
+    return Number((await readSharedSkillStateCount(engine)) ?? 0) > 0;
   } catch (error) { // capability-refusal-ok: the swap plan reads a Postgres or PGLite primary; any failure other than a missing table names the loss (true), never a quiet empty answer
     return !/shared_skill_state.*does not exist|relation .* does not exist/i.test(String((error as Error)?.message ?? error));
   }

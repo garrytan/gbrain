@@ -7,6 +7,7 @@
  * and refuse with `engine_swap_refused` / `managed_storage` or `refresh_unsettled`. Every other blocker is a NOT READY verdict in a plan that can be read
  * but not run.
  */
+import { readClaimedSourceIds } from '../engine-sql/engine-swap.ts';
 import { createHash } from 'node:crypto';
 import { collationReport, type CollationReport } from './collation-report.ts';
 import { FAILBACK_ACCEPTED_LOSSES, FAILBACK_KNOWN_LIMITS, FINGERPRINT_RULE_TEXT, RUST_REMOTE_LIMITS, WAY_BACK_TEXT } from './failback.ts';
@@ -22,7 +23,7 @@ import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import type { SeedPlan } from '../rust-engine/store.ts';
 import type { Rpc } from './verify.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
-import { swapBlockers, type SwapBlocker } from './gates.ts';
+import { swapBlockers, type SwapBlocker } from '../../commands/engine-swap-world/gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
 import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -188,14 +189,10 @@ export async function managedSwapSwitchOn(engine: BrainEngine, envValue: string 
 
 /** The sources a writer binding claims at their current incarnation (the claim classic sync refuses, engine-sql/sources.ts
  * SOURCE_CLAIMED_SQL), in id order. A Rust brain has no bindings table and claims none. */
-const CLAIMED_SOURCES_SQL = `SELECT s.id FROM sources s
-  WHERE EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation)
-  ORDER BY s.id COLLATE "C"`;
 export async function readClaimedSources(engine: BrainEngine): Promise<string[]> {
   if (isRustBrain(engine)) return [];
   // No fallback on error: this read also runs inside the fence transaction, where a caught Postgres error would abort it.
-  const rows = await engine.executeRaw<{ id: string }>(CLAIMED_SOURCES_SQL);
-  return rows.map(r => String(r.id));
+  return readClaimedSourceIds(engine);
 }
 
 /**
@@ -337,7 +334,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     write_pause,
     blockers,
     way_back,
-    collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
+    collation: collationReport(engine.kind, status?.fingerprints?.probe ?? null),
     ...(managedNow ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
   };
   return { ...base, seed, plan_hash: planHash(base) };
