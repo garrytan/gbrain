@@ -1129,7 +1129,6 @@ pub(crate) fn append_segment_chunks(
 
 /// Records the page's new body generation and live occurrence offsets.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn publish_segment_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,

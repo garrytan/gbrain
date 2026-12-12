@@ -10,7 +10,7 @@ name: Rust engine
 #              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
 #              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 #              The text-rule ratchet (rust/scripts/check-text-rule-ratchet.mjs, plain Node) fails when a
-#              gbrain-store file adds `.trim()`, `.to_lowercase()`, `is_whitespace` or a float `.to_string()` above
+#              gbrain-store file adds `.trim()`, `.to_lowercase()` or `is_whitespace` above
 #              its ceiling in rust/scripts/text-rule-ratchet.tsv. Clippy also applies the workspace lints in
 #              rust/Cargo.toml: every `#[allow]` needs a reason and every `unsafe` block a `// SAFETY:` comment.
 #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
@@ -309,7 +309,7 @@ jobs:
           node rust/scripts/check-store-boundaries.mjs --self-test
           node rust/scripts/check-store-boundaries.mjs
       # Plain Node too: a hand-copied JavaScript or Postgres text rule shows before the Rust build.
-      - name: Text-rule ratchet (no new hand-copied trim, lowercase, whitespace or float printing)
+      - name: Text-rule ratchet (no new hand-copied trim, lowercase or whitespace rule)
         run: |
           node rust/scripts/check-text-rule-ratchet.mjs --self-test
           node rust/scripts/check-text-rule-ratchet.mjs

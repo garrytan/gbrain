@@ -1520,7 +1520,6 @@ fn claim_tags<'a>(
 /// slug, and the caller then returns the error so the transaction keeps nothing. The caller
 /// versions the page before, and records the alias after; this moves only the page.
 // aliases (updateSlug) is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn rename_page(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
