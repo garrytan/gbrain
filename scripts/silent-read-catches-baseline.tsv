@@ -948,7 +948,7 @@ src/core/disk-walk.ts#walkBrainRepo>recurse	catch_empty	1
 src/core/doctor-remote.ts#runUpgradeDriftCheck	catch_empty	1
 src/core/egress-budget.ts#resultByteCap	catch_empty	1
 src/core/eligibility/policy.ts#loadTrustReadConfig>read	catch_empty	1
-src/core/eligibility/scan.ts#currentCursor	promise_catch_empty	2
+src/core/eligibility/scan.ts#currentCursor	promise_catch_empty	1
 src/core/eligibility/stamp.ts#applyFenceRowTrust	catch_empty	1
 src/core/eligibility/stamp.ts#heldFenceLines	catch_empty	1
 src/core/eligibility/stamp.ts#stampPageTrust	catch_empty	1
