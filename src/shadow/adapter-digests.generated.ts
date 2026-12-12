@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "16ea15708bddedcef4a14df203ea17bd1dbaeabab3a71b832039510c3193b925"],
+  ["members.ts", "c9c7502c1fe52a34c17deeab40f12d165175f502e95a705b4bbe3d911aa3f604"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -26,6 +26,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["members/pages.ts", "4c9b9372dea5bae2576a8aa6c962fa4e216b2fe3cd1a5906bf5b1e5dfd1fefc5"],
 
   ["members/part7b.ts", "f871a7be398828ea6e9a576440395fdcb90c1a690ff72ca726f26f4d457caadb"],
+
+  ["members/part8-86.ts", "5faecdf6f2e69ca8e3310249409f744c15b77a851802817f4c6eb63c5c7e35a3"],
 
   ["members/part8.ts", "ee4849952e494a3ad1f02c62d994c61ada781a3f88099e6965ee6db729ce9fa5"],
 
@@ -191,7 +193,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "fe23e317f70d654b458b8a82222d6bf608072fa2cd962146cec1b79a3d7c5d23"],
+  ["store-members/index.ts", "fa986723c03f2352e22ad135bdeb9118a1ea7e6bf35987d240cd0c668ee03acf"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -295,6 +297,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part8-83.ts", "360dc97e96d5f0a11a1e99baf6674f92cc9ee101a72804484f742ec950874e44"],
 
+  ["store-members/part8-86.ts", "f3ec4c23ef533f93ebaa3cffb328749b2eec479312205b992b8e06e77b98dc1a"],
+
   ["store-members/part8-87.ts", "70f66575eb09d7d2f124555791bd54291f0e8e714ee27557916dc6eb2fff5ea8"],
 
   ["store-members/people-promotions.ts", "0c4af8e2ae1778678426448068377b259edb929d28fc9411239226fd1d2ffff9"],
@@ -355,9 +359,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/tags.ts", "9c52dd16755fd41eab2d0afcddb196a17e8864e59ce823d6a42717f1f8085521"],
 
+  ["store-members/take-proposals.ts", "50425fb3310e15949a6bd0524d16eb96eb02d158d91101459b46e6ffe95842f9"],
+
   ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
-  ["store-members/takes.ts", "908635c55a4703c783f9323ade2e1c5213c04933fbfbf90ed90e11dc12f5dc2a"],
+  ["store-members/takes.ts", "4a7407436bad1ecbd703ab28cea168abfae53fe5232f1dda24a4d174445153d3"],
 
   ["store-members/telemetry.ts", "dd65c8a64cb2c5a00bf380dfb9a8998eaa3fdd23da701d9fcfd08e6cc31fbb29"],
 

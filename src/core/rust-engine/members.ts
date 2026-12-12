@@ -19,6 +19,7 @@ import { JOBS_MEMBERS } from './members/jobs.ts';
 import { LEDGER_MEMBERS } from './members/ledgers.ts';
 import { PART7B_MEMBERS } from './members/part7b.ts';
 import { PART8_MEMBERS } from './members/part8.ts';
+import { PART886_MEMBERS } from './members/part8-86.ts';
 
 export type MemberClass = 'implemented' | Capability;
 
@@ -470,6 +471,7 @@ export const RUST_ENGINE_MEMBERS = {
   ...LEDGER_MEMBERS,
   ...PART7B_MEMBERS,
   ...PART8_MEMBERS,
+  ...PART886_MEMBERS,
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;

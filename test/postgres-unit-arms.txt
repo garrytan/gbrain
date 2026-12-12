@@ -230,6 +230,7 @@ test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/entity-reads.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
+test/engine-parity/extract-takes.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
@@ -313,6 +314,7 @@ test/engine-parity/origin-purge-scan-direct.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
+test/engine-parity/page-delete-slug-stores.test.ts
 test/engine-parity/page-extraction-state.test.ts
 test/engine-parity/page-guards-direct.test.ts
 test/engine-parity/page-metadata-direct.test.ts
@@ -354,6 +356,7 @@ test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/purge-plan-reads-direct.test.ts
+test/engine-parity/purge-slug-stores.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts
 test/engine-parity/purge-trust-proposals-direct.test.ts
 test/engine-parity/put-source-fork.test.ts
@@ -426,8 +429,16 @@ test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
 test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
+test/engine-parity/take-nudges.test.ts
+test/engine-parity/take-proposals.test.ts
+test/engine-parity/take-reads-direct.test.ts
 test/engine-parity/take-resolution-writes-direct.test.ts
+test/engine-parity/take-trust-fields.test.ts
+test/engine-parity/take-trust-reads.test.ts
+test/engine-parity/take-vector-search.test.ts
+test/engine-parity/take-wave-surface.test.ts
 test/engine-parity/takes.test.ts
+test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts
 test/engine-parity/timeline-history-direct.test.ts
 test/engine-parity/timeline-reads.test.ts

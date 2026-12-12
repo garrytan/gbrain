@@ -264,7 +264,6 @@ src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
-src/commands/takes.ts	execute_raw	2
 src/commands/trust.ts	execute_raw	1
 src/commands/upgrade.ts	execute_raw	2
 src/commands/wakeshift.ts	execute_raw	6
@@ -392,8 +391,7 @@ src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan 
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	5
 src/core/cycle/extract-facts.ts	execute_raw	8
-src/core/cycle/extract-takes.ts	execute_raw	10
-src/core/cycle/grade-takes.ts	execute_raw	4
+src/core/cycle/extract-takes.ts	execute_raw	8
 src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
 src/core/cycle/patterns-plan.ts	execute_raw	1
@@ -401,8 +399,6 @@ src/core/cycle/patterns.ts	execute_raw	11
 src/core/cycle/phantom-redirect-managed.ts	execute_raw	7
 src/core/cycle/phantom-redirect.ts	execute_raw	9
 src/core/cycle/phases/consolidate.ts	execute_raw	10
-src/core/cycle/propose-takes-failures.ts	execute_raw	5
-src/core/cycle/propose-takes.ts	execute_raw	5
 src/core/cycle/source-window.ts	execute_raw	4
 src/core/cycle/synthesize-completion.ts	execute_raw	5	+1 #11044: managed re-attach batched exact-key lookup moved here from synthesize.ts (synthesize.ts lowered by one)
 src/core/cycle/synthesize-postprocess.ts	execute_raw	1
@@ -515,7 +511,6 @@ src/core/generations/adapters/fact-rows.ts	execute_raw	7
 src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
-src/core/generations/adapters/take-rows.ts	execute_raw	2
 src/core/generations/fence-evidence.ts	execute_raw	3
 src/core/generations/fence-restore.ts	execute_raw	3
 src/core/generations/fence.ts	execute_raw	3
@@ -666,7 +661,6 @@ src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw
 src/core/ops/search-type-filter.ts	execute_raw	1
 src/core/ops/storage-manifest.ts	execute_raw	2
 src/core/ops/tags.ts	execute_raw	1
-src/core/ops/takes.ts	execute_raw	1
 src/core/ops/trust.ts	execute_raw	1
 src/core/ops/valid-time-read.ts	execute_raw	6
 src/core/ops/wakeshift.ts	execute_raw	5
@@ -1154,7 +1148,6 @@ src/core/sync-upstream-rewrite.ts	execute_raw	2
 src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
 src/core/synopsis-sweep.ts	execute_raw	4
-src/core/take-proposals.ts	execute_raw	9	#11181 (GST-6286): supersedeStalePendingProposals marks older-body pending proposals superseded on re-extract
 src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
 src/core/takes-quality-eval/runner.ts	execute_raw	1
