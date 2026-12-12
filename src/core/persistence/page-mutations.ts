@@ -702,7 +702,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     // #5393: a revert is also judged on the version it writes.
     const fileBacked = Boolean(snapshot?.page.source_path) || Boolean(input.operation === 'revert_version' && snapshot
       && await ctx.engine.readVersionSourcePath(Number(p.version_id), Number(snapshot.page.id)));
-    const decision = await decideUnboundWrite(ctx.engine, { sourceId, sourceKind: source.kind, fileBacked, path: ctx.remote === false ? root : null });
+    const decision = await decideUnboundWrite(ctx.engine, { sourceId, sourceKind: source.kind, fileBacked, path: appliesHiddenCitationPolicy(ctx) ? null : root });
     if (decision.kind === 'claim') {
       // Row 61: preparation's database-only reads run before the claim, so one that refuses leaves the source unclaimed. The answer
       // does not change the decision; preparation reads it again.
