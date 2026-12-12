@@ -167,6 +167,7 @@ describe('the admit sets of a remote caller', () => {
       'owner-ipc/routes.ts | ownerMemberOnlyReads | OWNER_IPC_REMOTE_READS.has',
       'served/client.ts | request | OWNER_IPC_REMOTE_READS.has',
       'served/client.ts | request | OWNER_IPC_REMOTE_SIDE_WRITES.has',
+      'served/remote-member-policy.ts | readsAs | OWNER_IPC_REMOTE_READS.has',
       'served/remote-member-policy.ts | remoteMemberPolicy | OWNER_IPC_REMOTE_SIDE_WRITES.has',
       'served/session.ts | remoteCallRefusal | OWNER_IPC_REMOTE_READS.has',
       'served/session.ts | remoteCallRefusal | OWNER_IPC_REMOTE_SIDE_WRITES.has',
