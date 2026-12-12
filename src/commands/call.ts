@@ -103,10 +103,13 @@ export async function runCall(
   // `gbrain query ...`.
   const resolved = await resolveSourceWithTier(connected, explicitSource);
   const sourceId = resolved.source_id;
+  const sourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+  const sourceFromCheckout = resolved.tier === 'local_path';
   const localFederated = await localFederatedSourceIds(connected, resolved.source_id, resolved.tier);
   const result = await handleToolCall(connected, tool, params, {
     sourceId, writeWaitMs: currentCliWriteWait().waitMs,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
+    ...(sourceImplicit ? { localSourceImplicit: true, ...(sourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column

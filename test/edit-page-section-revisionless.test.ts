@@ -31,6 +31,8 @@ import { writeResponse } from '../src/core/persistence/service.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { validateEditCliParams } from '../src/cli/edit-file-args.ts';
 import { enforcedEditTouchesLabel } from '../src/cli/enforced-member.ts';
+import { handleToolCall } from '../src/mcp/server.ts';
+import { sourceNamedByCheckout } from '../src/core/persistence/unsourced-put-fork.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -457,6 +459,9 @@ for (const kind of testBackends()) {
         expect(polled.json.conflict_reprepare).toMatchObject({ attempts: MAX_CONFLICT_REPREPARE_ATTEMPTS, limit: MAX_CONFLICT_REPREPARE_ATTEMPTS, retry_after_ms: retryMs });
         expect(String(polled.json.suggestion)).toContain('new request_id');
         expect((polled.json.diagnosis as { code?: string })?.code).toBe('revision_conflict');
+        const diagWhy = String(((polled.json.diagnosis as { fix?: { why?: string } })?.fix?.why) ?? '');
+        expect(diagWhy).toContain(`all ${MAX_CONFLICT_REPREPARE_ATTEMPTS} reprepare attempts`);
+        expect(diagWhy).toContain('new request_id');
 
         // Verify service.ts writeResponse reconstructs honest admitted/failed revision_conflict (NOT not_admitted!)
         let thrown: OperationError | null = null;
@@ -569,7 +574,7 @@ for (const kind of testBackends()) {
         expect(localMissing.isError).toBe(true);
         expect(localMissing.json.code).toBe('invalid_params');
 
-        // 3b. Local CLI with explicit --source flag (makeContext/provider omit localSourceImplicit) succeeds on multi-source brain, even under a multi-source restricted grant
+        // 3b. Local CLI with explicit --source flag (makeContext/provider omit localSourceImplicit) succeeds on multi-source brain even when localFederatedSourceIds has multiple entries
         const localFlag = await callMcp(engine, 'edit_page', {
           slug: twinSlug,
           request_id: randomUUID(),
@@ -584,6 +589,18 @@ for (const kind of testBackends()) {
           section: { heading: 'Status', mode: 'append', content: '- Local checkout line' },
         }, { remote: false, sourceId: otherSource, localSourceImplicit: true, localSourceFromCheckout: true });
         expect(localCheckout.isError).toBe(false);
+
+        // 3d. Direct gbrain call handleToolCall path threads localSourceImplicit and refuses unqualified multi-source revision-less edit
+        let callErr: unknown;
+        try {
+          await handleToolCall(engine, 'edit_page', {
+            slug: twinSlug,
+            request_id: randomUUID(),
+            section: { heading: 'Status', mode: 'append', content: '- Unqualified gbrain call' },
+          }, { sourceId: 'default', localFederatedSourceIds: ['default', otherSource], localSourceImplicit: true });
+        } catch (err) { callErr = err; }
+        expect(callErr).toBeInstanceOf(OperationError);
+        expect((callErr as OperationError).code).toBe('invalid_params');
 
         // 4. Single-source OAuth token CAN omit source_id (even on a multi-source brain!)
         const singleOauth: AuthInfo = {
@@ -614,8 +631,13 @@ for (const kind of testBackends()) {
         const teamSnap = await engine.readPageSnapshot(twinSlug, { sourceId: otherSource });
         expect(defaultSnap!.page.compiled_truth).not.toContain('Explicit team line');
         expect(defaultSnap!.page.compiled_truth).not.toContain('Single-grant line');
+        expect(defaultSnap!.page.compiled_truth).not.toContain('Explicit CLI flag line');
+        expect(defaultSnap!.page.compiled_truth).not.toContain('Local checkout line');
+        expect(defaultSnap!.page.compiled_truth).not.toContain('Unqualified gbrain call');
         expect(teamSnap!.page.compiled_truth).toContain('- Explicit team line');
         expect(teamSnap!.page.compiled_truth).toContain('- Single-grant line');
+        expect(teamSnap!.page.compiled_truth).toContain('- Explicit CLI flag line');
+        expect(teamSnap!.page.compiled_truth).toContain('- Local checkout line');
       } finally {
         await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = $1`, [otherSource]);
       }
@@ -787,6 +809,9 @@ for (const kind of testBackends()) {
           request_id: randomUUID(),
         }, { remote: false, sourceId });
         expect(seeded.isError).toBe(false);
+
+        // Resident owner checkout helper recognizes edit_page inside this checkout
+        expect(await sourceNamedByCheckout(engine, 'edit_page', repoDir, sourceId)).toBe(true);
 
         // Clean revision-less section append commits and writes through to git checkout
         const cleanEdit = await callMcp(engine, 'edit_page', {
