@@ -6,8 +6,8 @@
  * runs the script with GBRAIN_GUARD_ROOT, like test/scripts/chunk-visibility-ratchet.test.ts.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -1050,4 +1050,111 @@ describe('check-remote-flag-reads.ts', () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain(`${SCRIPT}:1 the working tree deleted or renamed ${SCRIPT}`);
   });
+
+  // ---- round 23: scanner gaps (interface heritage, exported aliases, call spellings), prune allowance, exclusive create ----
+
+  const RC_IMPORT = "import { isRemoteCaller } from './remote-caller.ts';\n";
+  const unitsOfSource = async (source: string, aliasExports: string[] = []): Promise<Record<string, number>> => {
+    const { scanSource } = await import('../scripts/check-remote-flag-reads.ts');
+    return Object.fromEntries(scanSource('src/core/a.ts', source, new Set(aliasExports)).map((u) => [u.unit, u.count]));
+  };
+
+  test('mu-105/mu-133: .remote on a parameter typed by an interface that extends an operation context is a read (also through a chain, an import alias, a qualified name and a wrapped type argument)', async () => {
+    const OC = "import type { OperationContext, ForwardedOperationContext as FOC } from './ops/contract.ts';\nimport type * as C from './ops/contract.ts';\n";
+    expect(await unitsOfSource(`${OC}interface Preview extends OperationContext {}\nexport function inspect(c: Preview) { return c.remote; }\n`)).toEqual({ inspect: 1 });
+    expect(await unitsOfSource(`${OC}interface A extends OperationContext { extra: number }\ninterface B extends A {}\nexport const viaChain = (c: B) => c?.remote;\n`)).toEqual({ viaChain: 1 });
+    expect(await unitsOfSource(`${OC}interface P extends FOC {}\nexport function aliased(c: P) { return c['remote']; }\n`)).toEqual({ aliased: 1 });
+    expect(await unitsOfSource(`${OC}interface Q extends C.OperationContext {}\nexport function qualified(c: Q) { return c.remote; }\n`)).toEqual({ qualified: 1 });
+    expect(await unitsOfSource(`${OC}interface R extends Readonly<OperationContext> {}\nexport function wrapped(c: R) { return c.remote; }\n`)).toEqual({ wrapped: 1 });
+    // an interface that extends something unrelated stays unflagged
+    expect(await unitsOfSource("interface Other extends Base {}\nexport function plain(c: Other) { return c.remote; }\n")).toEqual({});
+  });
+
+  test('mu-134: an exported alias of isRemoteCaller (export const, a same-name export specifier of a local alias) makes importing consumers visible', async () => {
+    const { scanTree } = await import('../scripts/check-remote-flag-reads.ts');
+    const root = tree({
+      'src/core/a1.ts': `${RC_IMPORT}export const callerCheck = isRemoteCaller;\n`,
+      'src/core/b1.ts': "import { callerCheck } from './a1.ts';\nexport function useConst(ctx: unknown) { return callerCheck(ctx); }\n",
+      'src/core/a2.ts': `${RC_IMPORT}const localCheck = isRemoteCaller;\nexport { localCheck };\n`,
+      'src/core/b2.ts': "import { localCheck } from './a2.ts';\nexport function useSpecifier(ctx: unknown) { return localCheck(ctx); }\n",
+      'src/core/a3.ts': `${RC_IMPORT}export let letCheck = isRemoteCaller, other = 1;\n`,
+      'src/core/b3.ts': "import { letCheck as lc } from './a3.ts';\nexport function useLet(ctx: unknown) { return lc(ctx); }\n",
+      'src/core/a4.ts': "import { callerCheck } from './a1.ts';\nexport const second = callerCheck;\n",
+      'src/core/b4.ts': "import { second } from './a4.ts';\nexport function useChain(ctx: unknown) { return second(ctx); }\n",
+      'src/core/n1.ts': "const unrelated = (x: unknown) => x;\nexport { unrelated };\n",
+      'src/core/n2.ts': "import { unrelated } from './n1.ts';\nexport function noRead(ctx: unknown) { return unrelated(ctx); }\n",
+    });
+    const reads = new Set(scanTree(root).map((u) => `${u.path} ${u.unit} ${u.count}`));
+    for (const hit of ['src/core/b1.ts useConst 1', 'src/core/b2.ts useSpecifier 1', 'src/core/b3.ts useLet 1', 'src/core/b4.ts useChain 1']) expect(reads).toContain(hit);
+    expect([...reads].filter((r) => r.startsWith('src/core/n'))).toEqual([]);
+    // the same-name specifier of isRemoteCaller itself stays visible to its importers (they call it under its own name)
+    const same = tree({
+      'src/core/a.ts': `${RC_IMPORT}export { isRemoteCaller };\n`,
+      'src/core/b.ts': "import { isRemoteCaller } from './a.ts';\nexport function useSame(ctx: unknown) { return isRemoteCaller(ctx); }\n",
+    });
+    expect(scanTree(same).map((u) => `${u.path} ${u.unit} ${u.count}`)).toContain('src/core/b.ts useSame 1');
+  });
+
+  test('mu-135: isRemoteCaller called with whitespace, a comment or an optional call before the paren counts one read, like isRemoteCaller(ctx), bare or through a namespace or alias', async () => {
+    const call = (spelling: string): string => `${RC_IMPORT}export function example(ctx: unknown) { return ${spelling}; }\n`;
+    for (const spelling of ['isRemoteCaller(ctx)', 'isRemoteCaller (ctx)', 'isRemoteCaller\t(ctx)', 'isRemoteCaller\n  (ctx)', 'isRemoteCaller /* why */ (ctx)', 'isRemoteCaller // why\n  (ctx)', 'isRemoteCaller?.(ctx)', 'isRemoteCaller ?. (ctx)', 'isRemoteCaller!(ctx)', 'ns.isRemoteCaller (ctx)', 'ns.isRemoteCaller?.(ctx)']) {
+      expect({ spelling, units: await unitsOfSource(call(spelling)) }).toEqual({ spelling, units: { example: 1 } });
+    }
+    // an aliased call with the same spellings is still one read, and the import line is its own
+    expect(await unitsOfSource("import { isRemoteCaller as irc } from './remote-caller.ts';\nexport function viaAlias(ctx: unknown) { return irc?.(ctx) && irc (ctx); }\n")).toEqual({ '<module>': 1, viaAlias: 2 });
+    // end to end: the check fails the new read in a CLI run
+    const r = run(tree({ 'src/core/q.ts': call('isRemoteCaller (ctx)'), [BASELINE]: baseline(0, '', 0) }));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('FAIL: src/core/q.ts:2 1 ctx.remote read(s) in example');
+  });
+
+  test('mu-138: --prune never raises the executable-read allowance: a row of count 2 with 1 comment over a unit with 2 code reads is refused and left untouched', () => {
+    const src = 'export function mixed(ctx: { remote?: boolean }) { return ctx.remote ? ctx.remote : 2; }\n';
+    const row = 'src/core/x.ts\tmixed\t2\tTRANSPORT\tnote\t1\n';
+    const root = tree({ 'src/core/x.ts': src, [BASELINE]: baseline(2, row, 0) });
+    const before = readFileSync(join(root, BASELINE), 'utf8');
+    const first = run(root);
+    expect(first.code).toBe(1);
+    expect(first.out).toContain('src/core/x.ts mixed reads ctx.remote in code 2 time(s), the row allows 1');
+    const p = run(root, ['--prune']);
+    expect(p.code).toBe(1);
+    expect(p.out).toContain('refusing to write');
+    expect(p.out).toContain('src/core/x.ts mixed');
+    expect(readFileSync(join(root, BASELINE), 'utf8')).toBe(before);
+    expect(run(root).code).toBe(1);
+    // a shrink that only lowers the count keeps working, and a comment slot may still be turned into a code-free count
+    const ok = tree({ 'src/core/x.ts': src, [BASELINE]: baseline(3, 'src/core/x.ts\tmixed\t3\tTRANSPORT\tnote\t1\n', 0) });
+    expect(run(ok, ['--prune']).code).toBe(0);
+    expect(readFileSync(join(ok, BASELINE), 'utf8')).toContain('src/core/x.ts\tmixed\t2\tTRANSPORT\tnote\n');
+    expect(run(ok).code).toBe(0);
+  });
+
+  test('mu-139: --write creates the baseline exclusively: one created by another process between the existence check and the write is not overwritten', async () => {
+    const root = tree({ 'src/core/ops/.keep': '' });
+    const fifo = join(root, 'src/core/a.ts');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    const child = spawn('bun', [GUARD, '--write'], { env: { ...process.env, GBRAIN_GUARD_ROOT: root }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout!.on('data', (d) => { output += d; });
+    child.stderr!.on('data', (d) => { output += d; });
+    const exited = new Promise<number | null>((done) => child.on('close', (code) => done(code)));
+    // The scan blocks reading the pipe, so the existence check is behind it once a reader has the pipe open.
+    let fd = -1;
+    const deadline = Date.now() + 30_000;
+    while (fd < 0) {
+      try { fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK); } catch (e) {
+        if (Date.now() > deadline) { child.kill(); throw e; }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+    const classified = baseline(1, 'src/core/a.ts\tgate\t1\tWRITE-TRUST\tgates a write\n', 0);
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, BASELINE), classified);
+    writeSync(fd, 'export function gate(ctx: { remote?: boolean }) { return ctx.remote === false; }\n');
+    closeSync(fd);
+    const code = await exited;
+    expect({ code, wrote: readFileSync(join(root, BASELINE), 'utf8') }).toEqual({ code: 1, wrote: classified });
+    expect(output).toContain('refusing to overwrite');
+    expect(output).not.toContain('check-remote-flag-reads: created');
+  }, 60_000);
 });
