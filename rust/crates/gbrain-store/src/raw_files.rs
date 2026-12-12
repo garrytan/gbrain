@@ -531,7 +531,6 @@ pub(crate) fn source_file_count(read: &dyn KvRead, source_id: &str) -> Result<u6
 
 /// Deletes this family's records keyed by a source that is deleted (`cascade::remove_source_rows`):
 /// the files of that source, with their page index entries.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
     let files: Vec<(Vec<u8>, FileRecord)> = collect_values(&*tx, &[keys::RAW_FILES, FILE])?;
     for (key, file) in files {

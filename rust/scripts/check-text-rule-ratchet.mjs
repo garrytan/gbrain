@@ -26,7 +26,7 @@
 //   node rust/scripts/check-text-rule-ratchet.mjs --self-test  run the built-in good and bad cases
 // The root can also come from GBRAIN_GUARD_ROOT or --root <dir>.
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,12 +42,23 @@ const HEADER = [
   'path\trule\tmax\tnote',
 ];
 
+/** Counts the `.name()` method calls in `code` (comments and string literals already blanked). A dot that follows
+ * another dot is a range (`0..name()`), not a method call. A match whose original text holds a quote had a literal
+ * argument (`.name("x")`), so it is not the argument-less `str` method. */
+function countMethod(src, code, name) {
+  let n = 0;
+  for (const m of code.matchAll(new RegExp(`(?<!\\.)\\.\\s*${name}\\s*\\(\\s*\\)`, 'g'))) {
+    if (!/["']/.test(src.slice(m.index, m.index + m[0].length))) n++;
+  }
+  return n;
+}
+
 /** Counts each rule in one Rust source text. */
 export function countText(src) {
   const code = stripRust(src);
   return {
-    'str-trim': (code.match(/\.\s*trim\s*\(\s*\)/g) ?? []).length,
-    'to-lowercase': (code.match(/\.\s*to_lowercase\s*\(\s*\)/g) ?? []).length,
+    'str-trim': countMethod(src, code, 'trim'),
+    'to-lowercase': countMethod(src, code, 'to_lowercase'),
     'is-whitespace': (code.match(/\bis_whitespace\b/g) ?? []).length,
   };
 }
@@ -96,11 +107,12 @@ export function readTable(path) {
   if (!existsSync(path)) return rows;
   for (const [i, line] of readFileSync(path, 'utf8').split('\n').entries()) {
     if (!line.trim() || line.startsWith('#') || line.startsWith('path\t')) continue;
-    const [file, rule, max, note = ''] = line.split('\t');
-    if (!RULES.includes(rule) || !/^\d+$/.test(max ?? '')) throw new Error(`${TABLE_REL}:${i + 1}: not a valid ceiling row`);
+    // Every field after the third is the note, tabs included, so a rewrite keeps it whole.
+    const [file, rule, max, ...noteParts] = line.split('\t');
+    if (!RULES.includes(rule) || !/^\d+$/.test(max ?? '') || !Number.isSafeInteger(Number(max))) throw new Error(`${TABLE_REL}:${i + 1}: not a valid ceiling row`);
     const key = `${file}\t${rule}`;
-    if (rows.has(key)) throw new Error(`${TABLE_REL}:${i + 1}: duplicate row for ${file} ${rule}`);
-    rows.set(key, { max: Number(max), note });
+    if (rows.has(key)) throw new Error(`${TABLE_REL}:${i + 1}: duplicate row (first on line ${rows.get(key).line})`);
+    rows.set(key, { max: Number(max), note: noteParts.join('\t'), line: i + 1 });
   }
   return rows;
 }
@@ -123,8 +135,11 @@ export function compare(counts, table) {
 /** `--write`: lowers each ceiling to its count and drops rows that reach zero. It never raises or adds a row.
  * It keeps rows whose note starts with `in-flight` (ceilings held for code that has not landed yet) and rows whose
  * file is not present in the tree. */
-function writeTable(path, counts, table) {
+function writeTable(root, counts, table) {
+  const path = join(root, TABLE_REL);
   if (isLink(path)) throw new Error(`${TABLE_REL} is a symbolic link; the ratchet only reads and writes a real file`);
+  // A linked directory on the way to the table would send the write somewhere else.
+  if (realpathSync(dirname(path)) !== join(realpathSync(root), dirname(TABLE_REL))) throw new Error(`${dirname(TABLE_REL)} is not a real directory under the root; the ratchet will not write through a link`);
   const rows = [];
   for (const [key, { max, note }] of [...table].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // A row whose file is not in this tree (a sparse checkout, or a file another branch adds) is kept as it is:
@@ -133,7 +148,15 @@ function writeTable(path, counts, table) {
     const keep = note.startsWith('in-flight') || absent ? max : Math.min(max, counts.get(key) ?? 0);
     if (keep > 0) rows.push(`${key}\t${keep}\t${note}`);
   }
-  writeFileSync(path, [...HEADER, ...rows].join('\n') + '\n');
+  // Write a new file beside the table and rename it over the table: a full disk or an interrupted run leaves the old table whole.
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, [...HEADER, ...rows].join('\n') + '\n', { flag: 'wx' });
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 function report(root) {
@@ -169,6 +192,8 @@ export function selfTest() {
     ['trim_matches and ascii lowercase do not count', 'fn f(s: &str) -> String { s.trim_matches(\' \').to_ascii_lowercase() }', {}],
     ['is_whitespace path and call', 'fn f(c: char) -> bool { c.is_whitespace() || s.split(char::is_whitespace).count() > 0 }', { 'is-whitespace': 2 }],
     ['a float print is not counted', 'fn f(x: f64) -> String { x.to_string() }', {}],
+    ['a range before a call is not a method call', 'fn f() { for _ in 0..trim() {} let _ = 1..to_lowercase(); }', {}],
+    ['a call with a literal argument is not the str method', 'fn f(w: W) { w.trim("pre"); w.to_lowercase(\'x\'); }', {}],
   ];
   let failed = 0;
   const report = (ok, name, detail = '') => {
@@ -224,7 +249,7 @@ export function selfTest() {
       `${SRC_REL}/real.rs\tis-whitespace\t2\tin-flight: room for a branch`,
       `${SRC_REL}/real.rs\tto-lowercase\t0\t`,
     ].join('\n') + '\n');
-    quiet(() => writeTable(tablePath, measure(tmp), readTable(tablePath)));
+    quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
     const written = readTable(tablePath);
     report(written.get(`${SRC_REL}/real.rs\tstr-trim`)?.max === 1
       && written.get(`${SRC_REL}/missing.rs\tstr-trim`)?.max === 4
@@ -241,6 +266,28 @@ export function selfTest() {
     }
     report(/:4: not a valid ceiling row/.test(msg) && !msg.includes('SECRET-TEXT'), 'a bad table row is named by line number only');
 
+    // A note keeps every field after the third; a ceiling past the safe integers and a duplicate row are named by line only.
+    writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t9\tparity\tissue 123\n`);
+    quiet(() => writeTable(tmp, measure(tmp), readTable(tablePath)));
+    report(readTable(tablePath).get(`${SRC_REL}/real.rs\tstr-trim`)?.note === 'parity\tissue 123' && !existsSync(`${tablePath}.${process.pid}.tmp`),
+      '--write keeps a whole note and leaves no temporary file');
+    writeFileSync(tablePath, `${HEADER.join('\n')}\n${SRC_REL}/real.rs\tstr-trim\t1000000000000000000000\t\n`);
+    msg = '';
+    try {
+      readTable(tablePath);
+    } catch (e) {
+      msg = e.message;
+    }
+    report(/:4: not a valid ceiling row/.test(msg), 'a ceiling past the safe integers is refused');
+    writeFileSync(tablePath, `${HEADER.join('\n')}\nSECRET-TEXT\tstr-trim\t1\t\nSECRET-TEXT\tstr-trim\t2\t\n`);
+    msg = '';
+    try {
+      readTable(tablePath);
+    } catch (e) {
+      msg = e.message;
+    }
+    report(/:5: duplicate row \(first on line 4\)/.test(msg) && !msg.includes('SECRET-TEXT'), 'a duplicate row is named by line numbers only');
+
     // Links: a linked module and a linked table are refused.
     writeFileSync(tablePath, `${HEADER.join('\n')}\n`);
     const linkedModule = join(src, 'linked.rs');
@@ -256,6 +303,24 @@ export function selfTest() {
     } else {
       process.stdout.write('ok    a symbolic link under src is refused (skipped: this platform cannot create links)\n');
     }
+    // A linked directory on the way to the table is refused for --write, and nothing is written behind the link.
+    const elsewhere = join(tmp, 'elsewhere');
+    mkdirSync(elsewhere);
+    const scriptsDir = dirname(tablePath);
+    renameSync(scriptsDir, join(tmp, 'moved-scripts'));
+    if (trySymlink(elsewhere, scriptsDir)) {
+      let refused = false;
+      try {
+        writeTable(tmp, measure(tmp), new Map());
+      } catch (e) {
+        refused = /not a real directory/.test(e.message);
+      }
+      rmSync(scriptsDir);
+      report(refused && readdirSync(elsewhere).length === 0, 'a linked directory above the ceiling table is refused for --write, and nothing is written behind it');
+    } else {
+      process.stdout.write('ok    a linked directory above the ceiling table is refused for --write (skipped: this platform cannot create links)\n');
+    }
+    renameSync(join(tmp, 'moved-scripts'), scriptsDir);
     const real = join(tmp, 'real-table.tsv');
     writeFileSync(real, 'SECRET-TEXT\n');
     rmSync(tablePath);
@@ -268,7 +333,7 @@ export function selfTest() {
         readRefused = /symbolic link/.test(e.message) && !e.message.includes('SECRET-TEXT');
       }
       try {
-        writeTable(tablePath, measure(tmp), new Map());
+        writeTable(tmp, measure(tmp), new Map());
       } catch (e) {
         writeRefused = /symbolic link/.test(e.message);
       }
@@ -284,7 +349,7 @@ export function selfTest() {
   return failed ? 1 : 0;
 }
 
-function main() {
+function run() {
   const argv = process.argv.slice(2);
   const rootAt = argv.indexOf('--root');
   const root = resolve(rootAt >= 0 ? argv[rootAt + 1] : process.env.GBRAIN_GUARD_ROOT || join(dirname(SCRIPT), '..', '..'));
@@ -294,11 +359,20 @@ function main() {
     return 0;
   }
   if (argv.includes('--write')) {
-    const path = join(root, TABLE_REL);
-    writeTable(path, measure(root), readTable(path));
+    writeTable(root, measure(root), readTable(join(root, TABLE_REL)));
     return report(root);
   }
   return report(root);
+}
+
+/** A setup problem (a missing or linked path, a bad table) is exit 2 in every mode, never a stack trace. */
+function main() {
+  try {
+    return run();
+  } catch (e) {
+    process.stderr.write(`check-text-rule-ratchet: ${e.message}\n`);
+    return 2;
+  }
 }
 
 // Set the exit code and let the event loop drain: process.exit() could cut a piped stdout short.

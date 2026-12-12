@@ -1147,14 +1147,12 @@ pub(crate) fn publish_segment_chunks(
 
 /// Deletes the page's segment view (a page deleted for good).
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn forget_segment_view(tx: &mut dyn KvWrite, page_id: u64) -> Result<()> {
     tx.delete(&segment_view_key(page_id))
 }
 
 /// Number of the page's chunks that `pred` matches.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn count_chunks_matching(
     read: &dyn KvRead,
     page_id: u64,
@@ -1169,7 +1167,6 @@ pub(crate) fn count_chunks_matching(
 /// Removes the page's chunks that `pred` matches, with their postings, and calls the chunk-delete
 /// hook once with their sorted ids. Returns those ids.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn delete_chunks_matching(
     tx: &mut dyn KvWrite,
     page_id: u64,
@@ -1195,7 +1192,6 @@ pub(crate) fn delete_chunks_matching(
 
 /// The segment chunks of the given occurrences, at or below `max_generation` when it is given.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn occurrence_match(
     place: Option<SegmentPlace>,
     occurrences: &BTreeSet<u64>,
@@ -1209,7 +1205,6 @@ pub(crate) fn occurrence_match(
 
 /// The segment chunks of `generation` whose occurrence is not in `keep`.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn generation_match(
     place: Option<SegmentPlace>,
     generation: u64,

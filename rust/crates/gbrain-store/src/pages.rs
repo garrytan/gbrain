@@ -62,7 +62,6 @@ pub(crate) const NEXT_VERSION_ID: &str = "next_version_id";
 pub(crate) struct PageText(Option<String>);
 
 // The page_body family is the first writer and reader of a NULL column; until it lands only the tests call these.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 impl PageText {
     /// The NULL column of a segmented shell page.
     pub(crate) fn null() -> Self {
@@ -2676,7 +2675,6 @@ fn search_timeline_key(page_id: u64) -> Vec<u8> {
 
 /// The search timeline of page `page_id`, or `None` when no seal sent one.
 // The keyword family (`searchTitles`) is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn search_timeline(read: &dyn KvRead, page_id: u64) -> Result<Option<SearchTimeline>> {
     get_json(read, &search_timeline_key(page_id))
 }
