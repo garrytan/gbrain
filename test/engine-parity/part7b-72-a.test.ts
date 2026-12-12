@@ -719,7 +719,7 @@ parityTest('readLatestVersionId answers the newest version id of a page as the p
   expect(newest).toEqual(expect.any(Number));
   const versions = await e.getVersions('v/page');
   expect(newest).toBe(Math.max(...versions.map(v => Number(v.id))));
-  if (b !== 'rust') expect(Number((await e.executeRaw<{ id: number }>(MASTER_LATEST_VERSION_SQL, [pageId]))[0]!.id)).toBe(newest);
+  if (b !== 'rust') expect(newest).toBe(Number((await e.executeRaw<{ id: number }>(MASTER_LATEST_VERSION_SQL, [pageId]))[0]!.id));
   expect(await e.readLatestVersionId(other)).toBeNull();
   expect(await e.readLatestVersionId(pageId + 1000)).toBeNull();
   return { none, versions: versions.length, newestIsMax: newest === Math.max(...versions.map(v => Number(v.id))) };
