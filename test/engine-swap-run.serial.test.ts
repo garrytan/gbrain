@@ -510,6 +510,60 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     }, 120_000);
   }
 
+  // MIG-04: the switch compares the config file, writes the journal record (an fsync), then publishes. A change the operator
+  // makes during that write must not be overwritten by the route read before it.
+  /** A `SwapFs` that runs `during` once, at the fsync of the first record file that names a switch. */
+  function fsDuring(during: () => void): SwapFs {
+    let last = '';
+    let armed = true;
+    return {
+      ...REAL_FS,
+      write: (fd, data) => { last = new TextDecoder().decode(data); return REAL_FS.write(fd, data); },
+      fsync: fd => { REAL_FS.fsync(fd); if (armed && last.includes('"switch"')) { armed = false; during(); } },
+    };
+  }
+
+  test('MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched', async () => {
+    let swapped = '';
+    const w = await open();
+    w.deps.fs = fsDuring(() => {
+      swapped = `${JSON.stringify({ engine: 'pglite', database_path: join(w.home, 'other-brain.pglite'), search: { keyword_statement_timeout_ms: 1234 } }, null, 2)}\n`;
+      writeFileSync(join(w.home, '.gbrain', 'config.json'), swapped);
+    });
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+    expect(first).toBeInstanceOf(OperationError);
+    expect((first as OperationError).reason).toBe('brain_in_use');
+    expect(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).toBe(swapped);
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: stopped.state, code: stopped.error?.code, switched: stopped.switch ?? null }).toEqual({ state: 'verified', code: 'configured_source_changed', switched: null });
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+    // Putting the approved brain back lets the same run finish.
+    writeFileSync(join(w.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: w.dbPath }));
+    w.deps.fs = undefined;
+    const done = await inHome(w, async () => runSwapStates(stopped, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(configEngine(w)).toBe('rust');
+    expect(done.switch?.previous).toEqual({ engine: 'pglite', database_path: w.dbPath });
+  }, 120_000);
+
+  test('MIG-04: remote MCP configured during the journal write refuses the switch and the config keeps the operator\'s change', async () => {
+    let written = '';
+    const w = await open({ remoteMcpConfigured: () => false });
+    w.deps.fs = fsDuring(() => { written = JSON.stringify({ engine: 'pglite', database_path: w.dbPath, remote_mcp: REMOTE }); writeFileSync(join(w.home, '.gbrain', 'config.json'), written); });
+    await inHome(w, async () => expectRefused(runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps), 'remote_access_unserved'));
+    expect(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).toBe(written);
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'verified', code: 'remote_access_unserved', switched: null });
+  }, 120_000);
+
+  test('MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes', async () => {
+    const w = await open();
+    w.deps.fs = fsDuring(() => writeFileSync(join(w.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: w.dbPath, search: { keyword_statement_timeout_ms: 4321 } })));
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
+  }, 120_000);
+
   test('swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same', async () => {
     const w = await open();
     const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
