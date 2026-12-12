@@ -1033,7 +1033,6 @@ pub(crate) fn keyed_chunks(
 /// Writes segment chunks for `generation` after the page's highest chunk index and returns their
 /// indexes in input order.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn append_segment_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,

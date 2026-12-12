@@ -7,9 +7,11 @@ rust/crates/gbrain-store/src/alias_fanout_reads.rs	to-lowercase	1
 rust/crates/gbrain-store/src/aliases.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/budget_ledger.rs	str-trim	1	
 rust/crates/gbrain-store/src/chunks.rs	is-whitespace	1	
-rust/crates/gbrain-store/src/chunks.rs	str-trim	4	
+rust/crates/gbrain-store/src/chunks.rs	str-trim	5	
 rust/crates/gbrain-store/src/chunks.rs	to-lowercase	3	
+rust/crates/gbrain-store/src/cli_reads/doctor_drift.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs	str-trim	1	
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/cli_reads/doctor_search.rs	str-trim	1	
 rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	str-trim	1	
 rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	to-lowercase	8	
@@ -21,6 +23,7 @@ rust/crates/gbrain-store/src/dream_reads.rs	to-lowercase	1
 rust/crates/gbrain-store/src/drift_conflicts.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/embedding_catalog.rs	str-trim	4	
 rust/crates/gbrain-store/src/eval_capture/calibration_profiles.rs	float-to-string	1	
+rust/crates/gbrain-store/src/eval_capture/decide_store/receipts.rs	float-to-string	1	
 rust/crates/gbrain-store/src/facts.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/facts/conversation_reads.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/facts/embed_backfill.rs	str-trim	2	
@@ -31,7 +34,7 @@ rust/crates/gbrain-store/src/facts/held_moves.rs	to-lowercase	2
 rust/crates/gbrain-store/src/facts/ontology_repair.rs	str-trim	1	
 rust/crates/gbrain-store/src/facts/page_purge_journal.rs	str-trim	1	
 rust/crates/gbrain-store/src/facts/page_purge_reads.rs	str-trim	1	
-rust/crates/gbrain-store/src/facts/page_purges.rs	to-lowercase	5	
+rust/crates/gbrain-store/src/facts/page_purges.rs	to-lowercase	6	
 rust/crates/gbrain-store/src/facts/purge_journal.rs	to-lowercase	7	
 rust/crates/gbrain-store/src/facts/purge_ledger.rs	to-lowercase	3	
 rust/crates/gbrain-store/src/facts/relevance_mentions.rs	is-whitespace	1	in-flight: room for the multi-user branch copy; lower after it lands
@@ -49,7 +52,7 @@ rust/crates/gbrain-store/src/jobs.rs	to-lowercase	7
 rust/crates/gbrain-store/src/jobs/checks.rs	str-trim	1	
 rust/crates/gbrain-store/src/jobs/drain_lease.rs	to-lowercase	1	in-flight: room for the multi-user branch copy; lower after it lands
 rust/crates/gbrain-store/src/jobs/wake.rs	to-lowercase	1	
-rust/crates/gbrain-store/src/journal.rs	to-lowercase	9	
+rust/crates/gbrain-store/src/journal.rs	to-lowercase	10	
 rust/crates/gbrain-store/src/keyed_index.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/keyed_index/tests.rs	to-lowercase	3	
 rust/crates/gbrain-store/src/keyspaces.rs	str-trim	1	
@@ -70,10 +73,10 @@ rust/crates/gbrain-store/src/page_body/purge_sweep.rs	to-lowercase	1
 rust/crates/gbrain-store/src/page_body/purge_sweep/tests/upgrade.rs	str-trim	2	
 rust/crates/gbrain-store/src/page_ops.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/pages.rs	str-trim	3	in-flight: room for the parts 8-9 copy; lower after part 9 lands
-rust/crates/gbrain-store/src/pages.rs	to-lowercase	13	
+rust/crates/gbrain-store/src/pages.rs	to-lowercase	14	
 rust/crates/gbrain-store/src/persistence.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence.rs	to-lowercase	10	in-flight: room for the multi-user branch copy; lower after it lands
-rust/crates/gbrain-store/src/persistence/binding_reads.rs	to-lowercase	7	
+rust/crates/gbrain-store/src/persistence/binding_reads.rs	to-lowercase	8	
 rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs	to-lowercase	3	
 rust/crates/gbrain-store/src/persistence/claim_fence_tests.rs	to-lowercase	1	in-flight: room for the multi-user branch copy; lower after it lands
@@ -86,7 +89,7 @@ rust/crates/gbrain-store/src/persistence/effect_scans.rs	str-trim	1
 rust/crates/gbrain-store/src/persistence/effect_worker.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/effect_worker.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/persistence/git_durability.rs	str-trim	3	
-rust/crates/gbrain-store/src/persistence/git_durability.rs	to-lowercase	4	
+rust/crates/gbrain-store/src/persistence/git_durability.rs	to-lowercase	6	
 rust/crates/gbrain-store/src/persistence/git_effects.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/group_publish_store.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/group_publish_store.rs	to-lowercase	7	in-flight: room for the multi-user branch copy; lower after it lands
@@ -101,8 +104,9 @@ rust/crates/gbrain-store/src/persistence/managed_sync_run_store.rs	to-lowercase	
 rust/crates/gbrain-store/src/persistence/managed_sync_status.rs	str-trim	2	
 rust/crates/gbrain-store/src/persistence/managed_sync_status.rs	to-lowercase	7	
 rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	str-trim	10	
-rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	to-lowercase	19	
+rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	to-lowercase	22	
 rust/crates/gbrain-store/src/persistence/noop_settle.rs	str-trim	1	
+rust/crates/gbrain-store/src/persistence/noop_settle.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/persistence/op_checkpoint.rs	str-trim	4	
 rust/crates/gbrain-store/src/persistence/owner_scans.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/persistence/pass_blockers.rs	to-lowercase	2	
@@ -117,13 +121,14 @@ rust/crates/gbrain-store/src/persistence/refresh_store.rs	to-lowercase	9	in-flig
 rust/crates/gbrain-store/src/persistence/retention_purge.rs	str-trim	2	
 rust/crates/gbrain-store/src/persistence/sync_pass_pages.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/sync_run_reads.rs	to-lowercase	2	
-rust/crates/gbrain-store/src/persistence/topology_store.rs	to-lowercase	6	
+rust/crates/gbrain-store/src/persistence/topology_store.rs	to-lowercase	7	
 rust/crates/gbrain-store/src/persistence/upkeep.rs	str-trim	1	
-rust/crates/gbrain-store/src/persistence/upkeep.rs	to-lowercase	1	
+rust/crates/gbrain-store/src/persistence/upkeep.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/persistence/worktree_admission.rs	str-trim	1	
 rust/crates/gbrain-store/src/persistence/worktree_rows.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/persistence/worktrees.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/persistence/write_claim_terms.rs	str-trim	1	
+rust/crates/gbrain-store/src/persistence/write_claim_terms.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/persistence/writer_status_queue.rs	str-trim	2	
 rust/crates/gbrain-store/src/persistence/writer_status_queue.rs	to-lowercase	8	in-flight: room for the multi-user branch copy; lower after it lands
 rust/crates/gbrain-store/src/remote_links.rs	str-trim	1	
@@ -140,6 +145,6 @@ rust/crates/gbrain-store/src/takes/resolved_at.rs	str-trim	1
 rust/crates/gbrain-store/src/timeline.rs	str-trim	1	
 rust/crates/gbrain-store/src/trust/belief_events.rs	to-lowercase	1	
 rust/crates/gbrain-store/src/trust/belief_history/table.rs	is-whitespace	1	in-flight: room for the multi-user branch copy; lower after it lands
-rust/crates/gbrain-store/src/trust/belief_history/table.rs	str-trim	3	in-flight: room for the multi-user branch copy; lower after it lands
+rust/crates/gbrain-store/src/trust/belief_history/table.rs	str-trim	4	in-flight: room for the multi-user branch copy; lower after it lands
 rust/crates/gbrain-store/src/trust/fingerprint.rs	to-lowercase	2	
 rust/crates/gbrain-store/src/version_prune.rs	str-trim	1	
