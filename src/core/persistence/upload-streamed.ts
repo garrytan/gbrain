@@ -27,6 +27,8 @@ import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { openSegmentedBody } from '../page-body/read-range.ts';
+import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
 import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
@@ -37,6 +39,7 @@ import { ownerSourceGateInput, writeTrustOfGate } from './attribution.ts';
 import { keepStoredProvenance, pageDatabaseOnlyPublication, provenanceWriteTrust } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
+import { hiddenEditSources, wholeReplaceHiddenError } from './page-edit.ts';
 import { stagedUploadParts, stagedUploadWork, type StagingBodyRef } from './page-upload.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -44,7 +47,8 @@ import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } f
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
+import { withCallerAccess } from '../search/private-visibility.ts';
+import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterCallerAccess, storedWriterReadsHeld } from './page-visibility.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
@@ -97,6 +101,21 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     { reason, docs: 'docs/guides/write-refusals.md#upload_protected_content' });
 }
 
+/**
+ * A remote streamed replace is a whole-page replace, so it cannot carry the citation blocks its writer's read dropped:
+ * it is refused (invalid_params, as put_page refuses) while the stored page cites a source the stored writer cannot
+ * read, whatever the upload holds. An inline page is judged on its text, a segmented one (over the ceiling or not)
+ * on its manifest's citation sources, falling back to a bounded stream scan: the body is never held as one string.
+ */
+async function assertStreamedReplaceSeesHidden(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot): Promise<void> {
+  const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), async () => {
+    if (!isSegmentedPage(snapshot.page)) return (await hiddenEditSources(engine, row.source_id, snapshot.page)).size > 0;
+    const body = await openSegmentedBody(engine, { pageId: Number(snapshot.page.id), generation: snapshot.bodyGeneration });
+    return (await import('../ops/timeline-quote.ts')).segmentedDocHidden({ engine }, row.source_id, await segmentedReadDocument(engine, body));
+  });
+  if (hidden) throw wholeReplaceHiddenError(row);
+}
+
 export async function prepareStreamedUpload(engine: BrainEngine, row: WriteRequest, ref: StagingBodyRef): Promise<PreparedMutation> {
   const p = row.intent as Record<string, unknown>;
   const policy = await readPageBodyPolicy(engine);
@@ -108,7 +127,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
-  if (remote && snapshot && !snapshot.page.deleted_at) await assertNothingHiddenDropped(engine, row, snapshot, p);
+  if (remote && snapshot && !snapshot.page.deleted_at) { await assertNothingHiddenDropped(engine, row, snapshot, p); await assertStreamedReplaceSeesHidden(engine, row, snapshot); }
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);

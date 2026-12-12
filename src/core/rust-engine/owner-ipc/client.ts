@@ -52,6 +52,7 @@ import {
   ownerPeerRefused,
 } from './routes.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
+import { visibleKeywordPart } from './visible-keyword.ts';
 
 /** How long past `deadline_at` the client waits for the owner's own timeout before it ends the call itself. */
 const CLIENT_DEADLINE_GRACE_MS = 2_000;
@@ -334,6 +335,9 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
           onFunction: (fn, path): Wire => {
             const table = grouperTables.get(fn);
             if (table) return { $t: 'fn', grouper: table };
+            // A remote caller's keyword view stays a policy, not a function: the owner builds it (owner-ipc/visible-keyword.ts).
+            const part = visibleKeywordPart(path);
+            if (part) return { $t: 'fn', visibleKeyword: part };
             const key = lastKey(path);
             if (!OWNER_IPC_CALLBACK_KEYS.has(key)) throw ownerIpcRefusal(member, `its argument ${path.replace(/^value/, 'args')} is a function, and functions do not cross the owner socket`);
             const k = String(callbacks.size);

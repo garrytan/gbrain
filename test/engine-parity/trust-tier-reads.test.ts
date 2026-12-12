@@ -3,10 +3,11 @@
  * `executeRaw` (src/core/engine-sql/trust-tier-reads.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: listPageRefsByIds names each listed page (its type included) by id, deleted pages included, for the GST-687 quoting
- *    reads; listVersionTrustTiers and listVersionReasonWriters are compared with master's statements on the same rows
- *    in test/n3-sql-move-parity.test.ts. The Rust arm (GBRAIN_TEST_RUST_ARM=1) holds these members as raw_sql: each
- *    case ends on the typed refusal.
+ *  - Contract: listPageRefsByIds names each listed page (its type and body storage included) by id, deleted pages
+ *    included, for the GST-687 quoting reads and the hidden citation witness (search/evidence.ts); the Rust arm
+ *    (GBRAIN_TEST_RUST_ARM=1) serves it. listVersionTrustTiers and listVersionReasonWriters are compared with master's
+ *    statements on the same rows in test/n3-sql-move-parity.test.ts; the Rust arm holds them as raw_sql, so their
+ *    cases end on the typed refusal.
  *  - Regression: the quoting reads call these members; an engine that drops deleted pages or other sources quotes a
  *    row as the wrong type.
  *  - Why existing coverage misses it: the reads were raw SQL inside their callers, so no engine arm ran them as members.
@@ -42,10 +43,10 @@ describe('engine parity: typed trust tier reads', () => {
     expect({ size: types.size, missing: types.has(missing), empty: (await pageTypesById(engine, [])).size }).toEqual({ size: 4, missing: false, empty: 0 });
     const refs = (await engine.listPageRefsByIds([ids.elsewhere, ids.gone, ids.note, ids.chat, ids.note, missing])).map(({ id, ...ref }) => ref);
     expect(refs).toEqual([
-      { source_id: 'default', slug: 'quote/chat', type: 'chat' },
-      { source_id: 'default', slug: 'quote/note', type: 'note' },
-      { source_id: 'default', slug: 'quote/gone', type: 'transcript' },
-      { source_id: 'other', slug: 'quote/elsewhere', type: 'person' },
+      { source_id: 'default', slug: 'quote/chat', type: 'chat', body_storage: 'inline' },
+      { source_id: 'default', slug: 'quote/note', type: 'note', body_storage: 'inline' },
+      { source_id: 'default', slug: 'quote/gone', type: 'transcript', body_storage: 'inline' },
+      { source_id: 'other', slug: 'quote/elsewhere', type: 'person', body_storage: 'inline' },
     ]);
     expect(await engine.listPageRefsByIds([])).toEqual([]);
     const rows = [

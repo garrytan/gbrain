@@ -39,7 +39,8 @@ import { filterExcludedRows, LITERAL_QUERY_OPERATORS, matchesNegativeFilter, typ
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
-import { packToBudget, estimateTokens, resultTokens } from '../search/token-budget.ts';
+import { packToBudget, estimateTokens } from '../search/token-budget.ts';
+import { recallResultCost, recountDeliveryAfterSafetyFilter } from './recall-citation.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { isAvailable } from '../ai/gateway.ts';
 // #4209: the named entity-hints cap — surfaced in the extract_facts param
@@ -245,16 +246,6 @@ function recallClaimColumns(row: { id: number; quoted?: string; claim_metric?: s
   const claim = claimColumns(row);
   if (!row.quoted) return claim;
   return Object.fromEntries(Object.entries(claim).map(([key, value]) => [key, typeof value === 'string' ? fenceTranscriptText(value, `fact ${row.id}`) : value]));
-}
-
-/**
- * A result row's cost in recall's packing. A delivered block costs what delivery counted (its text and title in
- * delivery's tokenizer), so recall never re-cuts a set delivery already fit using a different estimator.
- */
-
-function recallResultCost(delivery: DeliveryMeta | undefined): (r: SearchResult) => number {
-  if (!delivery) return resultTokens;
-  return r => r.delivered ? r.delivered.tokens + countEvidenceTokens(r.title ?? '', delivery.tokenizer) : resultTokens(r);
 }
 
 /**
@@ -574,6 +565,13 @@ const recall: Operation = {
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
     searchResults = view.results;
     const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery); rows = quoted.facts; searchResults = quoted.results;
+    // The delivered (expanded, quoted) rows answer through the same filter again: a window read around a
+    // hit on the stored body never widens back into a citation this caller cannot read.
+    if (ctx.remote !== false) {
+      const deliveredRows = searchResults;
+      searchResults = await (await import('../search/evidence.ts')).withoutHiddenCitationHits(ctx, { query: queryText }, searchResults);
+      delivery = recountDeliveryAfterSafetyFilter(delivery, deliveredRows, searchResults);
+    }
 
     let packedFacts = rows;
     let packedResults = searchResults;
@@ -1480,6 +1478,10 @@ async function recallPageRows(
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
+  // The keyless arm's candidate reads filter visibility before their rank cut, so a raw top candidate
+  // matching only through a hidden citation never consumes a visible slot (recall-collapse refill).
+  const visibleFilter = ctx.remote === false ? undefined
+    : (await import('./recall-citation.ts')).recallVisibleKeywordFilter(ctx, queryText, { excludePrivate, requireSafeChunks: true, ...searchScope }, operators);
   const rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
@@ -1487,10 +1489,22 @@ async function recallPageRows(
       takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })
-    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+    : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators, visibleFilter);
+  // Recall's page rows answer through the same hidden-citation filter as search: a cited page this caller cannot
+  // read never reaches it through recall's snippet either.
+  const safeRows = await (await import('./recall-citation.ts')).visibleRecallPageRows(ctx, queryText, rows, searched, { excludePrivate, requireSafeChunks: true, ...searchScope }, operators);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
-  return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
+  return { rows: safeRows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
+}
+
+async function keylessKeywordRows(
+  ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, stages: DegradedStageEntry[],
+  operators?: ParsedQueryOperators,
+  visible?: (rows: SearchResult[]) => Promise<SearchResult[]>,
+): Promise<SearchResult[]> {
+  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators, visible);
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

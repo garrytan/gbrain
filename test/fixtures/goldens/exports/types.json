@@ -310,7 +310,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -1368,12 +1368,14 @@
         "kind": "interface",
         "members": [
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined",
           "week?: boolean | undefined"
         ],
@@ -1833,6 +1835,21 @@
           "summary: string"
         ],
         "name": "IngestLogInput"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "asof?: string | undefined",
+          "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
+          "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+          "requireSafeChunks?: boolean | undefined",
+          "sourceId?: string | undefined",
+          "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
+          "suppressFlagged?: boolean | undefined"
+        ],
+        "name": "LastSeenOpts"
       },
       {
         "kind": "interface",
@@ -2360,7 +2377,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -3560,6 +3577,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -3725,11 +3743,13 @@
           "before?: string | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "TimelineOpts"
@@ -6040,7 +6060,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -10303,7 +10323,7 @@
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_skills\" | \"mcp.publish_advisor\" | \"mcp.publish_memory_settings\" | \"mcp.publish_wakeshift\" | undefined",
           "requiredScopes?: readonly string[] | undefined",
-          "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
+          "scope?: \"read\" | \"agent\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",
           "writeInference?: WriteInference | undefined"
         ],
@@ -10839,7 +10859,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: CalibrationProfilesSql.LatestCalibrationProfileSpec) => Promise<calibrationProfiles.CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -12237,6 +12257,7 @@
           "auto_packing?: \"off\" | \"cap_only\" | \"breadth_capped\" | \"depth_first\" | undefined",
           "budget_tokens?: number | undefined",
           "caller?: { remote?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: TrustTier; } | undefined",
+          "confirmedCites?: ConfirmedSegmentCites | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "hits: FrozenHit[]",
           "query?: string | undefined",
@@ -12306,6 +12327,7 @@
       {
         "kind": "interface",
         "members": [
+          "confirmedCites?: ConfirmedSegmentCites | undefined",
           "liveHits?: boolean | undefined",
           "longPages?: LongPageSelection | undefined",
           "query?: string | undefined",
@@ -12955,6 +12977,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -14093,12 +14116,14 @@
         "kind": "interface",
         "members": [
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined",
           "week?: boolean | undefined"
         ],
@@ -14562,6 +14587,21 @@
       {
         "kind": "interface",
         "members": [
+          "asof?: string | undefined",
+          "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
+          "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+          "requireSafeChunks?: boolean | undefined",
+          "sourceId?: string | undefined",
+          "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
+          "suppressFlagged?: boolean | undefined"
+        ],
+        "name": "LastSeenOpts"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "days_ago: number | null",
           "entity_slug: string",
           "last_date: string | null",
@@ -14995,6 +15035,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -15160,11 +15201,13 @@
           "before?: string | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "TimelineOpts"

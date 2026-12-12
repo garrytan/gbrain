@@ -2990,6 +2990,7 @@
     "benchmark_rule_check_bad_arg": 1,
     "benchmark_rule_check_malformed": 1,
     "benchmark_rule_check_unknown_op": 1,
+    "body_hidden_citation": 1,
     "body_staging_expired": 1,
     "bootstrap_cleanup_pending": 14,
     "bootstrap_empty": 1,

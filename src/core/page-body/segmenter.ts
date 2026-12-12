@@ -37,7 +37,7 @@ import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { PRIVATE_KEY_PROJECTION_TOKEN } from '../credential-projection.ts';
 import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-marker.ts';
-import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, bulletCitationSource, citationLineKind, inlineCitationSourceEntries } from '../timeline-citations.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
 import { clip, DATE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
@@ -45,6 +45,7 @@ import { stepCodeFence } from '../fence-scan.ts';
 import { SEGMENT_MAX_BYTES, SEGMENT_MIN_BYTES, SEGMENT_RANK4_BYTES, SEGMENT_TARGET_BYTES } from './limits.ts';
 import type { BodyRegion, JsonObject, SegmentCutKind } from './types.ts';
 import { cloneEntryState, type EntryState } from './entry-state.ts';
+import { stepCiteFence } from './cite-fence.ts';
 import {
   feedPemScan, findTokens, forcePemCut, initialPemScan, markPemCut, pemExposedFrom, newLineSplit, pemBodyLike, pemResolvedTo, PEM_CONTEXT_CHARS,
   PROTECTED_MARKERS, scanRegionLine, scanRegionPiece, splitLines, takePemCut, utf8Len,
@@ -61,6 +62,8 @@ export const OUTLINE_MAX_HEADINGS = 64;
 const PEM_FEED_CHARS = 64 * 1024;
 /** Closed segments waiting on the PEM lookahead are held up to this many bytes, then released fail closed. */
 const HOLD_MAX_BYTES = 2 * SEGMENT_MAX_BYTES;
+/** Chars one citation paragraph group buffers before the segmenter stops parsing it and fails closed instead. */
+const GROUP_CAP = 256 * 1024;
 const PEM_FENCE_TAIL = 'PRIVATE KEY-----';
 const ATX_TOP = /^#{1,2}\s/;
 const ATX_DEEP = /^#{3,6}\s/;
@@ -160,6 +163,14 @@ export interface SegmentOut {
   outline: OutlineHeading[];
   dateMin: string | null;
   dateMax: string | null;
+  /**
+   * The citation source slugs this segment's own unprotected lines name (dated
+   * bullets and inline `[Source: …]` paragraphs, the read filters' grammar), so
+   * a visibility check reads bounded manifest metadata instead of streaming the
+   * body. `[]`: judged, no candidates. `null`: not judgeable — a long line's
+   * piece was emitted, so a citation's shape may sit past the cut.
+   */
+  cite: string[] | null;
 }
 
 /** Page flags only the region's end decides (body_flags). */
@@ -192,6 +203,8 @@ interface OpenSegment {
   parts: string[];
   removals: Removal[];
   projStart: number;
+  /** The candidate citation slugs of this segment's lines so far; null once a long-line piece makes them unjudgeable. */
+  cite: string[] | null;
 }
 
 interface ClosedSegment extends OpenSegment {
@@ -225,6 +238,11 @@ export class Segmenter {
   private ready: SegmentOut[] = [];
   private outline: { fence: boolean; midLine: boolean; fenceOpener: string | null };
   private done = false;
+  /** The open citation paragraph group (timeline-citations' citationLineKind grouping), bounded by GROUP_CAP chars. */
+  private group: string[] = [];
+  private groupChars = 0;
+  private groupSource = false;
+  private groupOverflow = false;
 
   constructor(entry: EntryState, private readonly opts: SegmentOptions) {
     this.st = cloneEntryState(entry);
@@ -251,6 +269,7 @@ export class Segmenter {
     if (this.cur.bytes > 0) markPemCut(this.pem, this.proj);
     this.feedPem(true);
     this.done = true;
+    this.flushGroup();
     if (this.cur.bytes > 0) this.close(this.opts.end);
     return this.drain();
   }
@@ -260,10 +279,13 @@ export class Segmenter {
   }
 
   private openSegment(entry: EntryState, byteStart: number, lineStart: number): OpenSegment {
-    return { entry, byteStart, lineStart, bytes: 0, lines: 0, parts: [], removals: [], projStart: this.proj };
+    return { entry, byteStart, lineStart, bytes: 0, lines: 0, parts: [], removals: [], projStart: this.proj, cite: [] };
   }
 
   private close(cutKind: SegmentCutKind): void {
+    // A cut inside a paragraph that names a source: its citation may run on into the next segment, so this one cannot judge it.
+    if (this.groupSource) this.cur.cite = null;
+    this.resetGroup();
     const exit = cloneEntryState(this.st);
     this.closed.push({ ...this.cur, cutKind, exit, projEnd: this.proj, tailFrom: this.actual().truncatedAt });
     this.cur = this.openSegment(exit, this.cur.byteStart + this.cur.bytes, this.cur.lineStart + this.cur.lines);
@@ -289,8 +311,10 @@ export class Segmenter {
     if (e.kind === 'line') {
       const bytes = utf8Len(e.text) + e.term.length;
       const kind = this.candidate(e.text, e.at);
+      const forced = !kind && this.cur.bytes > 0 && this.cur.bytes + bytes > SEGMENT_MAX_BYTES;
+      if (kind || forced) this.groupEndsBefore(e.text);
       if (kind) this.close(kind);
-      else if (this.cur.bytes > 0 && this.cur.bytes + bytes > SEGMENT_MAX_BYTES) this.close('forced');
+      else if (forced) this.close('forced');
       this.st.at = e.at;
       this.line(e.text, e.term, e.byteStart);
       return;
@@ -300,10 +324,10 @@ export class Segmenter {
     for (;;) {
       const fit = fitChars(text, SEGMENT_MAX_BYTES - this.cur.bytes);
       if (fit.chars === text.length && this.cur.bytes + fit.bytes + (e.term ?? '').length <= SEGMENT_MAX_BYTES) {
-        this.piece(text, byteStart, e.first && byteStart === e.byteStart, e.term);
+        this.piece(text, byteStart, e.first && byteStart === e.byteStart, e.term, e.at);
         return;
       }
-      if (fit.chars > 0) this.piece(text.slice(0, fit.chars), byteStart, e.first && byteStart === e.byteStart, null);
+      if (fit.chars > 0) this.piece(text.slice(0, fit.chars), byteStart, e.first && byteStart === e.byteStart, null, e.at);
       byteStart += fit.bytes;
       text = text.slice(fit.chars);
       segmenterWork.chars += text.length;
@@ -339,8 +363,10 @@ export class Segmenter {
     const st = this.st;
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
+    const wasOpen = st.untrusted.open !== null;
     scanRegionLine(st.trusted, true, text, byteStart, term, outT);
     scanRegionLine(st.untrusted, false, text, byteStart, term, outU);
+    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU, stepCiteFence(st, text, term, st.at));
     const whole = text + term;
     segmenterWork.chars += whole.length;
     const markers = whole.includes('gbrain:materialized') ? materializedMarkerSpans(whole) : [];
@@ -364,10 +390,14 @@ export class Segmenter {
     this.append(whole, term.includes('\n') ? 1 : 0);
   }
 
-  private piece(text: string, byteStart: number, first: boolean, term: string | null): void {
+  private piece(text: string, byteStart: number, first: boolean, term: string | null, at: SplitEvent['at']): void {
     const st = this.st;
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
+    this.cur.cite = null; // a piece of a long line: a citation's shape may sit past the cut, so this segment is unjudgeable
+    stepCiteFence(st, text, term, first ? at : 'mid');
+    this.resetGroup();
+    this.groupOverflow = true;
     scanRegionPiece(st.trusted, true, text, byteStart, first, term, outT);
     scanRegionPiece(st.untrusted, false, text, byteStart, first, term, outU);
     const whole = text + (term ?? '');
@@ -389,6 +419,63 @@ export class Segmenter {
     this.cur.parts.push(whole);
     this.cur.bytes += utf8Len(whole);
     this.cur.lines += lines;
+  }
+
+  /**
+   * The candidate citation slugs of one whole line, under the same grammar and
+   * protection rule the read-side stream scan applies (streamCitationSources):
+   * a line scanned before no protected region was open, none still open after,
+   * and not inside a region this line closed. Dated bullets name their source
+   * per line; inline `[Source: …]` citations are read per paragraph group, so a
+   * citation wrapped over several lines (or a wrapped `>` quote) is found whole.
+   * Fenced code, its fence lines included, ends a group and never joins one (under CitationScan's own fence rule, cite-fence.ts,
+   * carried in the entry state): a group is parsed alone, so a code block holding a blank line would split, its
+   * closing fence read as an opener and the prose after it as code, missing that prose's citation.
+   * Over-collecting only widens the fail-closed net; missing a slug would leak,
+   * so any doubt (a long line's pieces, a group past GROUP_CAP that names a
+   * source, a cut inside a group that names one) marks the segment unjudgeable.
+   */
+  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut, fenced: boolean | null): void {
+    if (fenced === null) { this.cur.cite = null; this.resetGroup(); return; } // a long line that may be a fence line was not judged
+    if (wasOpen || openNow || out.regions.some(region => region.start <= byteStart && region.end > byteStart)) { this.flushGroup(); return; }
+    const kind = citationLineKind(text);
+    if (kind !== 'plain') this.flushGroup();
+    if (kind === 'break') return;
+    const bullet = bulletCitationSource(text);
+    if (bullet && this.cur.cite) this.cur.cite.push(bullet);
+    if (fenced) { this.flushGroup(); return; }
+    const named = text.includes('[Source:');
+    if (this.groupOverflow) { if (named) this.cur.cite = null; return; }
+    this.group.push(text);
+    this.groupChars += text.length;
+    this.groupSource ||= named;
+    if (this.groupChars > GROUP_CAP) {
+      if (this.groupSource) this.cur.cite = null;
+      this.resetGroup();
+      this.groupOverflow = true;
+    }
+  }
+
+  /** The open group ends before this line when the line is a paragraph boundary; the group then belongs to the segment about to close. */
+  private groupEndsBefore(text: string): void {
+    if (citationLineKind(text) !== 'plain') this.flushGroup();
+  }
+
+  private flushGroup(): void {
+    const lines = this.group;
+    const named = this.groupSource;
+    this.resetGroup();
+    if (!named || !this.cur.cite) return;
+    const joined = lines.join('\n');
+    segmenterWork.chars += joined.length;
+    for (const entry of inlineCitationSourceEntries(joined)) if (entry.source) this.cur.cite.push(entry.source);
+  }
+
+  private resetGroup(): void {
+    this.group = [];
+    this.groupChars = 0;
+    this.groupSource = false;
+    this.groupOverflow = false;
   }
 
   /**
@@ -564,6 +651,7 @@ export class Segmenter {
       outline,
       dateMin,
       dateMax,
+      cite: seg.cite,
     };
   }
 

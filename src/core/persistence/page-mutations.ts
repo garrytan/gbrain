@@ -59,7 +59,8 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import type { GuestSource } from '../guests/sources.ts';
 import { admitGuestOperation, assertGuestFrontmatter, assertGuestReaders, GUEST_NOTE_INTENT_KEY, guestPageImmutable, guestSourcesUnreadable, refuseRemoteGuestDelete, schemaBehindGuests } from '../guests/admission.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { currentCallerAccess, withCallerAccess } from '../search/private-visibility.ts';
+import { storedWriterCallerAccess } from './page-visibility.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
@@ -402,7 +403,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   };
   if (summarized && stored && isQuotedPageType(stored.type) && await losesCalls()) {
     throw new OperationError('invalid_params', `put_page: this content has tool calls that a read of ${slug} summarized; writing it would replace the stored calls with their summaries.`,
-      'Nothing was written. Change the page with edit_page, or read it with get_page include_content: true (its content keeps the stored text) and write that back.');
+      'Nothing was written. Change the page with edit_page, or write a whole page you composed yourself; do not write back a get_page read, because its content now drops citation bullets whose source pages you cannot read, so that round trip would delete them.');
   }
   if (unquoted === content) return unquoted;
   if (!stored) {
@@ -626,14 +627,19 @@ export async function preparePageAdmission(ctx: OperationContext,
     ? suffixedSlugAdmission(ctx, slug, !!snapshot && !snapshot.page.deleted_at, input.operation) : null;
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
-    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, parseEditTarget } = await import('./page-edit.ts');
+    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, hiddenEditSources, parseEditTarget } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     assertEditRevision(snapshot.revision, p.expected_revision);
     const target = parseEditTarget(p);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
-      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
-      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section);
+      // The caller's view hides the citation blocks its read hides, judged by the same read view of this write's stored
+      // authority that preparation uses (storedWriterCallerAccess), so this precheck refuses exactly what publication will.
+      const hiddenSources = ctx.remote !== false
+        ? await withCallerAccess(await storedWriterCallerAccess(ctx.engine, authority), () => hiddenEditSources(ctx.engine, sourceId, snapshot.page))
+        : undefined;
+      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
+      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
     } else {
       await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
     }

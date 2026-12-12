@@ -24,6 +24,8 @@ describe('image query retains date and readiness contracts outside hybrid search
       // The trust-label and freshness reads are typed members now (raw reads these stubs answered with no rows).
       readPageTrustRows: async () => [],
       hasNotifierCoverage: async () => false,
+      // The hidden-citation recheck reads page refs through a typed member too (no rows: no page to recheck).
+      listPageRefsByIds: async () => [],
       executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
       searchVector: async (_vector: Float32Array, opts: SearchOpts) => {
         options = opts;

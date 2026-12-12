@@ -224,12 +224,22 @@ impl Store {
     }
 
     /// `searchKeywordPages`: one row per page, best chunk, in score order. `options.limit` absent
-    /// is no limit.
+    /// is no limit. With `options.readable`, the readable scores instead (`readable_score.rs`); with
+    /// `options.witness` or `options.match_texts`, the citation witness's reads (`witness.rs`).
     pub fn search_keyword_pages(
         &self,
         query: &str,
         options: &KeywordOptions,
     ) -> Result<Vec<Value>> {
+        if let Some(readable) = &options.readable {
+            return self.readable_scores(query, options, readable);
+        }
+        if let Some(witness) = &options.witness {
+            return self.keyword_witness(query, options, witness);
+        }
+        if let Some(texts) = &options.match_texts {
+            return self.keyword_match_texts(query, options, texts);
+        }
         let limit = options.limit.map(|l| row_count(l, "LIMIT")).transpose()?;
         let offset = row_count(options.offset.unwrap_or(0.0), "OFFSET")?;
         let after = match &options.after {

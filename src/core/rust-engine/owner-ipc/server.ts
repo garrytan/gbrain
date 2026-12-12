@@ -51,6 +51,7 @@ import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from '../../cli-socket/peer-cred.ts';
 import { decodeValue, encodeError, encodeValue, type Wire } from './codec.ts';
+import { rebuildVisibleKeywordPart } from './visible-keyword.ts';
 import {
   OWNER_IPC_DEFAULT_PERMITS, OWNER_IPC_MAX_CONNECTIONS, OWNER_IPC_MAX_FRAME_BYTES, OWNER_IPC_MAX_INFLIGHT_BYTES, OWNER_IPC_MAX_QUEUED, OWNER_IPC_REFUSED_DRAIN_MS, OWNER_IPC_REFUSED_LIMIT,
   OWNER_IPC_VERSION, frameLine, readFrames, type OwnerHello,
@@ -147,7 +148,9 @@ function timeoutReason(): Error {
 }
 
 /** Rebuilds a client function tag: a void callback that notifies the client, or a countPagesBy grouper. */
-function rebuildFunction(wire: { [key: string]: Wire }, call: PendingCall, send: (frame: object) => void): unknown {
+function rebuildFunction(wire: { [key: string]: Wire }, call: PendingCall, send: (frame: object) => void, engine: BrainEngine): unknown {
+  const policy = rebuildVisibleKeywordPart(wire, engine);
+  if (policy) return policy;
   if (wire.grouper && typeof wire.grouper === 'object' && !Array.isArray(wire.grouper)) {
     const types = (wire.grouper.types as string[] | undefined) ?? [];
     const groups = (wire.grouper.groups as string[] | undefined) ?? [];
@@ -475,7 +478,7 @@ export async function serveOwnerEngine(
     let args: unknown[];
     try {
       const decoded = decodeValue(frame.args as Wire, {
-        onFunction: wire => rebuildFunction(wire, call, send),
+        onFunction: wire => rebuildFunction(wire, call, send, engine),
         onSignal: () => controller.signal,
       });
       if (!Array.isArray(decoded)) {

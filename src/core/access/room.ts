@@ -318,6 +318,8 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
   let decisions = new Map<string, RoomAccess>();
   // GST-3058: results whose body holds text the room's own (world-only) read strips; the mark is per page.
   const bodyStrips = new Set<Slot>();
+  // Results whose body quotes a cited page the room's own access hides: the quotation was built from a page it cannot read.
+  const citesHidden = new Set<Slot>();
   const refs = new Map<string, Ref>();
   for (const s of slots) for (const r of s.ref ? [s.ref, ...(s.also ?? [])] : []) if (refs.size < ROOM_MAX_REFS) refs.set(refKey(r), r);
   if (!unavailable && slots.length) {
@@ -329,6 +331,7 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
         if (!access || late) return new Map<string, RoomAccess>();
         const out = await decide(engine!, access, d.principals, [...refs.values()]);
         if (access.owner !== true) for (const s of slots) if (s.bodyStrips && await s.bodyStrips()) bodyStrips.add(s);
+        if (access.owner !== true) for (const s of slots) if (s.citesHidden && await s.citesHidden(access)) citesHidden.add(s);
         return out;
       })(), deadlineForTests?.ms ?? input.deadlineMs ?? ROOM_DEADLINE_MS, () => { late = true; });
     } catch (e) {
@@ -343,7 +346,7 @@ async function assessRoomUnguarded(engine: BrainEngine | null, input: RoomInput)
     const gates = s.ref ? [s.ref, ...(s.also ?? [])].map(judge) : [];
     const access: RoomAccess = unavailable ? { readable: 'unknown', reason: unavailable.reason }
       : !s.ref ? { readable: 'unknown', reason: 'not_identified' }
-      : gates.find(a => a.readable === false) ?? (bodyStrips.has(s) ? { readable: false, reason: 'private_label' } as RoomAccess : undefined) ?? (s.unknown ? { readable: 'unknown', reason: s.unknown } : undefined) ?? gates.find(a => a.readable === 'unknown') ?? { readable: true };
+      : gates.find(a => a.readable === false) ?? (citesHidden.has(s) ? { readable: false, reason: 'derived' } as RoomAccess : undefined) ?? (bodyStrips.has(s) ? { readable: false, reason: 'private_label' } as RoomAccess : undefined) ?? (s.unknown ? { readable: 'unknown', reason: s.unknown } : undefined) ?? gates.find(a => a.readable === 'unknown') ?? { readable: true };
     s.holder[ROOM_ACCESS_KEY] = access;
     meta.counts.items++;
     if (access.readable === true) { meta.counts.readable++; continue; }

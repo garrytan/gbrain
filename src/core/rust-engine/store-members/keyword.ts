@@ -32,8 +32,8 @@ import { titleNameVariants } from '../../search/title-match.ts';
 import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
@@ -53,6 +53,8 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
+  // A remote caller's view of the rows (search/visible-keyword.ts): keywordArmRows applies it, as on the SQL engines.
+  'visibleKeyword',
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
@@ -72,9 +74,13 @@ const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
-/** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
+/**
+ * Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. `witness`:
+ * the citation witness's read of one page, which serves `excludePrivate` as the keyword count does.
+ */
 async function keywordOptions(brain: StoreBrain, member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined,
-  tiers?: () => Promise<PagePolicyOpts>): Promise<Record<string, unknown>> {
+  tiers?: () => Promise<PagePolicyOpts>, witness = false): Promise<Record<string, unknown>> {
+  const privatePages = witness || PRIVATE_PAGES_MEMBERS.includes(member);
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
   if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
   if (getFtsLanguage() !== 'english') refuseMember(member, `the ${getFtsLanguage()} text search configuration`);
@@ -94,7 +100,7 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
     }
     // `excludePrivate` turns on the safe-chunks rule (`requiresSafeChunks`: `requireSafeChunks ?? excludePrivate`), so a
     // `requireSafeChunks` beside it is the same rule when true, and switches it off when false (read below).
-    if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate && (key === 'excludePrivate' || key === 'requireSafeChunks')) continue;
+    if (privatePages && o.excludePrivate && (key === 'excludePrivate' || key === 'requireSafeChunks')) continue;
     if ((VISIBILITY as readonly string[]).includes(key) || key === 'excludePrivate') {
       if (!value) continue;
       refuseMember(member, `option ${key}`);
@@ -103,7 +109,7 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
   }
 
   const out: Record<string, unknown> = {};
-  if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
+  if (privatePages && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts). The tiers resolve only now, after the
     // option checks above: an option the store cannot answer refuses before the seed-id read the record tier makes.
@@ -229,6 +235,10 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
+    // The SQL engines' order (engine-sql/keyword-pages.ts) when a window names more than one read.
+    if (page?.witness) return witnessRows(brain, query, opts, page.witness);
+    if (page?.matchTexts) return matchTextScores(brain, query, page.matchTexts);
+    if (page?.readable) return readableScores(brain, query, opts, page.readable);
     const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
     if (query.trim() === '') {
       // An empty query answers [] on a native store, exactly as SQL does — including under a closed owner-only
@@ -249,6 +259,57 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
     return rows.map(rowToSearchResult);
   };
+
+/**
+ * `buildKeywordReadableScoreStatement`: the score of each given chunk id over its given text. The statement reads the
+ * query, the phrase factor and the source factor (`source_boosts`, `detail`) and applies no filter, so every other
+ * option, the page policy included, has no effect on it there and none here.
+ */
+async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
+  readable: NonNullable<KeywordPageWindow['readable']>): Promise<SearchResult[]> {
+  const { chunkIds, texts } = readable;
+  if (!Array.isArray(chunkIds) || !Array.isArray(texts) || chunkIds.length !== texts.length) refuseMember('searchKeywordPages', 'a readable whose chunk ids and texts are not lists of one length');
+  if (chunkIds.some(id => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0)) refuseMember('searchKeywordPages', 'a readable chunk id that is not a whole number');
+  if (texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'a readable text that is not a string');
+  if (typeof query === 'string' && hasCJK(query)) return [];
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, { keywordPhrase: opts?.keywordPhrase, source_boosts: opts?.source_boosts, detail: opts?.detail });
+  if (query.trim() === '') return [];
+  options.readable = { chunkIds, texts };
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), score: Number(row.score) }) as SearchResult);
+}
+
+/**
+ * `buildKeywordWitnessStatement`: one page's chunks under the strict statement's text arm (`{ chunk_id, chunk_text }`)
+ * or handle arm (at most one `{ chunk_id }`), under every filter `opts` carries.
+ */
+async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
+  witness: NonNullable<KeywordPageWindow['witness']>): Promise<SearchResult[]> {
+  const { pageId, arm } = witness;
+  if (typeof pageId !== 'number' || !Number.isSafeInteger(pageId)) refuseMember('searchKeywordPages', 'a witness page id that is not a whole number');
+  if (arm !== 'text' && arm !== 'handle') refuseMember('searchKeywordPages', 'a witness arm that is not text or handle');
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD), true);
+  if (query.trim() === '') {
+    // The same empty-input rule as the page read: a native store answers [], a seeded copy still refuses by name.
+    await refuseSeededCopyRead(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+    return [];
+  }
+  await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+  options.handles = arm === 'handle' ? slugHandles(query, true) ?? [] : [];
+  options.witness = { pageId, arm };
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), ...(arm === 'text' ? { chunk_text: String(row.chunk_text ?? '') } : {}) }) as SearchResult);
+}
+
+/** `buildKeywordTextMatchStatement`: one `{ score }` per text, 1 when it satisfies `query`. It reads no option. */
+async function matchTextScores(brain: StoreBrain, query: string, texts: string[]): Promise<SearchResult[]> {
+  if (!Array.isArray(texts) || texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'match texts that are not a list of strings');
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, undefined);
+  if (texts.length === 0) return [];
+  options.matchTexts = texts;
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ score: Number(row.score) }) as SearchResult);
+}
 
 type Row = Record<string, unknown>;
 
@@ -281,7 +342,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
   return keywordArmRows({
     query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
-    runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
+    runProbe: run, onIncomplete: opts?.onKeywordIncomplete, visible: opts?.visibleKeyword, visibleOpts: opts,
     runHandles: async handles => {
       if (query.trim() === '' || handles.length === 0) return [];
       const { innerLimit: _inner, ...rest } = options;

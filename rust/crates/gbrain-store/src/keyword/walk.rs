@@ -76,7 +76,7 @@ pub(super) struct Admit<'f, 'o> {
 }
 
 impl Admit<'_, '_> {
-    fn page(&mut self, read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+    pub(super) fn page(&mut self, read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
         let kept = match self.filter.as_deref_mut() {
             Some(filter) => filter.keeps(read, page)?,
             None => served(page),
@@ -87,7 +87,7 @@ impl Admit<'_, '_> {
                 .is_none_or(|names| names.iter().any(|h| h == basename(&page.slug))))
     }
 
-    fn chunk(&self, chunk: &ChunkRecord, generation: u64) -> bool {
+    pub(super) fn chunk(&self, chunk: &ChunkRecord, generation: u64) -> bool {
         chunk.visible_at(generation)
             && (!self.text_only || chunk.modality == "text")
             && self.filter.as_deref().is_none_or(|f| f.keeps_chunk(chunk))

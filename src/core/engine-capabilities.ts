@@ -28,6 +28,9 @@ export const ENGINE_CAPABILITIES = [
   'minion_queue',
   'access_control',
   'belief_ledger',
+
+  // The timeline reads apply the hidden-source-mention conjunct (hideSourceMentions) in their WHERE clause.
+  'timeline_source_mentions',
   /** One owner process hosts the brain and other processes are its clients. */
   'single_owner',
   /** Postgres server administration: pooler, roles, server settings and statistics. */

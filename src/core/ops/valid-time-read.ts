@@ -15,12 +15,14 @@ import { opError } from './contract.ts';
 import { hostFix, opTransport, readFix } from './op-fix.ts';
 import { renderAction, type Action } from '../agent-output.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
-import { inlineBodyBytes } from './get-page-body.ts';
+import { bodyCitesHiddenFor, inlineBodyBytes } from './get-page-body.ts';
+import { keepRoomBody, type RoomCitesCheck } from '../access/page-items.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { isCalendarDate } from '../link-validity.ts';
 import { replacedBecauseSql } from '../engine-sql/pages.ts';
-import { callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, resolveExcludePrivatePages, withCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
 import { quotedPageMeta } from './get-page-projection.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -257,28 +259,41 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
  * type) its text and metadata are fenced as quoted source material, a third-party edition's tool-call blocks summarized,
  * as get_page quotes the current page.
  */
-async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean): Promise<Record<string, unknown> | 'gone'> {
+async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean, room: { cites?: RoomCitesCheck }): Promise<Record<string, unknown> | 'gone'> {
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
   const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
-  const clean = (s: string) => {
-    if (ctx.remote === false) return s;
+  const clean = async (s: string) => {
+    // A member preview answers through the same hidden-source filter a remote reader gets.
+    if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) });
-    return neutralize ? neutralizeToolCalls(safe) : safe;
+    // The historical edition answers through the same hidden-source filter as the live page: a citation of a page
+    // this caller cannot read never reaches a remote reader through as_of either.
+    const visible = await withoutHiddenSourceBullets(ctx, identity.source_id, neutralize ? neutralizeToolCalls(safe) : safe);
+    return visible;
   };
   const fence = (s: string) => quote && s ? fenceTranscriptText(s, identity.slug) : s;
   const { title, frontmatter, tags } = quotedPageMeta({ slug: identity.slug, title: e.title, frontmatter: e.frontmatter }, quote, e.tags);
   const meta = { ...(e.versionId === null ? { revision: e.revision } : { version_id: e.versionId }), title, type: e.type, tags, frontmatter, ...(quote ? { quoted: 'transcript' } : {}) };
-  const truth = e.segmented ? '' : clean(e.compiled_truth), timeline = e.segmented ? '' : clean(e.timeline);
+  const truth = e.segmented ? '' : await clean(e.compiled_truth), timeline = e.segmented ? '' : await clean(e.timeline);
   const bytes = Buffer.byteLength(truth, 'utf8') + Buffer.byteLength(timeline, 'utf8');
+  // The room marker's citation check runs on the body this caller reads, whole, as get_page's does (a window is marked per page).
+  if (!e.segmented) room.cites = bodyCitesHiddenFor(ctx, identity, { compiled_truth: truth, timeline });
   if (!e.segmented && offset === null && (ctx.remote === false || bytes <= await inlineBodyBytes(ctx))) return { ...meta, compiled_truth: fence(truth), timeline: fence(timeline) };
   let total: number, slice: WindowSlice, lines: number | undefined;
   if (e.segmented) {
+    let seg: Awaited<ReturnType<typeof segmentedReadDocument>>;
     try {
       const body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
-      const seg = await segmentedReadDocument(ctx.engine, body);
-      total = seg.total;
-      slice = await seg.from(offset ?? 0, maxBytes);
+      seg = await segmentedReadDocument(ctx.engine, body);
     } catch { return 'gone'; }
+    // A segmented historical edition with a citation this caller cannot read is refused like the live one.
+    if (ctx.remote !== false && await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg)) {
+      throw opError('body_hidden_citation', `The body of page ${identity.slug} at ${asOf} is not readable through this connection.`,
+        'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page.');
+    }
+    room.cites = async access => withCallerAccess(access, async () => (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg));
+    total = seg.total;
+    slice = await seg.from(offset ?? 0, maxBytes);
   } else {
     const doc = pageDocument({ compiled_truth: truth, timeline });
     total = doc.bytes.length; lines = totalLines(doc.bytes);
@@ -353,11 +368,12 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   const verdict = verdictOf(asOf, picked);
   let { history, uncertain, why } = verdict;
   let view: Record<string, unknown> | 'gone' | null = null;
+  const room: { cites?: RoomCitesCheck } = {};
   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
   // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
   const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
   const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
-  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
+  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier), room);
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
   const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
     if (s === null || ctx.remote === false) return s;
@@ -387,6 +403,6 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   const render = { transport: opTransport(ctx), isCallable: () => ctx.remote !== false, preapproved: () => false };
   const base = { slug: identity.slug, source_id: identity.source_id, valid_time: validTime, ...(quarantined ? { quarantined } : {}), ...(fix ? { fix: renderAction(fix, render) } : {}) };
   if (!view) return base;
-  if (verdict.status === 'in_force') return { ...view, ...base };
-  return { ...base, [chosen ? 'last_in_force' : 'earliest_known']: { ...view, valid_from: row.valid_from, valid_until: row.valid_until } };
+  if (verdict.status === 'in_force') return keepRoomBody({ ...view, ...base }, undefined, room.cites);
+  return keepRoomBody({ ...base, [chosen ? 'last_in_force' : 'earliest_known']: { ...view, valid_from: row.valid_from, valid_until: row.valid_until } }, undefined, room.cites);
 }

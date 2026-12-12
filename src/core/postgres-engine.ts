@@ -192,7 +192,7 @@ import type {
   SearchResult, SearchOpts, ResolvedColumn,
   Link, GraphNode, GraphPath,
   TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
+  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenOpts, LastSeenResult,
   OntologyObservationInput, OntologyMergeResult, OntologyValue, OntologyDimensionStat,
   OntologyConflict, OntologyReadOpts,
   RawData,
@@ -1553,12 +1553,13 @@ export class PostgresEngine implements BrainEngine {
     // tokenize CJK, so the FTS path below returns empty; route to the
     // shared term-by-term ILIKE fallback instead. ASCII path unchanged.
     if (hasCJK(query)) {
+      // A remote caller's view (SearchOpts.visibleKeyword) judges these rows like the strict statement's: a row that lost a hidden citation line is dropped.
       return this._searchKeywordCJK(query, {
         limit, offset, sourceFactorCase, hardExcludeClause,
         visibilityClause: buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' }),
         detailFilter: detailLow ? `AND cc.chunk_source = 'compiled_truth'` : '',
         opts, dedup: true,
-      });
+      }).then(rows => opts?.visibleKeyword ? opts.visibleKeyword.strict(query, rows, opts, { limit, offset }) : rows);
     }
 
     const params: unknown[] = [collapseWebsearchDashRuns(query)];
@@ -1696,12 +1697,12 @@ export class PostgresEngine implements BrainEngine {
     };
     const strict = opts?.orFill ? [] : await runKeyword(query);
     if (Number(strict[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget');
-    return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
+    return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete, visible: opts?.visibleKeyword, visibleOpts: opts,
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
-      runRelaxed: async (orQuery) => {
+      runRelaxed: async (orQuery, onMatchQuery) => {
         const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
-        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
+        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP); onMatchQuery?.(narrowed ?? orQuery);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
         let rarityRows: RareTermPages[] | undefined;
         const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx) => {
@@ -2476,7 +2477,7 @@ export class PostgresEngine implements BrainEngine {
     return timelineImpl.getOnThisDay(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), opts);
   }
 
-  async getLastSeen(entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
+  async getLastSeen(entitySlug: string, opts?: LastSeenOpts): Promise<LastSeenResult> {
     return timelineImpl.getLastSeen(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), entitySlug, opts);
   }
 

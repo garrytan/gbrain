@@ -53,12 +53,14 @@ use crate::access_rules::{
     AccessRuleRecord, folder_rules, pending_covers, rule_covers, stamped, valid_prefix,
 };
 use crate::aliases::{read_slug_alias, renamed_to};
+use crate::error::StoreError;
 use crate::keys;
 use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::owner_only::{OwnerOnlyForm, OwnerOnlySources};
 use crate::pages::{PageRecord, read_page, read_page_by_id};
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::TrustTier;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -506,6 +508,82 @@ pub(crate) fn page_hidden_with(
         owner_only,
         policy.labelled_only.as_deref(),
     )
+}
+
+/// The prefix of a Life Chronicle row's source; the rest is its event page's slug.
+const CHRONICLE_EVENT_SOURCE: &str = "life-chronicle:event:";
+
+/// The source mention check of a timeline read: the page policy of `hideSourceMentions` and the
+/// caller's trust floor (`sourceMentionFloor`) a cited page must meet. `None` reads every row.
+pub(crate) type SourceMentionCheck<'a> = Option<(&'a PrivacyPolicy, Option<TrustTier>)>;
+
+/// The check of `hideSourceMentions` and `sourceMentionFloor`. A floor that names no tier is
+/// refused (`invalid_argument`), as `trustFloorSql` throws on it.
+pub(crate) fn source_mention_check<'a>(
+    policy: Option<&'a PrivacyPolicy>,
+    floor: Option<&str>,
+) -> Result<SourceMentionCheck<'a>> {
+    let floor = match floor {
+        None | Some("") => None,
+        Some(name) => Some(TrustTier::parse(name).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "sourceMentionFloor: \"{name}\" names no trust tier"
+            ))
+        })?),
+    };
+    Ok(policy.map(|policy| (policy, floor)))
+}
+
+/// The free-text source mention conjunct of `sourceMentionVisibleSql` (citationSourceHidden's
+/// answer). An empty source, and a bare word as written (no '/' once a Life Chronicle prefix is
+/// dropped), stay visible. A path stays visible only when it names, after one slug alias hop in
+/// the entry's depth-page source, a live page that the policy shows, that is not quarantined,
+/// awaits no re-derive and meets the trust floor (a guest source's page reads as
+/// `external_untrusted`). So an unreadable page and a missing one answer alike.
+/// `timeline.rs` (same facts domain) delegates here: alias resolution and the page policy belong
+/// to this module, so timeline keeps no cross-domain import (store-boundaries).
+pub(crate) fn source_mention_visible(
+    read: &dyn KvRead,
+    source_id: &str,
+    source: &str,
+    check: SourceMentionCheck<'_>,
+) -> Result<bool> {
+    let Some((policy, floor)) = check else {
+        return Ok(true);
+    };
+    let unprefixed = |text: &str| -> String {
+        text.strip_prefix(CHRONICLE_EVENT_SOURCE)
+            .unwrap_or(text)
+            .to_string()
+    };
+    if source.is_empty() || !unprefixed(source).contains('/') {
+        return Ok(true);
+    }
+    let target = read_slug_alias(read, source_id, source)?
+        .map(|alias| alias.canonical_slug)
+        .unwrap_or_else(|| source.to_string());
+    let Some(page) = read_page(read, source_id, &unprefixed(&target))? else {
+        return Ok(false);
+    };
+    if page.deleted_at_us.is_some()
+        || page_hidden(read, &page, policy)?
+        || page
+            .frontmatter
+            .get("quarantine")
+            .is_some_and(|value| !value.is_null())
+        || crate::generations::page_marked(read, page.id)?
+    {
+        return Ok(false);
+    }
+    let Some(floor) = floor else {
+        return Ok(true);
+    };
+    let tier = if crate::guest_sources::source_is_guest(read, &page.source_id)? {
+        TrustTier::ExternalUntrusted
+    } else {
+        TrustTier::stored(page.trust_tier.as_deref())
+    };
+    Ok(tier.rank() >= floor.rank())
 }
 
 /// [`page_hidden_with`] with the labelled-only conjunct to apply: the policy's own, or none (the entity and holding pages

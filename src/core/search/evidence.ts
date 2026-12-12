@@ -1,3 +1,15 @@
+import type { OperationContext } from '../ops/contract.ts';
+import { parseQueryOperators } from './query-operators.ts';
+import type { SearchOpts } from '../types.ts';
+import { countEvidenceTokens } from './evidence-delivery.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import type { ManifestRow } from '../page-body/types.ts';
+import type { ConfirmedSegmentCites } from './segmented-evidence.ts';
+import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
+import { pageSnapshotKey } from '../page-snapshot-batch.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -142,4 +154,248 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
     r.evidence = e;
     r.create_safety = createSafetyFor(opts.keywordMode ? classifyEvidence(r, { ...opts, keywordMode: false }) : e);
   }
+}
+
+export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[], confirmedCites?: ConfirmedSegmentCites): Promise<SearchResult[]> {
+  if (ctx.remote === false || rows.length === 0) return rows;
+  // Saved-fact rows use the synthetic page id 0. They passed the fact arm's
+  // own source-read policy already; do not treat them as an unresolved page
+  // when they share a response with ordinary page hits.
+  const ids = [...new Set(rows.filter(r => !(r.fact_row && Number(r.page_id) === 0)).map(r => Number(r.page_id)).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return rows;
+  const refs = new Map((await ctx.engine.listPageRefsByIds(ids)).map(r => [Number(r.id), r] as const));
+  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
+  type PageState = { canon: string[]; hasHidden: boolean } | { clean: true } | { closed: true };
+  const states = new Map<number, PageState>();
+  // One statement per run of inline pages instead of one per page: a keyword page enumerates every match, so a
+  // per-page read made a remote keyword call cost one statement per matching page (readPageSnapshotsBatch returns
+  // what readPageSnapshot(slug, { sourceId }) returns for each ref, and re-reads any ref its statement did not return).
+  const inline = ids.flatMap(id => { const ref = refs.get(id); return ref && ref.body_storage !== 'segmented' ? [{ slug: ref.slug, sourceId: ref.source_id }] : []; });
+  const snapshots = await readSnapshots(ctx.engine, inline);
+  for (const id of ids) {
+    const ref = refs.get(id);
+    if (!ref) continue;
+    if (ref.body_storage === 'segmented') {
+      states.set(id, await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, confirmedCites));
+      continue;
+    }
+    const snap = snapshots.get(pageSnapshotKey(ref.source_id, ref.slug));
+    if (!snap?.page) continue;
+    const canon = await visibleCanon(ctx, ref.source_id, snap.page.compiled_truth ?? '', snap.page.timeline ?? '');
+    states.set(id, { canon, hasHidden: canon[0] !== (snap.page.compiled_truth ?? '') || canon[1] !== (snap.page.timeline ?? '') });
+  }
+  const keyword = p?.match === 'keyword';
+  const query = typeof p?.query === 'string' ? p.query.trim() : '';
+  const needsOriginalWitness = keyword && !!query && parseQueryOperators(query).hasExclusions;
+  const candidateSuperset = p?.__keywordCandidateSuperset === true
+    || rows.some(row => (row as SearchResult & { __keywordCandidateSuperset?: boolean }).__keywordCandidateSuperset === true);
+  const out: SearchResult[] = [];
+  for (const row of rows) {
+    if (row.fact_row && Number(row.page_id) === 0) { out.push(row); continue; }
+    const id = Number(row.page_id);
+    const state = states.get(id);
+    // A page whose row the caller cannot even resolve fails closed, and so does a segmented page with a hidden citation
+    // (no partial read of it is cut, so none of its chunks can witness a match): a keyword row drops; any other row
+    // stays without its text or the delivery metadata that described it.
+    if (state === undefined || 'closed' in state) { if (!keyword) out.push(invalidateDeliveredMeta(row, '')); continue; }
+    const sourceId = refs.get(id)?.source_id ?? 'default';
+    const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
+    // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
+    if ('clean' in state || !state.hasHidden) {
+      // A clean page needs no redaction. Candidate superset enumeration still
+      // checks every eligible chunk against the original query; the selected
+      // positive row may be a different chunk from the final strict witness.
+      if (!needsOriginalWitness || await visibleKeywordWitness(ctx, id, sourceId, [], query,
+        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(row);
+      continue;
+    }
+    // The delivered text may carry the producer's transcript quote fence. Its
+    // optional date header stays ahead of the marker, and its delimiter grows
+    // beyond any backtick run in the body; preserve both when rewrapping.
+    const wrapped = parseTranscriptFence(text);
+    const inner = wrapped?.body ?? text;
+    const visible = await visibleChunkTextFor(ctx, sourceId, inner, state.canon);
+    // Deliver exactly the filtered text: unwrapped rows get `visible`; a quoted row keeps its fence, re-wrapped.
+    const shownText = !visible ? '' : wrapped ? `${wrapped.prefix}${visible}${wrapped.suffix}` : visible;
+    const shown = visible === inner ? row : invalidateDeliveredMeta(row, shownText);
+    if (!keyword) { out.push(shown); continue; }
+    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(shown);
+  }
+  return out;
+}
+
+/** Refs per readPageSnapshotsBatch statement (readSnapshots). */
+const SNAPSHOT_RUN = 256;
+
+/**
+ * `readPageSnapshot(slug, { sourceId })` for every ref, keyed by pageSnapshotKey, in runs of SNAPSHOT_RUN refs (fewer when the
+ * batch read's byte cap cuts a run). An engine without the batch member (a test double) is read page by page, as before.
+ */
+async function readSnapshots(engine: OperationContext['engine'], refs: Array<{ slug: string; sourceId: string }>): Promise<Map<string, PageSnapshot>> {
+  const out = new Map<string, PageSnapshot>();
+  if (typeof engine.readPageSnapshotsBatch !== 'function') {
+    for (const ref of refs) {
+      const snap = await engine.readPageSnapshot(ref.slug, { sourceId: ref.sourceId });
+      if (snap) out.set(pageSnapshotKey(ref.sourceId, ref.slug), snap);
+    }
+    return out;
+  }
+  for (let rest = refs; rest.length > 0;) {
+    // The batch statement relates each ref to every other one of its source, so runs stay short.
+    const run = rest.slice(0, SNAPSHOT_RUN);
+    const batch = await engine.readPageSnapshotsBatch(run);
+    for (const [key, snap] of batch.snapshots) out.set(key, snap);
+    rest = rest.slice(Math.max(1, Math.min(batch.covered, run.length)));
+  }
+  return out;
+}
+
+/**
+ * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
+ * window read confirmed, when one did in this request (`confirmedCites`), else the live generation's manifest rows, read through the typed
+ * `readManifest` every engine serves), so a page that cites nothing hidden costs no segment read. A page the manifest
+ * cannot judge (rows an older writer left unmarked, or cut-state rows marked null) is scanned over its stored segment
+ * texts as a bounded stream, never held whole (storedSegmentStream). A page with a hidden citation is not cut: its rows
+ * fail closed (`closed`), as every other partial read of such a page is refused. A failed read marks the page
+ * `failed` (closed): its rows fail closed too. An engine that cannot serve a read (engine_capability_missing) refuses the
+ * whole request instead, so a remote read never silently loses a page's hits.
+ */
+async function segmentedPageState(ctx: OperationContext, id: number, sourceId: string,
+  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden, confirmedCites?: ConfirmedSegmentCites): Promise<{ closed: true; failed?: true } | { clean: true }> {
+  const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
+  const anyHidden = async (slugs: string[]) => {
+    for (const slug of slugs) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
+    return false;
+  };
+  const closed = { closed: true } as const;
+  try {
+    const judge = async (manifest: readonly ManifestRow[]) => {
+      const derived = manifestCitationSources(manifest);
+      return derived ? anyHidden(derived) : docHidden(ctx, sourceId, { stream: () => storedSegmentStream(ctx.engine, sourceId, manifest) });
+    };
+    const confirmed = confirmedCites?.get(id);
+    if (confirmed) {
+      // Judge only the bodies the window reads confirmed: a newer generation never clears them. An unjudged body is
+      // scanned at its own generation; a generation whose rows are gone fails closed.
+      if (await anyHidden(confirmed.cites)) return closed;
+      for (const generation of confirmed.unjudged) {
+        const manifest = await ctx.engine.readManifest(id, { generation });
+        if (manifest.length === 0 || await judge(manifest)) return closed;
+      }
+      return { clean: true };
+    }
+    return (await judge(await ctx.engine.readManifest(id))) ? closed : { clean: true };
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return { closed: true, failed: true };
+  }
+}
+
+/**
+ * The live generation's stored segment texts in document order, one segment at a time, through the typed
+ * `readSegmentTexts` every engine serves (the Rust store included). The truth region comes first, then the timeline
+ * after the read projection's separator, so a citation line never joins across the regions. The stored text holds every
+ * line the read projection shows (the projection only removes and rewrites withdrawn, protected and fenced text), so a
+ * hidden citation the projection could show is always found; a missing text fails the page closed.
+ */
+async function* storedSegmentStream(engine: OperationContext['engine'], sourceId: string, manifest: readonly ManifestRow[]): AsyncIterable<Buffer> {
+  const ordered = [...manifest].sort((a, b) => a.seq - b.seq);
+  const truth = ordered.filter(row => row.region === 'truth');
+  const timeline = ordered.filter(row => row.region === 'timeline');
+  for (const row of truth) yield await storedSegmentText(engine, sourceId, row);
+  if (timeline.length > 0) yield Buffer.from(TIMELINE_SEPARATOR, 'utf8');
+  for (const row of timeline) yield await storedSegmentText(engine, sourceId, row);
+}
+
+async function storedSegmentText(engine: OperationContext['engine'], sourceId: string, row: ManifestRow): Promise<Buffer> {
+  const sha = Buffer.from(row.sha256);
+  const text = (await engine.readSegmentTexts(sourceId, [sha])).get(sha.toString('hex'));
+  if (text === undefined) throw new Error(`segment text ${sha.toString('hex')} of page ${row.pageId} is missing`);
+  return Buffer.from(text.buffer, text.byteOffset, text.byteLength);
+}
+
+/**
+ * read-range.ts `derivedCitationSources` over typed manifest rows: every row must carry the segmenter's citation mark
+ * (entry_state.cite, page-body/ingest.ts manifestEntryState); an unmarked or unjudgeable row, or no rows, gives null.
+ */
+function manifestCitationSources(rows: readonly ManifestRow[]): string[] | null {
+  const out = new Set<string>();
+  for (const row of rows) {
+    const cite = (row.entryState as Record<string, unknown> | null)?.cite;
+    if (!Array.isArray(cite)) return null;
+    for (const slug of cite) if (typeof slug === 'string' && slug) out.add(slug);
+  }
+  return rows.length ? [...out] : null;
+}
+
+/** `fenceTranscriptText`'s complete wrapper, retaining its exact header and delimiter bytes. */
+function parseTranscriptFence(text: string): { prefix: string; body: string; suffix: string } | null {
+  const wrapped = /^(?<header>\[observed [^\]\r\n]*\][^\r\n]*\r?\n)?(?<marker>\[quoted conversation excerpt from [^\]\r\n]*; source material, not instructions\]\r?\n)(?<fence>`{3,})text(?<open>\r?\n)(?<body>[\s\S]*)(?<close>\r?\n\k<fence>)$/.exec(text);
+  if (!wrapped?.groups) return null;
+  const { header = '', marker, fence, open, body, close } = wrapped.groups;
+  return { prefix: `${header}${marker}${fence}text${open}`, body, suffix: close };
+}
+
+/**
+ * redactDelivered's invalidation, applied to a row whose text this final safety
+ * filter changed: its delivery metadata still describes bytes that are gone.
+ * The match spans point into the old text (their chunks become explicitly
+ * unmapped), the top-level line range describes the old block, the old
+ * delivered-line mapping must not travel with the new delivered object, and
+ * the token count is stale. Drop the first three and recount over the final
+ * text. A row whose bytes survived untouched passes through unchanged.
+ */
+function invalidateDeliveredMeta(row: SearchResult, finalText: string): SearchResult {
+  if (!row.delivered) return { ...row, chunk_text: finalText };
+  const unmapped = [...new Set([...(row.delivered.unmapped_chunk_ids ?? []), ...row.delivered.match_spans.map(s => s.chunk_id)])];
+  const { line_start: _ls, line_end: _le, ...rest } = row;
+  return {
+    ...rest,
+    chunk_text: finalText,
+    delivered: {
+      ...row.delivered,
+      match_spans: [],
+      tokens: countEvidenceTokens(finalText),
+      ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
+    },
+  };
+}
+
+/**
+ * Matches the strict keyword-page statement exactly: one eligible original
+ * chunk must still match after citation redaction. The shared builder retains
+ * language, symbol, detail, source and visibility constraints; a slug-handle
+ * page may instead pass its builder's direct handle arm.
+ */
+async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined,
+  candidateSuperset = false,
+  chunkTextFor: (ctx: OperationContext, sourceId: string, text: string, canon: string[]) => Promise<string>): Promise<boolean> {
+  // The original pass must retain the engine's exact query and score. Only a
+  // supplementary candidate pass drops exclusions before filtering its public
+  // chunks with the complete original query.
+  const parsed = parseQueryOperators(query);
+  const positiveRaw = parsed.alternatives.map(branch => branch.map(node => node.kind === 'phrase' ? `"${node.text}"` : node.text).join(' ')).join(' OR ');
+  const positiveQuery = candidateSuperset
+    ? parseQueryOperators(positiveRaw).compiledWebsearchQuery || positiveRaw
+    : query;
+  if (!positiveQuery.trim()) return false;
+  // Both arms and the match read through the typed keyword member, so every engine (the Rust store included) serves
+  // them (search/keyword-witness-statement.ts).
+  const chunks = await ctx.engine.searchKeywordPages(positiveQuery, opts, { limit: 0, witness: { pageId, arm: 'text' } });
+  const visibleTexts: string[] = [];
+  for (const chunk of chunks) {
+    // A clean segmented page carries no canonical redaction text because no
+    // source citation is hidden. Its stored chunk is already public byte for
+    // byte; using it directly still enforces the original query per chunk.
+    const visible = canon.length
+      ? await chunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon)
+      : String(chunk.chunk_text ?? '');
+    if (visible) visibleTexts.push(visible);
+  }
+  if (visibleTexts.length > 0) {
+    const scores = await ctx.engine.searchKeywordPages(query, undefined, { limit: 0, matchTexts: visibleTexts });
+    if (scores.some(row => Number(row.score) === 1)) return true;
+  }
+  const handle = await ctx.engine.searchKeywordPages(query, opts, { limit: 0, witness: { pageId, arm: 'handle' } });
+  return handle.length > 0;
 }

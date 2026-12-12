@@ -3,6 +3,7 @@
  * Each stage reads the resolved request (HybridRequest, request.ts) and
  * writes its per-request accumulators only as `req.<field>`.
  */
+import { markLexicalRetrieval } from '../retrieval-provenance.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { LexicalArms } from './arms.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
@@ -225,6 +226,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
   // GST-2786: a fault in the fill's own stages or checks withholds the fill; the page keeps the rows it had without it.
   let judged: SearchResult[] | null;
   try {
+    markLexicalRetrieval(candidates, req.operators?.compiledOrFallbackQuery ?? req.lexicalQuery ?? query, 'body', searchOpts);
     markKeywordHits(candidates);
     const staged = await keylessRowStages(req, { ...lexical, keywordResults: candidates, titleResults: [] }, [], postFusionOpts, pool);
     let ceiling = Math.min(Infinity, ...pool.map(r => r.score).filter(Number.isFinite));

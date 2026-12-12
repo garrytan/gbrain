@@ -1401,6 +1401,8 @@ export interface SearchOpts extends PageReadPolicy {
   recallProbes?: boolean;
   /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
   orFill?: boolean;
+  /** A remote caller's view of keyword rows: every keyword decision is taken on the rows it returns (search/visible-keyword.ts). Unset for local callers. */
+  visibleKeyword?: import('./search/visible-keyword.ts').VisibleKeyword;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
   keywordTimeoutCache?: boolean;
   /** Keyword `score` query (websearch syntax) while `query` decides the matches (alias fan-out); ignored on the CJK path. */
@@ -1791,6 +1793,10 @@ export interface TimelineInput {
 
 export interface TimelineOpts extends PageReadScope {
   limit?: number;
+  /** A remote read drops an entry whose free-text source names a page this caller cannot read, before the limit. */
+  hideSourceMentions?: 'read' | 'access';
+  /** With hideSourceMentions: the caller's trust floor a cited page must meet for its mention to stay visible. */
+  sourceMentionFloor?: import('./trust/tier.ts').TrustTier;
   /** #5575 read eligibility (eligibility/sql.ts) for read ops. */
   eligibility?: import('./eligibility/policy.ts').ReadEligibility;
   after?: string;
@@ -1829,6 +1835,10 @@ export interface ChronicleTimelineRow {
 }
 
 export interface ChronicleTimelineOpts extends PageReadScope {
+  /** As TimelineOpts.hideSourceMentions: a hidden source mention never consumes the limit. */
+  hideSourceMentions?: 'read' | 'access';
+  /** With hideSourceMentions: the caller's trust floor a cited page must meet for its mention to stay visible. */
+  sourceMentionFloor?: import('./trust/tier.ts').TrustTier;
   /** getTimelineForDate: expand to the ISO week (Mon–Sun) containing `date`. */
   week?: boolean;
   /** getSince: filter event projections by `event.kind`. */
@@ -1839,15 +1849,8 @@ export interface ChronicleTimelineOpts extends PageReadScope {
   sourceIds?: string[];
 }
 
-export interface LastSeenResult {
-  entity_slug: string;
-  /** Most recent timeline date the entity appears in (own page or an event's who). NULL if never. */
-  last_date: string | null;
-  /** The most recent event page slug involving the entity, if the last hit was an event. */
-  last_event_slug: string | null;
-  /** Whole days between last_date and `asof` (default today). NULL when last_date is NULL. */
-  days_ago: number | null;
-}
+// LastSeenOpts/LastSeenResult live in types-last-seen.ts (module-size ratchet split; same shape, re-exported).
+export type { LastSeenOpts, LastSeenResult } from './types-last-seen.ts';
 
 // v0.42.x — Life Chronicle (#2390) per-entity ontology (rides the `facts` table).
 // An observation is a sourced, confidence-weighted, bi-temporal claim that an

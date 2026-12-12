@@ -13,16 +13,19 @@ import type { TimelineBatchInput } from '../engine.ts';
 import type {
   PageReadScope,
   TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
+  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenOpts, LastSeenResult,
 } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildTimelineRows } from '../batch-rows.ts';
 import { finalizeLastSeen } from '../chronicle/last-seen.ts';
-import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, rederiveHiddenSql, trustFloorSql } from '../eligibility/sql.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
+import { guestSourceSql } from '../guests/note.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
 export async function addTimelineEntry(
@@ -90,6 +93,36 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
   }
 
 
+/** The prefix of a Life Chronicle row's source; the rest is its event page's slug (citation-source.ts reads it alike). */
+const CHRONICLE_EVENT_SOURCE = 'life-chronicle:event:';
+const withoutChroniclePrefixSql = (text: string) =>
+  `CASE WHEN ${text} LIKE '${CHRONICLE_EVENT_SOURCE}%' THEN substr(${text}, ${CHRONICLE_EVENT_SOURCE.length + 1}) ELSE ${text} END`;
+
+/**
+ * citationSourceHidden's answer for an entry's free-text `source`, in the WHERE clause so a hidden mention never
+ * consumes the LIMIT. An empty source, and a bare word as written (no '/' once a Life Chronicle prefix is dropped),
+ * stay visible. A path stays visible only when it names, after one `slug_aliases` hop in its own page's source (as
+ * resolveSlugWithAlias), a live page that passes `part` of the caller's page policy, is not quarantined, awaits no
+ * re-derive and meets the caller's trust floor (a guest source's page reads as `external_untrusted`). So an unreadable page and a missing one answer alike.
+ */
+function sourceMentionVisibleSql(part: 'read' | 'access', floor: TrustTier | undefined): string {
+  const resolved = `COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.alias_slug = te.source ORDER BY a.id LIMIT 1), te.source)`;
+  return `(COALESCE(te.source, '') = '' OR strpos(${withoutChroniclePrefixSql('te.source')}, '/') = 0
+    OR EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = p.source_id
+      AND sp.slug = (SELECT ${withoutChroniclePrefixSql('sm.slug')} FROM (SELECT ${resolved} AS slug) sm)
+      AND sp.deleted_at IS NULL
+      AND ${part === 'access' ? callerAccessAllowedSql('sp') : privatePagesFilterForCaller('sp')}
+      AND COALESCE(jsonb_typeof(sp.frontmatter -> '${QUARANTINE_KEY}'), 'null') = 'null'
+      AND ${rederiveHiddenSql('pages', 'sp')}
+      AND ${trustFloorSql('sp', floor)}${guestBelowFloorSql(floor)}))`;
+}
+
+/** loadPageTrust reads a guest source's page as `external_untrusted`, the lowest tier, so any higher floor hides it. */
+function guestBelowFloorSql(floor: TrustTier | undefined): string {
+  if (!floor || floor === 'external_untrusted') return '';
+  return `\n      AND NOT EXISTS (SELECT 1 FROM sources sg WHERE sg.id = sp.source_id AND ${guestSourceSql('sg.config', 'sg.id')})`;
+}
+
 export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
     const limit = opts?.limit || 100;
     // #2200 (D5A): collapse the former 8-branch (sourceId × after × before)
@@ -119,6 +152,7 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
     const rows = (await exec.run(sqlFragment`
       SELECT te.* FROM ${pagesJoin}
       WHERE p.slug = ${slug} ${sourceCond} ${afterCond} ${beforeCond}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions, opts.sourceMentionFloor)}`) : sqlFragment``}
         ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
           AND ${privateTimelineEventFilterForCaller('te')}`) : sqlFragment``}
         AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
@@ -159,6 +193,7 @@ export async function getTimelineForDate(exec: LegacyUnscopedRead, date: string,
       JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
       LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
       WHERE te.date >= ${lower} AND te.date <= ${upper}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions, opts.sourceMentionFloor)}`) : sqlFragment``}
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
         ${chronicleSourceCond(opts)}
@@ -181,6 +216,7 @@ export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: Ch
       JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
       LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
       WHERE te.date >= ${date}::date
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions, opts.sourceMentionFloor)}`) : sqlFragment``}
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
         ${kindCond}
@@ -191,7 +227,7 @@ export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: Ch
   }
 
 
-export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
+export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: ChronicleTimelineOpts & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 50;
     const target = opts?.date ? sqlFragment`${opts.date}::date` : sqlFragment`current_date`;
     const rows = (await exec.run(sqlFragment`
@@ -204,6 +240,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScop
       JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
       LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
       WHERE EXTRACT(MONTH FROM te.date) = EXTRACT(MONTH FROM ${target})
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions, opts.sourceMentionFloor)}`) : sqlFragment``}
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND EXTRACT(DAY FROM te.date) = EXTRACT(DAY FROM ${target})
         AND te.date < ${target}
@@ -215,7 +252,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScop
   }
 
 
-export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
+export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: LastSeenOpts): Promise<LastSeenResult> {
     // "Seen" = the entity's own page has a timeline row, OR an event's `who`
     // array references the entity: the exact slug, or a wikilink to exactly
     // that slug ([[slug]] / [[slug|label]]). Never a substring — a slug that
@@ -236,6 +273,7 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
       JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
       LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
       WHERE (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions, opts.sourceMentionFloor)}`) : sqlFragment``}
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND te.date <= ${seenThrough}
         AND (

@@ -318,6 +318,8 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
       async getConfig() {
         return null;
       },
+      // The typed hidden-page read the raw stub answered with no rows: the page is not hidden from this caller.
+      async readPageHiddenFromCaller() { return false; },
     } as unknown as BrainEngine;
   }
 
@@ -379,6 +381,8 @@ describe('mutation-time deletion race reclassification (#4109)', () => {
         throw new PageMissingError('addLink', 'to', 'topics/race-restored', WRITE_SRC);
       },
       async executeRaw(sql: string) { return sql.includes('FROM persistence_brain') ? [{ enabled: false }] : []; }, // explicitly unmanaged fixture (#6482: one well-formed row)
+      // The typed hidden-page read the raw stub answered with no rows: the page is not hidden from this caller.
+      async readPageHiddenFromCaller() { return false; },
     } as unknown as BrainEngine;
     const result = await dispatchToolCall(eng, 'add_link', {
       from: 'topics/race-from',

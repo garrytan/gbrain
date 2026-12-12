@@ -304,6 +304,8 @@ export async function resolveHybridRequest(
     // hybrid hot path.
     excludePrivate: opts?.excludePrivate,
     requireSafeChunks: opts?.requireSafeChunks,
+    // A remote caller's view of keyword rows: the keyword arms judge their rows through it (search/visible-keyword.ts).
+    visibleKeyword: opts?.visibleKeyword,
     // #5575 — the read floor and proactive activation control, same leak
     // class: dropping them would return rows below a connection's floor.
     minTrust: opts?.minTrust,

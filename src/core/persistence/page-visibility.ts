@@ -3,11 +3,11 @@ import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelled
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+import { folderAccessForAll, memberIdentityFor, remoteCallerAccess, resolveAudienceIdentities } from '../access/caller.ts';
 import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
-import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { attestedCallerAccess, parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
@@ -15,6 +15,8 @@ import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
+import { storedMinTrust, type TrustTier } from '../trust/tier.ts';
+import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
@@ -211,6 +213,11 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
   return await resolveExcludePrivatePages(engine, true) ? privatePagesFilterForCaller(pageAlias) : callerAccessAllowedSql(pageAlias);
 }
 
+/** Which part of the page policy remoteReadPolicySql applies, for the typed visibility reads. */
+export async function remoteReadPolicyPart(engine: BrainEngine): Promise<'read' | 'access'> {
+  return await resolveExcludePrivatePages(engine, true) ? 'read' : 'access';
+}
+
 /**
  * Whether an existing page is hidden from the current remote caller (never for a trusted local caller). GBRA-431: the
  * full read policy, so a `visibility: private` page answers like a missing one as well as a page whose readers omit
@@ -218,9 +225,7 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
   if (remote === false) return false;
-  const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
-  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
-  return rows.length > 0;
+  return engine.readPageHiddenFromCaller(sourceId, slug, { policy: memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine) });
 }
 
 /**
@@ -350,6 +355,61 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   if (audience !== undefined && !(Array.isArray(audience) && audience.length === 1)) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
+}
+
+/**
+ * The read view of a queued remote write's caller, reconstructed from its durable authority, for the hidden-citation
+ * and tail guards only. Preparation runs outside the request's AsyncLocalStorage scope, and those guards must judge a
+ * citation exactly as the writer's own get_page judged it, or a writer that read a citation verbatim is refused for
+ * saving it back. So the view is built the way dispatch builds a read's: as a non-mutating call (the owner's read
+ * lineage, and a member's under access.members_read_lineage) with the private-page sources the credential's grant
+ * reads now. Grants are read live, so a narrowed grant or a revoked credential narrows the view. Never use it to
+ * decide whether the write itself is allowed.
+ */
+export async function storedWriterCallerAccess(engine: BrainEngine, authority: WriteAuthority) {
+  if (!authority.remote) return {};
+  // The connection's trust floor, read live so a floor raised after the write was queued still holds: an OAuth client's
+  // row or a legacy token's row, as the request read it. It also holds over an attested actor's record, as dispatch adds
+  // it there. A revoked or missing token takes the strictest floor; a failed read throws, since dropping the floor would
+  // let a citation check pass text the floor hides.
+  const minTrust = await storedPrincipalMinTrust(engine, authority.principal);
+  const floor = minTrust ? { minTrust } : {};
+  if (authority.actingFor && !Array.isArray(authority.actingFor)) {
+    const actor = parseStoredActor(authority.actingFor);
+    if (!actor) return floor;
+    const identity = await storedActorIdentity(engine, authority.principal, actor, authority.attestedOp);
+    return { ...(await attestedCallerAccess(engine, actor, identity)), ...floor };
+  }
+  const principal = authority.principal.kind === 'oauth_client' || authority.principal.kind === 'legacy_token'
+    ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
+  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...floor } : undefined,
+    await storedPrivatePagesSources(engine, authority.principal), authority.principal.kind === 'local_stdio' ? 'stdio' : 'http',
+    authority.actingFor as AudiencePrincipal[] | undefined, authority.stdioMember, true);
+}
+
+/**
+ * The sources whose private pages a stored writer's credential reads now (private_pages: granted_sources), as the
+ * HTTP transport gives a read: a live token's or OAuth client's grant. A revoked token, a deleted client, an id that
+ * names no row and every other principal read nothing private.
+ */
+async function storedPrivatePagesSources(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<string[]> {
+  if (principal.kind === 'legacy_token') {
+    const row = TOKEN_ID_RE.test(principal.id) ? await engine.readAccessTokenMemberGrant(principal.id, { lock: false }) : undefined;
+    return row ? privatePagesSources(grantFromTokenRow(row)) : [];
+  }
+  if (principal.kind !== 'oauth_client') return [];
+  const client = await engine.readOauthClient(principal.id);
+  return client && client.deleted_at == null ? privatePagesSources(grantFromClient(grantFromRow(client as unknown as Record<string, unknown>))) : [];
+}
+
+const TOKEN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function storedPrincipalMinTrust(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<TrustTier | undefined> {
+  if (principal.kind === 'oauth_client') return storedMinTrust((await engine.readOauthClient(principal.id))?.min_trust);
+  if (principal.kind !== 'legacy_token') return undefined;
+  // An id that is not a UUID names no token row (the read would fail its cast): the strictest floor, as for a missing row.
+  const row = TOKEN_ID_RE.test(principal.id) ? await engine.readActiveAccessTokenGrant(principal.id, 'min_trust') : null;
+  return row ? storedMinTrust(row.value) : 'user_confirmed';
 }
 
 /**

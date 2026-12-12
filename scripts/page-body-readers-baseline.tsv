@@ -438,6 +438,7 @@ src/core/ops/attribution.ts	rowTarget	field	NONE	not the page body: timeline ent
 src/core/ops/claims.ts	check_claims	field	STREAM	skips a segmented page (allowed-claims facts pages are small and inline); a segmented one moves to the segment reader
 src/core/ops/extraction.ts	reviewDecision	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body (withoutBody) for an edit_page head edit; the body is never read
 src/core/ops/get-page-body.ts	bodyBytes	field	META	
+src/core/ops/get-page-body.ts	bodyCitesHiddenFor	field	INLINE	room citation mark: inline pages only (get_page refuses a segmented page whole, and the segmented partial read passes no citation check)
 src/core/ops/get-page-body.ts	bodyStripsFor	field	INLINE	GST-3058 room mark: inline pages only (get_page refuses a segmented page whole; a segmented markdown view goes through segmentedBodyStrips)
 src/core/ops/get-page-body.ts	editTarget	field	INLINE	inline branch only (a segmented page maps through the window's segment units); regions read whole within the segmented threshold
 src/core/ops/get-page-body.ts	readPartialBody	call:serializePageToMarkdown	SEGW	
@@ -450,6 +451,7 @@ src/core/ops/household.ts	replaceHouseholdRecords	field	SEGW	household record wr
 src/core/ops/household.ts	serializeRecord	call:serializeMarkdown	SEGW	household record writer (GST-3825 H1): rewrites the whole small record or subject page under its revision; asserts the page is inline (assertInlineBody) and refuses a segmented one
 src/core/ops/known-as-of.ts	getVersionsKnownAsOf	field	STREAM	known_as_of read: a segmented version or page returns body segmented with body_ref (window read via get_page version_id), never a body string; inline bodies only
 src/core/ops/known-as-of.ts	intervalView	field	STREAM	known_as_of read: a segmented version or page returns body segmented with body_ref (window read via get_page version_id), never a body string; inline bodies only
+src/core/ops/known-as-of.ts	storedBodyCitesHidden	field	INLINE	room citation mark for a known_as_of interval the caller is not handed whole: an inline interval is judged on its stored text; a segmented interval goes through segmentedGenerationCitesHiddenFor (segment reader)
 src/core/ops/pages.ts	stripPrivacyFencesForRemoteReader	field	STREAM	segmented page: getter throws page_body_segmented
 src/core/ops/valid-time-read.ts	bodyKey	sql	META	body identity in SQL only: md5 over an inline row's body columns, content_hash for a segmented row (its body columns are NULL); no text leaves the database
 src/core/ops/valid-time-read.ts	editionView	call:pageDocument	INLINE	inline editions only; a segmented edition is windowed through openSegmentedBody / segmentedReadDocument
@@ -587,7 +589,9 @@ src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a seg
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-edit.ts	applyPageEdits	call:serializePageToMarkdown	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
+src/core/persistence/page-edit.ts	applyPageSectionEdit	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body to find where the truth starts; no page body is read
 src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
+src/core/persistence/page-edit.ts	hiddenUnitsIn	field	SEGW	re-reads the finished inline body exactly as get_page splits it; it runs only on the whole-body path, a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	assertSegmentedFencesCompile	field	NONE	the fields hold only the stored fence text laid out at its lines (scanCanonicalFences input); no page body is read
 src/core/persistence/page-edit.ts	pageSegments	call:serializePageToMarkdown	SEGW	
 src/core/persistence/page-edit.ts	pageSegments	field	SEGW	
@@ -833,3 +837,10 @@ src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
+src/core/ops/chunk-window.ts	pageState	field	INLINE	chunk visibility reads the inline body once per page for a remote caller (moved from get_chunks in chunks.ts with the chunk paging); a segmented page is scanned through its segment stream (segmentedDocHidden) or refused (body_hidden_citation)
+src/core/ops/get-page-body.ts	aroundChunk	field	INLINE	the around-chunk fallback checks the chunk against the caller-visible inline body only after the stored span and unique-text match fail; segmented pages were refused earlier with body_hidden_citation
+src/core/ops/search-exact.ts	withoutHiddenExactSnippets	field	INLINE	exact-snippet visibility reads the inline body once per page for a remote caller; a segmented match is dropped by its segment-stream scan (segmentedDocHidden) before any body string is read
+src/core/page-body/tail-digest.ts	tailCitationSeed	sql	STREAM	segmented tail digest: replays the region prefix from the tail row's entry_state when the derived citation mark is missing (an older build or a long line cut)
+src/core/page-body/tail-digest.ts	tailCitationSeed	field	STREAM	segmented tail digest: replays the region prefix from the tail row's entry_state when the derived citation mark is missing (an older build or a long line cut)
+src/core/persistence/page-edit.ts	hiddenEditSources	field	SEGW	the caller's edit view names a page's citation sources on the whole-body path; a segmented page takes prepareSegmentedEditMutation first, else materializes within PAGE_MAX_BYTES
+src/core/search/evidence.ts	withoutHiddenCitationHits	field	INLINE	row visibility reads the inline body once per page (visible canon) for a remote caller; a segmented page is answered from its segment-stream scan (segmentedDocHidden) without a body string

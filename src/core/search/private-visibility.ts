@@ -26,6 +26,7 @@ import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbe
 import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
 import { isValidSourceId } from '../source-id.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { ACCESS_ID_RE, hasReaders, MEMBER_PAGE_PREFIX, normalizePrincipal, readersAllow, validIdentity } from '../access/principals.ts';
 import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/folder-rules.ts';
@@ -397,6 +398,8 @@ export interface CallerAccess {
    */
   labelledOnly: boolean;
   applyRemoteReadPolicy: boolean;
+  /** The connection's trust floor (its credential's min_trust), carried so a citation's hide check applies get_page's floor; unset outside a floored remote request. */
+  minTrust?: TrustTier;
   restricted: boolean;
   /** The fresh remote policy (readRemotePolicyNow) a remote request read when it started; null outside one. */
   remotePolicy: RemotePolicy | null;
@@ -439,6 +442,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
       access.audienceKindMembers ?? (fresh ? [] : base.audienceKindMembers)),
     labelledOnly: access.labelledOnly ?? (fresh ? false : base.labelledOnly),
     applyRemoteReadPolicy: access.applyRemoteReadPolicy ?? base.applyRemoteReadPolicy,
+    ...((access.minTrust ?? (fresh ? undefined : base.minTrust)) ? { minTrust: access.minTrust ?? base.minTrust } : {}),
     restricted: access.restricted ?? base.restricted,
     remotePolicy: access.remotePolicy ?? base.remotePolicy,
     ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true),

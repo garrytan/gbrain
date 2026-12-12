@@ -530,7 +530,7 @@ describe('a remote MCP read on a brain with members: a non-owner caller sees no 
       expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read, reason: r.reason }))).toEqual([
         { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
         { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
-        { op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: 'timeline:folder_rules_unseeded' },
+        { op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: 'timeline_source_mentions:folder_rules_unseeded' },
         // list_pages asks for list columns only (listColumnsOnly), which the store does not build yet: refused, not served.
         { op: 'listPages', outcome: 'capability_missing', private_read: true, reason: expect.any(String) },
       ]);
@@ -558,9 +558,11 @@ describe('a remote MCP read on a brain with members: a non-owner caller sees no 
       expect(await call(rig, 'get_timeline', { slug: ALICE_ONLY }, 'alice-example')).toContain('canaryaliceevent');
       expect(await call(rig, 'get_timeline', { slug: SECRET }, 'alice-example')).not.toContain('first event of');
       const rows = await rig.finish(2);
+      // A returned entry's path source gets the read check get_page applies; alice's entry carries the bare word
+      // 'meeting', a free-text label that is never hidden, so it adds no alias or page read: the same two rows as master.
       expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, reason: r.reason }))).toEqual([
-        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
-        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
+        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline_source_mentions:folder_rules_unseeded' },
+        { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline_source_mentions:folder_rules_unseeded' },
       ]);
     } finally { rig.cleanup(); }
   });

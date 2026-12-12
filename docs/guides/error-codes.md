@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1004 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1005 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -109,6 +109,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="benchmark_rule_check_bad_arg"></a>[`benchmark_rule_check_bad_arg`](../reference/error-codes-catalog.md#benchmark_rule_check_bad_arg) | caller | 1 | Benchmark rule check bad arg. |
 | <a id="benchmark_rule_check_malformed"></a>[`benchmark_rule_check_malformed`](../reference/error-codes-catalog.md#benchmark_rule_check_malformed) | caller | 1 | Benchmark rule check malformed. |
 | <a id="benchmark_rule_check_unknown_op"></a>[`benchmark_rule_check_unknown_op`](../reference/error-codes-catalog.md#benchmark_rule_check_unknown_op) | caller | 1 | Benchmark rule check unknown op. |
+| <a id="body_hidden_citation"></a>[`body_hidden_citation`](../reference/error-codes-catalog.md#body_hidden_citation) | caller | 1 | The page cites a page this connection cannot read, so its body text, chunk text and tail digest stay withheld. |
 | <a id="body_staging_expired"></a>[`body_staging_expired`](../reference/error-codes-catalog.md#body_staging_expired) | retryable | 1 | The staged body of a large-page write expired before it was published, so nothing was published. |
 | <a id="bootstrap_empty"></a>[`bootstrap_empty`](../reference/error-codes-catalog.md#bootstrap_empty) | caller | 1 | The benchmark bootstrap produced no tasks. |
 | <a id="bootstrap_pending_review"></a>[`bootstrap_pending_review`](../reference/error-codes-catalog.md#bootstrap_pending_review) | caller | 1 | The bootstrapped benchmark awaits human review. |

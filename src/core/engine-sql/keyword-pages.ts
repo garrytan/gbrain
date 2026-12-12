@@ -10,8 +10,9 @@
  */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
-import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordPageWindow } from '../search/keyword-statement.ts';
+import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, buildKeywordReadableScoreStatement, type KeywordPageWindow } from '../search/keyword-statement.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
+import { buildKeywordTextMatchStatement, buildKeywordWitnessStatement } from '../search/keyword-witness-statement.ts';
 
 /**
  * Engine session settings: Postgres bounds each read with a statement timeout and runs it at the keyword
@@ -45,6 +46,20 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
+  if (page.witness) {
+    const statement = buildKeywordWitnessStatement(query, opts, page.witness);
+    return statement ? (await scoped(async exec => (await exec.unsafe<{ chunk_id: unknown; chunk_text?: unknown }>(statement.sql, statement.params)).rows))
+      .map(r => ({ chunk_id: Number(r.chunk_id), ...(page.witness!.arm === 'text' ? { chunk_text: String(r.chunk_text ?? '') } : {}) }) as SearchResult) : [];
+  }
+  if (page.matchTexts) {
+    if (page.matchTexts.length === 0) return [];
+    const statement = buildKeywordTextMatchStatement(query, page.matchTexts);
+    return (await scoped(async exec => (await exec.unsafe<{ score: unknown }>(statement.sql, statement.params)).rows)).map(r => ({ score: Number(r.score) }) as SearchResult);
+  }
+  if (page.readable) {
+    const statement = buildKeywordReadableScoreStatement(query, opts, page.readable);
+    return statement ? (await scoped(async exec => (await exec.unsafe<{ chunk_id: unknown; score: unknown }>(statement.sql, statement.params)).rows)).map(r => ({ chunk_id: Number(r.chunk_id), score: Number(r.score) }) as SearchResult) : [];
+  }
   return readPages(scoped, buildKeywordPagesStatement(query, opts, page), dialect);
 }
 

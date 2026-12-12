@@ -416,6 +416,14 @@ export async function storePagePolicy(
   });
 }
 
+/** The page policy an entry's free-text source mention uses before a timeline LIMIT. */
+export async function storeSourceMentionPolicy(brain: StoreBrain, member: string, part: 'read' | 'access'): Promise<StorePrivacyPolicy> {
+  const policy = (await storePagePolicy(brain, member, true, await callerTiers(brain, true, CALLER_RECORD)))!;
+  // `access` is callerAccessAllowedSql: retain the caller identity/rules but
+  // omit the privacy conjunct that the normal page filter adds.
+  return part === 'access' ? { ...policy, entityPrivacy: false } : policy;
+}
+
 /** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
 export async function retirementHopPolicy(brain: StoreBrain | null | undefined, privacy: RetirementPrivacy, member = 'readRetirementHop'): Promise<StorePrivacyPolicy | undefined> {
   if (privacy === 'none') return undefined;
@@ -636,7 +644,7 @@ export const HYBRID_BAG_KEYS = [
   'onQueryEmbedding', '_telemetryCacheStatus', '_searchModeInput', 'limit', 'offset', 'onVectorPoolMeta', 'vectorLegacyGuard',
   'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn', 'autocut', 'type', 'types', 'where',
   'exclude_slugs', 'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase', 'embeddingColumn',
+  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'visibleKeyword', 'rankQuery', 'keywordPhrase', 'embeddingColumn',
   'afterDate', 'afterDateInclusive', 'beforeDate', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since',
   'until', 'tokenBudget', 'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals',
   'relationalRetrieval', 'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
