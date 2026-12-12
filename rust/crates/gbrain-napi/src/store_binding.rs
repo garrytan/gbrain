@@ -30,14 +30,22 @@ type Slot = Arc<Mutex<Option<Arc<Store>>>>;
 /// How long `close` waits for calls already running before it reports `store_io`.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
-/// The `Instant` of `at_ms`, milliseconds since the Unix epoch (a past time is now).
+/// The farthest ahead a deadline may be: ten years, the horizon `nativeDeadlineAt`
+/// (src/core/rust-engine/native-call-deadline.ts) gives every deadline the TypeScript paths send. A
+/// finite number past it (`Number.MAX_VALUE`) cannot become a `Duration` or an `Instant`: both
+/// panic, on the JavaScript thread outside the task panic boundary, which aborts the process. A cap
+/// that far away changes no real wait.
+const DEADLINE_HORIZON_MS: f64 = 10.0 * 365.0 * 86_400_000.0;
+
+/// The `Instant` of `at_ms`, milliseconds since the Unix epoch (a past time is now; a time more
+/// than `DEADLINE_HORIZON_MS` ahead is that far ahead).
 pub(crate) fn instant_at(at_ms: f64) -> Instant {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
     let ahead = if at_ms.is_finite() {
-        (at_ms - now_ms).max(0.0)
+        (at_ms - now_ms).clamp(0.0, DEADLINE_HORIZON_MS)
     } else {
         0.0
     };
@@ -510,5 +518,24 @@ impl Brain {
     #[napi]
     pub fn info<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, |store| Ok(store.info().clone()))
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_finite_deadline_is_capped_not_a_panic() {
+        let cap = Instant::now() + Duration::from_secs_f64(DEADLINE_HORIZON_MS / 1000.0);
+        for at in [f64::MAX, 1e300, 1e22, 1e19, 1e17] {
+            let instant = instant_at(at);
+            assert!(instant <= cap + Duration::from_secs(5), "{at}");
+            assert!(instant + Duration::from_secs(1) >= cap - Duration::from_secs(5), "{at}");
+        }
+        // A past, missing or non-finite deadline is now.
+        for at in [0.0, -1e300, f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            assert!(instant_at(at) <= Instant::now() + Duration::from_secs(1), "{at}");
+        }
     }
 }
