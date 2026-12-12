@@ -180,9 +180,11 @@ jobs:
             test/loop-members-request-abort.test.ts "$r"
           lane page-purge-text-sweep-parity "suite:the Rust store against PGLite" \
             test/page-purge-text-sweep-parity.test.ts "$r"
-          # The v0.14.0 and v0.28.0 migrations on each engine: every case, the Postgres and Rust ones included, must run.
+          # The v0.14.0 and v0.28.0 migrations and the takes file path on each engine: every case, the Postgres and Rust
+          # ones included, must run.
           lane migration-v0-14-engines all:5 test/migrations-v0_14_0-engines.serial.test.ts "$pg $r"
           lane migration-v0-28-engines all:6 test/migrations-v0_28_0-engines.serial.test.ts "$pg $r"
+          lane extract-takes-fs-refused-write all:3 test/extract-takes-fs-refused-write.test.ts "$pg $r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
           # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.
