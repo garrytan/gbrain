@@ -598,9 +598,9 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     expect(collect(served('served/engine.ts'), ts.isCallExpression).filter(call => code(call.expression) === 'connection.request').map(code).sort()).toEqual([
       "connection.request('call', `${member}.${prop}`, args, { txn: ref })",
       "connection.request('call', `brain.${prop}`, args, { txn: ref })",
-      // The transaction settings calls go to the innermost nested transaction (Astra M19); a txn call, like the others.
+      // Every forwarded transaction member goes to the innermost nested transaction when called from inside a nested
+      // callback (Astra M19, carbon C3); a txn call, like the others. lockPageKeys keeps its own txn call (it refuses there).
       "connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) })",
-      "connection.request('call', member, args, { txn: ref })",
       "connection.request('call', member, args, { txn: ref })",
       "connection.request('fn', SERVED_BRAIN_CALL, [prop, args])",
       "connection.request('fn', SERVED_STORE_CALL, [member, prop, args])",

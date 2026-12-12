@@ -346,7 +346,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       };
       let value: T;
       try {
-        value = await runInNestedCallback(engine, () => fn(asEngine(inner)));
+        value = await runInNestedCallback(engine, () => fn(asEngine(inner)), inner);
         // The callback caught a refused statement and returned: the savepoint is aborted, so it ends as a failed one.
         assertSavepointNotFailed(scope, depth);
       } catch (error) {

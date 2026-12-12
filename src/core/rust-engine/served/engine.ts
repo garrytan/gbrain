@@ -122,14 +122,13 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
             recordHeldPageKeys(held, (Array.isArray(args[0]) ? args[0] : []) as PageKey[]);
             return value;
           }
-        : member === 'applyTransactionSettings' || member === 'readTransactionSettings' || member === 'declarePersistence'
-          // From inside a nested callback the call runs inside that nested transaction, as on one connection; the server holds a call made on the enclosing one.
-          ? (...args: unknown[]) => connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) })
         : STORE_RETURNING_MEMBERS.has(member)
           ? () => servedStore(connection, member, ref)
         : route === 'refuse'
           ? () => Promise.reject(ownerIpcRefusal(member, 'reserved connections and engine callbacks do not cross the connection to the brain server'))
-          : (...args: unknown[]) => connection.request('call', member, args, { txn: ref });
+          // From inside a nested callback the call runs inside the innermost open nested transaction, as on one connection;
+          // the server holds a call made on the enclosing one until that nested transaction ends, which waits for this call.
+          : (...args: unknown[]) => connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) });
     Object.defineProperty(handle, member, { value, writable: true, configurable: true, enumerable: false });
   }
   Object.defineProperty(handle, '__servedTxRef', { value: ref, enumerable: false });

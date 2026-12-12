@@ -10,6 +10,8 @@
  *  - A savepoint ends only after the calls made on its own clone have settled, so a write still pending when the
  *    nested transaction's callback ends is rolled back or kept with it, never written into its parent afterwards.
  *
+ * A call made through an enclosing clone from inside a nested callback is that nested transaction's (runServedCall).
+ *
  * Reads and the transaction-control members (`OWN_ORDER`) do not wait: they write nothing a savepoint could lose, or,
  * for the derived-link writes, they write only inside their own savepoint, which keeps the order above. A nested
  * `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
@@ -17,7 +19,7 @@
 import type { RustTransactionScope } from '../rust-engine.ts';
 import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
-import { insideNestedCallback } from './nested-callback.ts';
+import { innermostNestedChild, insideNestedCallback } from './nested-callback.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
 export interface CloneCalls {
@@ -77,8 +79,12 @@ async function until(calls: CloneCalls, done: () => boolean): Promise<void> {
  * counts the call from here and, for a write, first waits for the clone's pending nested transactions.
  */
 export function runServedCall<T>(engine: object, member: string, call: () => Promise<T>): Promise<T> {
-  const clone = cloneOf(engine);
-  if (!clone || member === 'transaction' || member === 'transactionDirect') return call();
+  const own = cloneOf(engine);
+  if (!own || member === 'transaction' || member === 'transactionDirect') return call();
+  // From inside a nested callback a call through this enclosing clone runs inside the innermost open nested transaction, as a
+  // statement on one connection does: it is counted, and waits, on that nested transaction's clone, never for the nested
+  // transaction that is waiting for it.
+  const clone = (insideNestedCallback(engine) ? cloneOf((innermostNestedChild(engine) ?? {}) as object) : null) ?? own;
   // A transaction a refused statement aborted refuses every call until its savepoint is rolled back (failed-statement.ts).
   try { if (clone._txScope) assertNotFailed(clone._txScope); } catch (error) { return Promise.reject(error); }
   return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call, HELD_WHILE_NESTED.has(member) && !insideNestedCallback(engine));
