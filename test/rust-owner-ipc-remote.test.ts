@@ -21,6 +21,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { serveOwnerEngine, type OwnerEngineServer } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { OWNER_IPC_LOCAL_ONLY_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
 import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { isRemoteCaller, withRemoteCaller } from '../src/core/remote-caller.ts';
 import { currentSubmissionAuthority, withSubmissionAuthority, APPLICATION_AUTHORITY, type SubmissionAuthority } from '../src/core/minions/submission-authority.ts';
@@ -55,6 +56,7 @@ beforeAll(async () => {
     listLocalWriters: async () => { ran.push('listLocalWriters'); return []; },
     readSourcesNotReadable: async () => { ran.push('readSourcesNotReadable'); return false; },
     importFromContent: async () => { ran.push('importFromContent'); return {}; },
+    getLatestCalibrationProfile: async () => { ran.push('getLatestCalibrationProfile'); return null; },
   } as unknown as BrainEngine;
   server = (await serveOwnerEngine(owner, join(dir, 'owner.sock'), {
     wholeOperations: { importFromContent: async () => { ran.push('fn:importFromContent'); return { ok: true }; } },
@@ -149,6 +151,18 @@ describe('a client of the owner, for a remote caller', () => {
     expect(ran).toEqual([]);
     expect(await withRemoteCaller(false, () => client.listLocalWriters!({ before: null, limit: 2 }))).toEqual([]);
     expect(ran).toEqual(['listLocalWriters']);
+  });
+
+  // Value: protects=a remote get_calibration_profile on a Rust brain reaches the owner, as the read-scoped op allows;
+  // fails_when=the read is on the local-only list or missing from the remote read list, so the client refuses it with
+  // engine_capability_missing before it is sent; why_new=part9-412/414, the read became served without a remote route;
+  // seam=a recording owner on the real socket; no_claim=the profile row parity (calibration-profiles-direct covers it)
+  test('the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer', async () => {
+    ran.length = 0;
+    expect(OWNER_IPC_REMOTE_READS.has('getLatestCalibrationProfile')).toBe(true);
+    expect(OWNER_IPC_LOCAL_ONLY_READS.has('getLatestCalibrationProfile')).toBe(false);
+    expect(await withRemoteCaller(true, () => client.getLatestCalibrationProfile!({ holder: 'world', sourceId: 'default' }))).toBeNull();
+    expect(ran).toEqual(['getLatestCalibrationProfile']);
   });
 
   test('a read is sent and answered', async () => {
@@ -285,6 +299,9 @@ describe('a real Rust owner and client', () => {
       expect(remote[1]).toMatchObject({ present: [true] });
       expect(remote[3]).toEqual([{ source_id: 'default', slug: 'ipc/live', status: 'live' }]);
       expect(remote[4]).toBe('2026-12-09T12:00:00.000000Z');
+      // part9-412/414: the calibration profile read crosses the live owner socket for a remote caller.
+      const calibration = { holder: 'world', sourceId: 'default' };
+      expect(await withRemoteCaller(true, () => client.getLatestCalibrationProfile(calibration))).toEqual(await owner.getLatestCalibrationProfile(calibration as never));
     } finally {
       await client.disconnect().catch(() => undefined);
       await owner.disconnect().catch(() => undefined);
