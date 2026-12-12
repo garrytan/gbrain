@@ -59,10 +59,8 @@ const TAKES_IGNORED = [
  * an asynchronous count), which the store does not estimate. So past this sum the SQL engines refuse in some states and
  * answer an empty page in others, and a window below its negative gets a different refusal text by state (`LIMIT must not
  * be negative`, `integer out of range`, or a bigint text); this engine refuses all of them by name rather than pick one.
- * Up to the limit, from -42,949,672 to 42,949,672, every statement holds the window, and a negative window gets `LIMIT
- * must not be negative` from each engine. One text still differs inside the limit: a fractional offset in a mid or tiny
- * scope with no type filter says `bigint` on the SQL scope scan and `integer` here, because the store does not see the
- * scope's share (a named loss).
+ * Up to the limit, from -42,949,672 to 42,949,672, every statement holds the window and all engines agree: a negative
+ * window gets `LIMIT must not be negative` from each.
  */
 const SCOPED_WINDOW_LIMIT = 42_949_672;
 
@@ -147,8 +145,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
   // A scoped search past the limit, either way, is refused by name, never answered with an empty page the SQL engines may
   // not give or with a refusal text that only some scope states share. Only the index walk sets the int4 scan limit. The
   // legacy guard and a column with no HNSW index turn it off, so those statements bind bigint parameters and hold the
-  // offset on every engine. A type filter or a `where` does not: either turns the index walk off, but the scope scan still
-  // sets the int4 scan limit, so a scoped search with one is refused in some scope states too.
+  // offset on every engine. A type filter or a `where` does not: a scoped search with one still walks for some scopes.
   const walkable = !(o.vectorLegacyGuard || !indexed);
   const window = Number(o.offset || 0) + Math.max(limit * 5, 100);
   if (walkable && options.source_ids && (window > SCOPED_WINDOW_LIMIT || window < -SCOPED_WINDOW_LIMIT)) {
