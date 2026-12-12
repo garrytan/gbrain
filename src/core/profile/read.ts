@@ -77,7 +77,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const untrusted = appliesHiddenCitationPolicy(ctx);
   const sources = self.source_id ? (!untrusted || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
   const visibility = worldOnlyFacts(untrusted) ? ['world' as const] : undefined;
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, untrusted);
   const hideOwnerPrivate = visibility !== undefined && self.kind === 'owner';
   const homes = new Set([self.slug, ...(self.homes ?? [])]);
   const rows: FactRow[] = [];

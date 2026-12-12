@@ -60,7 +60,7 @@ export async function requireOwnerCapable(ctx: OperationContext, op: string, cli
     const scope = sourceScopeOpts(ctx);
     return { readableSources: scope.sourceIds ?? null, remote: false };
   }
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
   const ownerRead = excludePrivate && OWNER_READ_OPS.has(op) && callerIsOwner();
   const restricted = ctx.viaSubagent === true || (ctx.auth?.boundSlugPrefixes?.length ?? 0) > 0
     || ctx.auth?.fenceProjectionDegraded === true || ctx.auth?.grantProjectionDegraded === true;
@@ -289,7 +289,7 @@ export async function pinnedAnswersForPack(ctx: OperationContext, entities: Arra
   let withheld = 0;
   const withheldIds: string[] = [];
   for (const pin of pins) {
-    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources, worldFactsOnly: worldOnlyFacts(ctx.remote) });
+    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources, worldFactsOnly: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
     const fresh = evaluation.sentences.filter(s => !s.stale && !s.hidden).map(s => s.text);
     const held = evaluation.stale + evaluation.hidden;
     if (held > 0) { withheld += held; withheldIds.push(pinId(pin)); }

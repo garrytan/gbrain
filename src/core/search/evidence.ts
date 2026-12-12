@@ -34,6 +34,7 @@ import type { SearchResult } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { withoutHiddenCitationChunks } from './hidden-citation-chunks.ts';
+import { appliesHiddenCitationPolicy } from './private-visibility.ts';
 import { parseQueryOperatorsSafe } from './query-operators.ts';
 import { collapseWebsearchDashRuns } from './sql-ranking.ts';
 import { cjkMatchGroups, hasCJK } from '../cjk.ts';
@@ -170,7 +171,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   if (rows.length === 0) return rows;
   // A trusted local read keeps every row, but an operator's `--as <member>` preview (its caller access applies
   // the remote read policy) shows what that member sees.
-  if (ctx.remote === false && !ctx.applyRemoteReadPolicy && !(await import('./private-visibility.ts')).currentCallerAccess().applyRemoteReadPolicy) return rows;
+  if (!appliesHiddenCitationPolicy(ctx)) return rows;
   const passed = passedHits.get(p) ?? new Set<string>();
   passedHits.set(p, passed);
   const fresh = rows.filter(r => !passed.has(hitKey(r)));

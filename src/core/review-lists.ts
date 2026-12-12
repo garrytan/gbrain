@@ -28,8 +28,8 @@ export const REVIEW_LIST_MAX_LIMIT = 500;
 export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationContext, sourceIds: string[], opts: { limit: number; offset: number }):
   Promise<{ count: number; rows: UnattributedRow[]; next_offset: number | null; complete: boolean }> {
   const untrusted = appliesHiddenCitationPolicy(ctx);
-  const rows = await engine.listUnattributedFacts({ sourceIds, worldOnly: worldOnlyFacts(ctx.remote),
-    excludePrivateProvenance: await resolveExcludePrivatePages(engine, ctx.remote), limit: opts.limit + 1, offset: opts.offset });
+  const rows = await engine.listUnattributedFacts({ sourceIds, worldOnly: worldOnlyFacts(untrusted),
+    excludePrivateProvenance: await resolveExcludePrivatePages(engine, untrusted), limit: opts.limit + 1, offset: opts.offset });
   // A remote caller or a --as preview gets no citation bullet of a page it cannot read (a failed check throws
   // SavedFactsWithheld: fail closed), and reads text below the owner's tier quoted as source material (GST-687), actions included.
   const shown = rows.slice(0, opts.limit).map(r => ({ ...r, id: Number(r.id) }));

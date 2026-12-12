@@ -84,7 +84,7 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
 
 /** The caller's page read scope (private pages, safe chunks, source grant); null when it cannot be resolved (fail closed). */
 async function readerScope(ctx: OperationContext): Promise<Pick<ChunkWindowOpts, 'excludePrivate' | 'requireSafeChunks' | 'sourceId' | 'sourceIds'> | null> {
-  try { return { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), requireSafeChunks: true,
+  try { return { excludePrivate: await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)), requireSafeChunks: true,
     // Lazy: a static ops/context.ts import here closes a module-init cycle through search/mode.ts.
     ...(await import('../ops/context.ts')).sourceScopeOpts(ctx) }; } catch { return null; }
 }

@@ -133,7 +133,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     .filter(t => t.length >= 3 && !FACT_MATCH_STOPWORDS.has(t) && !QUESTION_FRAME_WORDS.has(t)).slice(0, 12);
   if (terms.length === 0 || !ctx.emitResponseMeta) return none;
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default'];
-  const [excludePrivate, supersede] = await Promise.all([resolveExcludePrivatePages(ctx.engine, ctx.remote), savedFactsSupersedeEnabled(ctx.engine)]);
+  const [excludePrivate, supersede] = await Promise.all([resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)), savedFactsSupersedeEnabled(ctx.engine)]);
   // CJK words match as substrings; without one the scan is the any-word tsquery alone, which the facts keyword index serves.
   const pats = terms.map(t => hasCJK(t) ? `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%` : null);
   try {
@@ -147,10 +147,10 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     // The threshold is applied before the cut: a fact matching every word is never crowded
     // out by newer facts that match fewer.
     // Cue rows below the threshold rank in a pool of their own, so full matches never push a correction past the cut.
-    const rows = await ctx.engine.matchSavedFacts({ sources, terms, pats, cue: CORRECTION_CUE, supersede, excludePrivate, worldOnly: worldOnlyFacts(ctx.remote), minTrust: scope.minTrust });
+    const rows = await ctx.engine.matchSavedFacts({ sources, terms, pats, cue: CORRECTION_CUE, supersede, excludePrivate, worldOnly: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)), minTrust: scope.minTrust });
     // GST-3170: a slot value a later one ended at read time is no longer current, like a lapsed valid_until (slot-ends.ts).
     const { applySlotEnds } = await import('./slot-ends.ts');
-    const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
+    const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)), excludePrivate, minTrust: scope.minTrust },
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
     // A quoted bullet of a page the caller cannot read drops from a fact before a `-word` exclusion reads it (else the
     // exclusion answers whether the hidden bullet holds the word), and before it is matched, collapsed or capped; an
