@@ -49,8 +49,15 @@ import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
  */
 
 import { join } from 'node:path';
-import { open, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
-import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import {
+  _resetCorpusScanCursorForTests,
+  collectCorpusPassCandidates,
+  corpusScanCursorFor,
+  handleHeldCorpusFiles,
+  retireCorpusCandidatesIfOff,
+} from './context/corpus-windows.ts';
+export { _resetCorpusScanCursorForTests };
 import type { CorpusFactTime } from './context/corpus-windows.ts';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from './engine.ts';
 import type { FactsBackstopCtx } from './facts/backstop.ts';
@@ -296,6 +303,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
+          deadline,
           signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
@@ -346,26 +354,7 @@ export function _resetDeferredSegmentedPagesForTests(): void {
   deferredSegmentedPages.clear();
 }
 
-const CORPUS_SCAN_CURSOR = Symbol('gbrain.corpusScanCursor');
-type EngineWithScanCursor = BrainEngine & { [CORPUS_SCAN_CURSOR]?: Map<string, string> };
 
-/**
- * Per-engine, per-directory scan cursor used ONLY when a massive prefix of held
- * corpus files trips the pass budget before `batchLimit` extractable candidates
- * are found (#11486), so the next pass resumes past the scanned prefix instead
- * of re-scanning the same held files forever. Stored on the engine instance
- * (never process-global) and cleared once a full pass completes.
- */
-function corpusScanCursorFor(engine: BrainEngine): Map<string, string> {
-  const host = engine as EngineWithScanCursor;
-  if (!host[CORPUS_SCAN_CURSOR]) host[CORPUS_SCAN_CURSOR] = new Map<string, string>();
-  return host[CORPUS_SCAN_CURSOR];
-}
-
-/** Test seam: forget saved corpus scan cursors on an engine. */
-export function _resetCorpusScanCursorForTests(engine: BrainEngine): void {
-  (engine as EngineWithScanCursor)[CORPUS_SCAN_CURSOR]?.clear();
-}
 
 /**
  * Pass 2 body. Calls the SAME per-page cores as `gbrain extract
@@ -764,13 +753,14 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & {
+    deadline: number;
     signal: AbortSignal;
     capabilities?: CapabilityReport;
     now: () => number;
     log: (msg: string) => void;
   },
 ): Promise<void> {
-  const { batchLimit, overBudget, signal, report, skip, log, now } = ctx;
+  const { batchLimit, overBudget, deadline, signal, report, skip, log, now } = ctx;
 
   // Corpus dir: dream's session corpus (transcripts.ts:66 precedent);
   // default ~/.gbrain/transcripts/corpus (GBRAIN_HOME-aware via configDir).
@@ -789,15 +779,19 @@ async function runCorpusIngestPass(
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  const { candidates, held, lastHeldByBase } = await collectCorpusPassCandidates(engine, {
+  const passStart = now();
+  const remainingMs = Math.max(0, deadline - passStart);
+  const scanDeadline = remainingMs > 0 ? passStart + Math.max(1, Math.floor(remainingMs / 2)) : passStart;
+  const scanOverBudget = () => Boolean(signal.aborted) || now() >= scanDeadline;
+  const { candidates, held, beforeFirstByBase } = await collectCorpusPassCandidates(engine, {
     dir,
     spoolDir: corpusSpoolDir(dir),
     spoolSubdir: CORPUS_SPOOL_SUBDIR,
     batchLimit,
     overBudget,
-    parkedAt: now(),
+    scanOverBudget,
+    parkedAt: passStart,
     fingerprint,
-    windows,
     createCorpusSourceClassifier,
     skip,
   });
@@ -815,19 +809,7 @@ async function runCorpusIngestPass(
   // and a later re-enable would extract text the operator already revoked.
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
   const gate = await resolveCaptureGate(engine);
-  const retireCandidatesIfOff = async (): Promise<Set<string>> => {
-    const retired = new Set<string>();
-    for (const { base, name, label } of [...candidates, ...held]) {
-      const decision = gate[captureLaneForFile(name)];
-      if (decision.action !== 'retire') continue;
-      try {
-        if ((await applyCaptureGate(join(base, name), decision)).action !== 'retire') continue;
-        retired.add(label);
-        skip('writeback_off');
-      } catch { /* per-file best effort — the next sweep retries */ }
-    }
-    return retired;
-  };
+  const retireCandidatesIfOff = () => retireCorpusCandidatesIfOff([...candidates, ...held], gate, applyCaptureGate, captureLaneForFile, skip);
 
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
@@ -860,8 +842,8 @@ async function runCorpusIngestPass(
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
       if (i === 0) {
-        const lastHeld = lastHeldByBase.get(candidates[0].base);
-        if (lastHeld) corpusScanCursorFor(engine).set(candidates[0].base, lastHeld);
+        const cBase = candidates[0].base;
+        corpusScanCursorFor(engine).set(cBase, { after: beforeFirstByBase.get(cBase), yieldFirst: true });
       }
       skip('budget_exhausted:corpus', candidates.length - i);
       break;
@@ -871,6 +853,11 @@ async function runCorpusIngestPass(
       break;
     }
     const { base, name, location, label } = candidates[i];
+    const curCursor = corpusScanCursorFor(engine).get(base);
+    if (curCursor?.yieldFirst) {
+      if (curCursor.after) corpusScanCursorFor(engine).set(base, { after: curCursor.after });
+      else corpusScanCursorFor(engine).delete(base);
+    }
     const full = join(base, name);
 
     // Atomic claim BEFORE any spend — the losing sweep skips, never re-pays.
@@ -1042,7 +1029,11 @@ async function runCorpusIngestPass(
   }
 
   if (held.length > 0) {
-    await handleHeldCorpusFiles(held, {
+    await handleHeldCorpusFiles(engine, held, {
+      claimSuffix: CORPUS_CLAIM_SUFFIX,
+      ingestedSuffix: CORPUS_INGESTED_SUFFIX,
+      acquireCorpusClaim,
+      writeCorpusSkipSidecar,
       gate,
       overBudget,
       selfProjectDirs,
@@ -1056,149 +1047,6 @@ async function runCorpusIngestPass(
       selfCaptureSidecarJson,
       skip,
     });
-  }
-}
-
-type CorpusPassCandidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
-type CorpusPassHeld = CorpusPassCandidate & { reason: string };
-
-async function collectCorpusPassCandidates(
-  engine: BrainEngine,
-  opts: {
-    dir: string;
-    spoolDir: string;
-    spoolSubdir: string;
-    batchLimit: number;
-    overBudget: () => boolean;
-    parkedAt: number;
-    fingerprint: string | null;
-    windows: typeof import('./context/corpus-windows.ts');
-    createCorpusSourceClassifier: typeof import('./context/corpus-source.ts').createCorpusSourceClassifier;
-    skip: (reason: string, count?: number) => void;
-  },
-): Promise<{ candidates: CorpusPassCandidate[]; held: CorpusPassHeld[]; lastHeldByBase: Map<string, string> }> {
-  const { dir, spoolDir, spoolSubdir, batchLimit, overBudget, parkedAt, fingerprint, windows, createCorpusSourceClassifier, skip } = opts;
-  const candidates: CorpusPassCandidate[] = [];
-  const deferred: CorpusPassCandidate[] = [];
-  const held: CorpusPassHeld[] = [];
-  const lastHeldByBase = new Map<string, string>();
-  let classifyHeld: ((name: string, location: 'spool' | 'legacy') => Promise<string | null>) | undefined;
-  try {
-    classifyHeld = await createCorpusSourceClassifier(engine, dir);
-  } catch (e) { // silent-read-ok: fail open to main-loop resolveCorpusFileSource if snapshot read fails
-    rethrowCapabilityRefusal(e);
-  }
-  for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
-    let entries: string[];
-    try { entries = await readdir(base); } catch { continue; }
-    const entrySet = new Set(entries);
-    const txtFiles = entries.filter(n => n.endsWith('.txt')).sort();
-    if (txtFiles.length === 0) continue;
-    // #5887/#11486: finished files re-enter when changed since `.progress`;
-    // source-held files are pre-classified read-only so they never consume
-    // `batchLimit` slots and starve healthy files behind them.
-    const picked = await windows.selectCorpusCandidates(
-      base,
-      txtFiles,
-      entrySet,
-      batchLimit - candidates.length,
-      overBudget,
-      (full) => windows.corpusFileParked(full, fingerprint, parkedAt),
-      classifyHeld ? (name) => classifyHeld(name, location) : undefined,
-      corpusScanCursorFor(engine).get(base),
-    );
-    if (picked.resumeAfter) corpusScanCursorFor(engine).set(base, picked.resumeAfter);
-    else corpusScanCursorFor(engine).delete(base);
-    skip('already_ingested', picked.alreadyIngested);
-    const label = (name: string) => location === 'spool' ? join(spoolSubdir, name) : name;
-    for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
-    for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
-    for (const item of picked.held) held.push({ base, name: item.name, location, label: label(item.name), reason: item.reason });
-    if (picked.held.length > 0 && picked.candidates.length > 0) {
-      lastHeldByBase.set(base, picked.held[picked.held.length - 1].name);
-    }
-  }
-  candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
-  return { candidates, held, lastHeldByBase };
-}
-
-async function isHeldDreamOutput(full: string, isDreamOutput: (content: string) => boolean): Promise<boolean> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    fh = await open(full, 'r');
-    const buf = Buffer.allocUnsafe(2560);
-    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-    return bytesRead > 0 && isDreamOutput(buf.subarray(0, bytesRead).toString('utf-8'));
-  } catch {
-    // silent-read-ok: missing or unreadable held file is not retired as dream output
-    return false;
-  } finally {
-    await fh?.close().catch(() => {});
-  }
-}
-
-async function handleHeldCorpusFiles(
-  held: ReadonlyArray<{ base: string; name: string; reason: string }>,
-  deps: {
-    gate: Awaited<ReturnType<typeof import('./context/capture-consent.ts').resolveCaptureGate>>;
-    overBudget: () => boolean;
-    selfProjectDirs: ReturnType<typeof import('./ai/providers/claude-cli-scratch.ts').claudeCliSelfProjectDirs>;
-    applyCaptureGate: typeof import('./context/capture-consent.ts').applyCaptureGate;
-    captureLaneForFile: typeof import('./context/capture-consent.ts').captureLaneForFile;
-    isDreamOutput: typeof import('./cycle/transcript-discovery.ts').isDreamOutput;
-    isClaudeCliSelfSessionId: typeof import('./ai/providers/claude-cli-scratch.ts').isClaudeCliSelfSessionId;
-    corpusFileSessionId: typeof import('./context/corpus-segments.ts').corpusFileSessionId;
-    corpusFileCompletion: typeof import('./context/corpus-segments.ts').corpusFileCompletion;
-    corpusFileFinished: typeof import('./context/corpus-segments.ts').corpusFileFinished;
-    selfCaptureSidecarJson: typeof import('./context/corpus-segments.ts').selfCaptureSidecarJson;
-    skip: (reason: string, count?: number) => void;
-  },
-): Promise<void> {
-  const { gate, overBudget, selfProjectDirs, applyCaptureGate, captureLaneForFile, isDreamOutput, isClaudeCliSelfSessionId, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, selfCaptureSidecarJson, skip } = deps;
-  const retireUnderClaim = async (full: string, name: string, fallbackReason: string, work: () => Promise<string>): Promise<void> => {
-    const claimPath = full + CORPUS_CLAIM_SUFFIX;
-    if (!(await acquireCorpusClaim(claimPath))) { skip('corpus_in_progress'); return; }
-    try {
-      let doneAlready = false;
-      try { doneAlready = corpusFileFinished(corpusFileCompletion(full, name)); } catch { /* silent-read-ok: unreadable sidecar treated as not done */ }
-      if (doneAlready) { skip('already_ingested'); return; }
-      skip(await work());
-    } catch {
-      // silent-read-ok: best-effort held retirement; next sweep retries
-      skip(fallbackReason);
-    } finally {
-      await rm(claimPath, { force: true }).catch(() => {});
-    }
-  };
-  for (const { base, name, reason } of held) {
-    const full = join(base, name);
-    const decision = gate[captureLaneForFile(name)];
-    if (decision.action === 'retire') {
-      if (overBudget()) { skip(reason); continue; }
-      await retireUnderClaim(full, name, reason, async () => {
-        const applied = await applyCaptureGate(full, decision);
-        return applied.action === 'retire' ? 'writeback_off' : applied.reason;
-      });
-      continue;
-    }
-    if (decision.action !== 'extract') { skip(decision.reason); continue; }
-    if (!overBudget()) {
-      if (isClaudeCliSelfSessionId(corpusFileSessionId(name), selfProjectDirs)) {
-        await retireUnderClaim(full, name, reason, async () => {
-          await writeFile(full + CORPUS_INGESTED_SUFFIX, selfCaptureSidecarJson());
-          return 'self_capture';
-        });
-        continue;
-      }
-      if (await isHeldDreamOutput(full, isDreamOutput)) {
-        await retireUnderClaim(full, name, reason, async () => {
-          await writeCorpusSkipSidecar(full, 'dream_output');
-          return 'dream_output';
-        });
-        continue;
-      }
-    }
-    skip(reason);
   }
 }
 

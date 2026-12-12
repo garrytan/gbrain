@@ -163,13 +163,15 @@ export function makeContextPackIpcHandler(
         fromWindow = extractCandidatesFromWindow(req.window).map((c) => c.query);
       }
     } catch { /* extraction is best-effort */ }
+    const isEmptyBankFreeze = req.bankOnly === true && !req.flushCorpusFile && fromReq.length === 0 && fromWindow.length === 0;
     // #6268/#11486: an unpinned session (no sourceId) resolves via Tier-4
     // local_path (preserving #7868 archived holds) or this serve's own binding;
     // an UNRESOLVED corpus record it already wrote is frozen so its files
     // follow the right source instead of lingering corpus_source_unresolved.
+    let frozenRecord: Awaited<ReturnType<typeof freezeSessionSourceFromServe>> = null;
     if (sessionId && sessionId !== 'unknown' && !req.sourceId) {
       try {
-        await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, sessionSource, {
+        frozenRecord = await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, sessionSource, {
           ...(opts.ipcConfig !== undefined ? { ipcConfig: opts.ipcConfig } : {}),
           refuseAmbiguousServe: req.trigger === 'session-end',
         });
@@ -178,8 +180,13 @@ export function makeContextPackIpcHandler(
         // silent-read-ok: best-effort session source freeze; sweep/assign-corpus remains backstop
       }
     }
-    if (req.bankOnly === true && !req.flushCorpusFile && fromReq.length === 0 && fromWindow.length === 0) {
+    if (isEmptyBankFreeze) {
       return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const };
+    }
+    if (frozenRecord?.source_id && frozenRecord.source_id !== sessionSource) {
+      throw opError('source_mismatch', `source_mismatch: session "${sessionId}" belongs to source "${frozenRecord.source_id}", not "${sessionSource}"`,
+        "Send the session's requests to the serve bound to its own source; nothing was rerouted.",
+        { why: "A session's manifest, state and harvest belong to the source it was captured under." });
     }
     const state = sessionId
       ? await getSessionContextState(engine, sessionSource, null, sessionId)

@@ -28,11 +28,13 @@ import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import {
+  CORPUS_PROGRESS_SUFFIX,
   CORPUS_SPOOL_SUBDIR,
   CORPUS_UNRESOLVED_STAMP,
   corpusSpoolDir,
   ensureCorpusSpoolDir,
   sessionCorpusFileName,
+  sessionSourceFileName,
 } from '../src/core/context/corpus-segments.ts';
 import {
   freezeSessionSource,
@@ -43,6 +45,7 @@ import {
 } from '../src/core/context/corpus-source.ts';
 import {
   ensureIpcSecretForConfig,
+  requestContextPack,
   resolveSocketPathForConfig,
   startResolveIpcServer,
   type IpcPathConfig,
@@ -230,7 +233,7 @@ for (const backend of testBackends()) {
       ipcCfg: IpcPathConfig,
       boundSource: string,
       opts: { bindLegacy?: boolean } = {},
-    ): Promise<{ close: () => void }> {
+    ): Promise<{ socketPath: string; close: () => void }> {
       const secret = ensureIpcSecretForConfig(ipcCfg)!;
       const handler = makeContextPackIpcHandler(engine, boundSource, { ipcConfig: ipcCfg });
       const handlers = {
@@ -249,6 +252,7 @@ for (const backend of testBackends()) {
         servers.push(legacyServer);
       }
       return {
+        socketPath: keyed,
         close: () => {
           for (const s of servers) {
             try { s.close(); } catch { /* cleanup */ }
@@ -685,6 +689,301 @@ for (const backend of testBackends()) {
         ingested += r.corpusIngested;
       }
       expect(ingested).toBe(1);
+    });
+
+    test('default batchLimit drains one healthy file among many holds (prefix wrap AND held tail) without starving extraction', async () => {
+      // Layout A: 8 held files before 1 healthy file with DEFAULT batchLimit (20) and tight 5-check budget.
+      const corpusA = join(rootTmp, 'cursor-default-batch-prefix');
+      const spoolA = ensureCorpusSpoolDir(corpusA);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusA);
+
+      for (let i = 0; i < 8; i++) {
+        const sid = `aaa-hold-${String(i).padStart(2, '0')}`;
+        await openSessionSource(corpusA, sid, { cwd: null, harness: 'claude-code' });
+        writeFileSync(join(spoolA, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP)), corpusTurnText(sid));
+      }
+      freezeSessionSource(corpusA, 'zzz-healthy', 'work', 'serve');
+      writeFileSync(join(spoolA, sessionCorpusFileName('zzz-healthy', 'work')), corpusTurnText('healthy-default-batch'));
+
+      let ingestedA = 0;
+      for (let tick = 0; tick < 8 && ingestedA === 0; tick++) {
+        let clockReads = 0;
+        const r = await runMaintenanceSweep(engine, {
+          sourceId: 'default',
+          capabilities: KEYED,
+          budgetMs: 100,
+          now: () => (++clockReads > 11 ? 10_000 : 0),
+        });
+        ingestedA += r.corpusIngested;
+      }
+      expect(ingestedA).toBe(1);
+
+      // Layout B: 1 healthy file FOLLOWED BY 8 held files (huge held tail, no wrap) with default batchLimit (20).
+      const corpusB = join(rootTmp, 'cursor-default-batch-tail');
+      const spoolB = ensureCorpusSpoolDir(corpusB);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusB);
+      _resetCorpusScanCursorForTests(engine);
+
+      freezeSessionSource(corpusB, 'aaa-healthy-first', 'work', 'serve');
+      writeFileSync(join(spoolB, sessionCorpusFileName('aaa-healthy-first', 'work')), corpusTurnText('healthy-before-tail'));
+      for (let i = 0; i < 8; i++) {
+        const sid = `zzz-hold-${String(i).padStart(2, '0')}`;
+        await openSessionSource(corpusB, sid, { cwd: null, harness: 'claude-code' });
+        writeFileSync(join(spoolB, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP)), corpusTurnText(sid));
+      }
+
+      let ingestedB = 0;
+      for (let tick = 0; tick < 6 && ingestedB === 0; tick++) {
+        let clockReads = 0;
+        const r = await runMaintenanceSweep(engine, {
+          sourceId: 'default',
+          capabilities: KEYED,
+          budgetMs: 100,
+          now: () => (++clockReads > 11 ? 10_000 : 0),
+        });
+        ingestedB += r.corpusIngested;
+      }
+      expect(ingestedB).toBe(1);
+
+      // Layout C: real linear clock where scan budget stops at 50% of remaining time so capture-off retirement still runs!
+      const fOff = makeEnvFixture('cursor-capture-off-budget');
+      const spoolC = ensureCorpusSpoolDir(fOff.corpusDir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', fOff.corpusDir);
+      await engine.setConfig('memory.auto_writeback', 'off');
+      writeFileSync(join(fOff.cfgDir, 'config.json'), JSON.stringify({
+        ...fOff.ipcCfg,
+        memory: { auto_writeback: 'off' },
+        dream: { synthesize: { session_corpus_dir: fOff.corpusDir } },
+      }));
+      _resetCorpusScanCursorForTests(engine);
+      try {
+        for (let i = 0; i < 8; i++) {
+          const sid = `aaa-off-${String(i).padStart(2, '0')}`;
+          await openSessionSource(fOff.corpusDir, sid, { cwd: null, harness: 'claude-code' });
+          writeFileSync(join(spoolC, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP)), corpusTurnText(sid));
+        }
+        await withEnv(fOff.env, async () => {
+          let linearMs = 0;
+          const rOff = await runMaintenanceSweep(engine, {
+            sourceId: 'default',
+            capabilities: KEYED,
+            budgetMs: 100,
+            now: () => (linearMs += 10),
+          });
+          expect(skipCount(rOff, 'writeback_off')).toBeGreaterThan(0);
+        });
+      } finally {
+        await engine.executeRaw("DELETE FROM config WHERE key = 'memory.auto_writeback'");
+      }
+    });
+
+    test('unpinned SessionStart/PreCompact hitting serve A when Tier-4 cwd resolves to B refuses source_mismatch without touching A state', async () => {
+      const repoWork = join(rootTmp, 'tier4-mismatch-work');
+      mkdirSync(repoWork, { recursive: true });
+      await seedSources(engine, [{ id: 'work', localPath: repoWork, archived: false }]);
+      const f = makeEnvFixture('tier4-mismatch');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
+
+      // Direct handler check: SessionStart on serve 'default' with unresolved record whose cwd belongs to 'work'
+      await openSessionSource(f.corpusDir, 'sess-tier4-start', { cwd: repoWork, harness: 'claude-code' });
+      const handler = makeContextPackIpcHandler(engine, 'default', { ipcConfig: f.ipcCfg });
+      await expect(handler({
+        protocol: 2,
+        secret: 's',
+        sessionId: 'sess-tier4-start',
+        trigger: 'session-start',
+        entities: ['people/alice-example'],
+      } as never)).rejects.toThrow('source_mismatch');
+      const recStart = readSessionSource(corpusSpoolDir(f.corpusDir), 'sess-tier4-start');
+      expect(recStart?.source_id).toBe('work');
+      expect(recStart?.tier).toBe('engine');
+      expect(recStart?.source_incarnation).toBeTruthy();
+      expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-start')).toBeNull();
+
+      // Direct handler check: PreCompact (bankOnly with entities) refuses source_mismatch and leaves 'default' state untouched
+      await openSessionSource(f.corpusDir, 'sess-tier4-precompact', { cwd: repoWork, harness: 'claude-code' });
+      await expect(handler({
+        protocol: 2,
+        secret: 's',
+        sessionId: 'sess-tier4-precompact',
+        bankOnly: true,
+        trigger: 'pre-compact',
+        entities: ['people/alice-example'],
+      } as never)).rejects.toThrow('source_mismatch');
+      expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-precompact')).toBeNull();
+
+      // Wire IPC check: over a real socket, requestContextPack returns exact error === 'source_mismatch'
+      await openSessionSource(f.corpusDir, 'sess-tier4-wire', { cwd: repoWork, harness: 'claude-code' });
+      await withEnv(f.env, async () => {
+        const serve = await startServeForSource(f.ipcCfg, 'default', { bindLegacy: true });
+        try {
+          const secret = ensureIpcSecretForConfig(f.ipcCfg)!;
+          const resp = await requestContextPack(serve.socketPath, {
+            secret,
+            sessionId: 'sess-tier4-wire',
+            trigger: 'session-start',
+            entities: ['people/alice-example'],
+          }, { timeoutMs: 1500 });
+          expect(typeof resp === 'object' && resp !== null && 'ok' in resp && resp.ok).toBe(false);
+          expect(typeof resp === 'object' && resp !== null && 'error' in resp ? resp.error : undefined).toBe('source_mismatch');
+          expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-wire')).toBeNull();
+        } finally {
+          serve.close();
+        }
+      });
+    });
+
+    test('recreating a source after SessionEnd serve-freeze before first sweep holds corpus_source_incarnation_changed (both serve and Tier-4 paths)', async () => {
+      const repoAlpha = join(rootTmp, 'incarnation-repo-alpha');
+      const repoAlphaNew = join(rootTmp, 'incarnation-repo-alpha-new');
+      mkdirSync(repoAlpha, { recursive: true });
+      mkdirSync(repoAlphaNew, { recursive: true });
+      await seedSources(engine, [{ id: 'alpha', localPath: repoAlpha, archived: false }]);
+      const f = makeEnvFixture('incarnation-freeze');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
+      const spool = ensureCorpusSpoolDir(f.corpusDir);
+
+      // 1. Serve-binding freeze (unregistered cwd, bound to 'alpha')
+      await openSessionSource(f.corpusDir, 'sess-inc-serve', { cwd: null, harness: 'claude-code' });
+      writeFileSync(join(spool, sessionCorpusFileName('sess-inc-serve', CORPUS_UNRESOLVED_STAMP)), corpusTurnText('inc-serve'));
+      const recServe = await freezeSessionSourceFromServe(engine, f.corpusDir, 'sess-inc-serve', 'alpha', { ipcConfig: f.ipcCfg });
+      expect(recServe?.source_id).toBe('alpha');
+      expect(recServe?.source_incarnation).toBeTruthy();
+
+      // 2. Tier-4 freeze (registered cwd matching 'alpha', called through 'default' serve)
+      await openSessionSource(f.corpusDir, 'sess-inc-tier4', { cwd: repoAlpha, harness: 'claude-code' });
+      writeFileSync(join(spool, sessionCorpusFileName('sess-inc-tier4', CORPUS_UNRESOLVED_STAMP)), corpusTurnText('inc-tier4'));
+      const recTier4 = await freezeSessionSourceFromServe(engine, f.corpusDir, 'sess-inc-tier4', 'default', { ipcConfig: f.ipcCfg });
+      expect(recTier4?.source_id).toBe('alpha');
+      expect(recTier4?.tier).toBe('engine');
+      expect(recTier4?.source_incarnation).toBe(recServe?.source_incarnation);
+
+      // Delete and recreate 'alpha' BEFORE the first sweep runs (new incarnation!)
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'alpha'");
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, archived, incarnation)
+         VALUES ('alpha', 'alpha', $1, false, gen_random_uuid())`,
+        [repoAlphaNew],
+      );
+
+      const report = await runMaintenanceSweep(engine, {
+        sourceId: 'default',
+        capabilities: KEYED,
+        batchLimit: 20,
+      });
+      expect(report.corpusIngested).toBe(0);
+      expect(skipCount(report, 'corpus_source_incarnation_changed')).toBe(2);
+      expect(existsSync(join(spool, sessionCorpusFileName('sess-inc-serve', CORPUS_UNRESOLVED_STAMP) + CORPUS_INGESTED_SUFFIX))).toBe(false);
+      expect(existsSync(join(spool, sessionCorpusFileName('sess-inc-tier4', CORPUS_UNRESOLVED_STAMP) + CORPUS_INGESTED_SUFFIX))).toBe(false);
+    });
+
+    test('sole-source progress binding reconciles on multi-source serve freeze and pre-existing .progress conflicts never starve batchLimit', async () => {
+      const f = makeEnvFixture('progress-reconcile');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
+      const spool = ensureCorpusSpoolDir(f.corpusDir);
+
+      // Phase 1: Sole-source brain ('default' only) extracts an offline unresolved session -> writes .progress.source = default, record stays unresolved
+      await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+      const soleCwd = join(rootTmp, 'sole-cwd');
+      mkdirSync(soleCwd, { recursive: true });
+      await openSessionSource(f.corpusDir, 'sess-sole-resumed', { cwd: soleCwd, harness: 'claude-code' });
+      const unresolvedFile = join(spool, sessionCorpusFileName('sess-sole-resumed', CORPUS_UNRESOLVED_STAMP));
+      const turn1 = corpusTurnText('sole-turn-1');
+      writeFileSync(unresolvedFile, turn1);
+
+      const rSole = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 20 });
+      expect(rSole.corpusIngested).toBe(1);
+      expect(readSessionSource(spool, 'sess-sole-resumed')?.source_id).toBeNull();
+      expect(existsSync(unresolvedFile + CORPUS_PROGRESS_SUFFIX)).toBe(true);
+
+      // Phase 2: Add second source 'work', resume the same session with a 2nd turn, and freeze via 'work' serve
+      await seedSources(engine, [{ id: 'work', archived: false }]);
+      writeFileSync(unresolvedFile, turn1 + '\n' + corpusTurnText('sole-turn-2'));
+      const reconciled = await freezeSessionSourceFromServe(engine, f.corpusDir, 'sess-sole-resumed', 'work', { ipcConfig: f.ipcCfg });
+      expect(reconciled?.source_id).toBe('default');
+      expect(reconciled?.source_incarnation).toBeTruthy();
+
+      const rResumed = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 20 });
+      expect(rResumed.corpusIngested).toBe(1);
+      expect(skipCount(rResumed, 'corpus_source_changed')).toBe(0);
+
+      // Phase 3: Pre-existing .progress.source conflict on a lexicographically earlier file is classified held and never starves healthy files!
+      const corpusConflict = join(rootTmp, 'progress-conflict-starve');
+      const spoolConflict = ensureCorpusSpoolDir(corpusConflict);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusConflict);
+      _resetCorpusScanCursorForTests(engine);
+
+      for (let i = 0; i < 4; i++) {
+        const sid = `aaa-conflict-${i}`;
+        freezeSessionSource(corpusConflict, sid, 'work', 'serve');
+        const cFile = join(spoolConflict, sessionCorpusFileName(sid, 'work'));
+        writeFileSync(cFile, corpusTurnText(`conflict-${i}`));
+        writeFileSync(cFile + CORPUS_PROGRESS_SUFFIX, JSON.stringify({
+          version: 1,
+          generation: 1,
+          turns: [],
+          continuation: null,
+          windows_done: 0,
+          finished: null,
+          source: { id: 'default', incarnation: 'stale-incarnation' },
+          totals: { inserted: 0, duplicate: 0, entity_slugs: [] },
+          entity_slugs: [],
+          lease: null,
+        }) + '\n');
+      }
+      freezeSessionSource(corpusConflict, 'zzz-healthy-after-conflict', 'work', 'serve');
+      writeFileSync(join(spoolConflict, sessionCorpusFileName('zzz-healthy-after-conflict', 'work')), corpusTurnText('healthy-after-conflict'));
+
+      const rConflict = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 2 });
+      expect(rConflict.corpusIngested).toBe(1);
+      expect(skipCount(rConflict, 'corpus_source_changed')).toBe(4);
+      expect(existsSync(join(spoolConflict, sessionCorpusFileName('zzz-healthy-after-conflict', 'work') + CORPUS_INGESTED_SUFFIX))).toBe(true);
+    });
+
+    test('malformed session record cwd (non-string or NUL byte) is isolated as per-file hold and never aborts corpus pass', async () => {
+      const repoWork = join(rootTmp, 'malformed-cwd-repo');
+      mkdirSync(repoWork, { recursive: true });
+      await seedSources(engine, [{ id: 'work', localPath: repoWork, archived: false }]);
+      const corpusDir = join(rootTmp, 'malformed-cwd-corpus');
+      const spool = ensureCorpusSpoolDir(corpusDir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusDir);
+
+      // Write corrupted session records with non-string cwd and NUL-byte cwd
+      writeFileSync(join(spool, sessionSourceFileName('aaa-bad-num')), JSON.stringify({
+        version: 1, session_id: 'aaa-bad-num', source_id: null, tier: null, cwd: 12345, harness: 'claude-code',
+        created_at: new Date().toISOString(), resolved_at: null, source_incarnation: null,
+      }) + '\n');
+      writeFileSync(join(spool, sessionCorpusFileName('aaa-bad-num', CORPUS_UNRESOLVED_STAMP)), corpusTurnText('bad-num'));
+
+      writeFileSync(join(spool, sessionSourceFileName('aaa-bad-nul')), JSON.stringify({
+        version: 1, session_id: 'aaa-bad-nul', source_id: null, tier: null, cwd: '/tmp/bad\0path', harness: 'claude-code',
+        created_at: new Date().toISOString(), resolved_at: null, source_incarnation: null,
+      }) + '\n');
+      writeFileSync(join(spool, sessionCorpusFileName('aaa-bad-nul', CORPUS_UNRESOLVED_STAMP)), corpusTurnText('bad-nul'));
+
+      freezeSessionSource(corpusDir, 'zzz-healthy-after-malformed', 'work', 'serve');
+      writeFileSync(join(spool, sessionCorpusFileName('zzz-healthy-after-malformed', 'work')), corpusTurnText('healthy-after-malformed'));
+
+      const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 2 });
+      expect(skipCount(report, 'corpus_error')).toBe(0);
+      expect(report.corpusIngested).toBe(1);
+      expect(skipCount(report, 'corpus_source_unresolved')).toBe(2);
+      expect(existsSync(join(spool, sessionCorpusFileName('zzz-healthy-after-malformed', 'work') + CORPUS_INGESTED_SUFFIX))).toBe(true);
+    });
+
+    test('held dream-output file with multibyte frontmatter past 2560 bytes is still detected and retired', async () => {
+      const corpusDir = join(rootTmp, 'multibyte-dream-corpus');
+      const spool = ensureCorpusSpoolDir(corpusDir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusDir);
+
+      await openSessionSource(corpusDir, 'aaa-mb-dream', { cwd: null, harness: 'claude-code' });
+      const mbFile = join(spool, sessionCorpusFileName('aaa-mb-dream', CORPUS_UNRESOLVED_STAMP));
+      // 900 CJK chars = 2700 UTF-8 bytes (> old 2560-byte read) but < 2000 JS chars so DREAM_OUTPUT_MARKER_RE matches.
+      writeFileSync(mbFile, `---\nnote: ${'漢'.repeat(900)}\ndream_generated: true\n---\nDream output body\n`);
+
+      const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 5 });
+      expect(skipCount(report, 'dream_output')).toBe(1);
+      expect(existsSync(mbFile + CORPUS_INGESTED_SUFFIX)).toBe(true);
     });
 
     if (backend === 'postgres') {

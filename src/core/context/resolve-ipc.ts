@@ -1204,7 +1204,8 @@ async function handleContextPack(
       ...(result?.degradedReason ? { degradedReason: result.degradedReason } : {}),
     };
   } catch (e) {
-    return { ok: false, protocol: 2, error: (e as Error).message };
+    const code = (e as { code?: unknown })?.code;
+    return { ok: false, protocol: 2, error: code === 'source_mismatch' ? 'source_mismatch' : (e as Error).message };
   } finally {
     if (budgetTimer) clearTimeout(budgetTimer);
   }

@@ -41,6 +41,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { IpcPathConfig } from './resolve-ipc.ts';
 import { pruneDir } from '../sync.ts';
 import {
+  CORPUS_PROGRESS_SUFFIX,
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
@@ -89,7 +90,28 @@ function parseRecord(raw: string): SessionSourceRecord | null {
   try { r = JSON.parse(raw) as SessionSourceRecord; } catch { return null; }
   if (!r || typeof r !== 'object' || r.version !== 1 || typeof r.session_id !== 'string') return null;
   if (r.source_id !== null && !isValidRealSource(r.source_id)) return null;
+  if (r.cwd !== null && r.cwd !== undefined && typeof r.cwd !== 'string') return null;
+  if (r.source_incarnation !== null && r.source_incarnation !== undefined && typeof r.source_incarnation !== 'string') return null;
+  if (r.cwd === undefined) r.cwd = null;
+  if (r.source_incarnation === undefined) r.source_incarnation = null;
   return r;
+}
+
+function readProgressSourceSync(full: string): { id: string; incarnation: string } | null {
+  let raw: string;
+  try {
+    raw = readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8');
+  } catch { // silent-read-ok: missing or unreadable progress sidecar means no prior source binding
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown; source?: { id?: unknown; incarnation?: unknown } | null };
+    if (parsed?.version !== 1 || !parsed.source || typeof parsed.source !== 'object') return null;
+    if (typeof parsed.source.id !== 'string' || !parsed.source.id || typeof parsed.source.incarnation !== 'string' || !parsed.source.incarnation) return null;
+    return { id: parsed.source.id, incarnation: parsed.source.incarnation };
+  } catch { // silent-read-ok: corrupt progress sidecar is ignored (runCorpusWindows resets it)
+    return null;
+  }
 }
 
 /** The session's record; null when absent or not a valid v1 record (an invalid record is never guessed). */
@@ -213,7 +235,10 @@ export async function openSessionCorpus(
 export function resolveSessionCorpusFilePath(spoolDir: string, sessionId: string, stamp: string): string {
   if (stamp !== CORPUS_UNRESOLVED_STAMP) {
     const unresolved = join(spoolDir, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP));
-    if (existsSync(unresolved)) return unresolved;
+    if (existsSync(unresolved)) {
+      const progressSource = readProgressSourceSync(unresolved);
+      if (!progressSource || progressSource.id === stamp) return unresolved;
+    }
   }
   return join(spoolDir, sessionCorpusFileName(sessionId, stamp));
 }
@@ -227,7 +252,7 @@ export function freezeSessionSource(
   sessionId: string,
   sourceId: string,
   tier: SessionSourceTier,
-  defaults: { cwd?: string | null; harness?: string; onlyExisting?: boolean } = {},
+  defaults: { cwd?: string | null; harness?: string; onlyExisting?: boolean; sourceIncarnation?: string | null } = {},
 ): SessionSourceRecord | null {
   const spool = corpusSpoolDir(corpusDir);
   if (!isValidRealSource(sourceId)) return readSessionSource(spool, sessionId);
@@ -235,9 +260,16 @@ export function freezeSessionSource(
     const existing = readSessionSource(spool, sessionId);
     if (!existing || existing.source_id) return existing;
   }
+  const incarnation = typeof defaults.sourceIncarnation === 'string' && defaults.sourceIncarnation.length > 0 ? defaults.sourceIncarnation : null;
   return updateSessionSource(spool, sessionId, (cur) => {
     if (cur?.source_id || (defaults.onlyExisting && !cur)) return null;
-    return { ...(cur ?? freshRecord(sessionId, defaults.cwd ?? null, defaults.harness ?? 'unknown')), source_id: sourceId, tier, resolved_at: new Date().toISOString() };
+    return {
+      ...(cur ?? freshRecord(sessionId, defaults.cwd ?? null, defaults.harness ?? 'unknown')),
+      source_id: sourceId,
+      tier,
+      resolved_at: new Date().toISOString(),
+      ...(incarnation ? { source_incarnation: incarnation } : {}),
+    };
   });
 }
 
@@ -305,7 +337,7 @@ async function matchCwdInSnapshot(
   cwd: string,
   cache: boolean,
 ): Promise<{ id: string; archived: boolean } | null> {
-  if (snapshot.registered.length === 0) return null;
+  if (snapshot.registered.length === 0 || typeof cwd !== 'string' || !cwd || cwd.includes('\0')) return null;
   if (cache && snapshot.cwdMatchCache.has(cwd)) return snapshot.cwdMatchCache.get(cwd) ?? null;
   const [{ realpathOrResolveAsync }, { matchResolvedLocalPaths }] = await Promise.all([
     import('../path-confine.ts'),
@@ -314,10 +346,17 @@ async function matchCwdInSnapshot(
   if (!snapshot.resolvedPathsPromise) {
     snapshot.resolvedPathsPromise = Promise.all(snapshot.registered.map(r => realpathOrResolveAsync(r.local_path)));
   }
-  const [cwdResolved, resolvedPaths] = await Promise.all([
-    realpathOrResolveAsync(cwd),
-    snapshot.resolvedPathsPromise,
-  ]);
+  let cwdResolved: string;
+  let resolvedPaths: string[];
+  try {
+    [cwdResolved, resolvedPaths] = await Promise.all([
+      realpathOrResolveAsync(cwd),
+      snapshot.resolvedPathsPromise,
+    ]);
+  } catch { // silent-read-ok: invalid or unresolvable cwd treated as no registered local_path match
+    if (cache) snapshot.cwdMatchCache.set(cwd, null);
+    return null;
+  }
   const best = matchResolvedLocalPaths(snapshot.registered, resolvedPaths, cwdResolved);
   const match = best ? { id: best.id, archived: best.archived } : null;
   if (cache) snapshot.cwdMatchCache.set(cwd, match);
@@ -355,7 +394,10 @@ async function resolveCorpusFileSourceWithSnapshot(
         const match = await matchCwdInSnapshot(snapshot, record.cwd, cache);
         const deferred = match && !match.archived ? match.id : null;
         if (deferred && opts.readOnly) candidate = deferred;
-        else if (deferred) candidate = (record = freezeSessionSource(corpusDir, sessionId, deferred, 'engine'))?.source_id ?? null;
+        else if (deferred) {
+          const deferredInc = snapshot.byId.get(deferred)?.incarnation ?? null;
+          candidate = (record = freezeSessionSource(corpusDir, sessionId, deferred, 'engine', { sourceIncarnation: deferredInc }))?.source_id ?? null;
+        }
         else if ((candidate = snapshot.soleSourceId)) via = 'sole_source';
       }
       if (!candidate) return { ok: false, reason: 'corpus_source_unresolved' };
@@ -405,11 +447,31 @@ export async function freezeSessionSourceFromServe(
   if (!existing || existing.source_id) return existing;
 
   const snapshot = await loadCorpusSourceSnapshot(engine);
+  // If earlier turns of this unresolved file already extracted under a
+  // sole-source brain, reconcile to that progress source so resumed turns
+  // never conflict with `.progress.source` (source_changed stranding).
+  const progressSource = readProgressSourceSync(join(spool, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP)));
+  if (progressSource) {
+    const prevRow = snapshot.byId.get(progressSource.id);
+    if (prevRow && !prevRow.archived && prevRow.incarnation === progressSource.incarnation) {
+      return freezeSessionSource(corpusDir, sessionId, prevRow.id, 'engine', {
+        onlyExisting: true,
+        sourceIncarnation: prevRow.incarnation,
+      });
+    }
+    return existing;
+  }
+
   if (existing.cwd) {
     const match = await matchCwdInSnapshot(snapshot, existing.cwd, false);
     if (match) {
       if (match.archived) return existing;
-      return freezeSessionSource(corpusDir, sessionId, match.id, 'engine', { onlyExisting: true });
+      const matchedRow = snapshot.byId.get(match.id);
+      if (!matchedRow || matchedRow.archived) return existing;
+      return freezeSessionSource(corpusDir, sessionId, matchedRow.id, 'engine', {
+        onlyExisting: true,
+        sourceIncarnation: matchedRow.incarnation,
+      });
     }
   }
   const serveRow = snapshot.byId.get(serveSource);
@@ -429,8 +491,13 @@ export async function freezeSessionSourceFromServe(
     }
   }
 
-  return freezeSessionSource(corpusDir, sessionId, serveSource, 'serve', { onlyExisting: true });
+  return freezeSessionSource(corpusDir, sessionId, serveSource, 'serve', {
+    onlyExisting: true,
+    sourceIncarnation: serveRow.incarnation,
+  });
 }
+
+export type CorpusPassHoldReason = CorpusSourceHold | 'corpus_source_changed';
 
 /**
  * Read-only, per-pass classifier sharing the exact decision logic of
@@ -441,11 +508,21 @@ export async function freezeSessionSourceFromServe(
 export async function createCorpusSourceClassifier(
   engine: BrainEngine,
   corpusDir: string,
-): Promise<(name: string, location: CorpusFileLocation) => Promise<CorpusSourceHold | null>> {
+): Promise<(name: string, location: CorpusFileLocation) => Promise<CorpusPassHoldReason | null>> {
   const snapshot = await loadCorpusSourceSnapshot(engine);
+  const spool = corpusSpoolDir(corpusDir);
   return async (name, location) => {
-    const res = await resolveCorpusFileSourceWithSnapshot(snapshot, corpusDir, name, location, { readOnly: true, cache: true });
-    return res.ok ? null : res.reason;
+    try {
+      const res = await resolveCorpusFileSourceWithSnapshot(snapshot, corpusDir, name, location, { readOnly: true, cache: true });
+      if (!res.ok) return res.reason;
+      const progressSource = readProgressSourceSync(join(location === 'spool' ? spool : corpusDir, name));
+      if (progressSource && (progressSource.id !== res.sourceId || progressSource.incarnation !== res.incarnation)) {
+        return 'corpus_source_changed';
+      }
+      return null;
+    } catch { // silent-read-ok: isolate per-file classification errors so one malformed record never aborts the corpus pass
+      return 'corpus_source_unresolved';
+    }
   };
 }
 
