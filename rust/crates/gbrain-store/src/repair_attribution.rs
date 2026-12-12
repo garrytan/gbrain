@@ -324,7 +324,16 @@ impl Store {
                 let stored = match table {
                     "pages" => match read_page_by_id(&*tx, entry.id)? {
                         Some(mut page) => {
-                            page.revision_receipt = actor;
+                            // `gbrain_stamp_revision_attribution` keeps the whole old triple while any of its
+                            // fields is set (a row imported with only a principal id): the row is still
+                            // returned as filled, and still unfilled.
+                            let old = &page.revision_receipt;
+                            if old.request_id.is_none()
+                                && old.principal_kind.is_none()
+                                && old.principal_id.is_none()
+                            {
+                                page.revision_receipt = actor;
+                            }
                             put_json(tx, &keys::page(&page.source_id, &page.slug), &page)?;
                             true
                         }
@@ -346,9 +355,18 @@ impl Store {
                     },
                     _ => match read_fact(&*tx, entry.id)? {
                         Some(mut fact) => {
-                            fact.receipt.write_request_id = actor.request_id;
-                            fact.receipt.write_principal_kind = actor.principal_kind;
-                            fact.receipt.write_principal_id = actor.principal_id;
+                            // `gbrain_stamp_write_attribution` keeps the whole old triple while any of its
+                            // fields is set (a row imported with only a principal id): the row is still
+                            // returned as filled, and still unfilled.
+                            let receipt = &mut fact.receipt;
+                            if receipt.write_request_id.is_none()
+                                && receipt.write_principal_kind.is_none()
+                                && receipt.write_principal_id.is_none()
+                            {
+                                receipt.write_request_id = actor.request_id;
+                                receipt.write_principal_kind = actor.principal_kind;
+                                receipt.write_principal_id = actor.principal_id;
+                            }
                             store_fact_attribution(tx, &fact)?;
                             true
                         }
