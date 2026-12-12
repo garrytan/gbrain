@@ -1198,7 +1198,6 @@ fn parse_date(text: &str, what: &str) -> Result<i64> {
     })
 }
 
-/// `assertPageRevision`: the page (deleted or not) must be at the revision the caller expects.
 /// A `listPages` time bound as Postgres reads `$1::text::timestamptz`: a date, or a time with `T` or a space, with `Z` or an
 /// offset (`+05:30`, `-0800`, `+02`). What it cannot read is refused with the datetime-input code 22007, which the
 /// operation layer answers as `invalid_params`.
@@ -1216,6 +1215,7 @@ fn parse_list_bound(text: &str) -> Result<i64> {
     })
 }
 
+/// `assertPageRevision`: the page (deleted or not) must be at the revision the caller expects.
 fn assert_revision(existing: Option<&PageRecord>, options: &PutPageOptions) -> Result<()> {
     if let Some(Some(revision)) = &options.expected_revision
         && !crate::env::is_uuid(revision)
@@ -1683,16 +1683,9 @@ impl Store {
         } else {
             // The TypeScript read matches `p.slug = $1` on the spelling the caller sent (lowercased), so a page
             // stored before slugs were composed keeps its lowercase-only decomposed key and a read by that
-            // spelling returns it, even beside a composed twin. A write stores the normal slug (lowercase, then
-            // NFC; `validate_slug`), so a read by another spelling of a composed page finds it by the normal
-            // spelling second.
-            let lower = slug.to_lowercase();
-            let normal = normal_slug(slug);
-            let mut found = snapshot_page(&*read, &lower, scope)?;
-            if found.is_none() && lower != normal {
-                found = snapshot_page(&*read, &normal, scope)?;
-            }
-            found
+            // spelling returns it, even beside a composed twin. A read by another spelling of a composed page
+            // finds nothing, as in SQL: only a write composes the slug.
+            snapshot_page(&*read, &slug.to_lowercase(), scope)?
         };
         let Some(page) = found else {
             return Ok(None);
@@ -1746,6 +1739,12 @@ impl Store {
             let _ = self.write(|tx| next_id(tx, NEXT_PAGE_ID).map(|_| ()));
         }
     }
+
+    /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
+    /// updated-order lookup (`keyed_index.rs`); otherwise it scans every page.
+    pub fn list_pages(&self, filters: &PageFilters) -> Result<Vec<Value>> {
+        let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
+        let offset = filters.offset.unwrap_or(0);
         // Postgres refuses NUL in text before it reads the value.
         if let Some(k) = &filters.updated_after_keyset {
             crate::links::no_nul(
@@ -1759,24 +1758,18 @@ impl Store {
         if let Some(d) = &filters.updated_after {
             crate::links::no_nul("listPages", &[("updated_after", d)])?;
         }
-
-    /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
-    /// updated-order lookup (`keyed_index.rs`); otherwise it scans every page.
-    pub fn list_pages(&self, filters: &PageFilters) -> Result<Vec<Value>> {
-        let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
-        let offset = filters.offset.unwrap_or(0);
         let after = match &filters.updated_after_keyset {
             Some(k) => Some((parse_list_bound(&k.updated_at)?, Some(k.slug.clone()))),
             None => filters
-        // An empty type or tag filter filters nothing, as the SQL engines' `if (filters.type)` reads it.
-        let page_type = filters.page_type.as_ref().filter(|t| !t.is_empty());
-        let tag = filters.tag.as_ref().filter(|t| !t.is_empty());
                 .updated_after
                 .as_deref()
                 .map(parse_list_bound)
                 .transpose()?
                 .map(|t| (t, None)),
         };
+        // An empty type or tag filter filters nothing, as the SQL engines' `if (filters.type)` reads it.
+        let page_type = filters.page_type.as_ref().filter(|t| !t.is_empty());
+        let tag = filters.tag.as_ref().filter(|t| !t.is_empty());
         let sources: Option<BTreeSet<&str>> = match (&filters.source_ids, &filters.source_id) {
             (Some(ids), _) if !ids.is_empty() => Some(ids.iter().map(String::as_str).collect()),
             (_, Some(id)) if !id.is_empty() => Some(BTreeSet::from([id.as_str()])),

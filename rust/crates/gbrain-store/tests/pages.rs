@@ -47,7 +47,7 @@ fn code(e: gbrain_store::StoreError) -> &'static str {
 }
 
 #[test]
-fn a_page_written_under_a_decomposed_spelling_reads_by_that_spelling_and_by_its_composed_one() {
+fn a_page_written_under_a_decomposed_spelling_reads_by_its_composed_slug_and_not_by_the_decomposed_one() {
     let dir = TempDir::new("pages-nfc-read");
     let store = open(&dir);
     let decomposed = "notes/cafe\u{301}";
@@ -57,7 +57,8 @@ fn a_page_written_under_a_decomposed_spelling_reads_by_that_spelling_and_by_its_
         written["slug"], composed,
         "a write stores the composed slug"
     );
-    for spelling in [decomposed, composed, "NOTES/CAFE\u{301}", "Notes/Caf\u{c9}"] {
+    // The SQL engines read `p.slug = $1` on the lowercased spelling sent, and only a write composes a slug.
+    for spelling in [composed, "Notes/Caf\u{c9}"] {
         let snap = store
             .read_page_snapshot(spelling, &ReadScope::default())
             .unwrap();
@@ -66,6 +67,12 @@ fn a_page_written_under_a_decomposed_spelling_reads_by_that_spelling_and_by_its_
             Some(json!(composed)),
             "read by {spelling:?}"
         );
+    }
+    for spelling in [decomposed, "NOTES/CAFE\u{301}"] {
+        let snap = store
+            .read_page_snapshot(spelling, &ReadScope::default())
+            .unwrap();
+        assert!(snap.is_none(), "read by {spelling:?} finds nothing");
     }
 }
 
