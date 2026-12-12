@@ -17,7 +17,7 @@
  *    the case pins that stop and that the page keeps its take, so it fails if the path ever reaches the write on Rust
  *    without this check moving with it.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,13 +44,17 @@ const REFUSE_RECEIPTS = [
 
 const KEPT = [{ row_num: 1, claim: 'the harbor opens in spring', kind: 'bet', holder: 'system', weight: 0.6 }];
 
+/** The PGLite arm's brain: opened once for the file (only its one case uses it) and closed in afterAll. */
+let pglite: PGLiteEngine;
+beforeAll(async () => {
+  pglite = new PGLiteEngine();
+  await pglite.connect({ engine: 'pglite' } as never);
+  await pglite.initSchema();
+});
+afterAll(() => pglite.disconnect());
+
 async function openArm(arm: Arm): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
-  if (arm === 'pglite') {
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite' } as never);
-    await engine.initSchema();
-    return { engine, close: () => engine.disconnect() };
-  }
+  if (arm === 'pglite') return { engine: pglite, close: async () => {} };
   if (arm === 'postgres') {
     const { engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
     return { engine, close };
