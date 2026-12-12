@@ -1,0 +1,79 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:181:13)
+(fail) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not replayed [1393.84ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:195:13)
+(fail) failback to a PGLite primary > a page changed on Rust after the plan was approved is not replayed > a page changed on Rust after the plan was approved is not replayed [1228.30ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:181:13)
+(fail) failback to a Postgres primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not replayed [1118.52ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:195:13)
+(fail) failback to a Postgres primary > a page changed on Rust after the plan was approved is not replayed > a page changed on Rust after the plan was approved is not replayed [1253.57ms]
+
+ 0 pass
+ 24 filtered out
+ 4 fail
+ 4 expect() calls
+Ran 4 tests across 1 file. [26.44s]

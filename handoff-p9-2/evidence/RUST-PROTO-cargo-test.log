@@ -1,0 +1,97 @@
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling memchr v2.8.3
+   Compiling libc v0.2.191
+   Compiling futures-core v0.3.34
+   Compiling futures-sink v0.3.34
+   Compiling rand_core v0.10.1
+   Compiling serde_core v1.0.230
+   Compiling cpufeatures v0.2.17
+   Compiling equivalent v1.0.3
+   Compiling futures-channel v0.3.34
+   Compiling pin-project-lite v0.2.19
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling hashbrown v0.17.1
+   Compiling slab v0.4.12
+   Compiling zmij v1.0.23
+   Compiling generic-array v0.14.7
+   Compiling foldhash v0.2.0
+   Compiling futures-util v0.3.34
+   Compiling itoa v1.0.19
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling indexmap v2.14.2
+   Compiling libloading v0.9.1
+   Compiling digest v0.10.7
+   Compiling ctor v1.0.14
+   Compiling cpufeatures v0.3.1
+   Compiling bitflags v2.13.2
+   Compiling tinyvec v1.13.3
+   Compiling napi-sys v3.4.1
+   Compiling sha2 v0.10.9
+   Compiling chacha20 v0.10.2
+   Compiling unicode-normalization v0.1.26
+   Compiling getrandom v0.4.3
+   Compiling redb v4.6.0
+   Compiling getrandom v0.3.4
+   Compiling rand v0.10.4
+   Compiling num-traits v0.2.19
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p9/wt-mig-c/rust/crates/gbrain-napi)
+   Compiling rand_xorshift v0.5.0
+   Compiling nohash-hasher v0.2.0
+   Compiling core_detect v1.0.0
+   Compiling unarray v0.1.4
+   Compiling rustc-hash v2.1.3
+   Compiling regex-syntax v0.8.12
+   Compiling napi-derive v3.7.1
+   Compiling serde v1.0.230
+   Compiling serde_json v1.0.157
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+   Compiling proptest v1.12.0
+   Compiling napi v3.16.2
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/wt-mig-c/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 27s
+     Running unittests src/lib.rs (/var/tmp/p9/target-mig-c/debug/build/gbrain-napi/842fdb80e638dfe8/out/gbrain_napi-842fdb80e638dfe8)
+
+running 36 tests
+test boundary_props::hostile_input_to_fact_methods_is_refused_in_a_typed_way ... ok
+test boundary_props::the_code_list_is_read_from_the_store_and_is_not_empty ... ok
+test error::tests::a_normal_result_and_a_typed_error_pass_through ... ok
+test error::tests::a_panic_becomes_internal_error_with_a_diagnostic_id ... ok
+test error::tests::diagnostic_ids_are_unique ... ok
+test boundary_props::hostile_input_to_job_methods_is_refused_in_a_typed_way ... ok
+test boundary_props::hostile_input_to_source_methods_is_refused_in_a_typed_way ... ok
+test own_json::tests::finds_a_proto_member_at_any_depth ... ok
+test pool::tests::a_panicking_task_does_not_kill_its_worker ... ok
+test pool::tests::a_worker_that_cannot_start_fails_the_pool_and_stops_the_others ... ok
+test pool::tests::admission_closes_when_shutdown_begins_not_when_it_finishes ... ok
+test pool::tests::close_now_stops_idle_workers_without_waiting ... ok
+test pool::tests::shutdown_cancels_queued_waits_for_running_and_then_refuses ... ok
+test pool::tests::shutdown_gives_up_waiting_after_the_bound ... ok
+test families::chronicle_executor::tests::an_attempt_number_past_a_32_bit_integer_is_refused_and_never_aliases_attempt_one ... ok
+test pool::tests::steps_finish_when_nobody_cancels ... ok
+test pool::tests::steps_report_how_many_finished_when_cancelled_after_the_start ... ok
+test pool::tests::the_worker_count_is_at_least_one_and_at_most_the_bound ... ok
+test families::chronicle_executor::tests::every_other_integer_argument_narrowed_to_32_bits_refuses_an_out_of_range_value ... ok
+test boundary_props::hostile_input_to_config_methods_is_refused_in_a_typed_way ... ok
+test statement_panic_tests::a_result_that_panics_while_it_is_encoded_leaves_the_transaction_rollback_only ... ok
+test store_bind::tests::a_bind_after_close_was_called_opens_nothing ... ok
+test store_bind::tests::a_bind_on_an_open_handle_is_refused_without_opening ... ok
+test store_bind::tests::a_bind_waiting_for_the_writer_does_not_block_the_handle ... ok
+test store_bind::tests::a_close_during_the_wait_releases_what_the_bind_opened ... ok
+test store_bind::tests::a_failed_open_leaves_the_handle_closed_and_free_to_bind_again ... ok
+test store_bind::tests::a_second_bind_while_one_waits_is_refused_at_once ... ok
+test tests::the_engine_build_is_a_sha256_hex_digest ... ok
+test tests::the_target_is_one_the_loader_knows ... ok
+test statement_panic_tests::a_statement_that_panics_reaches_javascript_as_internal_error_and_leaves_no_writes ... ok
+test statement_panic_tests::a_member_that_panics_after_its_statement_leaves_the_transaction_rollback_only ... ok
+test statement_panic_tests::members_that_read_no_record_refuse_on_a_rollback_only_transaction ... ok
+test boundary_props::hostile_input_to_search_methods_is_refused_in_a_typed_way ... ok
+test boundary_props::hostile_input_to_page_methods_is_refused_in_a_typed_way ... ok
+test boundary_props::every_valid_sample_is_accepted_on_a_fresh_brain ... ok
+test boundary_props::fixed_hostile_inputs_never_panic ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.91s
+

@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-follow.test.ts:
+  Setting up brain schema (v350)...
+115 |         expect(await groupRows()).toBe(0);
+116 |         dirty.length = 0;
+117 |         // The application's own write, with nothing else in the step: the notification and the repair below come from it alone.
+118 |         await linkEntityIdentity(r.wrapped, { entityId: 'person/bob', slug: 'people/bob-example', sourceId: 'default', canonical: true });
+119 |         await r.settle();
+120 |         expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+                                                            ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "invalidated_reason": "relation_dirty",
+-   "valid": false,
++   "invalidated_reason": null,
++   "through": "2026-12-12T06:51:21.264Z",
++   "valid": true,
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/helpers/shadow-follow-scenarios.ts:120:55)
+(fail) shadow follow on PGLite > follower > a typed identity link alone reaches the follower as a change to entity_identities, and a pass for what was reported repairs it [3828.25ms]
+
+ 0 pass
+ 83 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [6.19s]

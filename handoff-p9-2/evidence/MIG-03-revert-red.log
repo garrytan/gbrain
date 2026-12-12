@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced [9653.61ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a client that appears inside the fence transaction is refused there, and the fence and its custody row roll back [3452.05ms]
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > an eligibility change that lands between the pre-drain check and the fence transaction rolls the fence back [8408.66ms]
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > remote MCP configured after the run stopped at fenced refuses the resume before anything is verified, fenced on the store or switched [8492.47ms]
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > remote MCP configured after the run stopped at verified refuses the resume before anything is verified, fenced on the store or switched [8673.47ms]
+
+ 1 pass
+ 29 filtered out
+ 4 fail
+ 11 expect() calls
+Ran 5 tests across 1 file. [39.31s]

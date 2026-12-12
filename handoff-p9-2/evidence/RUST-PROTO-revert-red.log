@@ -1,0 +1,88 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+56 |   withAddon('raw data and frontmatter come back with own __proto__, constructor and toString members', async () => {
+57 |     const brain = await openRustBrain();
+58 |     brains.push(brain);
+59 |     const { raw, frontmatter } = await writeSpecial(brain.engine);
+60 |     for (const [name, value] of [['raw data', raw], ['frontmatter', frontmatter]] as const) {
+61 |       expect([name, Object.keys(value as object).sort()]).toEqual([name, ['__proto__', 'constructor', 'list', 'n', 'toString']]);
+                                                               ^
+error: expect(received).toEqual(expected)
+
+  [
+    "raw data",
+    [
+-     "__proto__",
+      "constructor",
+      "list",
+      "n",
+      "toString",
+    ],
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/rust-engine-special-json-members.test.ts:61:59)
+(fail) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with own __proto__, constructor and toString members [52.59ms]
+  Setting up brain schema (v350)...
+73 |       try {
+74 |         const rust = await writeSpecial(brain.engine);
+75 |         const ref = await writeSpecial(reference.engine);
+76 |         // The reference engines keep the member too: this is the behavior the Rust engine must match.
+77 |         expect(Object.keys(ref.raw as object)).toContain('__proto__');
+78 |         expect(members(rust.raw)).toEqual(members(ref.raw));
+                                       ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "/__proto__/__proto__ = "inner"",
+-   "/__proto__/deep = true",
+    "/constructor = "c"",
+-   "/list/0/__proto__ = "a"",
++   "/list/0 = {}",
+    "/list/1 = 1",
+    "/list/length = 2",
+    "/n = 1",
+    "/toString = "t"",
+  ]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/rust-engine-special-json-members.test.ts:78:35)
+(fail) the Rust store keeps JSON members named like Object.prototype members > returns the same members as PGLite for the same input [2107.54ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+73 |       try {
+74 |         const rust = await writeSpecial(brain.engine);
+75 |         const ref = await writeSpecial(reference.engine);
+76 |         // The reference engines keep the member too: this is the behavior the Rust engine must match.
+77 |         expect(Object.keys(ref.raw as object)).toContain('__proto__');
+78 |         expect(members(rust.raw)).toEqual(members(ref.raw));
+                                       ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "/__proto__/__proto__ = "inner"",
+-   "/__proto__/deep = true",
+    "/constructor = "c"",
+-   "/list/0/__proto__ = "a"",
++   "/list/0 = {}",
+    "/list/1 = 1",
+    "/list/length = 2",
+    "/n = 1",
+    "/toString = "t"",
+  ]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/rust-engine-special-json-members.test.ts:78:35)
+(fail) the Rust store keeps JSON members named like Object.prototype members > returns the same members as Postgres for the same input [5076.68ms]
+
+ 0 pass
+ 3 fail
+ 5 expect() calls
+Ran 3 tests across 1 file. [7.69s]

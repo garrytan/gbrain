@@ -1,0 +1,114 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-record-write.test.ts:
+52 |   test('a write that takes a few bytes at a time still lands the whole multibyte record', () => {
+53 |     const w = world();
+54 |     const calls: number[] = [];
+55 |     const next = record({ state: 'checkpointed' });
+56 |     writeSwapRecord(w.path, next, w.fs(shortWrites(() => 7, calls)));
+57 |     expect(calls.length).toBeGreaterThan(5);
+                              ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 5
+Received: 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:57:26)
+(fail) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [21.38ms]
+63 |   test('a write that stops in the middle of a multibyte character is continued from the next byte', () => {
+64 |     const w = world();
+65 |     const next = record({ state: 'fenced' });
+66 |     const first = Buffer.from(JSON.stringify(next, null, 2)).indexOf(Buffer.from('é')) + 1; // one byte into the 2-byte é
+67 |     writeSwapRecord(w.path, next, w.fs(shortWrites(call => call === 0 ? first : 1000)));
+68 |     expect(readFileSync(w.path, 'utf8')).toBe(`${JSON.stringify(next, null, 2)}\n`);
+                                              ^
+error: expect(received).toBe(expected)
+
+  "{
+    "version": 1,
+    "run_id": "run-1",
+    "plan_hash": "plan",
+    "policy_hash": "policy",
+    "brain": {
+      "key": "pglite-test",
+      "engine": "pglite",
+-     "database_path": "/brains/café-€-😀/brain.pglite"
+-   },
+-   "rust_store": "/brains/café-€-😀/store",
+-   "shadow_dir": "/brains/café-€-😀/shadow",
+-   "state": "fenced",
+-   "started_at": "2026-01-01T00:00:00.000Z",
+-   "updated_at": "2026-01-01T00:00:00.000Z",
+-   "error": null
+- }
+- "
++     "database_path": "/brains/caf�"
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:68:42)
+(fail) writeSwapRecord with short writes > a write that stops in the middle of a multibyte character is continued from the next byte [32.25ms]
+73 |     const w = world();
+74 |     const before = record();
+75 |     writeSwapRecord(w.path, before, REAL_FS);
+76 |     const bytes = readFileSync(w.path, 'utf8');
+77 |     w.renames.length = 0;
+78 |     expect(() => writeSwapRecord(w.path, record({ state: 'verified' }), w.fs(shortWrites(() => 0)))).toThrow();
+                                                                                                          ^
+error: expect(received).toThrow()
+
+Received function did not throw
+Received value: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:78:102)
+(fail) writeSwapRecord with short writes > a write that makes no progress is refused and the previous record stays [5.80ms]
+85 |     const w = world();
+86 |     const before = record();
+87 |     writeSwapRecord(w.path, before, REAL_FS);
+88 |     const bytes = readFileSync(w.path, 'utf8');
+89 |     w.renames.length = 0;
+90 |     expect(() => writeSwapRecord(w.path, record({ state: 'switched' }), w.fs(shortWrites(call => call === 0 ? 40 : 0)))).toThrow();
+                                                                                                                              ^
+error: expect(received).toThrow()
+
+Received function did not throw
+Received value: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:90:122)
+(fail) writeSwapRecord with short writes > a write that stalls after partial progress is refused and the previous record stays [5.36ms]
+ 99 |     const bytes = readFileSync(w.path, 'utf8');
+100 |     w.renames.length = 0;
+101 |     let n = 0;
+102 |     const base = shortWrites(() => 40);
+103 |     const interrupted: SwapFs = { ...base, write: (fd, data) => { if (n++ === 1) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); return base.write(fd, data); } };
+104 |     expect(() => writeSwapRecord(w.path, record({ state: 'switched' }), w.fs(interrupted))).toThrow('EIO');
+                                                                                                  ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "EIO"
+
+Received function did not throw
+Received value: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:104:93)
+(fail) writeSwapRecord with short writes > a write that fails after partial progress is refused and the previous record stays [6.03ms]
+107 |   });
+108 | 
+109 |   test('a write that reports more bytes than it was given is refused', () => {
+110 |     const w = world();
+111 |     const lying: SwapFs = { ...REAL_FS, write: ((fd: number, data: string | Uint8Array) => { const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data; writeSync(fd, bytes); return bytes.byteLength + 1; }) as SwapFs['write'] };
+112 |     expect(() => writeSwapRecord(w.path, record(), w.fs(lying))).toThrow();
+                                                                       ^
+error: expect(received).toThrow()
+
+Received function did not throw
+Received value: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-record-write.test.ts:112:66)
+(fail) writeSwapRecord with short writes > a write that reports more bytes than it was given is refused [2.89ms]
+
+ 0 pass
+ 6 fail
+ 6 expect() calls
+Ran 6 tests across 1 file. [170.00ms]

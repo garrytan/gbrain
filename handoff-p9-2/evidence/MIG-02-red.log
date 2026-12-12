@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+369 |     // A resume that cannot install the marker has already recorded what it found.
+370 |     const realFence = w.deps.storeFence;
+371 |     w.deps.storeFence = async (op, runId) => { if (op === 'install') throw new Error('store busy'); return (await w.rig.rpc<unknown>('swapFence', { op, runId })) as never; };
+372 |     await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+373 |     const first = readSwapRecord(w.deps.recordPath)!;
+374 |     expect({ state: first.state, code: first.error?.code, unfenced: Boolean(first.unfenced_switch) }).toEqual({ state: 'verified', code: 'store_fence_failed', unfenced: true });
+                                                                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "code": "store_fence_failed",
+    "state": "verified",
+-   "unfenced": true,
++   "unfenced": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:374:103)
+(fail) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two failed probes [9758.68ms]
+
+ 0 pass
+ 32 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [10.20s]

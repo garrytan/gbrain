@@ -1,0 +1,188 @@
+##### test/files-ops-sites-sql-pin.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/files-ops-sites-sql-pin.test.ts:
+(pass) src/commands/files.ts:197 uploadFile and :467 syncFiles keeps its Postgres text and params byte for byte [1.65ms]
+(pass) src/commands/files.ts:505 verifyFiles keeps its Postgres text and params byte for byte [0.25ms]
+(pass) src/commands/files.ts:550 gitRootFor keeps its Postgres text and params byte for byte [0.18ms]
+(pass) src/commands/files.ts:212 uploadFile and :385 uploadRaw keeps its Postgres text and params byte for byte [0.25ms]
+(pass) src/commands/files.ts:310 uploadRaw keeps its Postgres text and params byte for byte [0.13ms]
+(pass) src/commands/files.ts:482 syncFiles keeps its Postgres text and params byte for byte [0.10ms]
+(pass) src/core/ops/files.ts:129 file_upload keeps its Postgres text and params byte for byte [0.09ms]
+(pass) src/core/ops/files.ts:131 file_upload keeps its Postgres text and params byte for byte [0.09ms]
+(pass) src/core/ops/files.ts:134 file_upload keeps its Postgres text and params byte for byte [0.11ms]
+(pass) src/core/ops/files.ts:146 file_upload keeps its Postgres text and params byte for byte [0.08ms]
+(pass) src/core/ops/files.ts:166 file_upload keeps its Postgres text and params byte for byte [0.10ms]
+(pass) src/core/ops/files.ts:166 file_upload (no page) keeps its Postgres text and params byte for byte [0.11ms]
+(pass) src/core/ops/files.ts:45 file_list (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.15ms]
+(pass) src/core/ops/files.ts:45 file_list (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.05ms]
+(pass) src/core/ops/files.ts:204 file_url (excludePrivate false) keeps its Postgres text and params byte for byte [0.12ms]
+(pass) src/core/ops/files.ts:266 readablePageId (excludePrivate false) keeps its Postgres text and params byte for byte [0.13ms]
+(pass) src/core/ops/files.ts:302 file_register (excludePrivate false) keeps its Postgres text and params byte for byte [0.19ms]
+(pass) src/core/ops/files.ts:352 file_verify (excludePrivate false) keeps its Postgres text and params byte for byte [0.18ms]
+(pass) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.10ms]
+(pass) src/core/ops/files.ts:362 file_verify (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.05ms]
+(pass) src/core/ops/files.ts:45 file_list (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [0.14ms]
+(pass) src/core/ops/files.ts:45 file_list (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.09ms]
+(pass) src/core/ops/files.ts:204 file_url (excludePrivate true) keeps its Postgres text and params byte for byte [0.07ms]
+(pass) src/core/ops/files.ts:266 readablePageId (excludePrivate true) keeps its Postgres text and params byte for byte [0.07ms]
+(pass) src/core/ops/files.ts:302 file_register (excludePrivate true) keeps its Postgres text and params byte for byte [0.08ms]
+(pass) src/core/ops/files.ts:352 file_verify (excludePrivate true) keeps its Postgres text and params byte for byte [0.07ms]
+(pass) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [0.05ms]
+(pass) src/core/ops/files.ts:362 file_verify (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.09ms]
+(pass) src/core/ops/files.ts:304 file_register keeps its Postgres text and params byte for byte [0.16ms]
+(pass) src/core/ops/files.ts:317 file_register keeps its Postgres text and params byte for byte [0.14ms]
+(pass) the upsert texts still splice the merge fragment the other writers share [0.04ms]
+(pass) the readable predicate is the old one with the private-page filter spliced from the caller policy [0.17ms]
+
+ 32 pass
+ 0 fail
+ 37 expect() calls
+Ran 32 tests across 1 file. [391.00ms]
+rc=0 (test/files-ops-sites-sql-pin.test.ts)
+##### test/engine-parity/generation-ledger-members.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/generation-ledger-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listGenerationSourceIncarnations lists the source ids in id order [248.38ms]
+(pass) the publish walk: replay, activation, held rows of one input, attempt counter and valve [207.31ms]
+(pass) the managed activation records, flips, gates and settles a member, and the lists order by the engine text order [235.98ms]
+(pass) an activation id that is not a uuid refuses on every engine, before anything is written [146.89ms]
+(pass) a generation JSON number past the double range refuses on every engine, before anything is written [117.13ms]
+(pass) the text scrub reads jsonb numbers as Postgres keeps them and a JSON null column is a value [221.79ms]
+(pass) the page scrub nulls the preimages and proposals of one page and deletes its held fence rows [183.75ms]
+(pass) the Rust arm compares every generation ledger case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/generation-ledger-members.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/generation-ledger-members.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/generation-ledger-members.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 125 expect() calls
+Ran 8 tests across 1 file. [14.56s]
+rc=0 (test/engine-parity/generation-ledger-members.test.ts)
+##### test/engine-parity/part8-83-served.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.3 members are served > the files members [521.31ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [221.81ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [136.70ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [198.04ms]
+(pass) engine parity: 8.3 members are served > the carried 5/6 caller reads [324.40ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [148.94ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 65 expect() calls
+Ran 6 tests across 1 file. [11.74s]
+rc=0 (test/engine-parity/part8-83-served.test.ts)
+##### test/engine-parity/files-ops-sites.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/files-ops-sites.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: files commands and file operations statements > the command upserts write a row, merge the metadata on a repeat, and the list reads see it [336.03ms]
+(pass) engine parity: files commands and file operations statements > readSourceLocalPathForVerify, sourceIdExists and readPageIdInSource read the source and page a file attaches to [242.88ms]
+(pass) engine parity: files commands and file operations statements > the file operations read the owner of a path, claim it for a page, keep it on a page-less upsert and register once [255.54ms]
+(pass) engine parity: files commands and file operations statements > the readable file reads hide a private page's attachment from a caller that excludes private pages [527.58ms]
+(pass) engine parity: files commands and file operations statements > a file names its page loosely, so a private page in any source hides it, a deleted one too, and a page id is read per source [434.86ms]
+(pass) engine parity: files commands and file operations statements > the lists stop at 100 rows after the readable filter, and the verify list at 1000 [647.79ms]
+(pass) engine parity: files commands and file operations statements > an upload binds the live page at its slug, a rename moves the file with the page, and an upload racing a rename takes the new slug (#10235, #10294) [284.48ms]
+(pass) engine parity: files commands and file operations statements > a write that names a source or page that does not exist writes nothing, and a claim on a missing path is a no-op [151.92ms]
+(pass) engine parity: files commands and file operations statements > a repeat upsert merges the new metadata keys into the stored object, in key order, and an operation upsert keeps the other keys [166.24ms]
+(pass) engine parity: files commands and file operations statements > a sync upsert binds no page on insert and keeps the row's page id and slug on a repeat [277.74ms]
+[pglite arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/files-ops-sites.test.ts: 3 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 116 expect() calls
+Ran 10 tests across 1 file. [13.76s]
+rc=0 (test/engine-parity/files-ops-sites.test.ts)
+##### test/git-gap-census.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/git-gap-census.test.ts:
+  Setting up brain schema (v350)...
+(pass) git-gap census (git-canonical G1): pglite > the export rendering of every page shape compares equal to its export view (the equality contract) [110.62ms]
+(pass) git-gap census (git-canonical G1): pglite > an edited, a broken, a non-UTF-8 and a stamp-less file compare as the contract says [32.71ms]
+(pass) git-gap census (git-canonical G1): pglite > a forgotten fact renders withdrawn, and a file still showing it active differs [14.82ms]
+(pass) git-gap census (git-canonical G1): pglite > a segmented page compares by the Git blob id of its streamed export, withdrawals included [65.17ms]
+(pass) git-gap census (git-canonical G1): pglite > declared classes: mirrors, private, alias-private, lineage-private, database-only, db_only prefixes, derive folders and ignored paths [6.11ms]
+(pass) git-gap census (git-canonical G1): pglite > ignoredPaths reads the ignore rules with filter-free plumbing and never reports a tracked file [47.20ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: a path Git refuses to check is unknown on its own, and every other path in the input is still answered [73.83ms]
+(pass) git-gap census (git-canonical G1): pglite > the census puts every page in one state, compares with HEAD and reports the working tree separately [175.09ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused [52.92ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: git-gap and doctor refuse a source with a page whose ignore status Git cannot read [69.81ms]
+(pass) git-gap census (git-canonical G1): pglite > a repository filter, textconv or fsmonitor never runs: HEAD and the working tree are read without them [58.34ms]
+(pass) git-gap census (git-canonical G1): pglite > an unborn branch has no committed file, so a written file is worktree_only [30.72ms]
+(pass) git-gap census (git-canonical G1): pglite > rows with no Git home: unfenced and stranded facts, links no file derives, timeline rows, holds and parked targets [80.29ms]
+(pass) git-gap census (git-canonical G1): pglite > a source without a checkout counts declared pages and compares nothing, across batches whatever the ids sort like as text [530.02ms]
+Warning: /tmp/git-gap-policy-7Qersf/gbrain.yml exists but has no storage configuration. Add a "storage:" section with db_tracked / db_only arrays, or remove gbrain.yml to suppress this warning.
+[persistence] Rejected /tmp/git-gap-policy-7Qersf/gbrain.yml: storage.db_only is declared but no directory resolved from it
+(pass) git-gap census (git-canonical G1): pglite > the census fails closed: a directory that is not a checkout or an unresolvable db_only refuses; lineage and db_only prefixes are declared [116.78ms]
+(pass) git-gap census (git-canonical G1): pglite > doctor db_ahead_of_git is informational: always ok, totals per source with a checkout, partial past its budget [44.11ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: a doctor census the budget stopped or could not run is health unknown, never ok [18.33ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: the newest-pages census reads only the most recently changed pages and names how far back it looked [93.91ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: one doctor run reads a source's complete newest-pages census once and never keeps a partial one [40.41ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) git-gap census (git-canonical G1): postgres > the export rendering of every page shape compares equal to its export view (the equality contract) [89.47ms]
+(pass) git-gap census (git-canonical G1): postgres > an edited, a broken, a non-UTF-8 and a stamp-less file compare as the contract says [26.91ms]
+(pass) git-gap census (git-canonical G1): postgres > a forgotten fact renders withdrawn, and a file still showing it active differs [19.02ms]
+(pass) git-gap census (git-canonical G1): postgres > a segmented page compares by the Git blob id of its streamed export, withdrawals included [57.82ms]
+(pass) git-gap census (git-canonical G1): postgres > declared classes: mirrors, private, alias-private, lineage-private, database-only, db_only prefixes, derive folders and ignored paths [7.74ms]
+(pass) git-gap census (git-canonical G1): postgres > ignoredPaths reads the ignore rules with filter-free plumbing and never reports a tracked file [26.33ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: a path Git refuses to check is unknown on its own, and every other path in the input is still answered [57.33ms]
+(pass) git-gap census (git-canonical G1): postgres > the census puts every page in one state, compares with HEAD and reports the working tree separately [190.29ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused [50.16ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: git-gap and doctor refuse a source with a page whose ignore status Git cannot read [55.22ms]
+(pass) git-gap census (git-canonical G1): postgres > a repository filter, textconv or fsmonitor never runs: HEAD and the working tree are read without them [61.69ms]
+(pass) git-gap census (git-canonical G1): postgres > an unborn branch has no committed file, so a written file is worktree_only [35.34ms]
+(pass) git-gap census (git-canonical G1): postgres > rows with no Git home: unfenced and stranded facts, links no file derives, timeline rows, holds and parked targets [133.27ms]
+(pass) git-gap census (git-canonical G1): postgres > a source without a checkout counts declared pages and compares nothing, across batches whatever the ids sort like as text [1086.68ms]
+[persistence] Rejected /tmp/git-gap-policy-ZSyOdy/gbrain.yml: storage.db_only is declared but no directory resolved from it
+(pass) git-gap census (git-canonical G1): postgres > the census fails closed: a directory that is not a checkout or an unresolvable db_only refuses; lineage and db_only prefixes are declared [117.00ms]
+(pass) git-gap census (git-canonical G1): postgres > doctor db_ahead_of_git is informational: always ok, totals per source with a checkout, partial past its budget [53.79ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: a doctor census the budget stopped or could not run is health unknown, never ok [36.66ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: the newest-pages census reads only the most recently changed pages and names how far back it looked [99.56ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: one doctor run reads a source's complete newest-pages census once and never keeps a partial one [49.81ms]
+(pass) sources git-gap arguments > one source id, --json and a bounded --sample [0.42ms]
+
+ 39 pass
+ 0 fail
+ 181 expect() calls
+Ran 39 tests across 1 file. [12.67s]
+rc=0 (test/git-gap-census.test.ts)
+##### test/engine-parity/source-verify-reads.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/source-verify-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the source reads of the files commands > sourceIdExists is true for every stored source, archived or not, and false for an id nobody has [281.72ms]
+(pass) engine parity: the source reads of the files commands > readSourceLocalPathForVerify answers the checkout path, and null for none, an empty one or an unknown source [164.95ms]
+[pglite arm] test/engine-parity/source-verify-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-verify-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-verify-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [13.12s]
+rc=0 (test/engine-parity/source-verify-reads.test.ts)
+FINAL rc=0

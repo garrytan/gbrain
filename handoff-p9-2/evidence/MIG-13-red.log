@@ -1,0 +1,69 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-seed-block.test.ts:
+  Setting up brain schema (v350)...
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > a shared_skill_state row names the token loss in seed.named_losses and the text plan, and its absence does not change the plan hash [81.21ms]
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > the seed block (time, digest, source) does not move the hash while criterion 1 keeps its state [46.68ms]
+74 |   test('a clean seed with a positive fresh count fails criterion 1, flips the verdict and the hash, and the text plan names the same count', async () => {
+75 |     const clean = await planEngineSwap(engine, inputs(noSeedGaps));
+76 |     const dirty = await planEngineSwap(engine, inputs(gapsOf({ belief_events: 3 })));
+77 |     expect(crit1(clean).state).toBe('pass');
+78 |     expect(clean.verdict).toBe('READY');
+79 |     expect(crit1(dirty).state).toBe('fail');
+                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "fail"
+Received: "pass"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-seed-block.test.ts:79:32)
+(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a clean seed with a positive fresh count fails criterion 1, flips the verdict and the hash, and the text plan names the same count [42.82ms]
+86 |     expect(text).toContain('3 unseeded gap rows');
+87 |   });
+88 | 
+89 |   test('a seed that recorded gaps, now cleared on the primary, passes criterion 1 on the fresh zero', async () => {
+90 |     const p = await planEngineSwap(engine, { ...inputs(noSeedGaps), readShadowStatus: withSeedGap(5) });
+91 |     expect(crit1(p).state).toBe('pass');
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: "pass"
+Received: "fail"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-seed-block.test.ts:91:28)
+(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a seed that recorded gaps, now cleared on the primary, passes criterion 1 on the fresh zero [19.14ms]
+94 |   });
+95 | 
+96 |   test('a fresh count that fails makes criterion 1 missing on a historically clean seed, never a pass on the seed\'s number', async () => {
+97 |     const p = await planEngineSwap(engine, inputs(async () => { throw new Error('no addon'); }));
+98 |     expect(p.seed.gaps.source).toBe('seed');
+99 |     expect(crit1(p).state).toBe('missing');
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: "missing"
+Received: "pass"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-seed-block.test.ts:99:28)
+(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a fresh count that fails makes criterion 1 missing on a historically clean seed, never a pass on the seed's number [15.28ms]
+102 |     expect(renderPlanText(p)).toContain('so criterion 1 has no evidence');
+103 |   });
+104 | 
+105 |   test('no fresh reader wired is the same missing, not the seed\'s number', async () => {
+106 |     const p = await planEngineSwap(engine, inputs());
+107 |     expect(crit1(p).state).toBe('missing');
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "missing"
+Received: "pass"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-seed-block.test.ts:107:28)
+(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > no fresh reader wired is the same missing, not the seed's number [12.77ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a status with no seed record stays missing whatever the fresh count says [13.01ms]
+(pass) a fresh count that fails is reported as the seed number, with its error > the thrown code and message reach fresh_error [18.91ms]
+
+ 4 pass
+ 4 fail
+ 18 expect() calls
+Ran 8 tests across 1 file. [2.87s]

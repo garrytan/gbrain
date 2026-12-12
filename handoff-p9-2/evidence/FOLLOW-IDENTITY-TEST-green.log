@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-follow.test.ts:
+  Setting up brain schema (v350)...
+(pass) shadow follow on PGLite > follower > a typed identity link alone reaches the follower as a change to entity_identities, and a pass for what was reported repairs it [4570.17ms]
+
+ 1 pass
+ 83 filtered out
+ 0 fail
+ 12 expect() calls
+Ran 1 test across 1 file. [7.07s]

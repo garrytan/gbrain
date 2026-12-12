@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconciles it first [10143.63ms]
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-a2/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > a Rust store that changes while the store fence goes in is refused under the fence, with nothing switched [9410.09ms]
+
+ 0 pass
+ 31 filtered out
+ 2 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [20.04s]

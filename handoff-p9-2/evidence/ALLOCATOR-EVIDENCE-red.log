@@ -1,0 +1,76 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-follow-fingerprint-durability.test.ts:
+(pass) a fingerprint mismatch is on disk before it is acknowledged > a worker killed right after acknowledging a reconcile fact check that found a mismatch keeps the mismatch [181.64ms]
+(pass) a fingerprint mismatch is on disk before it is acknowledged > a worker killed right after applying a followed fact row whose fingerprint differs keeps the mismatch [4.77ms]
+(pass) a fingerprint mismatch is on disk before it is acknowledged > the mismatch is written durably (fsync of the file and the directory) before the acknowledgement, and a failed write refuses the check [4.49ms]
+(pass) a fact check whose durable record is refused > still takes coverage away: the live watermark is invalid, and a restore from before the failure cannot give it back [1.25ms]
+(pass) a client promoted to store owner > keeps the last owner's fingerprint mismatches and failed probe: its first owner write does not put back its startup copy [61.72ms]
+(pass) a client promoted to store owner > assumes no evidence when the last owner's follower.json is missing: criterion 7 cannot pass and coverage is invalid [24.81ms]
+(pass) a client promoted to store owner > assumes no evidence when the last owner's follower.json is unreadable: criterion 7 cannot pass and coverage is invalid [24.16ms]
+(pass) a client promoted to store owner > assumes no evidence when the last owner's follower.json is of another seed: criterion 7 cannot pass and coverage is invalid [28.47ms]
+(pass) a client promoted to store owner > a new owner session that finds follower.json missing or unreadable starts with no evidence (criterion 7 is not a pass) [44.15ms]
+(pass) a followed fact row whose fingerprint differs > has its mismatch on disk, durably, before the row and its digest are committed [6.92ms]
+(pass) a followed fact row whose fingerprint differs > is not committed when its mismatch cannot be written durably: the relation is queued for a repair that checks it again [1.54ms]
+(pass) fingerprint counters read from disk are whole numbers, or the evidence is not taken > a promoted owner never writes NaN or null counters from a malformed fingerprints object, and coverage is invalid [103.89ms]
+(pass) fingerprint counters read from disk are whole numbers, or the evidence is not taken > a new owner session never writes NaN or null counters from a malformed fingerprints object [95.39ms]
+(pass) a failed probe, a reset probe and every fact check are on disk before they are acknowledged > a worker killed right after acknowledging a failed probe does not leave the earlier passing probe on disk [18.77ms]
+(pass) a failed probe, a reset probe and every fact check are on disk before they are acknowledged > a failed probe and a probe reset are written durably, and a failed write refuses them [16.42ms]
+(pass) a failed probe, a reset probe and every fact check are on disk before they are acknowledged > a fact check that matched is written durably too, and a failed write refuses it [9.16ms]
+(pass) once follower.json holds a mismatch or a failed probe, no later write replaces it without a flush > the heartbeat and the closing write are durable while the file holds a mismatch [25.35ms]
+(pass) once follower.json holds a mismatch or a failed probe, no later write replaces it without a flush > the heartbeat and the closing write are durable while the file holds a failed probe [22.14ms]
+(pass) once follower.json holds a mismatch or a failed probe, no later write replaces it without a flush > a clean heartbeat stays a plain write (no flush while there is nothing a loss could hide) [1.78ms]
+(pass) a dirty pass for facts that fails is retried by itself > a pass that fails before its fact check (the state call) queues the relations again and retries them [15.76ms]
+(pass) a dirty pass for facts that fails is retried by itself > a pass whose probe fails queues the relations again and retries them [11.02ms]
+(pass) a dirty pass for facts that fails is retried by itself > a failed dirty pass that holds no facts is not retried by itself (the next write or full pass repairs it) [100.91ms]
+(pass) a failed allocator check is on disk before it is acknowledged > a worker killed right after acknowledging a failed allocator check does not leave the earlier verified check on disk [14.48ms]
+503 |     await a.ask('factCheck', factCheck(SAME));
+504 |     expect(criterion7(dir)).toBe('pass');
+505 |     fail();
+506 |     expect((await a.send('allocatorAdvance', { primaryFloor: {} })).ok).toBe(true);
+507 |     // Killed here: no tick, no close.
+508 |     expect(readFollowerFile(dir)!.allocators.verified).toBe(false);
+                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-fingerprint-durability.test.ts:508:56)
+(fail) a failed allocator check is on disk before it is acknowledged > a worker killed right after acknowledging a failed allocator advance does not leave the earlier verified check on disk [8.75ms]
+516 |     await s.ask('watermark', { valid: true, since: 1_500 });
+517 |     fail();
+518 |     const { events, spy } = recorder();
+519 |     try {
+520 |       expect((await s.send('allocatorAdvance', { primaryFloor: {} })).ok).toBe(true);
+521 |       expect(events).toEqual(['write:true']);
+                           ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "write:true",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-fingerprint-durability.test.ts:521:22)
+(fail) a failed allocator check is on disk before it is acknowledged > a failed allocator advance is written durably, and a failed write refuses it [1.69ms]
+(pass) a failed allocator check is on disk before it is acknowledged > a failed allocator check is written durably, a failed write refuses it, and later writes stay durable [11.93ms]
+(pass) taking a seal over keeps flushed evidence flushed > the write that consumes the seal is durable while the file holds a mismatch [36.14ms]
+(pass) taking a seal over keeps flushed evidence flushed > the write that consumes the seal is durable while the file holds a failed probe [29.41ms]
+(pass) taking a seal over keeps flushed evidence flushed > the write that consumes the seal is durable while the file holds a failed allocator check [28.06ms]
+(pass) a client promoted to store owner holds a full obligation, as a new owner session does > coverage is invalid after the promotion until a full pass that started after it, so a write the last owner left unrepaired is never shown covered [8.35ms]
+(pass) a client promoted to store owner holds a full obligation, as a new owner session does > writes its invalid coverage to disk, durably, the moment it is promoted: killed while its store opens, follower.json and status both say not valid [21.28ms]
+(pass) a client promoted to store owner holds a full obligation, as a new owner session does > a fact write that promotes it still reaches disk with its count and lag sample: killed right after, criterion 7 does not pass [7.86ms]
+(pass) a client promoted to store owner holds a full obligation, as a new owner session does > when that write fails it never reports valid, and every later write is durable and unthrottled until one lands [6.48ms]
+
+2 tests failed:
+(fail) a failed allocator check is on disk before it is acknowledged > a worker killed right after acknowledging a failed allocator advance does not leave the earlier verified check on disk [8.75ms]
+(fail) a failed allocator check is on disk before it is acknowledged > a failed allocator advance is written durably, and a failed write refuses it [1.69ms]
+
+ 31 pass
+ 2 fail
+ 165 expect() calls
+Ran 33 tests across 1 file. [1401.00ms]

@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is compared, copied back and verified as own data [1271.73ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) failback to a Postgres primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is compared, copied back and verified as own data [1487.57ms]
+(pass) failback canonical form keeps special JSON member names > __proto__, constructor and toString round-trip as own properties, nested and in arrays [0.41ms]
+
+ 3 pass
+ 25 filtered out
+ 0 fail
+ 26 expect() calls
+Ran 3 tests across 1 file. [16.63s]

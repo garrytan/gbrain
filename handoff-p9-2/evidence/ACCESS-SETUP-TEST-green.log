@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-serves-rust-refusal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[access] restamping: 3 pages scanned, 2 restamped
+[access] restamping: 3 pages scanned, 2 restamped
+(pass) gbrain access serves several --yes on a Rust brain > a real Rust brain refuses at its first member read, preview and apply, and changes nothing; a SQL brain finishes [498.11ms]
+[access] restamping: 2 pages scanned, 2 restamped
+[access] restamping: 2 pages scanned, 2 restamped
+(pass) gbrain access serves several --yes on a Rust brain > simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and lets a run that adds none through [377.99ms]
+(pass) gbrain access serves several --yes on a Rust brain > widening the kept keys runs on the SQL arms with the same output, exit code and stored grants [272.32ms]
+[pglite arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 26 expect() calls
+Ran 3 tests across 1 file. [8.47s]

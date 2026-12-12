@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-refusals-s5b.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run refusals (before any write) > no approval gives confirmation_required (exit 3) with the plan hash [110.26ms]
+(pass) engine swap run refusals (before any write) > a changed plan gives preview_changed [30.57ms]
+(pass) engine swap run refusals (before any write) > NOT READY refuses with the readiness reason and points to the report, never an override [83.76ms]
+(pass) engine swap run refusals (before any write) > folder rules refuse with folder_rules_unserved [46.69ms]
+(pass) engine swap run refusals (before any write) > folder rules stop blocking once the Rust engine serves access_control (the access-serves-rust member table) [33.38ms]
+(pass) engine swap run refusals (before any write) > an access token, an OAuth client or remote MCP refuses with remote_access_unserved [32.94ms]
+(pass) engine swap run refusals (before any write) > an engine-selecting variable refuses with route_override and names it, never its value [16.63ms]
+(pass) engine swap run refusals (before any write) > another process holding the brain refuses with brain_in_use before the brain is opened [0.61ms]
+(pass) engine swap run refusals (before any write) > a missing addon refuses with its own code [33.00ms]
+(pass) engine swap run refusals (before any write) > --resume with no recorded run is a usage error, and --status says nothing is recorded [16.48ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > 14 days by default: a 6-day epoch fails criterion 1 [15.65ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > a shorter approved duration or not_required changes the verdict and the plan hash [49.49ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > the shipped dated override names its ruling and expiry, and applies to every opt-in brain [17.17ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > bound to this brain, the dated override sets the duration, and the plan hash changes [32.06ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > an expired value falls back to 14 days [16.39ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > no policy waives caught-up following: a lagging follower fails criterion 1 even when duration is not required [17.67ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume [1.10ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a postgres brain: the message names host and database and never the user or password [0.62ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > the same brain, or no config file at all: same brain passes, a missing file refuses [0.44ms]
+
+ 19 pass
+ 0 fail
+ 90 expect() calls
+Ran 19 tests across 1 file. [3.44s]

@@ -1,0 +1,426 @@
+##### test/files-ops-sites-sql-pin.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/files-ops-sites-sql-pin.test.ts:
+(pass) src/commands/files.ts:197 uploadFile and :467 syncFiles keeps its Postgres text and params byte for byte [2.59ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [],
+-     "text": "SELECT * FROM files ORDER BY storage_path LIMIT 1000",
++     "text": "SELECT * FROM files ORDER BY storage_path COLLATE "C" LIMIT 1000",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/commands/files.ts:505 verifyFiles keeps its Postgres text and params byte for byte [0.52ms]
+(pass) src/commands/files.ts:550 gitRootFor keeps its Postgres text and params byte for byte [0.71ms]
+(pass) src/commands/files.ts:212 uploadFile and :385 uploadRaw keeps its Postgres text and params byte for byte [0.32ms]
+(pass) src/commands/files.ts:310 uploadRaw keeps its Postgres text and params byte for byte [0.15ms]
+(pass) src/commands/files.ts:482 syncFiles keeps its Postgres text and params byte for byte [0.32ms]
+(pass) src/core/ops/files.ts:129 file_upload keeps its Postgres text and params byte for byte [0.17ms]
+(pass) src/core/ops/files.ts:131 file_upload keeps its Postgres text and params byte for byte [0.32ms]
+(pass) src/core/ops/files.ts:134 file_upload keeps its Postgres text and params byte for byte [0.24ms]
+(pass) src/core/ops/files.ts:146 file_upload keeps its Postgres text and params byte for byte [0.18ms]
+(pass) src/core/ops/files.ts:166 file_upload keeps its Postgres text and params byte for byte [0.38ms]
+(pass) src/core/ops/files.ts:166 file_upload (no page) keeps its Postgres text and params byte for byte [0.27ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [
+        100,
+      ],
+      "text": 
+  "SELECT id, page_slug, filename, storage_path, mime_type, size_bytes, content_hash, created_at
+        FROM files f WHERE (TRUE) AND TRUE
+-       ORDER BY page_slug, filename, id LIMIT $1"
++       ORDER BY page_slug COLLATE "C", filename COLLATE "C", id LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:45 file_list (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.37ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [
+        100,
+        "notes/plan",
+      ],
+      "text": 
+  "SELECT id, page_slug, filename, storage_path, mime_type, size_bytes, content_hash, created_at
+        FROM files f WHERE (f.page_slug = $2) AND TRUE
+-       ORDER BY filename, id LIMIT $1"
++       ORDER BY filename COLLATE "C", id LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:45 file_list (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.16ms]
+(pass) src/core/ops/files.ts:204 file_url (excludePrivate false) keeps its Postgres text and params byte for byte [0.35ms]
+(pass) src/core/ops/files.ts:266 readablePageId (excludePrivate false) keeps its Postgres text and params byte for byte [0.27ms]
+(pass) src/core/ops/files.ts:302 file_register (excludePrivate false) keeps its Postgres text and params byte for byte [0.64ms]
+(pass) src/core/ops/files.ts:352 file_verify (excludePrivate false) keeps its Postgres text and params byte for byte [0.34ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [
+        100,
+      ],
+      "text": 
+  "SELECT storage_path, page_slug FROM files f
+-       WHERE (TRUE) AND TRUE ORDER BY storage_path LIMIT $1"
++       WHERE (TRUE) AND TRUE ORDER BY storage_path COLLATE "C" LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.28ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [
+        100,
+        "notes/plan",
+      ],
+      "text": 
+  "SELECT storage_path, page_slug FROM files f
+-       WHERE (f.page_slug = $2) AND TRUE ORDER BY storage_path LIMIT $1"
++       WHERE (f.page_slug = $2) AND TRUE ORDER BY storage_path COLLATE "C" LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:362 file_verify (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.21ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -46,9 +46,9 @@
+        AND declared_origin.frontmatter->>'visibility' = 'private'
+        AND declared_origin.slug = ANY(ARRAY(
+          SELECT regexp_replace(declared.slug, '\.md$', '') FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(fp.frontmatter->'derived_from') = 'array' THEN fp.frontmatter->'derived_from'
+              ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END))))
+-       ORDER BY page_slug, filename, id LIMIT $1"
++       ORDER BY page_slug COLLATE "C", filename COLLATE "C", id LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:45 file_list (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [0.34ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -47,9 +47,9 @@
+        AND declared_origin.frontmatter->>'visibility' = 'private'
+        AND declared_origin.slug = ANY(ARRAY(
+          SELECT regexp_replace(declared.slug, '\.md$', '') FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(fp.frontmatter->'derived_from') = 'array' THEN fp.frontmatter->'derived_from'
+              ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END))))
+-       ORDER BY filename, id LIMIT $1"
++       ORDER BY filename COLLATE "C", id LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:45 file_list (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.21ms]
+(pass) src/core/ops/files.ts:204 file_url (excludePrivate true) keeps its Postgres text and params byte for byte [0.58ms]
+(pass) src/core/ops/files.ts:266 readablePageId (excludePrivate true) keeps its Postgres text and params byte for byte [0.64ms]
+(pass) src/core/ops/files.ts:302 file_register (excludePrivate true) keeps its Postgres text and params byte for byte [0.12ms]
+(pass) src/core/ops/files.ts:352 file_verify (excludePrivate true) keeps its Postgres text and params byte for byte [0.10ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -45,9 +45,9 @@
+      WHERE declared_origin.source_id = fp.source_id
+        AND declared_origin.frontmatter->>'visibility' = 'private'
+        AND declared_origin.slug = ANY(ARRAY(
+          SELECT regexp_replace(declared.slug, '\.md$', '') FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(fp.frontmatter->'derived_from') = 'array' THEN fp.frontmatter->'derived_from'
+-             ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)))) ORDER BY storage_path LIMIT $1"
++             ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)))) ORDER BY storage_path COLLATE "C" LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [1.61ms]
+228 | ];
+229 | 
+230 | test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {
+231 |   const { engine, statements } = recordingEngine();
+232 |   await pin.run(engine);
+233 |   expect(statements()).toEqual(pin.sent);
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -46,9 +46,9 @@
+      WHERE declared_origin.source_id = fp.source_id
+        AND declared_origin.frontmatter->>'visibility' = 'private'
+        AND declared_origin.slug = ANY(ARRAY(
+          SELECT regexp_replace(declared.slug, '\.md$', '') FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(fp.frontmatter->'derived_from') = 'array' THEN fp.frontmatter->'derived_from'
+-             ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)))) ORDER BY storage_path LIMIT $1"
++             ELSE jsonb_build_array(fp.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)))) ORDER BY storage_path COLLATE "C" LIMIT $1"
+  ,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-33fccf83d3/test/files-ops-sites-sql-pin.test.ts:233:24)
+(fail) src/core/ops/files.ts:362 file_verify (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.33ms]
+(pass) src/core/ops/files.ts:304 file_register keeps its Postgres text and params byte for byte [0.24ms]
+(pass) src/core/ops/files.ts:317 file_register keeps its Postgres text and params byte for byte [0.32ms]
+(pass) the upsert texts still splice the merge fragment the other writers share [0.07ms]
+(pass) the readable predicate is the old one with the private-page filter spliced from the caller policy [0.39ms]
+
+9 tests failed:
+(fail) src/commands/files.ts:505 verifyFiles keeps its Postgres text and params byte for byte [0.52ms]
+(fail) src/core/ops/files.ts:45 file_list (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.37ms]
+(fail) src/core/ops/files.ts:45 file_list (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.16ms]
+(fail) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate false) keeps its Postgres text and params byte for byte [0.28ms]
+(fail) src/core/ops/files.ts:362 file_verify (one page, excludePrivate false) keeps its Postgres text and params byte for byte [0.21ms]
+(fail) src/core/ops/files.ts:45 file_list (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [0.34ms]
+(fail) src/core/ops/files.ts:45 file_list (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.21ms]
+(fail) src/core/ops/files.ts:362 file_verify (all pages, excludePrivate true) keeps its Postgres text and params byte for byte [1.61ms]
+(fail) src/core/ops/files.ts:362 file_verify (one page, excludePrivate true) keeps its Postgres text and params byte for byte [0.33ms]
+
+ 23 pass
+ 9 fail
+ 37 expect() calls
+Ran 32 tests across 1 file. [393.00ms]
+rc=1 (test/files-ops-sites-sql-pin.test.ts)
+##### test/engine-parity/generation-ledger-members.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/generation-ledger-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listGenerationSourceIncarnations lists the source ids in id order [256.76ms]
+(pass) the publish walk: replay, activation, held rows of one input, attempt counter and valve [190.90ms]
+(pass) the managed activation records, flips, gates and settles a member, and the lists order by the engine text order [265.73ms]
+(pass) an activation id that is not a uuid refuses on every engine, before anything is written [155.62ms]
+(pass) a generation JSON number past the double range refuses on every engine, before anything is written [133.45ms]
+(pass) the text scrub reads jsonb numbers as Postgres keeps them and a JSON null column is a value [239.43ms]
+(pass) the page scrub nulls the preimages and proposals of one page and deletes its held fence rows [185.39ms]
+(pass) the Rust arm compares every generation ledger case, refusing none [0.15ms]
+[pglite arm] test/engine-parity/generation-ledger-members.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/generation-ledger-members.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/generation-ledger-members.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 125 expect() calls
+Ran 8 tests across 1 file. [12.51s]
+rc=0 (test/engine-parity/generation-ledger-members.test.ts)
+##### test/engine-parity/part8-83-served.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.3 members are served > the files members [641.10ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [241.72ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [233.33ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [207.30ms]
+(pass) engine parity: 8.3 members are served > the carried 5/6 caller reads [281.51ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [123.45ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 65 expect() calls
+Ran 6 tests across 1 file. [12.57s]
+rc=0 (test/engine-parity/part8-83-served.test.ts)
+##### test/engine-parity/files-ops-sites.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/files-ops-sites.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: files commands and file operations statements > the command upserts write a row, merge the metadata on a repeat, and the list reads see it [346.48ms]
+(pass) engine parity: files commands and file operations statements > readSourceLocalPathForVerify, sourceIdExists and readPageIdInSource read the source and page a file attaches to [237.18ms]
+(pass) engine parity: files commands and file operations statements > the file operations read the owner of a path, claim it for a page, keep it on a page-less upsert and register once [207.02ms]
+(pass) engine parity: files commands and file operations statements > the readable file reads hide a private page's attachment from a caller that excludes private pages [406.09ms]
+(pass) engine parity: files commands and file operations statements > a file names its page loosely, so a private page in any source hides it, a deleted one too, and a page id is read per source [398.53ms]
+(pass) engine parity: files commands and file operations statements > the lists stop at 100 rows after the readable filter, and the verify list at 1000 [618.33ms]
+(pass) engine parity: files commands and file operations statements > an upload binds the live page at its slug, a rename moves the file with the page, and an upload racing a rename takes the new slug (#10235, #10294) [278.09ms]
+(pass) engine parity: files commands and file operations statements > a write that names a source or page that does not exist writes nothing, and a claim on a missing path is a no-op [192.92ms]
+(pass) engine parity: files commands and file operations statements > a repeat upsert merges the new metadata keys into the stored object, in key order, and an operation upsert keeps the other keys [175.79ms]
+(pass) engine parity: files commands and file operations statements > a sync upsert binds no page on insert and keeps the row's page id and slug on a repeat [209.68ms]
+[pglite arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/files-ops-sites.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/files-ops-sites.test.ts: 3 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 116 expect() calls
+Ran 10 tests across 1 file. [12.74s]
+rc=0 (test/engine-parity/files-ops-sites.test.ts)
+##### test/git-gap-census.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/git-gap-census.test.ts:
+  Setting up brain schema (v350)...
+(pass) git-gap census (git-canonical G1): pglite > the export rendering of every page shape compares equal to its export view (the equality contract) [158.23ms]
+(pass) git-gap census (git-canonical G1): pglite > an edited, a broken, a non-UTF-8 and a stamp-less file compare as the contract says [50.18ms]
+(pass) git-gap census (git-canonical G1): pglite > a forgotten fact renders withdrawn, and a file still showing it active differs [21.70ms]
+(pass) git-gap census (git-canonical G1): pglite > a segmented page compares by the Git blob id of its streamed export, withdrawals included [105.30ms]
+(pass) git-gap census (git-canonical G1): pglite > declared classes: mirrors, private, alias-private, lineage-private, database-only, db_only prefixes, derive folders and ignored paths [5.19ms]
+(pass) git-gap census (git-canonical G1): pglite > ignoredPaths reads the ignore rules with filter-free plumbing and never reports a tracked file [72.96ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: a path Git refuses to check is unknown on its own, and every other path in the input is still answered [298.88ms]
+(pass) git-gap census (git-canonical G1): pglite > the census puts every page in one state, compares with HEAD and reports the working tree separately [348.56ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused [62.80ms]
+(pass) git-gap census (git-canonical G1): pglite > #7618: git-gap and doctor refuse a source with a page whose ignore status Git cannot read [79.53ms]
+(pass) git-gap census (git-canonical G1): pglite > a repository filter, textconv or fsmonitor never runs: HEAD and the working tree are read without them [85.10ms]
+(pass) git-gap census (git-canonical G1): pglite > an unborn branch has no committed file, so a written file is worktree_only [41.50ms]
+(pass) git-gap census (git-canonical G1): pglite > rows with no Git home: unfenced and stranded facts, links no file derives, timeline rows, holds and parked targets [107.41ms]
+(pass) git-gap census (git-canonical G1): pglite > a source without a checkout counts declared pages and compares nothing, across batches whatever the ids sort like as text [659.35ms]
+Warning: /tmp/git-gap-policy-6ue4h5/gbrain.yml exists but has no storage configuration. Add a "storage:" section with db_tracked / db_only arrays, or remove gbrain.yml to suppress this warning.
+[persistence] Rejected /tmp/git-gap-policy-6ue4h5/gbrain.yml: storage.db_only is declared but no directory resolved from it
+(pass) git-gap census (git-canonical G1): pglite > the census fails closed: a directory that is not a checkout or an unresolvable db_only refuses; lineage and db_only prefixes are declared [196.51ms]
+(pass) git-gap census (git-canonical G1): pglite > doctor db_ahead_of_git is informational: always ok, totals per source with a checkout, partial past its budget [67.94ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: a doctor census the budget stopped or could not run is health unknown, never ok [18.58ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: the newest-pages census reads only the most recently changed pages and names how far back it looked [85.72ms]
+(pass) git-gap census (git-canonical G1): pglite > GBRA-541: one doctor run reads a source's complete newest-pages census once and never keeps a partial one [42.14ms]
+(pass) git-gap census (git-canonical G1): postgres > the export rendering of every page shape compares equal to its export view (the equality contract) [91.57ms]
+(pass) git-gap census (git-canonical G1): postgres > an edited, a broken, a non-UTF-8 and a stamp-less file compare as the contract says [20.65ms]
+(pass) git-gap census (git-canonical G1): postgres > a forgotten fact renders withdrawn, and a file still showing it active differs [15.44ms]
+(pass) git-gap census (git-canonical G1): postgres > a segmented page compares by the Git blob id of its streamed export, withdrawals included [53.11ms]
+(pass) git-gap census (git-canonical G1): postgres > declared classes: mirrors, private, alias-private, lineage-private, database-only, db_only prefixes, derive folders and ignored paths [10.61ms]
+(pass) git-gap census (git-canonical G1): postgres > ignoredPaths reads the ignore rules with filter-free plumbing and never reports a tracked file [17.12ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: a path Git refuses to check is unknown on its own, and every other path in the input is still answered [62.29ms]
+(pass) git-gap census (git-canonical G1): postgres > the census puts every page in one state, compares with HEAD and reports the working tree separately [201.43ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: in the conversion plan, a batch with a page beyond a symlink is classified, not refused [52.02ms]
+(pass) git-gap census (git-canonical G1): postgres > #7618: git-gap and doctor refuse a source with a page whose ignore status Git cannot read [57.94ms]
+(pass) git-gap census (git-canonical G1): postgres > a repository filter, textconv or fsmonitor never runs: HEAD and the working tree are read without them [46.24ms]
+(pass) git-gap census (git-canonical G1): postgres > an unborn branch has no committed file, so a written file is worktree_only [26.75ms]
+(pass) git-gap census (git-canonical G1): postgres > rows with no Git home: unfenced and stranded facts, links no file derives, timeline rows, holds and parked targets [125.85ms]
+(pass) git-gap census (git-canonical G1): postgres > a source without a checkout counts declared pages and compares nothing, across batches whatever the ids sort like as text [1091.82ms]
+[persistence] Rejected /tmp/git-gap-policy-IuKGeN/gbrain.yml: storage.db_only is declared but no directory resolved from it
+(pass) git-gap census (git-canonical G1): postgres > the census fails closed: a directory that is not a checkout or an unresolvable db_only refuses; lineage and db_only prefixes are declared [128.46ms]
+(pass) git-gap census (git-canonical G1): postgres > doctor db_ahead_of_git is informational: always ok, totals per source with a checkout, partial past its budget [65.12ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: a doctor census the budget stopped or could not run is health unknown, never ok [30.64ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: the newest-pages census reads only the most recently changed pages and names how far back it looked [97.29ms]
+(pass) git-gap census (git-canonical G1): postgres > GBRA-541: one doctor run reads a source's complete newest-pages census once and never keeps a partial one [47.03ms]
+(pass) sources git-gap arguments > one source id, --json and a bounded --sample [0.35ms]
+
+ 39 pass
+ 0 fail
+ 181 expect() calls
+Ran 39 tests across 1 file. [8.32s]
+rc=0 (test/git-gap-census.test.ts)
+##### test/engine-parity/source-verify-reads.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/source-verify-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the source reads of the files commands > sourceIdExists is true for every stored source, archived or not, and false for an id nobody has [212.56ms]
+(pass) engine parity: the source reads of the files commands > readSourceLocalPathForVerify answers the checkout path, and null for none, an empty one or an unknown source [130.28ms]
+[pglite arm] test/engine-parity/source-verify-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-verify-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-verify-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [10.24s]
+rc=0 (test/engine-parity/source-verify-reads.test.ts)
+FINAL rc=1

@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/capability-refusal-rule.test.ts:
+(pass) capability-refusal rule > flags a try/catch fallback around a raw-SQL call [24.67ms]
+(pass) capability-refusal rule > flags a promise .catch fallback around a raw-SQL call [5.64ms]
+(pass) capability-refusal rule > flags a handler that tests for the refusal and still falls back [1.25ms]
+(pass) capability-refusal rule > passes handlers that let the refusal through first [14.97ms]
+(pass) capability-refusal rule > a helper call on another value does not count as rethrowing the caught error [0.84ms]
+(pass) capability-refusal rule > ignores catches with no raw-SQL call of their own [3.56ms]
+(pass) capability-refusal rule > flags a raw-SQL call inside a callback the try awaits [8.97ms]
+(pass) capability-refusal rule > flags a bare executeRawJsonb call and the direct raw-SQL method [3.88ms]
+(pass) capability-refusal rule > a switch before the rethrow can answer first, so it does not count [0.80ms]
+(pass) capability-refusal rule > keeps flagging the shapes a looser rule would let through: a promise stored in a callback local, a helper on a shadowed or overwritten error [5.63ms]
+(pass) capability-refusal rule > flags a transaction promise held in a local and awaited later, the binding followed through a reassignment [11.22ms]
+(pass) capability-refusal rule > passes a held transaction promise nothing awaits, one that rethrows the refusal, and a binding of another name [2.33ms]
+(pass) capability-refusal rule > ignores engine implementation files, which Rust never runs [7.24ms]
+(pass) capability-refusal rule > names a metric and an ok marker of its own [0.09ms]
+
+ 14 pass
+ 0 fail
+ 51 expect() calls
+Ran 14 tests across 1 file. [911.00ms]

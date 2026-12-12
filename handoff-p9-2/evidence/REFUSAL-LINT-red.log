@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/capability-refusal-rule.test.ts:
+(pass) capability-refusal rule > flags a try/catch fallback around a raw-SQL call [7.99ms]
+(pass) capability-refusal rule > flags a promise .catch fallback around a raw-SQL call [2.16ms]
+(pass) capability-refusal rule > flags a handler that tests for the refusal and still falls back [1.51ms]
+(pass) capability-refusal rule > passes handlers that let the refusal through first [7.23ms]
+(pass) capability-refusal rule > a helper call on another value does not count as rethrowing the caught error [0.29ms]
+(pass) capability-refusal rule > ignores catches with no raw-SQL call of their own [1.06ms]
+(pass) capability-refusal rule > flags a raw-SQL call inside a callback the try awaits [3.93ms]
+(pass) capability-refusal rule > flags a bare executeRawJsonb call and the direct raw-SQL method [3.70ms]
+(pass) capability-refusal rule > a switch before the rethrow can answer first, so it does not count [0.70ms]
+(pass) capability-refusal rule > keeps flagging the shapes a looser rule would let through: a promise stored in a callback local, a helper on a shadowed or overwritten error [1.81ms]
+114 |       `async function f(e) { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); try { await p; } catch { return []; } }`,
+115 |       `async function f(e) { try { const p = e.transaction(tx => tx.executeRaw('x')); await Promise.all([p, other()]); } catch { return []; } }`,
+116 |       `async function f(e) { try { const p = e.transaction(tx => tx.executeRaw('x')); const q = p; await q; } catch { return []; } }`,
+117 |       `const r = await (async () => { const p = e.transaction(tx => tx.executeRaw('x')); return p; })().catch(() => []);`,
+118 |     ];
+119 |     for (const text of swallowed) expect({ text, n: flagged(text) }).toEqual({ text, n: 1 });
+                                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "n": 1,
++   "n": 0,
+    "text": "async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); await p; } catch { return []; } }",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-b/test/scripts/capability-refusal-rule.test.ts:119:70)
+(fail) capability-refusal rule > flags a transaction promise held in a local and awaited later, the binding followed through a reassignment [0.60ms]
+(pass) capability-refusal rule > passes a held transaction promise nothing awaits, one that rethrows the refusal, and a binding of another name [2.15ms]
+(pass) capability-refusal rule > ignores engine implementation files, which Rust never runs [0.94ms]
+(pass) capability-refusal rule > names a metric and an ok marker of its own [0.14ms]
+
+ 13 pass
+ 1 fail
+ 41 expect() calls
+Ran 14 tests across 1 file. [337.00ms]

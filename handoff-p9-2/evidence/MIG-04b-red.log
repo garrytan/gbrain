@@ -1,0 +1,54 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-refusals-s5b.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run refusals (before any write) > no approval gives confirmation_required (exit 3) with the plan hash [200.61ms]
+(pass) engine swap run refusals (before any write) > a changed plan gives preview_changed [96.04ms]
+(pass) engine swap run refusals (before any write) > NOT READY refuses with the readiness reason and points to the report, never an override [108.27ms]
+(pass) engine swap run refusals (before any write) > folder rules refuse with folder_rules_unserved [50.17ms]
+(pass) engine swap run refusals (before any write) > folder rules stop blocking once the Rust engine serves access_control (the access-serves-rust member table) [47.39ms]
+(pass) engine swap run refusals (before any write) > an access token, an OAuth client or remote MCP refuses with remote_access_unserved [47.28ms]
+(pass) engine swap run refusals (before any write) > an engine-selecting variable refuses with route_override and names it, never its value [24.45ms]
+(pass) engine swap run refusals (before any write) > another process holding the brain refuses with brain_in_use before the brain is opened [1.07ms]
+(pass) engine swap run refusals (before any write) > a missing addon refuses with its own code [42.21ms]
+(pass) engine swap run refusals (before any write) > --resume with no recorded run is a usage error, and --status says nothing is recorded [21.94ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > 14 days by default: a 6-day epoch fails criterion 1 [23.14ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > a shorter approved duration or not_required changes the verdict and the plan hash [59.76ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > the shipped dated override names its ruling and expiry, and applies to every opt-in brain [21.42ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > bound to this brain, the dated override sets the duration, and the plan hash changes [41.06ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > an expired value falls back to 14 days [23.91ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > no policy waives caught-up following: a lagging follower fails criterion 1 even when duration is not required [20.02ms]
+231 |   test('a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume', () => {
+232 |     const e = configuredSourceRefusal({ engine: 'pglite', database_path: '/brains/a/brain.pglite' } as never, { engine: 'pglite', database_path: '/brains/b/brain.pglite' } as never)!;
+233 |     expect(e.code).toBe('engine_swap_refused');
+234 |     expect(e.reason).toBe('brain_in_use');
+235 |     expect(e.message).toContain('configured brain changed');
+236 |     expect(e.message).toContain('/brains/a/brain.pglite');
+                            ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "/brains/a/brain.pglite"
+Received: "The swap is refused: the configured brain changed while this run verified the brain it approved."
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-refusals-s5b.test.ts:236:23)
+(fail) the refusal when the configured brain changed during verification (brain_in_use) > a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume [0.99ms]
+246 |   });
+247 | 
+248 |   test('a postgres brain: the message names host and database and never the user or password', () => {
+249 |     const approved = { engine: 'postgres', database_url: 'postgresql://alice:s3cret@db.example.test:5432/brain_a' } as never;
+250 |     const e = configuredSourceRefusal(approved, { engine: 'pglite', database_path: '/brains/b/brain.pglite' } as never)!;
+251 |     expect(e.message).toContain('db.example.test:5432/brain_a');
+                            ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "db.example.test:5432/brain_a"
+Received: "The swap is refused: the configured brain changed while this run verified the brain it approved."
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-refusals-s5b.test.ts:251:23)
+(fail) the refusal when the configured brain changed during verification (brain_in_use) > a postgres brain: the message names host and database and never the user or password [0.57ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > the same brain, or no config file at all: same brain passes, a missing file refuses [0.51ms]
+
+ 17 pass
+ 2 fail
+ 76 expect() calls
+Ran 19 tests across 1 file. [5.26s]

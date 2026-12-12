@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [66.91ms]
+(pass) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs [29.88ms]
+(pass) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped [2.89ms]
+
+ 3 pass
+ 0 fail
+ 16 expect() calls
+Ran 3 tests across 1 file. [6.47s]

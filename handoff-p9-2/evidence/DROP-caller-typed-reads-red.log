@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/caller-typed-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message [607.63ms]
+ 96 |     const seed = (text: string, source: string, sourceId = 'default') => engine.insertFact({ fact: text, entity_slug: null, visibility: 'world', source, embedding: null } as NewFact, { source_id: sourceId });
+ 97 |     const alpha = (await seed('alpha fact', 'mcp:remember')).id;
+ 98 |     const beta = (await seed('beta fact', 'cli:import')).id;
+ 99 |     const elsewhere = (await seed('gamma fact', 'mcp:remember', 'other')).id;
+100 |     // The member itself: each listed fact of the source once, by id; another source's fact and a missing id are left out.
+101 |     expect(await engine.listFactProvenance('default', [beta, elsewhere, alpha, beta, elsewhere + 1000])).toEqual([
+                                                                                                               ^
+error: [postgres] expect(received).toEqual(expected)
+
+  [
+    {
+-     "id": 1,
++     "id": 1n,
+      "source": "mcp:remember",
+    },
+    {
+-     "id": 2,
++     "id": 2n,
+      "source": "cli:import",
+    },
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-drop-a/test/engine-parity/caller-typed-reads.test.ts:101:106)
+      at async <anonymous> (/var/tmp/p9/wt-drop-a/test/engine-parity/harness.ts:477:25)
+(fail) engine parity: the provenance of the facts delta and context_pack deliver > delta delivers each fact with its stored provenance, for a local and a remote caller [438.32ms]
+(pass) engine parity: the name-and-topic split of gbrain recall > recall "<name> <topic>" finds the name by a fact slug or a page alias; the pre-check matches a slug segment or an alias of the source only [884.12ms]
+(pass) engine parity: the grade_takes verdict cache and gbrain takes grades > takes grades lists the newest verdict of each live take, filtered, in the same bytes; the cache keeps one verdict per key [1041.27ms]
+(pass) engine parity: the horizons of gbrain takes horizon and the forecast journal > takes horizon scans, sets and clears the same horizons; an edited claim reads as not current; a deleted take drops its horizon [462.15ms]
+(pass) engine parity: the horizons of gbrain takes horizon and the forecast journal > the horizon members refuse a horizon for a missing take and read a missing take as null [206.21ms]
+(pass) engine parity: the page grade_takes resolves a judged take on > readLiveTakePage finds the live page holding the claim at its row, in any source, and nothing else [238.11ms]
+(pass) engine parity: gbrain calibration --undo-wave > undo-wave counts a wave on a dry run, then reverts the same resolutions, verdicts, profiles and nudges [572.29ms]
+[pglite arm] test/engine-parity/caller-typed-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/caller-typed-reads.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/caller-typed-reads.test.ts: 5 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 1 fail
+ 128 expect() calls
+Ran 8 tests across 1 file. [18.32s]

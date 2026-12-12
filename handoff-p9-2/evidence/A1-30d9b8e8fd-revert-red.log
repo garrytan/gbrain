@@ -1,0 +1,47 @@
+##### test/part8-83-master-sql-pin.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/part8-83-master-sql-pin.test.ts:
+(pass) listSourcePathRows retains its master statement and bind vector [0.55ms]
+(pass) listSourcePathPages retains its master statement and bind vector [0.13ms]
+40 |   // engine-swap report names this list (RUST_ENGINE_INTERFACES.md "Text order").
+41 |   const master = `SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1`;
+42 |   const { exec, calls } = recorder([[{ id: 'default' }], []]);
+43 |   expect(await sources.readFirstSourceId(unscoped(exec))).toBe('default');
+44 |   expect(await sources.readFirstSourceId(unscoped(exec))).toBeNull();
+45 |   expect(calls).toEqual([{ text: master, params: [] }, { text: master, params: [] }]);
+                     ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "params": [],
+-     "text": "SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1",
++     "text": "SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE "C" LIMIT 1",
+    },
+    {
+      "params": [],
+-     "text": "SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1",
++     "text": "SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE "C" LIMIT 1",
+    },
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-a1-30d9b8e8fd/test/part8-83-master-sql-pin.test.ts:45:17)
+(fail) readFirstSourceId keeps its master statement and bind vector [0.29ms]
+(pass) writeSourceSyncHeartbeat retains its master statement and bind vector [0.10ms]
+(pass) advanceSourcePurgeEpoch retains its master statement and bind vector [0.10ms]
+(pass) readSourcesNotReadable retains its master statement (facts=false, excludePrivate=false) [0.28ms]
+(pass) readSourcesNotReadable retains its master statement (facts=false, excludePrivate=true) [0.66ms]
+(pass) readSourcesNotReadable retains its master statement (facts=true, excludePrivate=false) [0.07ms]
+(pass) readSourcesNotReadable retains its master statement (facts=true, excludePrivate=true) [0.15ms]
+(pass) readSourcesNotReadable answers false for no row and for refuse = false [0.23ms]
+
+ 9 pass
+ 1 fail
+ 25 expect() calls
+Ran 10 tests across 1 file. [120.00ms]
+rc=1 (test/part8-83-master-sql-pin.test.ts)
+FINAL rc=1

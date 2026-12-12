@@ -1,0 +1,296 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:181:13)
+(fail) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not replayed [1170.95ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:195:13)
+(fail) failback to a PGLite primary > a page changed on Rust after the plan was approved is not replayed > a page changed on Rust after the plan was approved is not replayed [1146.12ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+ suggestion: "Never on a timer: read `gbrain engine swap --status` first.",
+       docs: "docs/guides/engine-swap.md#failback_unavailable",
+     detail: "Authority stays where it is (normally the Rust engine); nothing was written.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "failback_unavailable",
+        why: "Failback undoes a finished swap only; read `gbrain engine swap --status`. Nothing was written.",
+        fix: {
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#failback_unavailable",
+  verify: [Object ...],
+  why: "There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-mig-c/src/core/ops/contract.ts:206:13)
+      at checkedRecord (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:111:45)
+      at runFailback (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:220:24)
+      at withEnv (/var/tmp/p9/wt-mig-c/test/helpers/with-env.ts:73:18)
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:214:26)
+(fail) failback to a PGLite primary > a final comparison that throws after the route was restored resumes to succeeded > a final comparison that throws after the route was restored resumes to succeeded [1050.60ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+ suggestion: "Never on a timer: read `gbrain engine swap --status` first.",
+       docs: "docs/guides/engine-swap.md#failback_unavailable",
+     detail: "Authority stays where it is (normally the Rust engine); nothing was written.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "failback_unavailable",
+        why: "Failback undoes a finished swap only; read `gbrain engine swap --status`. Nothing was written.",
+        fix: {
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#failback_unavailable",
+  verify: [Object ...],
+  why: "There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-mig-c/src/core/ops/contract.ts:206:13)
+      at checkedRecord (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:111:45)
+      at runFailback (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:220:24)
+      at withEnv (/var/tmp/p9/wt-mig-c/test/helpers/with-env.ts:73:18)
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:237:26)
+(fail) failback to a PGLite primary > a journal write that fails after the route was restored resumes to succeeded > a journal write that fails after the route was restored resumes to succeeded [1507.55ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+64 |   expect((error as OperationError).code).toBe('engine_swap_refused');
+65 |   expect((error as OperationError).reason).toBe(reason);
+                                                ^
+error: expect(received).toBe(expected)
+
+Expected: "failback_mismatch"
+Received: "failback_unavailable"
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:65:44)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:252:13)
+(fail) failback to a PGLite primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1683.63ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:181:13)
+(fail) failback to a Postgres primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not replayed [1728.00ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+58 | const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+59 | const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+                     ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:63:17)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:195:13)
+(fail) failback to a Postgres primary > a page changed on Rust after the plan was approved is not replayed > a page changed on Rust after the plan was approved is not replayed [1521.04ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the config names the postgres engine, not rust.
+ suggestion: "Never on a timer: read `gbrain engine swap --status` first.",
+       docs: "docs/guides/engine-swap.md#failback_unavailable",
+     detail: "Authority stays where it is (normally the Rust engine); nothing was written.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "failback_unavailable",
+        why: "Failback undoes a finished swap only; read `gbrain engine swap --status`. Nothing was written.",
+        fix: {
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#failback_unavailable",
+  verify: [Object ...],
+  why: "There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-mig-c/src/core/ops/contract.ts:206:13)
+      at checkedRecord (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:111:45)
+      at runFailback (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:220:24)
+      at withEnv (/var/tmp/p9/wt-mig-c/test/helpers/with-env.ts:73:18)
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:214:26)
+(fail) failback to a Postgres primary > a final comparison that throws after the route was restored resumes to succeeded > a final comparison that throws after the route was restored resumes to succeeded [1302.15ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the config names the postgres engine, not rust.
+ suggestion: "Never on a timer: read `gbrain engine swap --status` first.",
+       docs: "docs/guides/engine-swap.md#failback_unavailable",
+     detail: "Authority stays where it is (normally the Rust engine); nothing was written.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "failback_unavailable",
+        why: "Failback undoes a finished swap only; read `gbrain engine swap --status`. Nothing was written.",
+        fix: {
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#failback_unavailable",
+  verify: [Object ...],
+  why: "There is no finished swap to undo: the swap run record is missing or not succeeded, the config does not name the Rust engine, the old primary does not record this run at cutover, or a read call failback needs cannot return every row (a source removed on Rust, a full open-loop bucket).",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-mig-c/src/core/ops/contract.ts:206:13)
+      at checkedRecord (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:111:45)
+      at runFailback (/var/tmp/p9/wt-mig-c/src/core/engine-swap/failback.ts:220:24)
+      at withEnv (/var/tmp/p9/wt-mig-c/test/helpers/with-env.ts:73:18)
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:237:26)
+(fail) failback to a Postgres primary > a journal write that fails after the route was restored resumes to succeeded > a journal write that fails after the route was restored resumes to succeeded [1130.21ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+64 |   expect((error as OperationError).code).toBe('engine_swap_refused');
+65 |   expect((error as OperationError).reason).toBe(reason);
+                                                ^
+error: expect(received).toBe(expected)
+
+Expected: "failback_mismatch"
+Received: "failback_unavailable"
+
+      at expectRefused (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:65:44)
+      at async <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:252:13)
+(fail) failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1107.95ms]
+
+ 0 pass
+ 18 filtered out
+ 10 fail
+ 24 expect() calls
+Ran 10 tests across 1 file. [72.94s]

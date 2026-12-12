@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-move-plan-binding-deadline.test.ts:
+(pass) the held-move plan bounds the writer-binding read (planningView) > the binding read runs under the plan deadline [8.22ms]
+(pass) the held-move plan bounds the writer-binding read (planningView) > a binding read cut off at the deadline rejects the plan as a preparation deadline [1.41ms]
+
+ 2 pass
+ 0 fail
+ 5 expect() calls
+Ran 2 tests across 1 file. [478.00ms]

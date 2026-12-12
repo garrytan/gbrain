@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/remote-read-floor.test.ts:
+73 | 
+74 | describe('the remote read floor', () => {
+75 |   test('every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site', () => {
+76 |     const unlisted = plainSites().filter(site => !(site in PLAIN));
+77 |     expect({ unlisted, hint: unlisted.length ? 'A remote read gate uses remoteReadFloorSql (pages) or remoteProvenanceFloorSql (facts); add a row to PLAIN only with the reason it is not a remote read.' : '' })
+78 |       .toEqual({ unlisted: [], hint: '' });
+            ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "hint": "",
+-   "unlisted": [],
++   "hint": "A remote read gate uses remoteReadFloorSql (pages) or remoteProvenanceFloorSql (facts); add a row to PLAIN only with the reason it is not a remote read.",
++   "unlisted": [
++     "src/core/engine-sql/part7b-72.ts listLiveEntityPages privatePagesFilterFragment",
++     "src/core/rust-engine/store-members/part7b-71b.ts readHeldRowVisibility privatePagesFilterFragment",
++     "src/core/rust-engine/store-members/part7b-72.ts listLiveEntityPages privatePagesFilterFragment",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p9/drop-b/base/test/remote-read-floor.test.ts:78:8)
+(fail) the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [377.69ms]
+(pass) the remote read floor > for any caller that is not labelled-only the floor is exactly the plain fragment; a labelled-only caller gets a narrower one [3.47ms]
+
+ 1 pass
+ 1 fail
+ 16 expect() calls
+Ran 2 tests across 1 file. [548.00ms]

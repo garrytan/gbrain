@@ -1,0 +1,94 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a run checkpoints, fences, verifies, switches and probes; a write after the seed reaches the store [9356.79ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a kill before checkpointed leaves authority on the old engine, and --resume finishes the run [8978.69ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a kill before fenced leaves authority on the old engine, and --resume finishes the run [8510.51ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a kill before verified leaves authority on the old engine, and --resume finishes the run [8922.65ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a kill before switched leaves authority on the old engine, and --resume finishes the run [9460.98ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a full disk while recording the checkpoint stops the run before the fence, and --resume finishes it [10250.73ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a failed final digest keeps the old authority and the fence, and is resumable [11905.21ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a failed route probe undoes the switch at once, so authority never points at an unverified engine [8596.42ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > C3: a write to the Rust store while the probe waits is refused, so a failed probe and restore lose nothing [9345.40ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps the switch so earlier writes are not stranded [7679.26ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > another run's live store fence refuses the switch: nothing switches and the store stays fenced for that run [7816.96ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a checkpoint changed after it was written is never trusted [4202.62ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a route override found before the switch refuses it and changes nothing [8086.20ms]
+  Setting up brain schema (v350)...
+315 |           swapped = `${JSON.stringify({ ...b, search: { keyword_statement_timeout_ms: 1234 }, remote_mcp: false }, null, 2)}\n`;
+316 |           writeFileSync(join(world!.home, '.gbrain', 'config.json'), swapped);
+317 |         }
+318 |       } });
+319 |       const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+320 |       expect(first).toBeInstanceOf(OperationError);
+                          ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-run.serial.test.ts:320:21)
+(fail) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwritten [8270.63ms]
+  Setting up brain schema (v350)...
+315 |           swapped = `${JSON.stringify({ ...b, search: { keyword_statement_timeout_ms: 1234 }, remote_mcp: false }, null, 2)}\n`;
+316 |           writeFileSync(join(world!.home, '.gbrain', 'config.json'), swapped);
+317 |         }
+318 |       } });
+319 |       const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+320 |       expect(first).toBeInstanceOf(OperationError);
+                          ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at <anonymous> (/var/tmp/p9/wt-mig-a1/test/engine-swap-run.serial.test.ts:320:21)
+(fail) engine swap run on PGLite > a config changed to another postgres brain while the run verified is refused at the switch and that brain's route is not overwritten [9104.85ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same [11467.33ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays [4425.35ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a brain that turns managed inside the fence transaction is refused there, and the fence and the change roll back [4000.00ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a persistence state that goes missing before the fence keeps its storage_error, not a fence failure [4232.98ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a source a writer claims while managed storage is off refuses the run before the drain, so the claim stays and classic sync still refuses the source [5107.38ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a run stopped after its fence committed but before the record said fenced is refused as fenced on resume, never as before the fence [5273.87ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > a fresh initSchema brain with the seed fixture has no gap row: the store-free seed plan counts 0 [4603.43ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row written after the seed (0 at seed time) refuses verification_incomplete at the fence, and authority stays [5877.85ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > a shared-skill catalog row (still a gap) refuses the same way [5450.41ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row the seed counted and that is gone by the fence does not block: the run succeeds with 0 gaps [10965.17ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > the store-free seed plan answers while the shadow child holds the store, opens nothing there, and equals the store's plan [4865.72ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > a run whose plan counted with another seed plan refuses at the fence; the matching digest runs [5371.54ms]
+  Setting up brain schema (v350)...
+(pass) the swap recounts seed gaps behind the fence (the seed count is stale) > the matching seed plan digest is recorded and the run succeeds [10945.56ms]
+
+2 tests failed:
+(fail) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwritten [8270.63ms]
+(fail) engine swap run on PGLite > a config changed to another postgres brain while the run verified is refused at the switch and that brain's route is not overwritten [9104.85ms]
+
+ 26 pass
+ 2 fail
+ 185 expect() calls
+Ran 28 tests across 1 file. [213.50s]

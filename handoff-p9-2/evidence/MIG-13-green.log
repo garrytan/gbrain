@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-seed-block.test.ts:
+  Setting up brain schema (v350)...
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > a shared_skill_state row names the token loss in seed.named_losses and the text plan, and its absence does not change the plan hash [124.08ms]
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > the seed block (time, digest, source) does not move the hash while criterion 1 keeps its state [43.69ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a clean seed with a positive fresh count fails criterion 1, flips the verdict and the hash, and the text plan names the same count [42.54ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a seed that recorded gaps, now cleared on the primary, passes criterion 1 on the fresh zero [46.27ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a fresh count that fails makes criterion 1 missing on a historically clean seed, never a pass on the seed's number [18.98ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > no fresh reader wired is the same missing, not the seed's number [19.79ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a status with no seed record stays missing whatever the fresh count says [21.09ms]
+(pass) a fresh count that fails is reported as the seed number, with its error > the thrown code and message reach fresh_error [18.83ms]
+
+ 8 pass
+ 0 fail
+ 30 expect() calls
+Ran 8 tests across 1 file. [3.82s]

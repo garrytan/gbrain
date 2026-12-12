@@ -1,0 +1,80 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+149 |       // A sole-property difference: the primary holds the same object without the __proto__ member.
+150 |       const sole = JSON.parse('{"__proto__":"example"}');
+151 |       await w.rust.putRawData('companies/widget-co', 'sole-feed', sole);
+152 |       await withGraduationRun(w.primary, RUN, tx => tx.putRawData('companies/widget-co', 'sole-feed', {}));
+153 |       await alignTimestamps(w.primary, w.rust);
+154 |       expect((await verifyFailback(w.rust, w.primary)).mismatches).toContainEqual({ part: 'pages.raw', key: 'default/companies/widget-co' });
+                                                                         ^
+error: expect(received).toContainEqual(expected)
+
+Expected to contain: {
+  part: "pages.raw",
+  key: "default/companies/widget-co",
+}
+Received: [
+  {
+    part: "pages.raw",
+    key: "default/people/alice-example",
+  }
+]
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:154:68)
+(fail) failback to a PGLite primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is compared, copied back and verified as own data [163.25ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+149 |       // A sole-property difference: the primary holds the same object without the __proto__ member.
+150 |       const sole = JSON.parse('{"__proto__":"example"}');
+151 |       await w.rust.putRawData('companies/widget-co', 'sole-feed', sole);
+152 |       await withGraduationRun(w.primary, RUN, tx => tx.putRawData('companies/widget-co', 'sole-feed', {}));
+153 |       await alignTimestamps(w.primary, w.rust);
+154 |       expect((await verifyFailback(w.rust, w.primary)).mismatches).toContainEqual({ part: 'pages.raw', key: 'default/companies/widget-co' });
+                                                                         ^
+error: expect(received).toContainEqual(expected)
+
+Expected to contain: {
+  part: "pages.raw",
+  key: "default/companies/widget-co",
+}
+Received: [
+  {
+    part: "pages.raw",
+    key: "default/people/alice-example",
+  }
+]
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:154:68)
+(fail) failback to a Postgres primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is compared, copied back and verified as own data [118.12ms]
+333 | describe('failback canonical form keeps special JSON member names', () => {
+334 |   test('__proto__, constructor and toString round-trip as own properties, nested and in arrays', () => {
+335 |     const raw = '{"__proto__":{"x":1},"constructor":{"prototype":2},"toString":"s","list":[{"__proto__":"a","n":1}],"n":1}';
+336 |     const text = canonical(JSON.parse(raw));
+337 |     const back = JSON.parse(text);
+338 |     expect(Object.keys(back).sort()).toEqual(['__proto__', 'constructor', 'list', 'n', 'toString']);
+                                           ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "__proto__",
+    "constructor",
+    "list",
+    "n",
+    "toString",
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/engine-swap-failback.test.ts:338:38)
+(fail) failback canonical form keeps special JSON member names > __proto__, constructor and toString round-trip as own properties, nested and in arrays [0.42ms]
+
+ 0 pass
+ 25 filtered out
+ 3 fail
+ 5 expect() calls
+Ran 3 tests across 1 file. [13.94s]

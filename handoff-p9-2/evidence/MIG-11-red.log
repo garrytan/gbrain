@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-mig11-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+14 |       const pairs = await sqlFingerprints(w.primary, PROBE_CORPUS);
+15 |       const rustFingerprints = async (texts: string[]) => pairs.slice(0, texts.length).map(([a, b], i) => ({ fingerprint: i === 0 ? 'f'.repeat(64) : a, fingerprint_v1: b }));
+16 |       const deps = { ...w.deps, rustFingerprints } as typeof w.deps;
+17 |       const plan = await withEnv({ GBRAIN_HOME: w.home }, () => planFailback(deps));
+18 |       const error = await withEnv({ GBRAIN_HOME: w.home }, () => runFailback(deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+19 |       expect(error).toBeInstanceOf(OperationError);
+                         ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/zz-mig11-red.test.ts:19:21)
+(fail) MIG-11 reverse fingerprint pairs > a Rust store whose fingerprint of one probe text differs refuses failback [5146.44ms]
+
+ 0 pass
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [5.56s]

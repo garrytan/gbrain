@@ -1,0 +1,21 @@
+##### test/part8-83-master-sql-pin.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/part8-83-master-sql-pin.test.ts:
+(pass) listSourcePathRows retains its master statement and bind vector [0.47ms]
+(pass) listSourcePathPages retains its master statement and bind vector [0.12ms]
+(pass) readFirstSourceId keeps its master statement and bind vector [0.12ms]
+(pass) writeSourceSyncHeartbeat retains its master statement and bind vector [0.11ms]
+(pass) advanceSourcePurgeEpoch retains its master statement and bind vector [0.10ms]
+(pass) readSourcesNotReadable retains its master statement (facts=false, excludePrivate=false) [0.39ms]
+(pass) readSourcesNotReadable retains its master statement (facts=false, excludePrivate=true) [0.68ms]
+(pass) readSourcesNotReadable retains its master statement (facts=true, excludePrivate=false) [0.07ms]
+(pass) readSourcesNotReadable retains its master statement (facts=true, excludePrivate=true) [0.18ms]
+(pass) readSourcesNotReadable answers false for no row and for refuse = false [0.17ms]
+
+ 10 pass
+ 0 fail
+ 25 expect() calls
+Ran 10 tests across 1 file. [171.00ms]
+rc=0 (test/part8-83-master-sql-pin.test.ts)
+FINAL rc=0

@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback-sequence.test.ts:
+  Setting up brain schema (v350)...
+36 |     test('a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits', async () => {
+37 |       await setSequence(engine, 80);
+38 |       await upsertRowsById(engine, 'files', COLS, [file(79), file(80)]);
+39 |       await setSequence(engine, 100);
+40 |       await upsertRowsById(engine, 'files', COLS, [file(79), file(80)]);
+41 |       expect(await nextId(engine)).toBe(101);
+                                        ^
+error: expect(received).toBe(expected)
+
+Expected: 101
+Received: 81
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-failback-sequence.test.ts:41:36)
+(fail) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [7.82ms]
+47 |       await expect(engine.transaction(async tx => {
+48 |         await upsertRowsById(tx, 'files', COLS, [file(81)]);
+49 |         throw failure;
+50 |       })).rejects.toThrow(failure.message);
+51 |       // The rows are rolled back; the sequence is not, so it must not have moved below what it had issued.
+52 |       expect(await nextId(engine)).toBeGreaterThan(100);
+                                        ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 100
+Received: 82
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-failback-sequence.test.ts:52:36)
+(fail) failback replay of explicit ids on PGLite > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [3.62ms]
+(pass) failback replay of explicit ids on PGLite > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [2.44ms]
+(pass) failback replay of explicit ids on PGLite > a replay of no rows does not touch the sequence [0.65ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+36 |     test('a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits', async () => {
+37 |       await setSequence(engine, 80);
+38 |       await upsertRowsById(engine, 'files', COLS, [file(79), file(80)]);
+39 |       await setSequence(engine, 100);
+40 |       await upsertRowsById(engine, 'files', COLS, [file(79), file(80)]);
+41 |       expect(await nextId(engine)).toBe(101);
+                                        ^
+error: expect(received).toBe(expected)
+
+Expected: 101
+Received: 81
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-failback-sequence.test.ts:41:36)
+(fail) failback replay of explicit ids on Postgres > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [13.01ms]
+47 |       await expect(engine.transaction(async tx => {
+48 |         await upsertRowsById(tx, 'files', COLS, [file(81)]);
+49 |         throw failure;
+50 |       })).rejects.toThrow(failure.message);
+51 |       // The rows are rolled back; the sequence is not, so it must not have moved below what it had issued.
+52 |       expect(await nextId(engine)).toBeGreaterThan(100);
+                                        ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 100
+Received: 82
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-failback-sequence.test.ts:52:36)
+(fail) failback replay of explicit ids on Postgres > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [3.55ms]
+(pass) failback replay of explicit ids on Postgres > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [7.76ms]
+(pass) failback replay of explicit ids on Postgres > a replay of no rows does not touch the sequence [2.36ms]
+
+ 4 pass
+ 4 fail
+ 10 expect() calls
+Ran 8 tests across 1 file. [6.25s]

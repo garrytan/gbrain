@@ -1,0 +1,53 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.50ms]
+412 |       (n) =>
+413 |         !n.startsWith('_') &&
+414 |         !INTERFACE_METHODS.includes(n) &&
+415 |         !ENGINE_INTERNAL_HELPERS.includes(n),
+416 |     );
+417 |     expect(unclassified).toEqual([]);
+                               ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "listCatalogRelations",
++   "readCatalogSchemaVersion",
++ ]
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/engine-surface-coverage.test.ts:417:26)
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.36ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.36ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [818.38ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.03ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.10ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.76ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.60ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.00ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleRow [0.91ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.75ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.52ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.72ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.96ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.96ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.65ms]
+
+1 tests failed:
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.36ms]
+
+ 21 pass
+ 1 fail
+ 63 expect() calls
+Ran 22 tests across 1 file. [2.91s]

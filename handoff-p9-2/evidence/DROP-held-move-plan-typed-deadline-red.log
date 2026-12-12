@@ -1,0 +1,54 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-move-plan-binding-deadline.test.ts:
+50 |     resetSyncPreparationBudget();
+51 |     const { engine, seen } = recordingEngine(() => { throw new Stop('stop at the binding read'); });
+52 |     const before = Date.now();
+53 |     await expect(moveRuledSharedHeld(engine, 'default')).rejects.toBeInstanceOf(Stop);
+54 |     expect(seen.length).toBe(1);
+55 |     expect(seen[0]).toEqual(expect.any(Number));
+                         ^
+error: expect(received).toEqual(expected)
+
+Expected: Any<Number>
+Received: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-drop-b/test/held-move-plan-binding-deadline.test.ts:55:21)
+(fail) the held-move plan bounds the writer-binding read (planningView) > the binding read runs under the plan deadline [6.14ms]
+57 |   });
+58 | 
+59 |   test('a binding read cut off at the deadline rejects the plan as a preparation deadline', async () => {
+60 |     resetSyncPreparationBudget();
+61 |     const { engine } = recordingEngine(() => { throw new ReadDeadlineError(); });
+62 |     await expect(moveRuledSharedHeld(engine, 'default')).rejects.toBeInstanceOf(PreparationDeadlineError);
+                                                                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class PreparationDeadlineError extends Error]
+Received value: 56 |     expect(seen[0]!).toBeGreaterThan(before);
+57 |   });
+58 | 
+59 |   test('a binding read cut off at the deadline rejects the plan as a preparation deadline', async () => {
+60 |     resetSyncPreparationBudget();
+61 |     const { engine } = recordingEngine(() => { throw new ReadDeadlineError(); });
+                                                          ^
+ReadDeadlineError: The read was not sent: its deadline passed while it waited for a database connection.
+ code: "read_deadline"
+
+      at <anonymous> (/var/tmp/p9/wt-drop-b/test/held-move-plan-binding-deadline.test.ts:61:54)
+      at getWorktreeBinding (/var/tmp/p9/wt-drop-b/test/held-move-plan-binding-deadline.test.ts:39:66)
+      at getWorktreeBinding (/var/tmp/p9/wt-drop-b/src/core/persistence/ownership.ts:94:104)
+      at holdingHome (/var/tmp/p9/wt-drop-b/src/core/facts/held-fact-move.ts:53:14)
+      at heldRowDestination (/var/tmp/p9/wt-drop-b/src/core/facts/held-fact-move.ts:141:19)
+      at async planHeldMoves (/var/tmp/p9/wt-drop-b/src/core/facts/held-fact-move.ts:172:24)
+      at async moveHeldFacts (/var/tmp/p9/wt-drop-b/src/core/facts/held-fact-move.ts:264:22)
+      at <anonymous> (/var/tmp/p9/wt-drop-b/test/held-move-plan-binding-deadline.test.ts:62:66)
+
+
+      at <anonymous> (/var/tmp/p9/wt-drop-b/test/held-move-plan-binding-deadline.test.ts:62:66)
+(fail) the held-move plan bounds the writer-binding read (planningView) > a binding read cut off at the deadline rejects the plan as a preparation deadline [0.64ms]
+
+ 0 pass
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [456.00ms]

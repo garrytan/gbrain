@@ -1,0 +1,43 @@
+##### test/engine-parity/belief-purge-ledger-direct.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/belief-purge-ledger-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) belief ledger redaction is source filtered and idempotent [284.24ms]
+(pass) belief carrier field rewrites preserve and rechain predecessor hashes [148.96ms]
+(pass) belief purge inventory reads page streams and missing version positions [159.72ms]
+(pass) purge carrier visibility stays closed for an owner caller on an owner-only page [128.22ms]
+168 |   const input = { sourceId: 'default', claimFps: current, lifetimes: [], legacyClaims: LEGACY_CLAIMS };
+169 |   const marked = await engine.redactPurgedBeliefKeys(input);
+170 |   const again = await engine.redactPurgedBeliefKeys(input);
+171 |   const afterPurge = await history();
+172 |   const carriersAfter = (await engine.listBeliefCarrierEvents('default', 0)).map(c => c.subject_key);
+173 |   expect({ marked, again }).toEqual({ marked: 3, again: 0 });
+                                  ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "again": 0,
+-   "marked": 3,
++   "marked": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-daa3d33ceb/test/engine-parity/belief-purge-ledger-direct.test.ts:173:29)
+(fail) belief purge reaches events recorded under a purged claim's legacy fingerprint [162.47ms]
+(pass) legacy claim fingerprints name each claim an event recorded under its pre-v353 fingerprint, in input order [100.44ms]
+(pass) legacy claim fingerprints need the claim in the stored value, a stored value and the named source [153.64ms]
+[pglite arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/belief-purge-ledger-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 1 fail
+ 125 expect() calls
+Ran 7 tests across 1 file. [8.98s]
+rc=1 (test/engine-parity/belief-purge-ledger-direct.test.ts)
+FINAL rc=1

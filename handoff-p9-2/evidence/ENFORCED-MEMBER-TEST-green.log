@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/enforced-member-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the enforced member CLI reads > the members answer labels as stored, covering rules, a member read of each page and the hidden slugs [1512.52ms]
+(pass) engine parity: the enforced member CLI reads > memberPageView and namesHiddenPage judge pages, soft-deleted pages and new slugs under folder rules as the member reads them [880.60ms]
+(pass) engine parity: the enforced member CLI reads > a set with one invalid entry is emptied whole, as the SQL renders it, by both member reads [657.64ms]
+(pass) engine parity: the enforced member CLI reads > a labelled-only member read of a page names the member, as on the SQL engines [459.75ms]
+(pass) engine parity: the enforced member CLI reads > a labelled-only member read names a page through a folder rule or any one of its identities, and the privacy part still applies [1193.31ms]
+(pass) engine parity: the enforced member CLI reads > a labelled-only member read through an identity or rule set holding one invalid entry reads nothing through that set, on every arm [401.73ms]
+(pass) engine parity: the enforced member CLI reads > the output guard hides the pages a labelled-only member does not name, as on the SQL engines [572.05ms]
+(pass) engine parity: the enforced member CLI reads > memberPageView judges a labelled-only member by the page it names, a soft-deleted page and a new slug under a rule that lists it [560.38ms]
+(pass) production enforcedAccess resolves the member on the SQL arms and stops on the typed refusal on the Rust arm [142.55ms]
+(pass) the Rust arm ran production namesHiddenPage and it named every hidden page the typed read found [0.17ms]
+(pass) the Rust arm compares every enforced-member-read case, refusing none [0.08ms]
+[pglite arm] test/engine-parity/enforced-member-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/enforced-member-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/enforced-member-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 175 expect() calls
+Ran 11 tests across 1 file. [18.68s]

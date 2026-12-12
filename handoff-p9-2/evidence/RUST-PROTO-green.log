@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+(pass) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with own __proto__, constructor and toString members [45.89ms]
+  Setting up brain schema (v350)...
+(pass) the Rust store keeps JSON members named like Object.prototype members > returns the same members as PGLite for the same input [2507.87ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the Rust store keeps JSON members named like Object.prototype members > returns the same members as Postgres for the same input [5047.08ms]
+
+ 3 pass
+ 0 fail
+ 10 expect() calls
+Ran 3 tests across 1 file. [8.15s]

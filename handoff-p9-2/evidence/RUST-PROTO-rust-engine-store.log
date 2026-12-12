@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-store.test.ts:
+(pass) Rust engine on the store > seeded en_US remember guards and insertFact agree without cross-fold expiry [34.02ms]
+(pass) Rust engine on the store > opens a brain, serves a page and config, closes, and finds both after reopening [18.89ms]
+(pass) Rust engine on the store > a second engine on an open brain directory becomes a client of the first, and opens the store once the first closes [25.91ms]
+(pass) Rust engine on the store > a served member on a closed engine refuses engine_closed [12.16ms]
+(pass) Rust engine on the store > the store directory is private (0700) even when the owner socket path is too long to live in it [12.66ms]
+(pass) Rust engine on the store > pages stay in their source: the same slug in two sources is two pages [15.79ms]
+(pass) Rust engine on the store > a stale expectedRevision refuses with PageRevisionConflictError carrying the current revision [15.61ms]
+(pass) Rust engine on the store > an option the store does not keep refuses engine_capability_missing instead of being dropped [13.19ms]
+(pass) Rust engine on the store > excludePrivate on the salience and anomaly reads hides a private page the plain read returns [25.87ms]
+(pass) Rust engine on the store > excludePrivate refuses for a caller whose member identity changes the page policy PGLite renders [14.61ms]
+(pass) Rust engine on the store > a chunk vector of the wrong width is refused, and writes nothing [14.05ms]
+(pass) Rust engine on the store > a chunk that carries an image vector refuses chunks, and writes nothing [13.90ms]
+(pass) Rust engine on the store > getStats and getHealth refuse a brain whose config selects another embedding column [29.69ms]
+(pass) Rust engine on the store > raw data and files cross the binding as PGLite returns them [18.31ms]
+(pass) Rust engine on the store > a brain on a partial capability set reports exactly what the store serves [12.74ms]
+(pass) Rust store take bindings > a take or proposal id or row number that is not a whole number refuses invalid_argument instead of wrapping [12.85ms]
+(pass) Rust store members > every served member is a row of the member table, and a served capability needs all of its members [4.43ms]
+(pass) Rust store members > revertToVersion turns the store's page_body_segmented refusal into PGLite's segmentedRevertRefusal [0.43ms]
+(pass) Rust store page codec > a segmented shell page keeps a null content_hash and guards its body like PGLite rowToPage [3.45ms]
+(pass) Rust store page codec > an inline page reads its body and content_hash unchanged [0.12ms]
+
+ 20 pass
+ 0 fail
+ 1660 expect() calls
+Ran 20 tests across 1 file. [2.45s]

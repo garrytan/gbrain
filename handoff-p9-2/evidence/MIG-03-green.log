@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced [7257.82ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a client that appears inside the fence transaction is refused there, and the fence and its custody row roll back [4727.49ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > an eligibility change that lands between the pre-drain check and the fence transaction rolls the fence back [5130.93ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > remote MCP configured after the run stopped at fenced refuses the resume before anything is verified, fenced on the store or switched [5615.71ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > remote MCP configured after the run stopped at verified refuses the resume before anything is verified, fenced on the store or switched [10119.51ms]
+
+ 5 pass
+ 29 filtered out
+ 0 fail
+ 35 expect() calls
+Ran 5 tests across 1 file. [33.45s]

@@ -1,0 +1,125 @@
+log	pass	fail	first_failing_case
+A1-30d9b8e8fd-green.log	10	0	
+A1-30d9b8e8fd-revert-red.log	9	1	(fail) readFirstSourceId keeps its master statement and bind vector [0.29ms]
+A1-33fccf83d3-collate-green.log	19	0	
+A1-33fccf83d3-collate-revert-red.log	0	19	(fail) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts,
+A1-33fccf83d3-green.log	2	0	
+A1-33fccf83d3-revert-red.log	2	0	(fail) src/commands/files.ts:505 verifyFiles keeps its Postgres text and params byte for byte [0.52ms]
+A1-a1a1dd0852-green.log	4	0	
+A1-a1a1dd0852-revert-red-rust.log	4	0	(fail) the slot reader closes a slotted stint at an unslotted job change reported by someone else [163.48ms]
+A1-a1a1dd0852-revert-red.log	4	0	(fail) the slot reader closes a slotted fact at the next distinct slotted value [171.51ms]
+A1-ab4ec24395-green.log	33	0	
+A1-ab4ec24395-revert-red.log	33	0	(fail) doctor and command callers read through typed members > edge_validity reports relationship counts by status, the page that still states an ended relation
+A1-cd319d85db-green.log	2	0	
+A1-cd319d85db-revert-red.log	1	1	(fail) init --rust creates an unmanaged Rust brain without edited config [156.39ms]
+A1-daa3d33ceb-green.log	7	0	
+A1-daa3d33ceb-revert-red.log	6	1	(fail) belief purge reaches events recorded under a purged claim's legacy fingerprint [162.47ms]
+ACCESS-SETUP-TEST-green.log	3	0	
+ACCESS-SETUP-TEST-red.log	1	2	(fail) gbrain access serves several --yes on a Rust brain > simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and le
+ACCESS-SETUP-TEST-revert-red.log	2	1	(fail) gbrain access serves several --yes on a Rust brain > simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and le
+ALLOCATOR-EVIDENCE-green.log	33	0	
+ALLOCATOR-EVIDENCE-red.log	31	2	(fail) a failed allocator check is on disk before it is acknowledged > a worker killed right after acknowledging a failed allocator advance does not leave the e
+ALLOCATOR-EVIDENCE-revert-red.log	31	2	(fail) a failed allocator check is on disk before it is acknowledged > a worker killed right after acknowledging a failed allocator advance does not leave the e
+DROP-caller-typed-reads-green.log	8	0	
+DROP-caller-typed-reads-red.log	7	1	(fail) engine parity: the provenance of the facts delta and context_pack deliver > delta delivers each fact with its stored provenance, for a local and a remote
+DROP-caller-typed-reads-revert-red.log	7	1	(fail) engine parity: the provenance of the facts delta and context_pack deliver > delta delivers each fact with its stored provenance, for a local and a remote
+DROP-evidence-refusal-no-raw-sql-red.log	0	1	(fail) a refused evidence read fails the page by name and writes nothing [150.91ms]
+DROP-held-move-plan-typed-deadline-green.log	2	0	
+DROP-held-move-plan-typed-deadline-red.log	0	2	(fail) the held-move plan bounds the writer-binding read (planningView) > the binding read runs under the plan deadline [6.14ms]
+DROP-held-move-plan-typed-deadline-revert-red.log	0	2	(fail) the held-move plan bounds the writer-binding read (planningView) > the binding read runs under the plan deadline [6.22ms]
+DROP-remote-read-floor-base.log	1	1	(fail) the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [377.69ms]
+ENFORCED-MEMBER-TEST-green.log	11	0	
+ENFORCED-MEMBER-TEST-red.log	7	4	(fail) engine parity: the enforced member CLI reads > memberPageView and namesHiddenPage judge pages, soft-deleted pages and new slugs under folder rules as the
+FOLLOW-IDENTITY-TEST-green.log	1	0	
+FOLLOW-IDENTITY-TEST-red-planted.log	0	1	(fail) shadow follow on PGLite > follower > a typed identity link alone reaches the follower as a change to entity_identities, and a pass for what was reported 
+MF-RECUT-getLatestCalibrationProfile-green.log	2	0	
+MF-RECUT-getLatestCalibrationProfile-red.log	0	3	(fail) getLatestCalibrationProfile is served and returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [239
+MF-RECUT-getLatestCalibrationProfile-revert-red.log	0	2	(fail) getLatestCalibrationProfile is served and returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [218
+MF-RECUT-purgeCalibrationProfilesByWave-green.log	1	0	
+MF-RECUT-purgeCalibrationProfilesByWave-red.log	0	3	(fail) getLatestCalibrationProfile is served and returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [239
+MF-RECUT-purgeCalibrationProfilesByWave-revert-red.log	0	1	(fail) purgeCalibrationProfilesByWave counts a wave on a dry run and deletes only that wave, leaving the latest read on the others [222.34ms]
+MF-RECUT-readStoredConfigValue-green.log	1	0	
+MF-RECUT-readStoredConfigValue-red.log	0	1	(fail) readStoredConfigValue returns the stored value, null without a row, and follows each write and unset [198.89ms]
+MF-RECUT-readStoredConfigValue-revert-red.log	0	1	(fail) readStoredConfigValue returns the stored value, null without a row, and follows each write and unset [195.03ms]
+MIG-01-green.log	2	0	
+MIG-01-red.log	0	2	(fail) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconcile
+MIG-01-revert-red.log	0	2	(fail) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconcile
+MIG-02-green.log	1	0	
+MIG-02-red.log	0	1	(fail) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two fa
+MIG-02-revert-red.log	0	1	(fail) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two fa
+MIG-03-green.log	5	0	
+MIG-03-red.log	1	4	(fail) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced [9653.61ms]
+MIG-03-revert-red.log	1	4	(fail) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced [9653.61ms]
+MIG-04-green.log	28	0	
+MIG-04-red.log	26	2	(fail) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwr
+MIG-04-revert-red.log	26	2	(fail) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwr
+MIG-04b-green.log	19	0	
+MIG-04b-red.log	17	2	(fail) the refusal when the configured brain changed during verification (brain_in_use) > a pglite brain: the message names the approved brain and the keys to r
+MIG-05-green.log	6	0	
+MIG-05-red.log	0	6	(fail) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [21.38ms]
+MIG-05-revert-red.log	0	6	(fail) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [9.45ms]
+MIG-06-green.log	3	0	
+MIG-06-red.log	1	2	(fail) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [43.25ms]
+MIG-06-revert-red.log	1	2	(fail) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [48.26ms]
+MIG-07-08-green.log	10	0	
+MIG-07-08-red.log	0	10	(fail) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not
+MIG-07-green.log	4	0	
+MIG-07-red.log	0	4	(fail) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not
+MIG-07-revert-red.log	0	4	(fail) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not
+MIG-08-green.log	6	0	
+MIG-08-red.log	0	6	(fail) failback to a PGLite primary > a final comparison that throws after the route was restored resumes to succeeded > a final comparison that throws after th
+MIG-08-revert-red.log	0	6	(fail) failback to a PGLite primary > a final comparison that throws after the route was restored resumes to succeeded > a final comparison that throws after th
+MIG-09-green.log	8	0	
+MIG-09-red.log	4	4	(fail) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [8.40ms]
+MIG-09-revert-red.log	4	4	(fail) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [7.82ms]
+MIG-10-green.log	3	0	
+MIG-10-red.log	0	3	(fail) failback to a PGLite primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is c
+MIG-10-revert-red.log	0	3	(fail) failback to a PGLite primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is c
+MIG-10-rust-gap.log	0	1	(fail) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with their __proto__, constructor and toString
+MIG-11-red.log	0	1	(fail) MIG-11 reverse fingerprint pairs > a Rust store whose fingerprint of one probe text differs refuses failback [5146.44ms]
+MIG-12-green.log	32	0	
+MIG-12-red.log	28	4	(fail) failback to a PGLite primary > identical chunks, sealed on Rust, unsealed on the old primary: the plan names the page and failback makes the freshness ag
+MIG-12-revert-red.log	28	4	(fail) failback to a PGLite primary > identical chunks, sealed on Rust, unsealed on the old primary: the plan names the page and failback makes the freshness ag
+MIG-13-green.log	8	0	
+MIG-13-red.log	4	4	(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a clean seed with a positive fresh count fails criterion 1, 
+MIG-13-revert-red.log	4	4	(fail) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a clean seed with a positive fresh count fails criterion 1, 
+MIG-14-green.log	28	0	
+MIG-14-red.log	26	2	(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the p
+MIG-14-revert-red.log	26	2	(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the p
+MIG-15-green.log	7	0	
+MIG-15-red.log	6	1	(fail) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.34ms]
+MIG-15-revert-red.log	6	1	(fail) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.27ms]
+MIG-A2-cli-base-red.log	60	1	(fail) the swap report names each write type criterion 5 does not compare > every write family a non-pilot write is counted under is named, a pages or links key
+MIG-A2-kill-green.log	10	0	
+MIG-A2-kill-with-DATABASE_URL.log	8	2	(fail) an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes throu
+MIG-A2-typecheck.log	-	-	
+REFUSAL-LINT-green.log	14	0	
+REFUSAL-LINT-red.log	13	1	(fail) capability-refusal rule > flags a transaction promise held in a local and awaited later, the binding followed through a reassignment [0.60ms]
+REFUSAL-LINT-revert-red.log	13	1	(fail) capability-refusal rule > flags a transaction promise held in a local and awaited later, the binding followed through a reassignment [0.50ms]
+RUST-PROTO-cargo-test.log	-	-	
+RUST-PROTO-clippy.log	-	-	
+RUST-PROTO-engine-swap-failback-cli.log	5	0	
+RUST-PROTO-engine-swap-failback.log	28	0	
+RUST-PROTO-green.log	3	0	
+RUST-PROTO-red.log	0	3	(fail) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with own __proto__, constructor and toString m
+RUST-PROTO-revert-red.log	0	3	(fail) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with own __proto__, constructor and toString m
+RUST-PROTO-rust-engine-differential.log	40	0	
+RUST-PROTO-rust-engine-private-reads.log	103	0	
+RUST-PROTO-rust-engine-shadow.log	107	0	
+RUST-PROTO-rust-engine-store-boundaries.log	281	0	
+RUST-PROTO-rust-engine-store.log	20	0	
+SEAL-FAKE-green.log	108	0	
+SEAL-FAKE-old-fake-with-planted-count.log	107	0	
+SEAL-FAKE-red-planted-count.log	80	28	(fail) seal.ts: the primary's change token > a mark is the versioned token of the statistics epoch and the copied relations (seed.json and page_projection_jobs)
+SEAL-FAKE-red-planted-order.log	80	28	(fail) seal.ts: the primary's change token > a mark is the versioned token of the statistics epoch and the copied relations (seed.json and page_projection_jobs)
+SURFACE-READCHRONICLE-green.log	21	1	(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.36ms]
+SURFACE-READCHRONICLE-red.log	20	2	(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.17ms]
+SURFACE-READCHRONICLE-revert-red.log	20	2	(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.15ms]
+cargo-clippy.log	-	-	
+cargo-fmt.log	-	-	
+cargo-test.log	-	-	
+engine-swap-cli-base-bfb1bcb72e.log	60	1	(fail) the swap report names each write type criterion 5 does not compare > every write family a non-pilot write is counted under is named, a pages or links key
+engine-swap-cli-base.log	61	1	(fail) the swap report names each write type criterion 5 does not compare > every write family a non-pilot write is counted under is named, a pages or links key
+producer-at-bfb1bcb72e.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [51.20
+producer-at-cb3216f8e9.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [42.16
+sf-a-producer-base.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [45.51

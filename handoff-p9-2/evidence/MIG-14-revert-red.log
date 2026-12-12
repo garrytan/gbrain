@@ -1,0 +1,69 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-refresh-drain.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses the plan with the full refusal, before any criterion is read [16.42ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the human-readable refusal says what to do [8.31ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a draining refresh refuses [3.81ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses [5.07ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a merged refresh refuses [4.22ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a syncing refresh refuses [4.06ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a recovery_required refresh refuses [9.56ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a completed refresh does not refuse [54.01ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a aborted refresh does not refuse [40.98ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the same brain plans once the refresh finishes [28.62ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > several unfinished refreshes are all named, and a source-less one asks the user [4.05ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan writes nothing [3.90ms]
+143 |     const err = await planEngineSwap(engine, {
+144 |       readShadowStatus: async () => (++reads < 2 ? unresolved : null), now: new Date('2026-11-21T00:00:00Z'),
+145 |       sleep: async () => { started = (await addRefresh(engine, 'draining')).id; },
+146 |     }).then(() => null, (e: unknown) => e as { code: string; reason: string; message: string });
+147 |     expect(reads).toBe(2);
+148 |     expect(err?.code).toBe('engine_swap_refused');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "engine_swap_refused"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-refresh-drain.test.ts:148:23)
+(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [24.58ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan reports the count the final check read [23.45ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a fenced refresh refuses the plan with the full refusal, before any criterion is read [8.97ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the human-readable refusal says what to do [6.44ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a draining refresh refuses [6.23ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a fenced refresh refuses [6.65ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a merged refresh refuses [6.28ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a syncing refresh refuses [6.08ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a recovery_required refresh refuses [7.19ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a completed refresh does not refuse [28.16ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a aborted refresh does not refuse [23.64ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the same brain plans once the refresh finishes [24.40ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > several unfinished refreshes are all named, and a source-less one asks the user [9.33ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the plan writes nothing [6.47ms]
+143 |     const err = await planEngineSwap(engine, {
+144 |       readShadowStatus: async () => (++reads < 2 ? unresolved : null), now: new Date('2026-11-21T00:00:00Z'),
+145 |       sleep: async () => { started = (await addRefresh(engine, 'draining')).id; },
+146 |     }).then(() => null, (e: unknown) => e as { code: string; reason: string; message: string });
+147 |     expect(reads).toBe(2);
+148 |     expect(err?.code).toBe('engine_swap_refused');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "engine_swap_refused"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-sf-c/test/engine-swap-refresh-drain.test.ts:148:23)
+(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [18.09ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the plan reports the count the final check read [13.81ms]
+
+2 tests failed:
+(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [24.58ms]
+(fail) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [18.09ms]
+
+ 26 pass
+ 2 fail
+ 84 expect() calls
+Ran 28 tests across 1 file. [11.10s]

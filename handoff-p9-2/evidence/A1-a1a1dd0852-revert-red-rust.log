@@ -1,0 +1,112 @@
+##### test/engine-parity/slot-ends.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slot-ends.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) recall shows a slotted fact closed at the next distinct slotted value [313.77ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [171.09ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [173.46ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [125.05ms]
+142 | });
+143 | 
+144 | parityTest('the slot reader closes a slotted stint at an unslotted job change reported by someone else', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
+145 |   await seed(engine, ['A', 'B', 'C', 'D']);
+146 |   const rows = await ended(engine, OWNER, false);
+147 |   expect(rows).toEqual(byFact([
+                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+    {
+      "fact": "Alice Example started a new job at Org D.",
+      "valid_until": "open",
+    },
+    {
+      "fact": "Alice Example works at Org A.",
+      "valid_until": "2025-12-30",
+    },
+    {
+      "fact": "User heard in office chatter on 2026-03-30 that Alice Example started a new job at Org C.",
+      "valid_until": "open",
+    },
+    {
+      "fact": "User's cousin reported that Alice Example started a new job at Org B.",
+-     "valid_until": "2026-03-30",
++     "valid_until": "2026-06-15",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/slot-ends.test.ts:147:16)
+      at async <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/slot-ends.test.ts:36:22)
+      at async checkRustArm (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/harness.ts:551:32)
+      at async <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/harness.ts:460:19)
+(fail) the slot reader closes a slotted stint at an unslotted job change reported by someone else [163.48ms]
+(pass) an active-only slot reader drops the stints that were already ended [159.26ms]
+158 | });
+159 | 
+160 | parityTest('a private unslotted change still closes a stint for the owner', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
+161 |   await seed(engine, ['A', 'B', 'C', 'D'], { C: { visibility: 'private' } });
+162 |   const rows = await ended(engine, OWNER, false);
+163 |   expect(rows).toEqual(byFact([
+                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+    {
+      "fact": "Alice Example started a new job at Org D.",
+      "valid_until": "open",
+    },
+    {
+      "fact": "Alice Example works at Org A.",
+      "valid_until": "2025-12-30",
+    },
+    {
+      "fact": "User heard in office chatter on 2026-03-30 that Alice Example started a new job at Org C.",
+      "valid_until": "open",
+    },
+    {
+      "fact": "User's cousin reported that Alice Example started a new job at Org B.",
+-     "valid_until": "2026-03-30",
++     "valid_until": "2026-06-15",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/slot-ends.test.ts:163:16)
+      at async <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/slot-ends.test.ts:36:22)
+      at async checkRustArm (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/harness.ts:551:32)
+      at async <anonymous> (/var/tmp/p9/wt-a1-a1a1dd0852/test/engine-parity/harness.ts:460:19)
+(fail) a private unslotted change still closes a stint for the owner [157.46ms]
+(pass) a private unslotted change does not close a stint for a remote reader [249.96ms]
+[pglite arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-ends.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 2 fail
+ 56 expect() calls
+Ran 8 tests across 1 file. [15.19s]
+rc=1 (test/engine-parity/slot-ends.test.ts)
+##### test/fact-relevance-entity-first.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/fact-relevance-entity-first.test.ts:
+  Setting up brain schema (v350)...
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > readUnslottedTransitionRows materializes entity candidates before privacy anti-joins [313.24ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > readSlotRows (exact and includeScoped) materializes slot candidates before privacy anti-joins [339.24ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > laterRetractions materializes entity candidates before privacy anti-joins [57.78ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > preserves exact privacy, reader, visibility, and multi-source pair isolation semantics [211.95ms]
+
+ 4 pass
+ 0 fail
+ 54 expect() calls
+Ran 4 tests across 1 file. [3.31s]
+rc=0 (test/fact-relevance-entity-first.test.ts)
+FINAL rc=1

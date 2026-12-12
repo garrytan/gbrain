@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/enrich/evidence-refusal-no-raw-sql.test.ts:
+  Setting up brain schema (v350)...
+[enrich] WARN: fact evidence for people/alice-example unavailable: executeRaw is not served by this engine
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+26 |   };
+27 |   let synthesized = 0;
+28 |   const synth: SynthesizeFn = async () => { synthesized++; return '## Overview\nAlice Example.'; };
+29 |   try {
+30 |     const r = await runEnrichCore(engine, { sourceId: 'default', types: ['person'] as never[], order: 'inbound-links', thinThreshold: 400, model: 'test:model', workers: 1, minContextChars: 20, synthesizeFn: synth });
+31 |     expect(r.pages_failed ?? 0).toBeGreaterThan(0);
+                                     ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: 0
+
+      at <anonymous> (/var/tmp/p9/wt-drop-b/test/enrich/evidence-refusal-no-raw-sql.test.ts:31:33)
+(fail) a refused evidence read fails the page by name and writes nothing [150.91ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [2.81s]

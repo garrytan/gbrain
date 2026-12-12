@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/calibration-profiles-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+49 | }
+50 | 
+51 | /** A typed refusal fails the case: every arm serves these members. */
+52 | async function served<T>(run: () => Promise<T>): Promise<T> {
+53 |   try { return await run(); } catch (error) {
+54 |     if ((error as { code?: string }).code === 'engine_capability_missing') throw new Error(`expected the member to be served: ${(error as Error).message}`);
+                                                                                          ^
+error: [rust] expected the member to be served: This brain's engine does not support getLatestCalibrationProfile yet (it needs the eval_capture capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at served (/var/tmp/p9/wt-mf-recut/test/engine-parity/calibration-profiles-direct.test.ts:54:86)
+      at async <anonymous> (/var/tmp/p9/wt-mf-recut/test/engine-parity/calibration-profiles-direct.test.ts:81:19)
+      at async <anonymous> (/var/tmp/p9/wt-mf-recut/test/engine-parity/calibration-profiles-direct.test.ts:83:22)
+      at async checkRustArm (/var/tmp/p9/wt-mf-recut/test/engine-parity/harness.ts:551:32)
+      at async <anonymous> (/var/tmp/p9/wt-mf-recut/test/engine-parity/harness.ts:460:19)
+(fail) getLatestCalibrationProfile is served and returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [218.68ms]
+49 | }
+50 | 
+51 | /** A typed refusal fails the case: every arm serves these members. */
+52 | async function served<T>(run: () => Promise<T>): Promise<T> {
+53 |   try { return await run(); } catch (error) {
+54 |     if ((error as { code?: string }).code === 'engine_capability_missing') throw new Error(`expected the member to be served: ${(error as Error).message}`);
+                                                                                          ^
+error: [rust] expected the member to be served: This brain's engine does not support getLatestCalibrationProfile yet (it needs the eval_capture capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at served (/var/tmp/p9/wt-mf-recut/test/engine-parity/calibration-profiles-direct.test.ts:54:86)
+      at async <anonymous> (/var/tmp/p9/wt-mf-recut/test/engine-parity/calibration-profiles-direct.test.ts:109:24)
+      at async checkRustArm (/var/tmp/p9/wt-mf-recut/test/engine-parity/harness.ts:551:32)
+      at async <anonymous> (/var/tmp/p9/wt-mf-recut/test/engine-parity/harness.ts:460:19)
+(fail) getLatestCalibrationProfile reads an empty brain as no profile [97.67ms]
+[pglite arm] test/engine-parity/calibration-profiles-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/calibration-profiles-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/calibration-profiles-direct.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 filtered out
+ 2 fail
+ 82 expect() calls
+Ran 2 tests across 1 file. [7.84s]

@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-refresh-drain.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses the plan with the full refusal, before any criterion is read [24.20ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the human-readable refusal says what to do [7.24ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a draining refresh refuses [4.11ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses [3.38ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a merged refresh refuses [3.30ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a syncing refresh refuses [3.21ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a recovery_required refresh refuses [3.17ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a completed refresh does not refuse [69.19ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a aborted refresh does not refuse [58.75ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the same brain plans once the refresh finishes [30.56ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > several unfinished refreshes are all named, and a source-less one asks the user [4.40ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan writes nothing [4.71ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [28.06ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan reports the count the final check read [25.21ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a fenced refresh refuses the plan with the full refusal, before any criterion is read [9.32ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the human-readable refusal says what to do [6.12ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a draining refresh refuses [6.92ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a fenced refresh refuses [7.37ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a merged refresh refuses [6.94ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a syncing refresh refuses [6.45ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a recovery_required refresh refuses [6.26ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a completed refresh does not refuse [25.11ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a aborted refresh does not refuse [21.61ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the same brain plans once the refresh finishes [23.44ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > several unfinished refreshes are all named, and a source-less one asks the user [9.26ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the plan writes nothing [8.29ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [17.48ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, postgres) > the plan reports the count the final check read [26.87ms]
+
+ 28 pass
+ 0 fail
+ 88 expect() calls
+Ran 28 tests across 1 file. [13.43s]

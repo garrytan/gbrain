@@ -1,0 +1,40 @@
+##### test/engine-parity/slot-ends.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slot-ends.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) recall shows a slotted fact closed at the next distinct slotted value [338.53ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [227.04ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [215.62ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [166.24ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [162.45ms]
+(pass) an active-only slot reader drops the stints that were already ended [152.63ms]
+(pass) a private unslotted change still closes a stint for the owner [154.71ms]
+(pass) a private unslotted change does not close a stint for a remote reader [225.28ms]
+[pglite arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-ends.test.ts: 4 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 64 expect() calls
+Ran 8 tests across 1 file. [10.22s]
+rc=0 (test/engine-parity/slot-ends.test.ts)
+##### test/fact-relevance-entity-first.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/fact-relevance-entity-first.test.ts:
+  Setting up brain schema (v350)...
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > readUnslottedTransitionRows materializes entity candidates before privacy anti-joins [317.31ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > readSlotRows (exact and includeScoped) materializes slot candidates before privacy anti-joins [282.47ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > laterRetractions materializes entity candidates before privacy anti-joins [44.21ms]
+(pass) #11283: entity-first materialization ahead of privacy anti-joins > preserves exact privacy, reader, visibility, and multi-source pair isolation semantics [175.83ms]
+
+ 4 pass
+ 0 fail
+ 54 expect() calls
+Ran 4 tests across 1 file. [3.03s]
+rc=0 (test/fact-relevance-entity-first.test.ts)
+FINAL rc=0

@@ -1,0 +1,475 @@
+##### test/engine-parity/doctor-callers-typed.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/doctor-callers-typed.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "edgeValidityCounts",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > edge_validity reports relationship counts by status, the page that still states an ended relationship, and the lag, scoped and unscoped [210.31ms]
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "countDefaultSourceFiles",
++     "countSharedSourcePaths",
++     "readDoctorSources",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > default_source_local_path counts the default source's pages and the pages whose file path another live source also holds [129.28ms]
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "listMalformedReaderPages",
++     "listUnknownReaders",
++     "listRecentReaderNarrowings",
++     "countAccessReaderDrift",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > the member-access doctor checks name malformed readers, unknown and removed readers, a recent narrowing, and no drift, and are not applicable without a restriction [129.99ms]
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "listCatalogForeignKeys",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > graduation reads the foreign keys through listCatalogForeignKeys: SQL brains list them, a Rust brain keeps that member's named refusal [61.81ms]
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readLongPageSizes",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > the long-page preflight reads page sizes through readLongPageSizes, for the default, low-detail and private-excluding scopes [125.00ms]
+481 |         } finally {
+482 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+483 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+484 |         }
+485 |         const missing = opts.methods.filter((m) => !calls.has(m));
+486 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "getSource",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:486:73)
+(fail) doctor and command callers read through typed members > `sources default` and `sources tracked-branch` read the source row, answer for a missing source, and keep the same output [72.19ms]
+232 |       }
+233 |       await engine.putPage('notes/three-gone', note('three gone'), { sourceId: 'sibling' });
+234 |       await setPageOrigin(engine, backend, 'notes/three-gone', { sourceId: 'sibling', sourcePath: 'notes/three.md' });
+235 |       await engine.softDeletePage('notes/three-gone', { sourceId: 'sibling' });
+236 |       const counts = {
+237 |         defaultToSibling: await engine.countSharedSourcePaths('default', 'sibling'),
+                                             ^
+TypeError: [pglite] engine.countSharedSourcePaths is not a function. (In 'engine.countSharedSourcePaths("default", "sibling")', 'engine.countSharedSourcePaths' is undefined)
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/doctor-callers-typed.test.ts:237:40)
+      at async <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:477:25)
+(fail) the two members the callers needed > countSharedSourcePaths counts the first source's live file-backed pages whose path the other source holds, in one direction, and no deleted or path-less page [108.54ms]
+246 | 
+247 |   parityTest(
+248 |     'countAccessReaderDrift is zero for pages written through the engine, with or without readers, and for a deleted page',
+249 |     { methods: ['countAccessReaderDrift'] },
+250 |     async (engine) => {
+251 |       const before = await engine.countAccessReaderDrift();
+                                        ^
+TypeError: [pglite] engine.countAccessReaderDrift is not a function. (In 'engine.countAccessReaderDrift()', 'engine.countAccessReaderDrift' is undefined)
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/doctor-callers-typed.test.ts:251:35)
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/harness.ts:477:25)
+(fail) the two members the callers needed > countAccessReaderDrift is zero for pages written through the engine, with or without readers, and for a deleted page [45.14ms]
+264 | // Every case compares on the Rust arm, except graduation's foreign keys: the member keeps its named refusal until its owner
+265 | // date, so that one case ends on the typed refusal of listCatalogForeignKeys (and nothing else in it is a raw-SQL stop).
+266 | test('the Rust arm compares every caller case and refuses only the foreign-key member', async () => {
+267 |   if (!rustArmRequested()) return;
+268 |   const tally = rustArmTally('test/engine-parity/doctor-callers-typed.test.ts');
+269 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 7,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 0,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/engine-parity/doctor-callers-typed.test.ts:269:90)
+(fail) the Rust arm compares every caller case and refuses only the foreign-key member [0.25ms]
+[pglite arm] test/engine-parity/doctor-callers-typed.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/doctor-callers-typed.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/doctor-callers-typed.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 9 fail
+ 35 expect() calls
+Ran 9 tests across 1 file. [9.31s]
+rc=1 (test/engine-parity/doctor-callers-typed.test.ts)
+##### test/evidence-long-page.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/evidence-long-page.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) default on a fresh brain > a fresh repo-less brain with search.long_page_unit unset delivers the long hit by section, as if it were set to section [621.65ms]
+(pass) off path > `off` is byte-identical to return_unit chunk on search and query, with no delivery keys [438.26ms]
+(pass) off path > an unknown or blank stored value reads as off; config set refuses it [144.34ms]
+(pass) on path (serialized lean MCP output) > replay: key section, default threshold: the long hit is widened to its section, every other hit keeps its ranked chunk [42.73ms]
+(pass) on path (serialized lean MCP output) > search.long_page_min_chars moves the line: at 5,000 the medium page is widened too [22.09ms]
+(pass) on path (serialized lean MCP output) > window: the long row carries delivered {unit, reason}; short rows are their off-path bytes [27.70ms]
+(pass) on path (serialized lean MCP output) > section: the long row carries delivered {unit, reason}; short rows are their off-path bytes [24.51ms]
+(pass) on path (serialized lean MCP output) > page: the long row carries delivered {unit, reason}; short rows are their off-path bytes [28.96ms]
+(pass) on path (serialized lean MCP output) > query delivers the same way [106.32ms]
+(pass) on path (serialized lean MCP output) > term words that recur in non-deciding clauses: the unit is anchored on the ranked hit, never on term overlap [39.84ms]
+(pass) on path (serialized lean MCP output) > frozen on-path golden [37.07ms]
+(pass) on path (serialized lean MCP output) > a long page whose matching span no longer fits the budget keeps its ranked chunk (long_page_chunk) [21.59ms]
+  Setting up brain schema (v350)...
+(pass) on path with a conversation in the hit list > a conversation in the same hit list still comes back whole [56.05ms]
+(pass) precedence > a non-auto global search.return_unit wins: global window + long-page section delivers window everywhere [31.41ms]
+(pass) precedence > an explicit return_unit wins (chunk is the off path; auto keeps every non-conversation chunk) [60.99ms]
+(pass) precedence > a config-level auto is still the implied auto: the key applies [23.40ms]
+(pass) precedence > unchanged paths: with the key on, the cap path and explicit chunk/window units are byte-identical to the key off [447.42ms]
+(pass) precedence > snippet_chars 300: the widened section survives whole and keeps delivered {unit, reason}; every other row is cut to 300 exactly as with the key off and marks delivered {truncated} [39.45ms]
+(pass) other callers stay byte-identical with the key on > recall, think and queryless assemble_evidence [286.19ms]
+284 | 
+285 |   test(`long means at least ${DEFAULT_LONG_PAGE_MIN_CHARS} characters, not bytes; no long page is effectivePlan exactly (null without a conversation)`, async () => {
+286 |     expect(await selectLongPages(sized({ 1: DEFAULT_LONG_PAGE_MIN_CHARS - 1 }), plan, [hit(1)], {})).toEqual({ plan: null });
+287 |     expect(await selectLongPages(sized({ 1: [DEFAULT_LONG_PAGE_MIN_CHARS - 1, DEFAULT_LONG_PAGE_MIN_CHARS * 3] }), plan, [hit(1)], {})).toEqual({ plan: null });
+288 |     const at = await selectLongPages(sized({ 1: DEFAULT_LONG_PAGE_MIN_CHARS }), plan, [hit(1)], {});
+289 |     expect([...at.longPages!.pages]).toEqual([1]);
+                        ^
+TypeError: undefined is not an object (evaluating 'at.longPages.pages')
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/evidence-long-page.test.ts:289:19)
+(fail) selection limits (size preflight) > long means at least 20000 characters, not bytes; no long page is effectivePlan exactly (null without a conversation) [0.38ms]
+291 |   });
+292 | 
+293 |   test(`at most ${LONG_PAGE_MAX_PAGES} pages, in rank order; later long pages keep their chunk`, async () => {
+294 |     const ids = Array.from({ length: LONG_PAGE_MAX_PAGES + 2 }, (_, i) => i + 1);
+295 |     const sel = await selectLongPages(sized(Object.fromEntries(ids.map(id => [id, 25_000]))), plan, ids.map(id => hit(id)), {});
+296 |     expect([...sel.longPages!.pages]).toEqual(ids.slice(0, LONG_PAGE_MAX_PAGES));
+                         ^
+TypeError: undefined is not an object (evaluating 'sel.longPages.pages')
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/evidence-long-page.test.ts:296:20)
+(fail) selection limits (size preflight) > at most 5 pages, in rank order; later long pages keep their chunk [0.24ms]
+298 |   });
+299 | 
+300 |   test(`at most ${LONG_PAGE_MAX_INPUT_BYTES} body bytes; a page that would cross it is never sliced, it keeps its chunk`, async () => {
+301 |     const half = Math.floor(LONG_PAGE_MAX_INPUT_BYTES * 0.6);
+302 |     const sel = await selectLongPages(sized({ 1: half, 2: half, 3: 25_000 }), plan, [hit(1), hit(2), hit(3)], {});
+303 |     expect([...sel.longPages!.pages]).toEqual([1, 3]);
+                         ^
+TypeError: undefined is not an object (evaluating 'sel.longPages.pages')
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/evidence-long-page.test.ts:303:20)
+(fail) selection limits (size preflight) > at most 1000000 body bytes; a page that would cross it is never sliced, it keeps its chunk [0.16ms]
+(pass) selection limits (size preflight) > detail low counts the timeline toward the byte limit too: the long-page read returns it whatever the detail [6406.37ms]
+321 | 
+322 |   test('conversation and saved-fact hits are never preflighted', async () => {
+323 |     let asked: unknown[] = [];
+324 |     const spy = { readLongPageSizes: async (ids: readonly number[]) => { asked = [...ids]; return []; } } as unknown as BrainEngine;
+325 |     await selectLongPages(spy, plan, [hit(1, 'chat/a'), { ...hit(2), fact_row: { id: 1, valid_from: '2026-01-01', valid_until: null } }, hit(3)], {});
+326 |     expect(asked).toEqual([3]);
+                        ^
+error: expect(received).toEqual(expected)
+
+- [
+-   3,
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/evidence-long-page.test.ts:326:19)
+(fail) selection limits (size preflight) > conversation and saved-fact hits are never preflighted [0.34ms]
+329 |   test('a late preflight is the off path; with a conversation hit it is reported as long_page_deadline', async () => {
+330 |     const hanging = { readLongPageSizes: () => new Promise(() => {}) } as unknown as BrainEngine;
+331 |     expect(await selectLongPages(hanging, plan, [hit(1)], {})).toEqual({ plan: null });
+332 |     const mixed = await selectLongPages(hanging, plan, [hit(1), hit(2, 'chat/a')], {});
+333 |     expect(mixed.plan).toBe(plan);
+334 |     expect(mixed.longPages?.fallbacks).toEqual(['long_page_deadline']);
+                                             ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "long_page_deadline",
++   "long_page_preflight_failed",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/evidence-long-page.test.ts:334:40)
+(fail) selection limits (size preflight) > a late preflight is the off path; with a conversation hit it is reported as long_page_deadline [0.30ms]
+(pass) selection limits (size preflight) > the policy is resolved only under an implied auto, with no explicit budget; snippet_chars does not turn it off [4.84ms]
+(pass) selection limits (size preflight) > a failed long-page fetch keeps the ranked chunks (long_page_fetch_failed), never the conversation fetch [1.85ms]
+(pass) rendered-body confirmation > a page the preflight passed but whose rendered body is under the threshold keeps its ranked chunk, with no fallback [4.43ms]
+(pass) lean rows > keep {truncated: true} alone for every other row, and {unit, reason, truncated?} for long-page rows [0.15ms]
+
+5 tests failed:
+(fail) selection limits (size preflight) > long means at least 20000 characters, not bytes; no long page is effectivePlan exactly (null without a conversation) [0.38ms]
+(fail) selection limits (size preflight) > at most 5 pages, in rank order; later long pages keep their chunk [0.24ms]
+(fail) selection limits (size preflight) > at most 1000000 body bytes; a page that would cross it is never sliced, it keeps its chunk [0.16ms]
+(fail) selection limits (size preflight) > conversation and saved-fact hits are never preflighted [0.34ms]
+(fail) selection limits (size preflight) > a late preflight is the off path; with a conversation hit it is reported as long_page_deadline [0.30ms]
+
+ 24 pass
+ 5 fail
+ 133 expect() calls
+Ran 29 tests across 1 file. [15.80s]
+rc=1 (test/evidence-long-page.test.ts)
+##### test/part6-postgres-request-abort.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/part6-postgres-request-abort.test.ts:
+(pass) all 50 migrated members have a cancellation probe [0.35ms]
+(pass) readChatUsage refuses cancelled requests without sending SQL [0.85ms]
+(pass) listStaleSyncSourceIds refuses cancelled requests without sending SQL [0.16ms]
+(pass) readSourceChunkerVersion refuses cancelled requests without sending SQL [0.15ms]
+(pass) listPageStatusByRef refuses cancelled requests without sending SQL [0.20ms]
+(pass) readPageReferenceDate refuses cancelled requests without sending SQL [0.10ms]
+(pass) renameSource refuses cancelled requests without sending SQL [0.07ms]
+(pass) setSourceChunkerVersion refuses cancelled requests without sending SQL [0.07ms]
+(pass) writeSourceUpstreamObservation refuses cancelled requests without sending SQL [0.09ms]
+(pass) advanceSourceCommit refuses cancelled requests without sending SQL [0.12ms]
+(pass) probePageTypes refuses cancelled requests without sending SQL [0.28ms]
+(pass) readLongPageSizes refuses cancelled requests without sending SQL [0.17ms]
+(pass) listMalformedReaderPages refuses cancelled requests without sending SQL [0.08ms]
+(pass) listUnknownReaders refuses cancelled requests without sending SQL [0.05ms]
+(pass) listRecentReaderNarrowings refuses cancelled requests without sending SQL [0.04ms]
+(pass) listGuestSourceRows refuses cancelled requests without sending SQL [0.04ms]
+(pass) listCheckoutRoots refuses cancelled requests without sending SQL [0.05ms]
+(pass) listPendingRoster refuses cancelled requests without sending SQL [0.08ms]
+(pass) countDefaultSourceFiles refuses cancelled requests without sending SQL [0.10ms]
+66 |     (engine as unknown as { _sql: unknown })._sql = fake.sql;
+67 |     const controller = new AbortController();
+68 |     controller.abort(new Error('diagnostic caller left'));
+69 |     const error = await withRequestSignal(controller.signal, () => Promise.resolve().then(async () => { await call(engine); }))
+70 |       .then(() => null, (error: unknown) => error);
+71 |     expect((error as Error | null)?.name).toBe('AbortError');
+                                               ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: "TypeError"
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/part6-postgres-request-abort.test.ts:71:43)
+(fail) countSharedSourcePaths refuses cancelled requests without sending SQL [0.14ms]
+66 |     (engine as unknown as { _sql: unknown })._sql = fake.sql;
+67 |     const controller = new AbortController();
+68 |     controller.abort(new Error('diagnostic caller left'));
+69 |     const error = await withRequestSignal(controller.signal, () => Promise.resolve().then(async () => { await call(engine); }))
+70 |       .then(() => null, (error: unknown) => error);
+71 |     expect((error as Error | null)?.name).toBe('AbortError');
+                                               ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: "TypeError"
+
+      at <anonymous> (/var/tmp/p9/wt-a1-ab4ec24395/test/part6-postgres-request-abort.test.ts:71:43)
+(fail) countAccessReaderDrift refuses cancelled requests without sending SQL [0.06ms]
+(pass) listAdoptedSkillPackSourceIds refuses cancelled requests without sending SQL [0.08ms]
+(pass) listTrustClaimTargets refuses cancelled requests without sending SQL [0.07ms]
+(pass) listPageAccessKeys refuses cancelled requests without sending SQL [0.24ms]
+(pass) moveTwinRelationships refuses cancelled requests without sending SQL [1.16ms]
+(pass) insertVolunteerEvents refuses cancelled requests without sending SQL [0.27ms]
+(pass) readVolunteerUsage refuses cancelled requests without sending SQL [0.06ms]
+(pass) deleteVolunteerEventsOlderThan refuses cancelled requests without sending SQL [0.09ms]
+(pass) readSoleSourceId refuses cancelled requests without sending SQL [0.22ms]
+(pass) lockAllSourceRows refuses cancelled requests without sending SQL [0.09ms]
+(pass) hasOAuthBoundSourceColumn refuses cancelled requests without sending SQL [0.09ms]
+(pass) listDanglingOAuthClients refuses cancelled requests without sending SQL [0.08ms]
+(pass) listAttendedOriginSlugs refuses cancelled requests without sending SQL [0.16ms]
+(pass) linkRelationshipKeysForPages refuses cancelled requests without sending SQL [0.30ms]
+(pass) staleLinkRelationshipKeys refuses cancelled requests without sending SQL [0.35ms]
+(pass) removeManualLinkTransitions refuses cancelled requests without sending SQL [0.21ms]
+(pass) edgeValidityCounts refuses cancelled requests without sending SQL [0.24ms]
+(pass) replaceSearchVectorTriggerFunction refuses cancelled requests without sending SQL [0.13ms]
+(pass) backfillSearchVectors refuses cancelled requests without sending SQL [0.46ms]
+(pass) ensureFactsKeywordIndex refuses cancelled requests without sending SQL [0.22ms]
+(pass) logChatUsage refuses cancelled requests without sending SQL [0.08ms]
+(pass) countOffGridTakeWeights refuses cancelled requests without sending SQL [0.07ms]
+(pass) listTakeRowsForPage refuses cancelled requests without sending SQL [0.06ms]
+(pass) listHeldFenceTakeRows refuses cancelled requests without sending SQL [0.07ms]
+(pass) readTakeRowTrust refuses cancelled requests without sending SQL [0.07ms]
+(pass) listCatalogForeignKeys refuses cancelled requests without sending SQL [0.07ms]
+(pass) countZeroWeightWithTakes refuses cancelled requests without sending SQL [0.07ms]
+(pass) readDoctorSources refuses cancelled requests without sending SQL [0.20ms]
+(pass) recordHeldGenerationRow refuses cancelled requests without sending SQL [0.38ms]
+(pass) writeLinkRelationshipState refuses cancelled requests without sending SQL [0.24ms]
+(pass) writeManualLinkTransitions refuses cancelled requests without sending SQL [0.15ms]
+
+2 tests failed:
+(fail) countSharedSourcePaths refuses cancelled requests without sending SQL [0.14ms]
+(fail) countAccessReaderDrift refuses cancelled requests without sending SQL [0.06ms]
+
+ 49 pass
+ 2 fail
+ 99 expect() calls
+Ran 51 tests across 1 file. [205.00ms]
+rc=1 (test/part6-postgres-request-abort.test.ts)
+##### test/stored-root-followups-7646.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/stored-root-followups-7646.test.ts:
+(pass) #7646: one absolute-path predicate per host > "/srv/brain-example" on linux: absolute=true, foreign=false [0.51ms]
+(pass) #7646: one absolute-path predicate per host > "C:\\brain-example" on linux: absolute=false, foreign=true [0.11ms]
+(pass) #7646: one absolute-path predicate per host > "\\\\server-example\\share" on linux: absolute=false, foreign=true [0.08ms]
+(pass) #7646: one absolute-path predicate per host > "." on linux: absolute=false, foreign=false [0.04ms]
+(pass) #7646: one absolute-path predicate per host > "\\brain-example" on linux: absolute=false, foreign=false [0.08ms]
+(pass) #7646: one absolute-path predicate per host > "C:\\brain-example" on win32: absolute=true, foreign=false [0.04ms]
+(pass) #7646: one absolute-path predicate per host > "C:/brain-example" on win32: absolute=true, foreign=false [0.02ms]
+(pass) #7646: one absolute-path predicate per host > "/c/brain-example" on win32: absolute=true, foreign=false [0.05ms]
+(pass) #7646: one absolute-path predicate per host > "\\\\server-example\\share" on win32: absolute=true, foreign=false [0.05ms]
+(pass) #7646: one absolute-path predicate per host > "\\brain-example" on win32: absolute=false, foreign=false [0.03ms]
+(pass) #7646: one absolute-path predicate per host > "/brain-example" on win32: absolute=false, foreign=true [0.03ms]
+(pass) #7646: one absolute-path predicate per host > "C:brain-example" on win32: absolute=false, foreign=false [0.02ms]
+(pass) #7646: one absolute-path predicate per host > "." on win32: absolute=false, foreign=false [0.02ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > a relative sync.repo_path behind a pathless default row refuses the commit anchor and names set-path [2058.96ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > sync --repo ./ with a stored "." is refused sync_anchor_relative like --repo . [1730.10ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > a root-relative path gets one verdict from sync, --clear and doctor; a Windows drive path stays the other host's [2138.16ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > doctor default_source_local_path survives a failed sibling scan and says it was not checked [2027.62ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > doctor names every live pathless source a relative sibling keeps database-only, not only default [1673.58ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > sync --all --json carries code and fix for a relative and a Windows-absolute source [2329.52ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > sync --all with embedding on prices only the absolute source in the cost gate [1620.01ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > a sync job on a relative or foreign-OS anchor completes as a skip with the fix [1756.39ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > page and fact writes on a relative root record the database-only reason relative_root [1912.05ms]
+  Setting up brain schema (v350)...
+(pass) #7646 [pglite]: stored-root follow-ups > gbrain dream names the failed sync phase's ask-the-user fix [1639.02ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > a relative sync.repo_path behind a pathless default row refuses the commit anchor and names set-path [4995.93ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > sync --repo ./ with a stored "." is refused sync_anchor_relative like --repo . [4243.02ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > a root-relative path gets one verdict from sync, --clear and doctor; a Windows drive path stays the other host's [4804.04ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > doctor default_source_local_path survives a failed sibling scan and says it was not checked [3949.31ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > doctor names every live pathless source a relative sibling keeps database-only, not only default [4596.09ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > sync --all --json carries code and fix for a relative and a Windows-absolute source [4538.31ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > sync --all with embedding on prices only the absolute source in the cost gate [4235.29ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > a sync job on a relative or foreign-OS anchor completes as a skip with the fix [5016.49ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > page and fact writes on a relative root record the database-only reason relative_root [4937.35ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7646 [postgres]: stored-root follow-ups > gbrain dream names the failed sync phase's ask-the-user fix [5716.26ms]
+
+ 33 pass
+ 0 fail
+ 120 expect() calls
+Ran 33 tests across 1 file. [66.29s]
+rc=0 (test/stored-root-followups-7646.test.ts)
+FINAL rc=1

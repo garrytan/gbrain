@@ -1,0 +1,36 @@
+##### test/init-rust.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/init-rust.test.ts:
+13 |       cwd: home, env: { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: '', TMPDIR: '/var/tmp',
+14 |         GBRAIN_RUST_ENGINE_ADDON: addon, GBRAIN_INIT_SKIP_FIRST_RUN: '1', GBRAIN_NO_ONBOARD_NUDGE: '1' },
+15 |       stdout: 'pipe', stderr: 'pipe',
+16 |     });
+17 |     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+18 |     expect({ code, err }).toMatchObject({ code: 0 });
+                               ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": 0,
++   "code": 2,
++   "err": 
++ "Error [unknown_flag]: unknown flag --rust for 'gbrain init' (did you mean --dest?)
++ Fix: gbrain init --help
++ "
++ ,
+  }
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p9/wt-a1-cd319d85db/test/init-rust.test.ts:18:27)
+(fail) init --rust creates an unmanaged Rust brain without edited config [156.39ms]
+(pass) init keeps existing unknown-flag error bytes [166.04ms]
+
+ 1 pass
+ 1 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [426.00ms]
+rc=1 (test/init-rust.test.ts)
+FINAL rc=1

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.52ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.17ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.11ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.21ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.12ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.19ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [87.13ms]
+
+ 7 pass
+ 0 fail
+ 57 expect() calls
+Ran 7 tests across 1 file. [3.25s]

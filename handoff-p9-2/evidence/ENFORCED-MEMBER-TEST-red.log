@@ -1,0 +1,31 @@
+=== planted defect: leak
+error: [rust] expect(received).toBe(expected)
+(fail) engine parity: the enforced member CLI reads > memberPageView and namesHiddenPage judge pages, soft-deleted pages and new slugs under folder rules as the member reads them [852.55ms]
+error: expect(received).toEqual(expected)
+(fail) the Rust arm ran production namesHiddenPage and it named every hidden page the typed read found [0.39ms]
+error: expect(received).toEqual(expected)
+(fail) the Rust arm compares every enforced-member-read case, refusing none [0.20ms]
+ 8 pass
+ 3 fail
+=== planted defect: private
+ 11 pass
+ 0 fail
+=== planted defect: hiddensrc
+error: [rust] expect(received).toEqual(expected)
+(fail) engine parity: the enforced member CLI reads > memberPageView and namesHiddenPage judge pages, soft-deleted pages and new slugs under folder rules as the member reads them [819.38ms]
+error: expect(received).toEqual(expected)
+(fail) the Rust arm compares every enforced-member-read case, refusing none [0.26ms]
+ 9 pass
+ 2 fail
+=== planted defect: identity-dropped (enforcedAccessRecord drops the member identity on Rust)
+error: [rust] the Rust store refused a served member read: This brain's engine does not support readMemberPageReadable (a member whose identity holds an invalid entry beside satisfied folder rules) yet (it needs the pages capability), so nothing ran. (the case had caught 9 typed refusal(s) before this)
+(fail) engine parity: the enforced member CLI reads > memberPageView and namesHiddenPage judge pages, soft-deleted pages and new slugs under folder rules as the member reads them [786.33ms]
+error: [rust] the Rust store refused a served member read: This brain's engine does not support readMemberPageReadable (a member whose identity holds an invalid entry beside satisfied folder rules) yet (it needs the pages capability), so nothing ran. (the case had caught 9 typed refusal(s) before this)
+(fail) engine parity: the enforced member CLI reads > memberPageView judges a labelled-only member by the page it names, a soft-deleted page and a new slug under a rule that lists it [591.74ms]
+error: expect(received).toEqual(expected)
+(fail) the Rust arm ran production namesHiddenPage and it named every hidden page the typed read found [0.36ms]
+error: expect(received).toEqual(expected)
+(fail) the Rust arm compares every enforced-member-read case, refusing none [0.14ms]
+ 7 pass
+ 4 fail
+(planted: leak = hiddenSlugsNamed returns [] on rust; hiddensrc = enforcedSourceReadable ignores hiddenSources on rust; private = hidePrivate off on rust -> NOT caught: Rust readMemberPageReadable applies privacy regardless of the record flag)

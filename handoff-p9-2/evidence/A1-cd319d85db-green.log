@@ -1,0 +1,13 @@
+##### test/init-rust.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/init-rust.test.ts:
+(pass) init --rust creates an unmanaged Rust brain without edited config [1202.12ms]
+(pass) init keeps existing unknown-flag error bytes [188.30ms]
+
+ 2 pass
+ 0 fail
+ 11 expect() calls
+Ran 2 tests across 1 file. [1.64s]
+rc=0 (test/init-rust.test.ts)
+FINAL rc=0

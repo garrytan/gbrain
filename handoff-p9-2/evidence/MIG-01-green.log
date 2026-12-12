@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconciles it first [12145.20ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a Rust store that changes while the store fence goes in is refused under the fence, with nothing switched [8013.20ms]
+
+ 2 pass
+ 31 filtered out
+ 0 fail
+ 21 expect() calls
+Ran 2 tests across 1 file. [20.95s]

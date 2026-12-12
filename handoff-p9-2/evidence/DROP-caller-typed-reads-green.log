@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/caller-typed-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message [393.20ms]
+(pass) engine parity: the provenance of the facts delta and context_pack deliver > delta delivers each fact with its stored provenance, for a local and a remote caller [270.67ms]
+(pass) engine parity: the name-and-topic split of gbrain recall > recall "<name> <topic>" finds the name by a fact slug or a page alias; the pre-check matches a slug segment or an alias of the source only [415.38ms]
+(pass) engine parity: the grade_takes verdict cache and gbrain takes grades > takes grades lists the newest verdict of each live take, filtered, in the same bytes; the cache keeps one verdict per key [281.22ms]
+(pass) engine parity: the horizons of gbrain takes horizon and the forecast journal > takes horizon scans, sets and clears the same horizons; an edited claim reads as not current; a deleted take drops its horizon [327.57ms]
+(pass) engine parity: the horizons of gbrain takes horizon and the forecast journal > the horizon members refuse a horizon for a missing take and read a missing take as null [219.35ms]
+(pass) engine parity: the page grade_takes resolves a judged take on > readLiveTakePage finds the live page holding the claim at its row, in any source, and nothing else [236.22ms]
+(pass) engine parity: gbrain calibration --undo-wave > undo-wave counts a wave on a dry run, then reverts the same resolutions, verdicts, profiles and nudges [272.60ms]
+[pglite arm] test/engine-parity/caller-typed-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/caller-typed-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/caller-typed-reads.test.ts: 5 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 132 expect() calls
+Ran 8 tests across 1 file. [14.87s]

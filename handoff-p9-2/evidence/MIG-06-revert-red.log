@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+45 | 
+46 |   test('the fence covers the parent and every leaf: no session writes to a leaf behind it', async () => {
+47 |     const fenced = await fencePrimary(engine, RUN, { hostId: '00000000-0000-4000-8000-0000000000b2', config: CONFIG });
+48 |     const [all] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+49 |       WHERE n.nspname = current_schema() AND c.relkind IN ('r','p')`);
+50 |     expect(fenced.tables).toBe(all!.n);
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: 206
+Received: 204
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-pg-partition.test.ts:50:27)
+(fail) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [48.26ms]
+71 |     const ours = await primaryRelationDigest(reads, 'part_parent', ['id']);
+72 |     const [count] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM part_parent`);
+73 |     expect(ours.rows).toBe(count!.n);
+74 |     const faithful: Rpc = async <T>() => ({ rows: ours.rows, digest: ours.digest }) as T;
+75 |     const digests = await compareRelationDigests({ reads, rpc: faithful }, PLAN);
+76 |     expect(digests).toEqual([{ relation: 'part_parent', rows: ours.rows, primary: ours.digest, rust: ours.digest }]);
+                         ^
+error: expect(received).toEqual(expected)
+
+- [
+-   {
+-     "primary": "3e54c3202bd4d51f500789f9245aa53f608417d4e21ea87397e373ec7690cf0b",
+-     "relation": "part_parent",
+-     "rows": 3,
+-     "rust": "3e54c3202bd4d51f500789f9245aa53f608417d4e21ea87397e373ec7690cf0b",
+-   },
+- ]
++ []
+
+- Expected  - 8
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-pg-partition.test.ts:76:21)
+(fail) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs [18.55ms]
+(pass) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped [2.02ms]
+
+ 1 pass
+ 2 fail
+ 4 expect() calls
+Ran 3 tests across 1 file. [5.55s]

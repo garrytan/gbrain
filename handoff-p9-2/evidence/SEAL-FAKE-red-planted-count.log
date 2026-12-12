@@ -1,0 +1,762 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-follow-seal.test.ts:
+(pass) a sealed close > the next session takes it over, stays invalid until its serving process confirms the mark, then is valid under the same continuity [12.79ms]
+(pass) a sealed close > a seal carries the watermark, never a reconcile pass: no pass is appended and the newest clean full pass stays the one before [6.01ms]
+(pass) a sealed close > an obligation the sealing session still held is carried over: confirmed, the next session is still invalid until a pass [6.55ms]
+(pass) a sealed close > a relation-level write still waiting for its lag sample is carried over: the next session samples it from the original commit when a pass settles it [9.24ms]
+(pass) a sealed close > a refused seal (PGLite) still carries the waiting lag samples: the next session samples them at its full pass, not at a pass for another relation [4.50ms]
+(pass) a sealed close > a child that starts as a client and is later promoted to store owner keeps the last owner's waiting lag samples and lag histogram: its first owner write does not erase them [8.87ms]
+(pass) a sealed close > waiting lag samples of another evidence epoch are dropped with that epoch's histogram [3.92ms]
+(pass) a sealed close > taking a seal over writes the provisional invalid watermark in the same first write that consumes the seal: on disk before any call or close [3.56ms]
+(pass) a sealed close > a failed first write never freshens the valid file, and leaves a blocker so a later session cannot take the seal it could not remove [5.02ms]
+(pass) a sealed close > a watermark invalidation right after the seal, at the same clock, removes the seal from disk before the next event: a process killed then leaves nothing to take [7.63ms]
+(pass) a sealed close > an apply right after the seal, at the same clock, removes the seal from disk before the next event: a process killed then leaves nothing to take [6.06ms]
+(pass) a sealed close > when removing the seal fails, a line in the invalidation file makes the seal stale: the next owner refuses it [6.43ms]
+(pass) a sealed close > unconfirmed, the session's own full obligation is settled only by a full pass that started after the session [7.72ms]
+(pass) a sealed close > a refusal whose write fails keeps the seal untakeable even when the file already held a same-length blocker line [7.06ms]
+(pass) a sealed close > a failed take keeps the seal untakeable even when the file already held a same-length blocker line [6.37ms]
+(pass) a sealed close > a refusal whose write succeeds still clears the old invalidation lines [5.16ms]
+(pass) a sealed close > a seal is used once: the session after the one that took it starts invalid [6.07ms]
+(pass) a sealed close > anything after the seal voids it (an apply, an invalidation, a reconcile call) [18.74ms]
+(pass) every doubt about a seal leaves the watermark invalid > PGLite: a seal with no database mark (what a PGLite close wrote) is never taken over, with the reason shown [5.61ms]
+(pass) every doubt about a seal leaves the watermark invalid > a close the serving process would not seal records why, and the next session shows that reason [7.45ms]
+(pass) every doubt about a seal leaves the watermark invalid > missing seal [4.51ms]
+(pass) every doubt about a seal leaves the watermark invalid > follower.json written again after the seal (seal.at is not updated_at) [5.57ms]
+(pass) every doubt about a seal leaves the watermark invalid > wrong evidence epoch [5.56ms]
+(pass) every doubt about a seal leaves the watermark invalid > wrong seed: another seed is not this follower at all [6.56ms]
+(pass) every doubt about a seal leaves the watermark invalid > state.json restarted since the seal [6.79ms]
+(pass) every doubt about a seal leaves the watermark invalid > shadow disabled since the seal [4.21ms]
+(pass) every doubt about a seal leaves the watermark invalid > wrong continuity: a seal that names none [4.44ms]
+(pass) every doubt about a seal leaves the watermark invalid > dropped write: a line left in follower-invalidations.jsonl after the seal [4.58ms]
+(pass) every doubt about a seal leaves the watermark invalid > dropped write: a line left before the seal is carried as a full obligation, and no seal is written when the file cannot be read [5.83ms]
+(pass) every doubt about a seal leaves the watermark invalid > unknown writer: the serving process refuses the mark; the obligation stays and the continuity changes [7.15ms]
+(pass) every doubt about a seal leaves the watermark invalid > parse error: an unreadable follower.json starts over [4.28ms]
+(pass) a close refused because the settings differ > leaves the coverage watermark invalid (config_differs) and status shows the follower behind [4.20ms]
+(pass) a close refused because the settings differ > settings the store could not list (config_unreadable) also leave the watermark invalid [4.01ms]
+(pass) a close refused because the settings differ > control: a close refused for another reason keeps the watermark it had [2.67ms]
+(pass) seal.ts: the primary's change token > PGLite never takes a seal over: no mark is written and nothing is quiet, named pglite_no_db_continuity (no proof the database was untouched between sessions) [0.68ms]
+609 |     const basis = await readBasis({ dir, reads: basisReads, postgres: true });
+610 |     expect(JSON.parse(basis!)).toEqual(MARK);
+611 |     expect(basisReads.sql[0]).toBe('SET LOCAL row_security = off');
+612 |     const reads = fakeReads();
+613 |     const sealedMark = await sealMark({ dir, reads, postgres: true }, basis);
+614 |     expect(sealedMark).toEqual({ token: basis! }); // the basis as it was read, never a fresh reading
+                             ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "token": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
++   "refused": "read_failed",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:614:24)
+(fail) seal.ts: the primary's change token > a mark is the versioned token of the statistics epoch and the copied relations (seed.json and page_projection_jobs), read with row security off as the basis; the seal writes that basis itself, and the same token later is quiet [4.23ms]
+620 | 
+621 |   test('the writer evidence read binds the five values the production statement expects, in order, and the fake refuses any other binding', async () => {
+622 |     const dir = hooked();
+623 |     const reads = fakeReads();
+624 |     const before = Date.now();
+625 |     expect(await sealMark({ dir, reads, postgres: true }, mark)).toEqual({ token: mark });
+                                                                       ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "token": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
++   "refused": "read_failed",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:625:66)
+(fail) seal.ts: the primary's change token > the writer evidence read binds the five values the production statement expects, in order, and the fake refuses any other binding [0.81ms]
+651 |     expect(await refusedFor({ act: { prepared: 1 } })).toEqual({ refused: 'prepared_transaction' });
+652 |     expect(await refusedFor({ act: { live: 1 } })).toEqual({ refused: 'other_writer_live' });
+653 |     expect(await refusedFor({ act: { recent: 1 } })).toEqual({ refused: 'other_backend_recent' });
+654 |     expect(await refusedFor({ act: { unseen: 1 } })).toEqual({ refused: 'other_backend_unseen' });
+655 |     expect(await refusedFor({ rels: [] })).toEqual({ refused: 'relation_missing' }); // pages was copied
+656 |     expect(await refusedFor({ uncovered: 1 })).toEqual({ refused: 'uncovered_writer_role' });
+                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "refused": "uncovered_writer_role",
++   "refused": "read_failed",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:656:48)
+(fail) seal.ts: the primary's change token > no mark for any doubt, each with its reason: the server or its counters, who is writing or connected, a copied relation gone, a role that cannot record, the hooks, the seed, the read [3.24ms]
+701 |     expect(atCheck.activityParams.map((p) => p.slice(0, 2))).toEqual([[[], []]]); // the previous sealing process's name leaves nothing out either
+702 |     // A primary whose pool connections are 41, 42 and 43 (43 does not carry the name the read sees): 41 and 42 are proven,
+703 |     // whatever they are doing (idle, busy or held reserved elsewhere), and the pool is read again after the activity read.
+704 |     const own = fakePrimary([42, 41, 43]);
+705 |     const proven = fakeReads({ named: [41, 42] });
+706 |     expect(await sealMark({ dir, reads: proven, postgres: true, primary: own.primary }, mark)).toHaveProperty('token');
+                                                                                                     ^
+error: expect(received).toHaveProperty(path)
+
+Expected path: "token"
+
+Unable to find property
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:706:96)
+(fail) seal.ts: the primary's change token > no connection is left out by its name: only pool connections proven the sealing process's own (their pid held by its driver, before and after the read) are, the open-write check only at the seal [1.68ms]
+(pass) seal.ts: the primary's change token > not quiet when the database shows a write, an epoch change or a changed relation, each with its reason [1.07ms]
+754 |     expect(await quiet({ act: { live: 1 } })).toEqual({ ok: false, reason: 'other_writer_live' });
+755 |     expect(await quiet({ act: { recent: 1 } })).toEqual({ ok: false, reason: 'other_backend_recent' });
+756 |     expect(await quiet({ act: { unseen: 1 } })).toEqual({ ok: false, reason: 'other_backend_unseen' });
+757 |     expect(await quiet({ act: { writing: 1 }, facts: { stats_reset: 'other' } })).toEqual({ ok: false, reason: 'other_writer_open' });
+758 |     expect(await quiet({ act: { gaps: 1, gaps_max: '2026-11-28 10:00:02+00' } })).toEqual({ ok: false, reason: 'coverage_gap' });
+759 |     expect(await quiet({ uncovered: 1 })).toEqual({ ok: false, reason: 'uncovered_writer_role' });
+                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "ok": false,
+-   "reason": "uncovered_writer_role",
++   "reason": "read_failed",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:759:43)
+(fail) seal.ts: the primary's change token > not quiet when anyone could still be writing, a gap appeared, a role cannot record, or a hook is gone; the activity is decided before the counters [2.90ms]
+(pass) seal.ts: the primary's change token > parse error: no mark, an unreadable mark, the writer fingerprint of an older build, or one of the wrong shape is not quiet [0.50ms]
+(pass) seal.ts: the primary's change token > hooks not installed, a failed read or one that hangs is not quiet [2000.71ms]
+779 |     const rpcFor = (pending: unknown) => (async (method: string, args?: unknown) => { calls.push([method, args]); return method === 'state' ? { pending_seal: pending } : {}; }) as never;
+780 |     await confirmSeal({ dir: hooked(), reads: fakeReads(), postgres: true, rpc: rpcFor(null) });
+781 |     expect(calls.map(([m]) => m)).toEqual(['state']);
+782 |     calls.length = 0;
+783 |     await confirmSeal({ dir: hooked(), reads: fakeReads(), postgres: true, rpc: rpcFor({ db_at: mark }) });
+784 |     expect(calls).toEqual([['state', {}], ['confirmSeal', { db_at: mark, ok: true, reason: null }], ['commitSeal', { db_at: mark, held: NO_HELD }]]); // read twice, quiet twice: committed, no revoke
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "state",
+      {},
+    ],
+    [
+      "confirmSeal",
+      {
+        "db_at": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
+-       "ok": true,
+-       "reason": null,
+-     },
+-   ],
+-   [
+-     "commitSeal",
+-     {
+-       "db_at": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
+-       "held": {
+-         "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+-         "opened": {},
+-         "rows": 0,
+-       },
++       "ok": false,
++       "reason": "read_failed",
+      },
+    ],
+  ]
+
+- Expected  - 13
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:784:19)
+(fail) seal.ts: the primary's change token > confirmSeal asks only when a seal is pending, passes the verdict and its reason for that seal's mark, and revokes it when the check read again is no longer quiet [3.14ms]
+(pass) the serving side records a write it will never hand over > dropped write: a batch published after close, or a line the child would not take, is reported lost [3.62ms]
+(pass) revokeSeal: the serving process saw a writer after it confirmed the seal > a confirmed seal is withdrawn: the watermark is invalid with a full obligation, a new continuity is drawn, and status names the reason [10.18ms]
+(pass) revokeSeal: the serving process saw a writer after it confirmed the seal > a reason that is not a short code is recorded as plain refused [6.30ms]
+865 |       if (method === 'confirmSeal') { db.move(); throw new Error('timeout'); } // applied in the child; the answer never came back
+866 |       return value;
+867 |     };
+868 |     const result = await confirmSeal({ dir, reads: db.reads, postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+869 |     expect((await s.ask<State>('state')).valid).toBe(false);
+870 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal']);
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:870:19)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > the child applied ok:true but its acknowledgement was lost while a writer committed: the child does not stay valid, and status names why [8.51ms]
+885 |       if (method === 'revokeSeal' && refuse-- > 0) throw new Error('child_unavailable'); // the send was refused: it never reached the child
+886 |       if (method === 'revokeSeal') between = await s.ask<State>('state'); // what the child shows before the retry reaches it
+887 |       return s.ask(method, args ?? {});
+888 |     };
+889 |     const result = await confirmSeal({ dir, reads: fakeReads({ failFrom: 2 }), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+890 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal', 'revokeSeal']);
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 2
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:890:19)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > the second read fails and the first revoke send is refused: the revoke is retried once the transport is back, and validity stays blocked in between [8.72ms]
+905 |       if (method === 'confirmSeal') throw new Error('timeout');
+906 |       return value;
+907 |     };
+908 |     let result: unknown;
+909 |     try { result = await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0, 0] } as never); } finally { spy.mockRestore(); }
+910 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal', 'revokeSeal', 'revokeSeal']);
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+-   "revokeSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 3
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:910:19)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > when neither the veto line nor any revoke gets through, confirmSeal returns the doubt instead of resolving as settled [8.20ms]
+923 |       const value = await s.ask(method, args ?? {});
+924 |       if (method === 'confirmSeal') throw new Error('timeout'); // applied in the child; the answer never came back
+925 |       return value;
+926 |     };
+927 |     await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+928 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal', 'revokeSeal']);
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 2
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:928:19)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > a veto line the child has not read yet is read before its last write (a refused seal, then the close): the file and status are invalid, named for the revocation [4.68ms]
+923 |       const value = await s.ask(method, args ?? {});
+924 |       if (method === 'confirmSeal') throw new Error('timeout'); // applied in the child; the answer never came back
+925 |       return value;
+926 |     };
+927 |     await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never);
+928 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal', 'revokeSeal']);
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 2
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:928:19)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > a veto line the child has not read yet is read before its last write (a close without a seal): the file and status are invalid, named for the revocation [7.16ms]
+944 |       if (method === 'confirmSeal') throw new Error('timeout');
+945 |       return value;
+946 |     };
+947 |     const revoking: Array<string | null> = [];
+948 |     const result = await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0], revoking: (r: string | null) => revoking.push(r) } as never);
+949 |     expect(readFileSync(join(dir, FOREIGN), 'utf8')).toContain('seal_revoked:seal_confirm_unacknowledged');
+                                                           ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "seal_revoked:seal_confirm_unacknowledged"
+Received: ""
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:949:54)
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > when the veto line got through but every revoke failed, confirmSeal still returns the doubt: an appended line is not proof that a live child read it [8.89ms]
+(pass) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > the first check runs a full pass when the confirmation is left in doubt, though the child says valid and the last full pass is recent [3.98ms]
+(pass) commitSeal: the child is valid only after the commit that follows the second read > a confirmation is held invalid until the commit: no heartbeat, forced write, state call or status shows it valid; the commit then makes it valid under the same continuity [11.77ms]
+(pass) commitSeal: the child is valid only after the commit that follows the second read > a commit with no confirmation before it, or for another mark, is refused (seal_commit_mismatch): the seal is dropped and the session stays invalid with its full obligation [16.45ms]
+(pass) commitSeal: the child is valid only after the commit that follows the second read > a session that took no seal refuses a commit too [1.43ms]
+(pass) commitSeal: the child is valid only after the commit that follows the second read > a revoke while the confirmation waits for its commit leaves it invalid with a full obligation and a new continuity; a later commit is refused [6.55ms]
+1046 |       const value = await s.ask(method, args ?? {});
+1047 |       if (method === 'confirmSeal') { moved = true; between.push(await s.ask<State>('state'), readFollowerFile(dir)?.watermark); }
+1048 |       return value;
+1049 |     };
+1050 |     expect(await confirmSeal({ dir, reads, postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never)).toEqual({ doubt: null });
+1051 |     expect(calls).toEqual(['state', 'confirmSeal', 'revokeSeal']);
+                         ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1051:19)
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: a writer that committed between the two reads is revoked, no commit is sent, and the child was never valid in between [10.05ms]
+1062 |       const value = await s.ask(method, args ?? {});
+1063 |       if (method === 'commitSeal') throw new Error('timeout'); // applied in the child; the answer never came back
+1064 |       return value;
+1065 |     };
+1066 |     expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never, revokeRetryMs: [0] } as never)).toEqual({ doubt: null });
+1067 |     expect(calls).toEqual(['state', 'confirmSeal', 'commitSeal', 'revokeSeal']);
+                         ^
+error: expect(received).toEqual(expected)
+
+  [
+    "state",
+    "confirmSeal",
+-   "commitSeal",
+-   "revokeSeal",
+  ]
+
+- Expected  - 2
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1067:19)
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: a commit the child applied but whose answer was lost is revoked (seal_commit_unacknowledged), and the child does not stay valid [5.04ms]
+1073 |   test('over the real child: both reads quiet and the commit acknowledged leaves it valid, with nothing in doubt', async () => {
+1074 |     const { dir, s } = await takenOver();
+1075 |     const calls: string[] = [];
+1076 |     const rpc: Rpc = async (method, args) => { calls.push(method); return s.ask(method, args ?? {}); };
+1077 |     // Committed: the carried token is handed back as the session's verified point (what its close may seal with).
+1078 |     expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpc as never } as never)).toEqual({ doubt: null, basis: mark });
+                                                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
+    "doubt": null,
+  }
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1078:104)
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: both reads quiet and the commit acknowledged leaves it valid, with nothing in doubt [7.84ms]
+(pass) lostWriteRecorder: a lost write the serving process could not record at once > a post-close write whose line failed is recorded once storage recovers, before the clean shutdown: the next session refuses the seal [8.67ms]
+(pass) lostWriteRecorder: a lost write the serving process could not record at once > a shutdown while the line still cannot be written does not seal (lost_write_unrecorded) [3.44ms]
+(pass) lostWriteRecorder: a lost write the serving process could not record at once > a second loss inside the one-second throttle is written when the first line failed [0.30ms]
+(pass) lostWriteRecorder: a lost write the serving process could not record at once > a failed line is retried on its own timer [20.52ms]
+1193 |   };
+1194 |   const DB: Setting[] = [['access.owner_member', 'alice'], ['embedding_model', 'model-a']];
+1195 | 
+1196 |   test('control: a store holding the database\'s settings seals, with its own version and the rows its open wrote that the database lacks', async () => {
+1197 |     expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999', 'trust.backfill_completed_at': 'x', 'write_gate.scan_baseline': 'y' }))
+1198 |       .toEqual({ seal: { token: mark }, since: { ok: true } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "token": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
++     "refused": "read_failed",
+    },
+    "since": {
+-     "ok": true,
++     "ok": false,
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1198:8)
+(fail) the settings check compares the settings the store holds > control: a store holding the database's settings seals, with its own version and the rows its open wrote that the database lacks [3.50ms]
+1198 |       .toEqual({ seal: { token: mark }, since: { ok: true } });
+1199 |   });
+1200 | 
+1201 |   test('a value the store holds that differs from the database\'s refuses (config_differs)', async () => {
+1202 |     expect(await check(DB, { 'access.owner_member': 'mallory', embedding_model: 'model-a' }))
+1203 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1203:8)
+(fail) the settings check compares the settings the store holds > a value the store holds that differs from the database's refuses (config_differs) [4.43ms]
+1203 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+1204 |   });
+1205 | 
+1206 |   test('a setting the store dropped refuses (config_differs)', async () => {
+1207 |     expect(await check(DB, { embedding_model: 'model-a' }))
+1208 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1208:8)
+(fail) the settings check compares the settings the store holds > a setting the store dropped refuses (config_differs) [2.89ms]
+1208 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+1209 |   });
+1210 | 
+1211 |   test('a setting only the store holds refuses (config_differs)', async () => {
+1212 |     expect(await check(DB, { 'access.owner_member': 'alice', embedding_model: 'model-a', 'access.owner_reads_restricted': 'true' }))
+1213 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1213:8)
+(fail) the settings check compares the settings the store holds > a setting only the store holds refuses (config_differs) [2.70ms]
+1213 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+1214 |   });
+1215 | 
+1216 |   test('a row the store\'s open writes is compared when the database holds it too (config_differs)', async () => {
+1217 |     expect(await check([...DB, ['write_gate.scan_baseline', 'db-baseline']], { 'access.owner_member': 'alice', embedding_model: 'model-a', 'write_gate.scan_baseline': 'store-baseline' }))
+1218 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1218:8)
+(fail) the settings check compares the settings the store holds > a row the store's open writes is compared when the database holds it too (config_differs) [4.21ms]
+(pass) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > refuses the commit (config_changed): the watermark stays invalid with the session's own obligation [9.37ms]
+(pass) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > a commit that names no settings digest is refused the same way [7.48ms]
+(pass) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > a Rust internal_error in the commit re-read refuses the commit and reaches the Rust error recorder [7.24ms]
+(pass) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > control: with no write in between the commit is taken [7.21ms]
+1276 |       const calls: Array<[string, unknown]> = [];
+1277 |       const rpcFor = (committed: boolean) => (async (method: string, args?: unknown) => {
+1278 |         calls.push([method, args]);
+1279 |         return method === 'state' ? { pending_seal: { db_at: mark } } : method === 'commitSeal' ? { confirmed: committed } : { confirmed: true };
+1280 |       }) as never;
+1281 |       expect(await confirmSeal({ dir, reads: fakeReads(), postgres: true, rpc: rpcFor(true) })).toEqual({ doubt: null, basis: mark });
+                                                                                                       ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "basis": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
+    "doubt": null,
+  }
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1281:97)
+(fail) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > confirmSeal hands the child the digest its second read compared, and a commit the child refused leaves no basis [0.56ms]
+(pass) the settings check compares the settings the store holds > a store that cannot list its settings refuses with its own reason (config_unreadable), not read_failed [2.65ms]
+(pass) the settings check compares the settings the store holds > control: a child that fails for another reason is still read_failed [0.40ms]
+(pass) the settings check compares the settings the store holds > the store rejecting the config digest (store_corrupt) refuses as config_unreadable [0.46ms]
+(pass) the settings check compares the settings the store holds > the store rejecting the config digest (store_io) refuses as config_unreadable [0.22ms]
+(pass) the settings check compares the settings the store holds > the store rejecting the config digest (format_unknown) refuses as config_unreadable [0.17ms]
+(pass) the settings check compares the settings the store holds > the store rejecting the config digest (internal_error) refuses as config_unreadable [0.15ms]
+(pass) the settings check compares the settings the store holds > control: a config digest that fails with %s (no answer, or another refusal) is still read_failed [0.38ms]
+(pass) the settings check compares the settings the store holds > control: a config digest that fails with child_unavailable (no answer, or another refusal) is still read_failed [0.24ms]
+(pass) the settings check compares the settings the store holds > control: a config digest that fails with not_owner (no answer, or another refusal) is still read_failed [0.27ms]
+(pass) the settings check compares the settings the store holds > control: a config digest that fails with rpc_failed (no answer, or another refusal) is still read_failed [0.24ms]
+(pass) the settings check compares the settings the store holds > a store_corrupt rejection through the store wrapper and the child refuses the close as config_unreadable and leaves the watermark invalid [8.41ms]
+(pass) the settings check compares the settings the store holds > a store_io rejection through the store wrapper and the child refuses the close as config_unreadable and leaves the watermark invalid [10.31ms]
+(pass) the settings check compares the settings the store holds > a format_unknown rejection through the store wrapper and the child refuses the close as config_unreadable and leaves the watermark invalid [9.05ms]
+(pass) the settings check compares the settings the store holds > a Rust internal_error in the child's config digest reaches the Rust error recorder once, under its own code [4.46ms]
+(pass) the settings check compares the settings the store holds > a store transaction between listing the settings and reading them > a value corrected and a key added refuses (config_unreadable): the digest is never of a map the store did not hold [4.46ms]
+(pass) the settings check compares the settings the store holds > a store transaction between listing the settings and reading them > a key deleted refuses (config_unreadable) [5.62ms]
+(pass) the settings check compares the settings the store holds > a store transaction between listing the settings and reading them > listConfigKeys rejecting (store_corrupt) refuses as config_unreadable and reports the original error [4.19ms]
+(pass) the settings check compares the settings the store holds > a store transaction between listing the settings and reading them > getConfigValues rejecting (store_corrupt) refuses as config_unreadable and reports the original error [4.36ms]
+(pass) the settings check compares the settings the store holds > a store transaction between listing the settings and reading them > control: a store that does not change answers the digest of what it holds [4.42ms]
+1391 |     });
+1392 |   });
+1393 | 
+1394 |   test('an opened setting the store imported that the database then deleted refuses (config_differs): the store still holds it, and the rows it was told name it', async () => {
+1395 |     expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', embedding_model: 'model-a' }, DB))
+1396 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1396:8)
+(fail) the settings check compares the settings the store holds > an opened setting the store imported that the database then deleted refuses (config_differs): the store still holds it, and the rows it was told name it [2.94ms]
+1396 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+1397 |   });
+1398 | 
+1399 |   test('a database schema version the store was not told refuses (config_differs), though the store keeps its own version', async () => {
+1400 |     expect(await check([...DB, ['version', '2']], { 'access.owner_member': 'alice', embedding_model: 'model-a', version: '999' }, [...DB, ['version', '1']]))
+1401 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1401:8)
+(fail) the settings check compares the settings the store holds > a database schema version the store was not told refuses (config_differs), though the store keeps its own version [2.86ms]
+1401 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+1402 |   });
+1403 | 
+1404 |   test('a setting named __proto__ is a setting like any other: only the database holding it refuses (config_differs), both holding it seals', async () => {
+1405 |     expect(await check([['__proto__', 'db-only']], {}))
+1406 |       .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1406:8)
+(fail) the settings check compares the settings the store holds > a setting named __proto__ is a setting like any other: only the database holding it refuses (config_differs), both holding it seals [2.86ms]
+1412 |   // (src/core/rust-engine/store.ts opens with the schema version and creator alone). A store that holds one the database
+1413 |   // lacks was changed after its seed, and Rust would embed or chunk by it.
+1414 |   test('an embedding or chunk setting only the store holds refuses (config_differs): no gbrain open writes them', async () => {
+1415 |     for (const [key, value] of [['embedding_dimensions', '768'], ['embedding_model', 'model-b'], ['chunk_strategy', 'semantic']] as const) {
+1416 |       expect(await check([['access.owner_member', 'alice']], { 'access.owner_member': 'alice', [key]: value }), key)
+1417 |         .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+                ^
+error: embedding_dimensions
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1417:10)
+(fail) the settings check compares the settings the store holds > an embedding or chunk setting only the store holds refuses (config_differs): no gbrain open writes them [2.86ms]
+1443 |     }
+1444 | 
+1445 |     withAddon('a new store holds only its version and the rows the check excuses when the database lacks them', async () => {
+1446 |       const st = await realStore([]);
+1447 |       expect(await st.brain.listConfigKeys('')).toEqual(['trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
+1448 |       expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+                                                          ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "token": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
++     "refused": "read_failed",
+    },
+    "since": {
+-     "ok": true,
++     "ok": false,
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1448:52)
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a new store holds only its version and the rows the check excuses when the database lacks them [67.30ms]
+1448 |       expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+1449 |     });
+1450 | 
+1451 |     withAddon('a setting named __proto__ that the store and the database both hold seals', async () => {
+1452 |       const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice']];
+1453 |       expect(await check(db, await realStore(db))).toEqual({ seal: { token: mark }, since: { ok: true } });
+                                                          ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "token": "{"v":3,"app":"gbrain-1-abc","stats_reset":"1700000000.5","postmaster":"1700000000.25","rels":{"pages":{"oid":"16400","relfilenode":"16400","ins":"5","upd":"1","del":"0"},"old_table":null,"page_projection_jobs":{"oid":"16500","relfilenode":"16500","ins":"0","upd":"0","del":"0"}},"gaps":0,"gaps_max":""}",
++     "refused": "read_failed",
+    },
+    "since": {
+-     "ok": true,
++     "ok": false,
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1453:52)
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a setting named __proto__ that the store and the database both hold seals [35.19ms]
+(pass) the settings check compares the settings the store holds > read from a real Rust store > a setting written into a real store between the last check and the commit refuses the commit (config_changed) [40.58ms]
+1464 |       expect(sealShown(dir)).toMatchObject({ outcome: 'refused', reason: 'config_changed' });
+1465 |     });
+1466 | 
+1467 |     withAddon('a setting named __proto__ that only the store holds refuses (config_differs)', async () => {
+1468 |       expect(await check(DB, await realStore([...DB, ['__proto__', 'store-only']])))
+1469 |         .toEqual({ seal: { refused: 'config_differs' }, since: { ok: false, reason: 'config_differs' } });
+                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "seal": {
+-     "refused": "config_differs",
++     "refused": "read_failed",
+    },
+    "since": {
+      "ok": false,
+-     "reason": "config_differs",
++     "reason": "read_failed",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p9/wt-sf-a/test/shadow-follow-seal.test.ts:1469:10)
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a setting named __proto__ that only the store holds refuses (config_differs) [36.06ms]
+(pass) the settings check compares the settings the store holds > the opened rows match the list in rust/crates/gbrain-store/src/seed.rs [0.37ms]
+(pass) guard: the follow child's one ordered chain > a seal queued after a control call stands, and one queued before it is voided by it, as the chain orders them [3.76ms]
+(pass) guard: the follow child's one ordered chain > a control call already running when the seal arrives ends first; the seal is applied after it and stands [1.70ms]
+(pass) guard: the follow child's one ordered chain > close waits for everything queued before it, so the last write of the file holds their effects [1.66ms]
+(pass) guard: the follow child's one ordered chain > an exclusive read runs after everything queued before it and before everything queued after it, and gives nothing when the change count moved [1.11ms]
+(pass) guard: the follow child's one ordered chain > at the end of input a seal queued last is applied before the child ends, after the applies queued before it [6.98ms]
+
+28 tests failed:
+(fail) seal.ts: the primary's change token > a mark is the versioned token of the statistics epoch and the copied relations (seed.json and page_projection_jobs), read with row security off as the basis; the seal writes that basis itself, and the same token later is quiet [4.23ms]
+(fail) seal.ts: the primary's change token > the writer evidence read binds the five values the production statement expects, in order, and the fake refuses any other binding [0.81ms]
+(fail) seal.ts: the primary's change token > no mark for any doubt, each with its reason: the server or its counters, who is writing or connected, a copied relation gone, a role that cannot record, the hooks, the seed, the read [3.24ms]
+(fail) seal.ts: the primary's change token > no connection is left out by its name: only pool connections proven the sealing process's own (their pid held by its driver, before and after the read) are, the open-write check only at the seal [1.68ms]
+(fail) seal.ts: the primary's change token > not quiet when anyone could still be writing, a gap appeared, a role cannot record, or a hook is gone; the activity is decided before the counters [2.90ms]
+(fail) seal.ts: the primary's change token > confirmSeal asks only when a seal is pending, passes the verdict and its reason for that seal's mark, and revokes it when the check read again is no longer quiet [3.14ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > the child applied ok:true but its acknowledgement was lost while a writer committed: the child does not stay valid, and status names why [8.51ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > the second read fails and the first revoke send is refused: the revoke is retried once the transport is back, and validity stays blocked in between [8.72ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > when neither the veto line nor any revoke gets through, confirmSeal returns the doubt instead of resolving as settled [8.20ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > a veto line the child has not read yet is read before its last write (a refused seal, then the close): the file and status are invalid, named for the revocation [4.68ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > a veto line the child has not read yet is read before its last write (a close without a seal): the file and status are invalid, named for the revocation [7.16ms]
+(fail) confirmSeal over the real child: an unacknowledged confirmation or revoke never leaves coverage valid > when the veto line got through but every revoke failed, confirmSeal still returns the doubt: an appended line is not proof that a live child read it [8.89ms]
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: a writer that committed between the two reads is revoked, no commit is sent, and the child was never valid in between [10.05ms]
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: a commit the child applied but whose answer was lost is revoked (seal_commit_unacknowledged), and the child does not stay valid [5.04ms]
+(fail) commitSeal: the child is valid only after the commit that follows the second read > over the real child: both reads quiet and the commit acknowledged leaves it valid, with nothing in doubt [7.84ms]
+(fail) the settings check compares the settings the store holds > control: a store holding the database's settings seals, with its own version and the rows its open wrote that the database lacks [3.50ms]
+(fail) the settings check compares the settings the store holds > a value the store holds that differs from the database's refuses (config_differs) [4.43ms]
+(fail) the settings check compares the settings the store holds > a setting the store dropped refuses (config_differs) [2.89ms]
+(fail) the settings check compares the settings the store holds > a setting only the store holds refuses (config_differs) [2.70ms]
+(fail) the settings check compares the settings the store holds > a row the store's open writes is compared when the database holds it too (config_differs) [4.21ms]
+(fail) the settings check compares the settings the store holds > a setting written into the store between the last check and the commit > confirmSeal hands the child the digest its second read compared, and a commit the child refused leaves no basis [0.56ms]
+(fail) the settings check compares the settings the store holds > an opened setting the store imported that the database then deleted refuses (config_differs): the store still holds it, and the rows it was told name it [2.94ms]
+(fail) the settings check compares the settings the store holds > a database schema version the store was not told refuses (config_differs), though the store keeps its own version [2.86ms]
+(fail) the settings check compares the settings the store holds > a setting named __proto__ is a setting like any other: only the database holding it refuses (config_differs), both holding it seals [2.86ms]
+(fail) the settings check compares the settings the store holds > an embedding or chunk setting only the store holds refuses (config_differs): no gbrain open writes them [2.86ms]
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a new store holds only its version and the rows the check excuses when the database lacks them [67.30ms]
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a setting named __proto__ that the store and the database both hold seals [35.19ms]
+(fail) the settings check compares the settings the store holds > read from a real Rust store > a setting named __proto__ that only the store holds refuses (config_differs) [36.06ms]
+
+ 80 pass
+ 28 fail
+ 547 expect() calls
+Ran 108 tests across 1 file. [2.97s]

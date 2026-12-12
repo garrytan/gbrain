@@ -1,0 +1,79 @@
+=== planted defect 1: folder-rule guard removed ===
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-serves-rust-refusal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[access] restamping: 3 pages scanned, 2 restamped
+[access] restamping: 3 pages scanned, 2 restamped
+(pass) gbrain access serves several --yes on a Rust brain > a real Rust brain refuses at its first member read, preview and apply, and changes nothing; a SQL brain finishes [453.26ms]
+[access] restamping: 2 pages scanned, 2 restamped
+100 |       return dir;
+101 |     };
+102 |     const refusedUnchanged = async (dir: string, opts: { labelledOnly?: boolean; owner?: string } = {}) => {
+103 |       const before = await stored(arm.engine, dir);
+104 |       const refused = await refusalOf(serves(asRust(arm.engine), ['alice-example', 'bob-example'], dir, opts));
+105 |       expect(refused).not.toBe('ran');
+                                ^
+error: expect(received).not.toBe(expected)
+
+Expected: not "ran"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-b/test/engine-parity/access-serves-rust-refusal.test.ts:105:27)
+      at async <anonymous> (/var/tmp/p9/wt-sf-b/test/engine-parity/access-serves-rust-refusal.test.ts:113:11)
+(fail) gbrain access serves several --yes on a Rust brain > simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and lets a run that adds none through [122.33ms]
+(pass) gbrain access serves several --yes on a Rust brain > widening the kept keys runs on the SQL arms with the same output, exit code and stored grants [277.89ms]
+[pglite arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 1 fail
+ 15 expect() calls
+Ran 3 tests across 1 file. [8.32s]
+=== planted defect 2: a real Rust brain returns an empty receipt instead of refusing ===
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-serves-rust-refusal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[access] restamping: 3 pages scanned, 2 restamped
+[access] restamping: 3 pages scanned, 2 restamped
+72 |         // The refusal comes from the member read in plan(), before the folder-rule guard: its message names executeRaw, not the guard.
+73 |         const apply = await refusalOf(serves(arm.engine, ['alice-example', 'bob-example'], dir));
+74 |         const preview = await refusalOf(withEnv({ GBRAIN_HOME: dir, GBRAIN_SETUP_ABORT_AFTER: undefined }, () =>
+75 |           labelSeveral(arm.engine, ['alice-example', 'bob-example'], 'default', false, true)));
+76 |         for (const r of [apply, preview]) {
+77 |           expect(r).not.toBe('ran');
+                             ^
+error: expect(received).not.toBe(expected)
+
+Expected: not "ran"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-b/test/engine-parity/access-serves-rust-refusal.test.ts:77:25)
+(fail) gbrain access serves several --yes on a Rust brain > a real Rust brain refuses at its first member read, preview and apply, and changes nothing; a SQL brain finishes [473.17ms]
+100 |       return dir;
+101 |     };
+102 |     const refusedUnchanged = async (dir: string, opts: { labelledOnly?: boolean; owner?: string } = {}) => {
+103 |       const before = await stored(arm.engine, dir);
+104 |       const refused = await refusalOf(serves(asRust(arm.engine), ['alice-example', 'bob-example'], dir, opts));
+105 |       expect(refused).not.toBe('ran');
+                                ^
+error: expect(received).not.toBe(expected)
+
+Expected: not "ran"
+
+      at <anonymous> (/var/tmp/p9/wt-sf-b/test/engine-parity/access-serves-rust-refusal.test.ts:105:27)
+      at async <anonymous> (/var/tmp/p9/wt-sf-b/test/engine-parity/access-serves-rust-refusal.test.ts:113:11)
+(fail) gbrain access serves several --yes on a Rust brain > simulated (a SQL engine reporting kind rust): the guard refuses a run that adds a folder rule and lets a run that adds none through [64.48ms]
+(pass) gbrain access serves several --yes on a Rust brain > widening the kept keys runs on the SQL arms with the same output, exit code and stored grants [281.65ms]
+[pglite arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 7 expect() calls
+Ran 3 tests across 1 file. [8.40s]

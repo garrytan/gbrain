@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.78ms]
+37 | 
+38 |   test('a collation named without a provider is named in the explanation, never printed as null', () => {
+39 |     for (const [p, name] of [[probe('en_US.UTF-8', null), 'en_US.UTF-8'], [probe('en_US.UTF-8', null, 'en-US'), 'en_US.UTF-8, ICU or builtin locale en-US']] as const) {
+40 |       const r = collationReport('postgres', p);
+41 |       expect(r.applies).toBe(true);
+42 |       expect(r.why).toBe(`the source collation ${name} does not sort text in byte order; the Rust engine does`);
+                         ^
+error: expect(received).toBe(expected)
+
+Expected: "the source collation en_US.UTF-8 does not sort text in byte order; the Rust engine does"
+Received: "the source collation null does not sort text in byte order; the Rust engine does"
+
+      at <anonymous> (/var/tmp/p9/wt-mig-b/test/engine-swap-collation-report.test.ts:42:21)
+(fail) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.34ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.17ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.14ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.19ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.23ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [128.44ms]
+
+ 6 pass
+ 1 fail
+ 48 expect() calls
+Ran 7 tests across 1 file. [3.89s]

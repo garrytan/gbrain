@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-record-write.test.ts:
+(pass) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [8.53ms]
+(pass) writeSwapRecord with short writes > a write that stops in the middle of a multibyte character is continued from the next byte [3.45ms]
+(pass) writeSwapRecord with short writes > a write that makes no progress is refused and the previous record stays [2.77ms]
+(pass) writeSwapRecord with short writes > a write that stalls after partial progress is refused and the previous record stays [2.56ms]
+(pass) writeSwapRecord with short writes > a write that fails after partial progress is refused and the previous record stays [2.49ms]
+(pass) writeSwapRecord with short writes > a write that reports more bytes than it was given is refused [0.34ms]
+
+ 6 pass
+ 0 fail
+ 18 expect() calls
+Ran 6 tests across 1 file. [168.00ms]

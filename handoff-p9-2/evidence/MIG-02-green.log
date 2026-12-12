@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two failed probes [9844.57ms]
+
+ 1 pass
+ 32 filtered out
+ 0 fail
+ 23 expect() calls
+Ran 1 test across 1 file. [11.10s]

@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+38 |     await engine.putPage('notes/special', { type: 'note', title: 'Special', compiled_truth: 'Body.', timeline: '', frontmatter: JSON.parse(json) });
+39 |     await engine.putRawData('notes/special', 'feed', JSON.parse(json));
+40 |     const [row] = await engine.getRawData('notes/special');
+41 |     const page = await engine.getPage('notes/special');
+42 |     for (const [name, value] of [['raw data', row!.data], ['frontmatter', page!.frontmatter]] as const) {
+43 |       expect([name, Object.keys(value as object).sort()]).toEqual([name, ['__proto__', 'constructor', 'list', 'n', 'toString']]);
+                                                               ^
+error: expect(received).toEqual(expected)
+
+  [
+    "raw data",
+    [
+-     "__proto__",
+      "constructor",
+      "list",
+      "n",
+      "toString",
+    ],
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-mig-c/test/rust-engine-special-json-members.test.ts:43:59)
+(fail) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with their __proto__, constructor and toString members [56.04ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [554.00ms]
