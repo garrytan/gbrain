@@ -1,0 +1,108 @@
+# Part 8 evidence for checkpoint c7aa6312c6 (item 8)
+
+Evidence branch only. Never merge it. Base: c7aa6312c6 = vorflux/part8 = vorflux/part8-links.
+c7aa6312c6 = e046d2830d (accepted checkpoint) + e61dc4f6d3 + 8fefb79af0 + c7aa6312c6.
+
+- e61dc4f6d3: hand-port of listExactIdentityCandidates, rankEntities and readRankCoverage
+  (donor fu-5.3-rust 2a03914192: d53e563951, ee84414555).
+- 8fefb79af0: `cherry-pick -x 313c718d2d` (ranking reads move to src/core/engine-sql/cli-reads-ranking.ts).
+- c7aa6312c6: drops the two silent-read-catches baseline rows that item 8 retired (see below).
+
+All parity runs use `pt.sh`: PGLite, Postgres, and the Rust arm (`GBRAIN_TEST_RUST_ARM=1`,
+`GBRAIN_TEST_RUST_ADDON_REQUIRED=1`). Addon: built from the 8fefb79af0 Rust source (the Rust source is
+unchanged from db71e0ae29 to c7aa6312c6 except one doc file). Item 8 has no Rust source change, so one addon
+serves the red, green and revert-red arms.
+
+Postgres arm: from this checkpoint on, the Postgres arm runs on the pinned image
+`pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f`
+(Debian 12.15, glibc 2.36, PostgreSQL 16.16; logs/pg-pin-env.txt). This is the digest that
+.github/workflows/e2e.yml pins. The item 8 red/green/revert-red arms ran on a local apt PostgreSQL 17.10
+(Ubuntu glibc 2.39) before the switch; the checkpoint targeted run and every later run use the pin.
+
+## Item 8: test/engine-parity/rank-identity-members.test.ts
+
+| Log | Tree | Result |
+|---|---|---|
+| logs/item8-red.log | e046d2830d source + the new test and test/postgres-unit-arms.txt from 8fefb79af0 | 0 pass / 13 fail (`engine.listExactIdentityCandidates is not a function`); Rust 0/0/0 |
+| logs/item8-green.log | 8fefb79af0 | 13 pass / 0 fail; Rust 11 equal, 0 refused, 0 diverged |
+| logs/item8-revert-red.log | 8fefb79af0 with `git diff e046d2830d 8fefb79af0 -- src rust` reversed | 0 pass / 13 fail; Rust 0/0/0 |
+
+The previous owner's red log (evidence-7, logs/item8-red.log) showed 0/12; the test file now has 13 tests
+(the includeMarked refusal unit test), so this red is 0/13.
+
+## Item 8: silent-read-catches baseline (c7aa6312c6)
+
+The first full verify at 8fefb79af0 failed one check, check:silent-read-catches: two baseline rows were stale
+(`src/core/ops/graph-rank.ts#rank_entities.handler` and `#readRemoteCoverage`, capability_refusal_swallowed,
+baseline 1, actual 0). Item 8 made both catches rethrow a capability refusal first, so both sites fell to 0.
+The baseline only falls; c7aa6312c6 deletes the two rows. The checker is unchanged.
+
+| Log | What | Result |
+|---|---|---|
+| logs/item8-silent-red.log | 8fefb79af0, old baseline | rc 1, 2 stale rows |
+| logs/item8-silent-green.log | c7aa6312c6 | rc 0 |
+| logs/item8-silent-revert-red.log | item 8 source reverted (e046d2830d src), new baseline | rc 1: both sites "baseline 0, actual 1" |
+
+## Checkpoint runs
+
+- logs/ckpt-8fefb79af0.out, logs/ckpt-8fefb79af0-postmerge-summary.tsv (every postmerge step 0 except
+  `silent` 1, the stale rows above; regen:all 0, plugin 0, tsc 0, dirty 0), logs/ckpt-8fefb79af0-gates-SUMMARY.txt
+  (every gate 0, verify 1 = the same check), logs/ckpt-8fefb79af0-verify.log.
+- logs/ckpt-8fefb79af0-targeted.log: 52 files (the 38-file checkpoint 7 list plus the item 8 list) on 3 arms,
+  Postgres on the pin: 1156 pass / 0 fail. Includes part5-lineage-closed-direct (33/0).
+- logs/ckpt-c7aa6312c6-gates-SUMMARY.txt and logs/ckpt-c7aa6312c6-verify.log: master-preserved, module-size,
+  function-size, raw-sql-ratchet, rust-ci-evidence, store-boundary, store-boundary-tests, postgres-lanes, tsc and
+  full verify (GBRAIN_VERIFY_TIMEOUT=600, 112 checks) all 0.
+- logs/ckpt-c7aa6312c6-fmt.log (`cargo fmt --check` 0) and logs/ckpt-c7aa6312c6-clippy.log
+  (`cargo clippy --all-targets --locked -- -D warnings` 0).
+- The three allowed part 7b verify reds are now green: check:engine-sql-brands, check:test-isolation and
+  check:newlines all pass inside the verify above.
+- logs/ckpt-8fefb79af0-pm-plugin.log: check:openclaw-plugin 0. See "541ecd0a38" below.
+
+## Named red: test/part7-repair33-caller-bytes.test.ts (inherited from part 7b, not part 8)
+
+logs/r33-c7aa6312c6.log: 11 pass / 2 fail on the Rust arm (`tx.listRekeyLosers is not a function`,
+`tx.readPurgeReplaySchema is not a function`). Cause: part 7b commits 1d02b0138f and 9687689838. Owner: part 7b.
+The file is not edited here.
+
+## Named limit: part5-lineage-closed-direct `shadow_seed_fingerprint_context` on glibc 2.41
+
+The [postgres] arm of test/engine-parity/part5-lineage-closed-direct.test.ts failed with
+"the primary's lower() or [[:space:]] differs from the en-us-v1 table at 27 code point(s)
+(U+1C89, U+A7CB, U+A7CC, U+A7DA, U+A7DC)" (evidence-7 logs/lineage-base-e046.log). The test file is identical
+on origin/master 1cbb948a85, e046d2830d and c7aa6312c6.
+
+| Log | Postgres | Tree | Result |
+|---|---|---|---|
+| logs/lineage-pin-e046.log | pinned 484e8380 (glibc 2.36, PG 16.16) | e046d2830d | 33 pass / 0 fail; Rust 1/0/0 |
+| logs/lineage-pin-8fefb79af0.log | pinned 484e8380 | 8fefb79af0 | 33 pass / 0 fail; Rust 1/0/0 |
+| logs/lineage-pin-master-1cbb948a85.log | pinned 484e8380 | origin/master (no Rust arm) | 33 pass / 0 fail |
+| logs/lineage-aptpg17-glibc239-8fefb79af0.log | apt PG 17.10, Ubuntu glibc 2.39 | 8fefb79af0 | 33 pass / 0 fail |
+| logs/lineage-float-glibc241-e046.log | floating `pgvector/pgvector:pg16` = sha256:e6d8e5e3 (Debian 13.8, glibc 2.41, PG 16.16; logs/pg-float-env.txt) | e046d2830d | 17 pass / 1 fail: the same 27-code-point error |
+| logs/lineage-float-glibc241-master-1cbb948a85.log | floating e6d8e5e3 | origin/master (no Rust arm) | 33 pass / 0 fail |
+
+Finding: the failure follows the C library, not the code. On glibc 2.36 and 2.39 it passes on master,
+e046d2830d and part 8. On glibc 2.41 (the floating tag now resolves to Debian 13) it fails on e046d2830d.
+Master passes there only because master runs no Rust arm, so it never reaches the shadow seed; the check
+(src/shadow/seed-fingerprint-context.ts) and the en-us-v1 table are master code (dfb7117222, #11227).
+Owner: the test environment and master's en-us-v1 fold table. Named limit: a Postgres primary on glibc 2.41+
+refuses the shadow seed and fails closed ("no rows were imported"). Not part 8's.
+
+## 541ecd0a38 (OpenClaw plugin bundle) is already covered
+
+541ecd0a38 only regenerates plugins/gbrain-context-engine/index.js, against the donor tree. The bundle is
+generated output, so its bytes depend on the tree. On part 8, 313c718d2d (in 8fefb79af0) moves the ranking reads
+into src/core/engine-sql/cli-reads-ranking.ts, out of the bundle's import graph: e046d2830d..c7aa6312c6 has no
+plugins/ diff, and the bundle holds 0 occurrences of rankEntities or listExactIdentityCandidates. Part 8's bundle
+was last regenerated by b4b57d92b0; regen:all and check:openclaw-plugin are 0 at 8fefb79af0, so the bundle matches
+the generator. regen:all fails on e61dc4f6d3 alone ("Browser build cannot import Bun builtin") and passes from
+8fefb79af0, which is why the cherry-pick lands with the hand-port.
+
+## B1 (source lines, src + rust; tests and fixtures excluded)
+
+- own, prior: +38/-15
+- own, item 7 plus the two c1-unit4 fixes (76ff565473..e046d2830d): +409/-177 (tests +230/-14)
+- own, item 8 (e046d2830d..c7aa6312c6): +127/-24 (tests +416/-13; docs and baselines +8/-12)
+  - hand-port e61dc4f6d3: +123/-24; cherry-pick -x 313c718d2d on top: +34/-30
+- carried: imp +177/-45, flagreg +66/-18
+- inherited: 7b +6100/-828

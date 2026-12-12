@@ -1,0 +1,11 @@
+FAIL: src/core/ops/graph-rank.ts#readRemoteCoverage capability_refusal_swallowed: baseline 0, actual 1
+      Fix:  catch_empty / promise_catch_empty: return a typed degraded marker instead of the empty value (call rethrowCapabilityRefusal(err) first); in a doctor check use checkError(name, what, err); where an empty answer is truly right, catch only that error and add `// silent-read-ok: <reason>` on the catch line or the line above
+            capability_refusal_swallowed: let the refusal through before the fallback: `rethrowCapabilityRefusal(err)` as the handler's first statement, or `if (isEngineCapabilityRefusal(err)) throw err`; where the fallback is right on every engine, add `// capability-refusal-ok: <reason>` on the catch line or the line above
+      If the site must stay until its area is converted: raise the row (or add it) in this PR with a note column saying why.
+FAIL: src/core/ops/graph-rank.ts#rank_entities.handler capability_refusal_swallowed: baseline 0, actual 1
+      Fix:  catch_empty / promise_catch_empty: return a typed degraded marker instead of the empty value (call rethrowCapabilityRefusal(err) first); in a doctor check use checkError(name, what, err); where an empty answer is truly right, catch only that error and add `// silent-read-ok: <reason>` on the catch line or the line above
+            capability_refusal_swallowed: let the refusal through before the fallback: `rethrowCapabilityRefusal(err)` as the handler's first statement, or `if (isEngineCapabilityRefusal(err)) throw err`; where the fallback is right on every engine, add `// capability-refusal-ok: <reason>` on the catch line or the line above
+      If the site must stay until its area is converted: raise the row (or add it) in this PR with a note column saying why.
+Why:  a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.
+See:  docs/ci-guards.md#silent-read-catches
+check-silent-read-catches: 2 violation(s)

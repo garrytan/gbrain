@@ -1,0 +1,245 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+34 |     await createSource(engine, backend, 'other');
+35 |     await engine.putPage('people/alice-example', note('Alice Example', 'a person', { email: 'alice@example.com' }, 'person'));
+36 |     await engine.putPage('people/bob-example', note('Bob Example', 'a person', { emails: ['bob@example.com'] }, 'person'));
+37 |     await engine.putPage('notes/alice-example', note('Alice Example', 'a note about her'));
+38 |     await engine.putPage('people/alice-example', note('Alice Example', 'other source'), { sourceId: 'other' });
+39 |     const read = (probes: Partial<Parameters<BrainEngine['listExactIdentityCandidates']>[0]['probes']>) => engine.listExactIdentityCandidates({
+                                                                                                                       ^
+TypeError: [pglite] engine.listExactIdentityCandidates is not a function. (In 'engine.listExactIdentityCandidates({
+      probes: { titleKeys: [], titleRaw: "", basenames: [], aliasKeys: [], emails: [], ...probes },
+      sourceIds: ["default"],
+      types: { types: ["person"], per_source: [] },
+      limit: 10
+    })', 'engine.listExactIdentityCandidates' is undefined)
+      at read (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:39:115)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:43:27)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [169.04ms]
+57 |     await engine.putPage('companies/carol-example', note('Carol Co', 'c', {}, 'company'), { sourceId: 'other' });
+58 |     await engine.putPage('people/carol-example', note('Carol Other', 'p', {}, 'person'), { sourceId: 'other' });
+59 |     await engine.putPage('people/carol-example', note('Carol Old', 'p', {}, 'person'), { sourceId: 'old' });
+60 |     await archiveSource(engine, backend, 'old');
+61 |     const read = (probes: Partial<Parameters<BrainEngine['listExactIdentityCandidates']>[0]['probes']>, extra: Partial<Parameters<BrainEngine['listExactIdentityCandidates']>[0]> = {}) =>
+62 |       engine.listExactIdentityCandidates({
+                  ^
+TypeError: [pglite] engine.listExactIdentityCandidates is not a function. (In 'engine.listExactIdentityCandidates({
+      probes: { titleKeys: [], titleRaw: "", basenames: [], aliasKeys: [], emails: [], ...probes },
+      sourceIds: ["default", "other", "old"],
+      types: { types: ["person"], per_source: [{ source_id: "other", types: ["company"] }] },
+      limit: 10,
+      ...extra
+    })', 'engine.listExactIdentityCandidates' is undefined)
+      at read (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:62:14)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:67:25)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [95.70ms]
+86 |     await engine.replaceDerivedAliases('people/gone-example', 'default', [{ alias_norm: 'alice', origin: 'declared', case_sensitive: false, alias_text: 'Alice' }]);
+87 |     await engine.setPageAliases('notes/alice-note', 'default', ['alice']);
+88 |     await engine.setPageAliases('people/other-alice', 'other', ['alice']);
+89 |     await engine.setPageAliases('people/nobody-example', 'default', ['alice']);
+90 |     await engine.softDeletePage('people/gone-example');
+91 |     const read = (aliasKeys: string[], sourceIds = ['default']) => engine.listExactIdentityCandidates({
+                                                                               ^
+TypeError: [pglite] engine.listExactIdentityCandidates is not a function. (In 'engine.listExactIdentityCandidates({
+      probes: { titleKeys: [], titleRaw: "", basenames: [], aliasKeys, emails: [] },
+      sourceIds,
+      types: { types: ["person"], per_source: [] },
+      limit: 10
+    })', 'engine.listExactIdentityCandidates' is undefined)
+      at read (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:91:75)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:95:27)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [90.13ms]
+112 |     await createSource(engine, backend, 'other');
+113 |     // The hidden pages sort first (source, then slug), so a filter after the limit would return nothing.
+114 |     await engine.putPage('people/erin-example', note('Erin', 'p', { visibility: 'private' }, 'person'));
+115 |     await engine.putPage('people/erin-example', note('Erin', 'p', { readable_by: ['alice-example'] }, 'person'), { sourceId: 'other' });
+116 |     await engine.putPage('team/erin-example', note('Erin', 'p', {}, 'person'), { sourceId: 'other' });
+117 |     const read = (remote: { excludePrivate: boolean } | undefined, limit = 10) => engine.listExactIdentityCandidates({
+                                                                                               ^
+TypeError: [pglite] engine.listExactIdentityCandidates is not a function. (In 'engine.listExactIdentityCandidates({
+      probes: { titleKeys: [], titleRaw: "", basenames: ["erin-example"], aliasKeys: [], emails: [] },
+      sourceIds: ["default", "other"],
+      types: { types: ["person"], per_source: [] },
+      ...remote ? { remote } : {},
+      limit
+    })', 'engine.listExactIdentityCandidates' is undefined)
+      at read (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:117:90)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:121:25)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [67.65ms]
+143 |     await engine.putPage('notes/alice-phone', note('Alice Phone', 'a note', { phone: '+1 (415) 555-0100' }));
+144 |     await engine.putPage('companies/alice-example', note('Alice Co', 'c', { phone: '(415) 555-0100' }, 'company'), { sourceId: 'other' });
+145 |     await engine.putPage('people/alice-example', note('Alice Old', 'p', { phone: '415 555 0100' }, 'person'), { sourceId: 'old' });
+146 |     await archiveSource(engine, backend, 'old');
+147 |     const read = (probes: Partial<Parameters<BrainEngine['listExactIdentityCandidates']>[0]['probes']>, extra: Partial<Parameters<BrainEngine['listExactIdentityCandidates']>[0]> = {}) =>
+148 |       engine.listExactIdentityCandidates({
+                   ^
+TypeError: [pglite] engine.listExactIdentityCandidates is not a function. (In 'engine.listExactIdentityCandidates({
+      probes: { titleKeys: [], titleRaw: "", basenames: [], aliasKeys: [], emails: [], ...probes },
+      sourceIds: ["default", "other", "old"],
+      types: { types: ["person"], per_source: [{ source_id: "other", types: ["company"] }] },
+      limit: 10,
+      ...extra
+    })', 'engine.listExactIdentityCandidates' is undefined)
+      at read (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:148:14)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:153:26)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [89.93ms]
+447 |         } finally {
+448 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+449 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+450 |         }
+451 |         const missing = opts.methods.filter((m) => !calls.has(m));
+452 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "listExactIdentityCandidates",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:452:73)
+(fail) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [147.62ms]
+233 |     await engine.addLink('people/fan-3', 'people/alias-example', '', 'knows', 'mentions');
+234 |     await engine.addLink('people/held-example', 'people/new-example', '', 'knows');
+235 |     await engine.addLink('people/old-example', 'people/new-example', '', 'knows');
+236 |     await engine.addLink('people/new-example', 'people/fan-2', '', 'knows');
+237 |     await engine.addLink('people/far-example', 'people/new-example', '', 'knows', undefined, undefined, undefined, { fromSourceId: 'other' });
+238 |     const rank = (extra: Partial<RankEntitiesStatementOpts> = {}) => engine.rankEntities({
+                                                                                  ^
+TypeError: [pglite] engine.rankEntities is not a function. (In 'engine.rankEntities({
+      direction: "in",
+      types: { types: ["person"], per_source: [] },
+      sourceIds: ["default"],
+      includeMentions: !0,
+      limit: 20,
+      foldedCap: 5,
+      ...extra
+    }, 30000)', 'engine.rankEntities' is undefined)
+      at rank (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:238:77)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:242:22)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [108.80ms]
+255 |   parityTest('rankEntities for a remote caller with excludePrivate leaves out private pages', { methods: ['rankEntities'] }, async (engine) => {
+256 |     await engine.putPage('people/hub-example', note('Hub', 'hub', {}, 'person'));
+257 |     await engine.putPage('people/secret-example', note('Secret', 's', { visibility: 'private' }, 'person'));
+258 |     await engine.addLink('people/secret-example', 'people/hub-example', '', 'knows');
+259 |     // The store keeps no private visibility: on the Rust arm this call is its typed refusal.
+260 |     return engine.rankEntities({
+                        ^
+TypeError: [pglite] engine.rankEntities is not a function. (In 'engine.rankEntities({
+      direction: "in",
+      types: { types: ["person"], per_source: [] },
+      sourceIds: ["default"],
+      includeMentions: !0,
+      limit: 10,
+      foldedCap: 5,
+      remote: { excludePrivate: !0 }
+    }, 30000)', 'engine.rankEntities' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:260:19)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [63.69ms]
+272 |     await person('people/hidden-target', { visibility: 'private' });
+273 |     for (const from of ['people/fan-example', 'people/secret-example', 'people/team-example']) await engine.addLink(from, 'people/hub-example', '', 'knows');
+274 |     await engine.addLink('people/fan-example', 'people/hidden-target', '', 'knows');
+275 |     await engine.addLink('people/team-example', 'people/fan-example', '', 'knows');
+276 |     const read = (access: Parameters<typeof withCallerAccess>[0]) => withCallerAccess(access, async () => ({
+277 |       rank: (await engine.rankEntities({
+                                ^
+TypeError: [pglite] engine.rankEntities is not a function. (In 'engine.rankEntities({
+        direction: "both",
+        types: { types: ["person"], per_source: [] },
+        sourceIds: ["default"],
+        includeMentions: !0,
+        limit: 10,
+        foldedCap: 5,
+        remote: { excludePrivate: !0 }
+      }, 30000)', 'engine.rankEntities' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:277:27)
+      at run (node:async_hooks:144:29)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:286:25)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [75.97ms]
+304 |     await engine.putPage('people/a-example', note('A', 'a', {}, 'person'));
+305 |     await engine.putPage('companies/acme-example', note('Acme', 'acme', {}, 'company'));
+306 |     await engine.addLink('people/a-example', 'people/hub-example', 'knows', 'knows');
+307 |     await engine.addLink('companies/acme-example', 'people/hub-example', 'employs', 'works_at');
+308 |     await engine.addLink('people/hub-example', 'companies/acme-example', 'works at', 'works_at');
+309 |     const rows = await engine.rankEntities({
+                                    ^
+TypeError: [pglite] engine.rankEntities is not a function. (In 'engine.rankEntities({
+      direction: "in",
+      types: { types: ["person", "company"], per_source: [] },
+      sourceIds: ["default"],
+      includeMentions: !0,
+      limit: 10,
+      foldedCap: 5
+    }, 30000)', 'engine.rankEntities' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:309:31)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [94.65ms]
+320 |     await engine.putPage('people/secret-example', note('Secret', 'secret', { visibility: 'private' }, 'person'));
+321 |     await engine.putPage('people/team-example', note('Team', 'team', { readable_by: ['alice-example'] }, 'person'));
+322 |     await engine.putPage('people/old-example', note('Old', 'old', {}, 'person'), { sourceId: 'old' });
+323 |     await archiveSource(engine, backend, 'old');
+324 |     const coverage = (opts: { excludePrivate: boolean; mentionTypes?: string[]; sourceId?: string }) =>
+325 |       engine.readRankCoverage({ sourceId: 'default', versionTs: '2020-01-01T00:00:00Z', ...opts }, 30_000);
+                   ^
+TypeError: [pglite] engine.readRankCoverage is not a function. (In 'engine.readRankCoverage({ sourceId: "default", versionTs: "2020-01-01T00:00:00Z", ...opts }, 30000)', 'engine.readRankCoverage' is undefined)
+      at coverage (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:325:14)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:327:29)
+      at async <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [71.77ms]
+348 | 
+349 | // These members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
+350 | test('the Rust arm compares every case of this file, refusing none', () => {
+351 |   if (!rustArmRequested()) return;
+352 |   const tally = rustArmTally('test/engine-parity/rank-identity-members.test.ts');
+353 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 11, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 11,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:353:90)
+(fail) the Rust arm compares every case of this file, refusing none [0.27ms]
+357 | // before anything reaches the store (a brain that is never called proves it).
+358 | test('the Rust member refuses includeMarked by name and sends the store nothing', async () => {
+359 |   const { listExactIdentityCandidates } = await import('../../src/core/rust-engine/store-members/cli-reads-ops.ts');
+360 |   const brain = new Proxy({}, { get: () => { throw new Error('the store was reached'); } }) as never;
+361 |   const opts = { probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: ['a@example.com'] }, sourceIds: ['default'], types: { types: ['person'], per_source: [] }, includeMarked: true, limit: 10 };
+362 |   await expect(listExactIdentityCandidates(brain, opts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+                     ^
+TypeError: listExactIdentityCandidates is not a function. (In 'listExactIdentityCandidates(brain, { probes: { titleKeys: [], titleRaw: "", basenames: [], aliasKeys: [], emails: ["a@example.com"] }, sourceIds: ["default"], types: { types: ["person"], per_source: [] }, includeMarked: !0, limit: 10 })', 'listExactIdentityCandidates' is undefined)
+      at <anonymous> (/var/tmp/p8/wt-red/test/engine-parity/rank-identity-members.test.ts:362:16)
+(fail) the Rust member refuses includeMarked by name and sends the store nothing [0.33ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 13 fail
+ 20 expect() calls
+Ran 13 tests across 1 file. [6.25s]

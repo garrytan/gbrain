@@ -1,0 +1,9 @@
+$ bun scripts/check-silent-read-catches.ts
+FAIL: scripts/silent-read-catches-baseline.tsv:1244 stale row: src/core/ops/graph-rank.ts#rank_entities.handler capability_refusal_swallowed: baseline 1, actual 0
+      Fix:  lower the row to 0 (delete it); counts only fall (or: bun scripts/check-silent-read-catches.ts --prune)
+FAIL: scripts/silent-read-catches-baseline.tsv:1245 stale row: src/core/ops/graph-rank.ts#readRemoteCoverage capability_refusal_swallowed: baseline 1, actual 0
+      Fix:  lower the row to 0 (delete it); counts only fall (or: bun scripts/check-silent-read-catches.ts --prune)
+Why:  a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.
+See:  docs/ci-guards.md#silent-read-catches
+check-silent-read-catches: 2 violation(s)
+error: script "check:silent-read-catches" exited with code 1

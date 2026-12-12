@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [318.52ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [215.53ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [203.50ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [176.05ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [213.15ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [238.78ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [348.14ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [127.00ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [253.10ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [174.00ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [182.12ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.12ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.31ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 172 expect() calls
+Ran 13 tests across 1 file. [7.26s]

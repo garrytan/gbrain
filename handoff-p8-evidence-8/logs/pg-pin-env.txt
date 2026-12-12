@@ -1,0 +1,11 @@
+image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+id=sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f repodigests=[pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f]
+12.15
+ldd (Debian GLIBC 2.36-9+deb12u14) 2.36
+postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg12+1)
+PostgreSQL 16.16 (Debian 16.16-1.pgdg12+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+ERROR:  unrecognized configuration parameter "lc_collate"
+gbrain_test_pin|en_US.utf8|en_US.utf8
+gbrain_test_pin_1|en_US.utf8|en_US.utf8
+gbrain_test_pin_2|en_US.utf8|en_US.utf8
+gbrain_test_pin_3|en_US.utf8|en_US.utf8

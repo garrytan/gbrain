@@ -1,0 +1,5 @@
+image: pgvector/pgvector:pg16 (floating tag, pulled 2026-12-12)
+id=sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30 repodigests=[pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30]
+13.8
+ldd (Debian GLIBC 2.41-12+deb13u5) 2.41
+postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1)

@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part5-lineage-closed-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) Part 5 global lineage closure [pglite] > scanExactBatch hides SQL rows and Rust refuses under its own name [8.74ms]
+(pass) Part 5 global lineage closure [pglite] > listWantedPages hides SQL rows and Rust refuses under its own name [14.55ms]
+(pass) Part 5 global lineage closure [pglite] > matchSavedFacts hides SQL rows and Rust refuses under its own name [12.50ms]
+(pass) Part 5 global lineage closure [pglite] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [10.85ms]
+(pass) Part 5 global lineage closure [pglite] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [7.22ms]
+(pass) Part 5 global lineage closure [pglite] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [6.66ms]
+(pass) Part 5 global lineage closure [pglite] > listFactsByEntity hides SQL rows and Rust refuses under its own name [33.51ms]
+(pass) Part 5 global lineage closure [pglite] > getOntology hides SQL rows and Rust refuses under its own name [8.70ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [3.39ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [5.00ms]
+(pass) Part 5 global lineage closure [pglite] > searchKeyword hides SQL rows and Rust refuses under its own name [13.05ms]
+(pass) Part 5 global lineage closure [pglite] > searchTitles hides SQL rows and Rust refuses under its own name [6.80ms]
+(pass) Part 5 global lineage closure [pglite] > listSupersessions hides SQL rows and Rust refuses under its own name [8.03ms]
+(pass) Part 5 global lineage closure [pglite] > readReplacementTarget hides SQL rows and Rust refuses under its own name [5.80ms]
+(pass) Part 5 global lineage closure [pglite] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [13.72ms]
+(pass) Part 5 global lineage closure [pglite] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [8.82ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 global lineage closure [postgres] > scanExactBatch hides SQL rows and Rust refuses under its own name [4.38ms]
+(pass) Part 5 global lineage closure [postgres] > listWantedPages hides SQL rows and Rust refuses under its own name [7.31ms]
+(pass) Part 5 global lineage closure [postgres] > matchSavedFacts hides SQL rows and Rust refuses under its own name [6.94ms]
+(pass) Part 5 global lineage closure [postgres] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [5.97ms]
+(pass) Part 5 global lineage closure [postgres] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [4.47ms]
+(pass) Part 5 global lineage closure [postgres] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [3.85ms]
+(pass) Part 5 global lineage closure [postgres] > listFactsByEntity hides SQL rows and Rust refuses under its own name [21.95ms]
+(pass) Part 5 global lineage closure [postgres] > getOntology hides SQL rows and Rust refuses under its own name [7.51ms]
+(pass) Part 5 global lineage closure [postgres] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [2.42ms]
+(pass) Part 5 global lineage closure [postgres] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [2.93ms]
+(pass) Part 5 global lineage closure [postgres] > searchKeyword hides SQL rows and Rust refuses under its own name [8.26ms]
+(pass) Part 5 global lineage closure [postgres] > searchTitles hides SQL rows and Rust refuses under its own name [5.37ms]
+(pass) Part 5 global lineage closure [postgres] > listSupersessions hides SQL rows and Rust refuses under its own name [6.10ms]
+(pass) Part 5 global lineage closure [postgres] > readReplacementTarget hides SQL rows and Rust refuses under its own name [4.88ms]
+(pass) Part 5 global lineage closure [postgres] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [9.68ms]
+(pass) Part 5 global lineage closure [postgres] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [5.50ms]
+(pass) lineage readers preserve an ordinary populated note without owner-only marks [259.76ms]
+[pglite arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+
+ 33 pass
+ 0 fail
+ 44 expect() calls
+Ran 33 tests across 1 file. [6.40s]

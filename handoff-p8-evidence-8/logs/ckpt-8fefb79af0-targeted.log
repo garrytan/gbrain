@@ -1,0 +1,1783 @@
+bun test v1.4.5 (a7733435c)
+
+test/bootstrap-verify-probe-facts.test.ts:
+  Setting up brain schema (v350)...
+(pass) removeProbeFacts (pglite) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [21.08ms]
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) removeProbeFacts (postgres) > removes every fact row on the probe page, including a cli: fact and a soft-expired row without a row number, and keeps the user page [10.33ms]
+(pass) removeProbeFacts (postgres) > keeps a fact another session moved to a user page between the list and the delete [5.66ms]
+
+test/cli-flag-registry-master-rows.test.ts:
+(pass) CLI flag registry rows match master > features row is master's row [0.11ms]
+(pass) CLI flag registry rows match master > gbrain features accepts --force and --embedding-model like master [0.22ms]
+(pass) CLI flag registry rows match master > only gbrain init takes --rust [0.16ms]
+
+test/cycle/synthesize-concepts-capability-refusal.test.ts:
+(pass) synthesize_concepts atom discovery > rethrows an engine_capability_missing refusal instead of reporting no_atoms [2.62ms]
+(pass) synthesize_concepts atom discovery > rethrows a refusal carried on the operator envelope [0.10ms]
+(pass) synthesize_concepts atom discovery > an ordinary read failure still no-ops as no_atoms [0.07ms]
+
+test/doctor-embedding-plane-rust-hint.test.ts:
+  Setting up brain schema (v350)...
+(pass) embedding_plane_disagreement on a Rust brain > names no command that a Rust brain refuses [9.00ms]
+(pass) embedding_plane_disagreement on a Rust brain > control: a PGLite config still names the in-place enable command [4.80ms]
+
+test/engine-landing-members.test.ts:
+  Setting up brain schema (v350)...
+(pass) trust proposals > insert files one pending proposal per target, get reads it back, list filters by status, source and action [9.55ms]
+(pass) trust proposals > a proposal inserted in a transaction carries its attribution settings, and a locking read sees it [2.36ms]
+(pass) write gate holds and receipts > a repeated hold bumps its count, get and list read it back, and the list filters by status, kind and source [13.31ms]
+(pass) write gate holds and receipts > a hold on an existing page is bound to its permanent id, so a rename does not make a second hold [22.32ms]
+(pass) write gate holds and receipts > a fact hold that was released opens again on the same row when the same content is held once more [3.66ms]
+(pass) write gate holds and receipts > a fact hold that was dropped opens again on the same row when the same content is held once more [2.47ms]
+(pass) write gate holds and receipts > a take hold that was released opens again on the same row when the same content is held once more [1.84ms]
+(pass) write gate holds and receipts > a take hold that was dropped opens again on the same row when the same content is held once more [1.84ms]
+(pass) write gate holds and receipts > listing receipts of a target returns its receipts newest first, within the limit [2.88ms]
+(pass) page embedding budget > a held page refuses a grant until its hold opens, then grants the newest chunks that fit the cap and settles the spend [18.36ms]
+(pass) page embedding budget > a junk verdict holds an open page, and an approved grant raises the cap by the approved amount [9.14ms]
+(pass) page embedding budget > a lease is taken once, renewed and released only by its token, and an expired one is taken over [6.04ms]
+(pass) write requests > lockWriteRequest and lockWriteRequestsById return the rows they lock and nothing for an unknown id [11.48ms]
+(pass) write requests > renewWriteClaim extends a claim held under its token and records the phase, and refuses another token [7.68ms]
+(pass) write requests > compactTerminalIntent drops the intent, shrinks the reservation and releases the counters, and answers null for an unknown id [6.01ms]
+(pass) write requests > readCounterRows reads the existing counters of the keys in byte order and leaves out a missing key [1.14ms]
+(pass) write credentials > the grant of an OAuth client is read with its columns, null for an unknown client, and held FOR SHARE on request [4.35ms]
+(pass) write credentials > the grant of a legacy token is read with its grant columns and its revocation, null for an unknown token [4.73ms]
+(pass) write credentials > shareLockWriteCredential holds the OAuth client row and the token row for the rest of the transaction [2.80ms]
+(pass) publication effects > insertPublicationEffects queues the effects in order, skips one already queued and a gated one while auto-linking is off [8.48ms]
+(pass) publication effects > completeEffectRow and failEffectRow finish a claimed effect, readRequestEffects reports each, and a wrong token changes nothing [8.84ms]
+(pass) publication effects > lockEffectGuard share-locks the brain row and answers the owner and state of the effect worktree [3.80ms]
+(pass) transaction settings > beginSnapshotRead starts a repeatable-read transaction, read-only on request [1.76ms]
+(pass) transaction settings > requireSynchronousCommit turns synchronous commit on and setEffectTransactionLimits sets the lock and statement limits, for the transaction only [2.32ms]
+(pass) owned links > readOwnedLinks lists the edges a producer owns from a page and deleteOwnedLinks removes only the named ones of that producer [33.72ms]
+(pass) owned links > readLinkTargetPages answers the live pages among the slugs, readable for a trusted writer, and a page that names readers readable only to them [44.41ms]
+(pass) calibration profiles > insertCalibrationProfile stores a row and getLatestCalibrationProfile answers the newest one the filter allows [4.62ms]
+(pass) facts and purges > insertFactPurge stores one tombstone per source, visibility, subject and claim, and isFactPurged finds it [5.15ms]
+(pass) facts and purges > upsertPagePurges tombstones each content hash and a hash purged again takes the new slug [2.46ms]
+(pass) facts and purges > countPurgeProbe counts the rows a probe finds up to the bound and listPurgeProbeItems names them [31.11ms]
+(pass) facts and purges > listFactProvenance reads the stored source of the named facts of one source [6.71ms]
+(pass) facts and purges > listSlotRows answers the active conversation facts of the named slots in valid-from order under the pool scope [23.12ms]
+(pass) takes and page lookups > findTakeId answers the id of a page take by row number and readLivePageIdBySlug the id of a live page [14.28ms]
+(pass) takes and page lookups > findLiveTakeId answers the id of the take at a row number on the live page at a slug in a source [8.67ms]
+(pass) op checkpoints > deleteOpCheckpoint removes one checkpoint and its paths and leaves the others, and a missing one is a no-op [2.85ms]
+(pass) belief ledger > markBeliefCommits marks each publication with a committed event once, and never replaces a mark [4.51ms]
+(pass) belief ledger > readBeliefStateRows reads the stream pages with their takes, and the writer trust tier set in the transaction [37.49ms]
+(pass) segmented pages > readSegmentedEmbedPage answers a live sealed segmented page by id or by source and slug, and nothing for an unsealed, inline or missing page [45.47ms]
+(pass) sources > readSourceRow and lockSourceRow answer the source row and null for an unknown source, and the lock holds the row [2.68ms]
+(pass) sources > readScopeSourceConfigs reads the configs of the named sources, with or without a row lock, and leaves out a missing source [3.10ms]
+(pass) sources > readOwnerOnlySourcesPresent turns true once a source is marked owner-only, and readOwnerOnlySourceConfig reads one source config [2.66ms]
+(pass) sources > listGuestSourceIds answers the guest sources among the ids, by config flag or by a guest_sources row [3.18ms]
+(pass) access reads > readOauthClient reads the whole client row and answers null for an unknown client [1.69ms]
+(pass) access reads > readWriterSlugFence reads the slug prefixes of an OAuth client, its delegated ones, or a local writer, and null where none is stored [2.66ms]
+(pass) access reads > readMayActFor reads the list of a live token or client and the stdio config text, and null once revoked or deleted [3.05ms]
+(pass) access reads > readAudiencePrincipals answers the enabled members with their groups and the existing groups among the asserted ids [5.43ms]
+(pass) write request completion and reads > readWriteRequest and readWriteRequestById read an admitted request and answer null for an unknown one [3.78ms]
+(pass) write request completion and reads > completeWriteRow records the terminal state, releases the counters, reports purge tombstones on request, and refuses a result over the reservation [8.11ms]
+(pass) write gate receipts > upsertWriteGateReceipt records a receipt once per target, hash and detector version, and a repeat refreshes it and keeps the request id [2.82ms]
+(pass) purge statements > loadPurgeTarget reads a live fact of the source with its fingerprint and nothing for another source or an unknown id [3.65ms]
+(pass) purge statements > insertTakePurge stores a tombstone by claim hash or one per take claim of a page, and says whether it stored anything [10.28ms]
+(pass) purge statements > countPagePurgeTombstones counts the tombstones of one slug in one source [1.58ms]
+(pass) purge statements > listPurgeEffects lists the effects of a request in kind order and flags the ones that parked targets [2.89ms]
+(pass) purge statements > the review queue, review proposal and decide proposal deletes remove only the rows that name the facts, and say how many [5.33ms]
+(pass) purge statements > setPurgeProbeTimeout bounds the statements of its transaction only [1.16ms]
+(pass) purge statements > probePurgeDerivations counts the derivation rows after the cursor that hold a claim [18.15ms]
+(pass) embedding install > installChunkEmbeddings writes the vectors of the batch onto the chunks that still hold its text, and readEmbeddingCompletion reports each chunk [16.13ms]
+(pass) embedding install > lockEffectClaimRow answers the state and token of an effect and holds its row, and null for an unknown effect [3.61ms]
+(pass) embedding install > lockEmbeddingSwitch share-locks the embedding_disabled config row for the rest of the transaction [1.59ms]
+(pass) identity and page reads > listSlugAliases answers the aliases of one source with their canonical slugs [2.02ms]
+(pass) identity and page reads > readFolderAccess answers the folder rules the readers meet and every prefix that reads as nobody [5.29ms]
+(pass) identity and page reads > readLiveMember answers a live member with its groups through each binding and null for a disabled, unbound or unknown one [6.95ms]
+(pass) identity and page reads > readPageTrustRows reads the trust fields of pages by id and by source and slug, and leaves out a deleted page unless asked [14.88ms]
+(pass) identity and page reads > readReflexLiveKeys and readReflexPages answer the live pages of the scope that the slugs, titles or names pick out [16.96ms]
+(pass) identity and page reads > readWriteVisibilityProbe reports whether a hidden page names readers, whether any member is labelled-only, and whether the source is owner-only [30.80ms]
+(pass) writer administration > readWriterAdminState reads the topology as one document and takes the table locks on request inside a transaction [5.54ms]
+(pass) writer administration > writerAdminStore reads and records the operator lock and a worktree transfer inside the transaction it is taken in [8.68ms]
+(pass) writer administration > writerAdminStore refuses while the operator lock is set, and a rolled-back transaction leaves no lock behind [1.87ms]
+(pass) writer administration > worktreeClaimStore records a worktree, its host binding and its source binding, and reads them back inside the claim transaction [6.59ms]
+
+test/engine-parity/chunk-safe-fence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chunk writes and the safe fence stamp > a sealed page reads as safe, and stays safe when upsertChunks repeats its chunks [313.76ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that changes a chunk takes the page out of safe-chunk reads until sealChunks runs again [206.39ms]
+(pass) chunk writes and the safe fence stamp > upsertChunks that adds a chunk, drops one, or changes only its metadata also invalidates the stamp [407.70ms]
+(pass) chunk writes and the safe fence stamp > getChunks with requireSafeChunks reads the chunks of a page past the fence only [214.44ms]
+(pass) the Rust arm compares every safe-fence case, refusing none [0.22ms]
+[pglite arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunk-safe-fence.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunk-safe-fence.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/cli-reads-import.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: CLI import reads > listSourceRecords lists every source, default first then by id, with its import columns [172.94ms]
+(pass) engine parity: CLI import reads > readSourceIncarnation returns the config and a uuid incarnation; an unknown id is null [102.27ms]
+(pass) engine parity: CLI import reads > readSyncDispatchRow returns one routing row: the source columns, no claim or company receipt, and the persistence mode; an unknown id has null columns [97.83ms]
+(pass) engine parity: CLI import reads > readRetainedSources keeps no source whose worktree holds no recovery record, and an empty list reads nothing [92.39ms]
+(pass) engine parity: CLI import reads > hasCompanyBrainReceipt is false for a source with no ingestion receipt [93.60ms]
+(pass) engine parity: CLI import reads > readGuestSourceRow finds no guest_sources row for a config-only guest or a plain source, and is not hidden [107.46ms]
+(pass) engine parity: CLI import reads > listGuestSourceIds keeps the named sources whose config says guest, each once; hasGuestSource sees any [98.58ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads pages by id (deleted too) and by key (live unless includeDeleted) [174.31ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads the tier and origin the page write stamped under the write trust context [172.66ms]
+(pass) engine parity: CLI import reads > readPageTrustRows flags a page at or below agent_written with an instruction-family flag receipt [171.82ms]
+(pass) engine parity: CLI import reads > pageActivationVerdicts labels live pages by key with the stored tier, origin and flag, and applies the floor and flag suppression [164.13ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin and activation flag each timeline write stamped; an unknown id reads none [137.05ms]
+(pass) engine parity: CLI import reads > readPageTrustRows and the fact rows of readRowTrustRows carry the source precedence class (master #10320): guest external, an approved page, the source setting, chat sources, curated [227.57ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin, activation flag and supersede proposal of each fact; an unknown id reads none [148.77ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier and origin each take write stamped, with its activation flag and supersede proposal [155.89ms]
+(pass) engine parity: CLI import reads > readDatabaseClock returns the UTC clock with microseconds [104.97ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadata lists live pages by source then slug, with aliases, attendance fields and the knowledge revision [161.40ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadataForSlugs reads only the named live pages of one source, by slug [140.70ms]
+(pass) engine parity: CLI import reads > listAttendedOriginSlugs names the pages of one source with a body or frontmatter self attended link [228.86ms]
+(pass) engine parity: CLI import reads > listStoredTimelineRows returns the stored timeline rows of one page with dates as YYYY-MM-DD [151.06ms]
+(pass) the Rust arm compares the page-metadata reads and refuses only the trust-row reads [0.16ms]
+[pglite arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-import.test.ts: 10 equal to PGLite, 10 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [695.20ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [437.01ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [29.61ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [33.25ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [23.33ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [21.84ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [24.43ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [287.47ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.02ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.13ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.12ms]
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [343.06ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [240.10ms]
+(pass) lineGrammar: a moved generation refuses and writes nothing [191.15ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [248.28ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [255.95ms]
+(pass) wanted: the origin's unresolved references are replaced with its links [343.79ms]
+(pass) wanted: a name row with no readAt refuses and writes nothing [199.16ms]
+(pass) batch: every option on every origin, in one transaction [352.98ms]
+(pass) batch: a moved generation on one origin refuses the whole batch [174.93ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [280.55ms]
+(pass) the Rust arm compares every derived-link option case, refusing none [0.16ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/generation-ledger-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listGenerationSourceIncarnations lists the source ids in id order [182.41ms]
+(pass) listHeldGenerationInputRows lists the pinned held rows of one kind across sources in byte order, and currentHoldIds reads them in one call [124.54ms]
+(pass) the publish walk: replay, activation, held rows of one input, attempt counter and valve [150.35ms]
+(pass) the managed activation records, flips, gates and settles a member, and the lists order by the engine text order [190.40ms]
+(pass) an activation id that is not a uuid refuses on every engine, before anything is written [148.08ms]
+(pass) a generation JSON number past the double range refuses on every engine, before anything is written [118.04ms]
+(pass) the text scrub reads jsonb numbers as Postgres keeps them and a JSON null column is a value [164.98ms]
+(pass) the page scrub nulls the preimages and proposals of one page and deletes its held fence rows [138.11ms]
+(pass) the Rust arm compares every generation ledger case, refusing none [0.12ms]
+[pglite arm] test/engine-parity/generation-ledger-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/generation-ledger-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/generation-ledger-members.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/import-command.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-OuRwFj strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.2,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-OuRwFj strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-BMiVZA strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-BMiVZA strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-fHyIb4 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-fHyIb4 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) engine parity: gbrain import completes on every engine > a markdown directory imports, then re-imports unchanged, with the same pages, tags and chunks [827.96ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-rwVhJO strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-rwVhJO strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-rwVhJO strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-52UfyC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-52UfyC strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-52UfyC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-KGtj3m strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-KGtj3m strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-KGtj3m strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) engine parity: gbrain import completes on every engine > a markdown directory imports, then re-imports one changed file with its new body, tags, aliases and chunks [905.14ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Cz03Iv strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-Cz03Iv strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-cgSCor strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-cgSCor strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-nxSLrt strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-nxSLrt strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+(pass) engine parity: gbrain import completes on every engine > a registered folder source imports, then re-imports a changed body and a moved file, and stamps its last sync [842.67ms]
+(pass) engine parity: gbrain import completes on every engine > an unchanged image re-import is skipped without a refusal [190.03ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-X6VRHp strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-X6VRHp strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-CYyWZY strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-CYyWZY strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > markdown import: the stand-in answers what PGLite answers [619.53ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4oPna8 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4oPna8 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-4oPna8 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-W96GmT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-W96GmT strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":1,"errors":0,"chunks":1,"total_files":2,"unchanged":1,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-W96GmT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=0 skipped=2 errors=0
+[import.files] 2/2 (100%) done
+{"status":"success","duration_s":0,"imported":0,"skipped":2,"errors":0,"chunks":0,"total_files":2,"unchanged":2,"malformed_skipped":0,"failures":[],"source_id":"default"}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > modified re-import: the stand-in answers what PGLite answers [725.12ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-VqK1z3 strategy=markdown
+[gbrain phase] import.collect_files done 4ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-VqK1z3 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-8UR3lK strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-import-command-8UR3lK strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import] WARNING: people/alice-moved.md shares content_hash with people/alice-example (f22f2b6a) but not its frontmatter.id. Indexing both.
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+{"status":"success","duration_s":0.1,"imported":2,"skipped":0,"errors":0,"chunks":2,"total_files":2,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"folder","links_created":1}
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > folder source: the stand-in answers what PGLite answers [795.98ms]
+(pass) Rust-engine stand-in: the same import over PGLite reaches no refused member > unchanged image re-import: the stand-in skips it [181.50ms]
+(pass) the Rust arm compares every import case, refusing none [0.21ms]
+[pglite arm] test/engine-parity/import-command.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-command.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-command.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/import-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import members > getPageSealState reads the chunker version of a live page, 0 before any, and null otherwise [237.19ms]
+(pass) engine parity: import members > refreshPageOrigin sets a live page's path, keeps its uri when none is given, and skips a missing page [171.81ms]
+(pass) engine parity: import members > setChunkerVersion stamps a page as a smallint and refuses what the cast refuses [116.38ms]
+(pass) engine parity: import members > readSourceChunkerVersion is null for a source with no stamp and for an unknown source [98.23ms]
+(pass) engine parity: import members > writeTextProjectionSeal seals only the current revision, in any case, and refuses a non-uuid [132.89ms]
+(pass) engine parity: import members > moveChunkIndexes moves chunks wave by wave with their vectors and spans, and refuses a duplicate index [185.34ms]
+(pass) engine parity: import members > getChunkReuseRows reads each chunk's input hash, text-only and unembedded flags and the page mode [151.40ms]
+(pass) engine parity: import members > putPage keeps the chunker version only for an unchanged body, lowers it below the safe fence on a body change, and marks protected text -1 [219.78ms]
+(pass) the Rust arm compares every import member case, refusing none [0.18ms]
+[pglite arm] test/engine-parity/import-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-members.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-members.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/import-writes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import-path writes > deleteChunksExcept keeps the named rows and the text seal, in one source only [269.86ms]
+(pass) engine parity: import-path writes > setChunkerVersion stamps one page; getPageSealState reads it back and answers null for a deleted or unknown page [143.21ms]
+(pass) engine parity: import-path writes > writeTextProjectionSeal seals only at the page revision and serves the chunks afterwards [134.75ms]
+(pass) engine parity: import-path writes > moveChunkIndexes swaps two kept chunks through a parking index and rewrites their spans [130.86ms]
+(pass) engine parity: import-path writes > getChunkReuseRows reports each stored chunk's recorded input and embedding flags, per source [157.21ms]
+(pass) engine parity: import-path writes > pruneFrontmatterTags and addPageTagsById keep explicitly added tags and adopt only frontmatter claims [156.11ms]
+(pass) engine parity: import-path writes > replaceDerivedAliases swaps derived rows only and stays in its source [162.78ms]
+(pass) engine parity: import-path writes > refreshPageOrigin records a live page's file path and fills a missing source URI without clobbering one [159.81ms]
+(pass) the Rust arm compares every import write case, refusing none [0.16ms]
+[pglite arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-writes.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-74-d.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listSegmentedPageSlugs keeps only the live segmented pages among the named (source, slug) pairs [351.37ms]
+(pass) listLivePageIdsBySlugs lists the live pages whose source and slug are each among the named ones, with their ids [161.60ms]
+(pass) listLiveSlugSources lists, in source order, the asked sources that hold the slug as a live page [139.61ms]
+(pass) listRetainedVersionBodies lists a page's inline version bodies newest first, at most the limit [172.87ms]
+(pass) listRetainedVersionBodies rejects a negative limit as SQL does (2201W), whatever the page, and answers a zero limit with nothing [134.55ms]
+(pass) readPageSourcePath reads the source path of a live page, null for a page that has none and nothing for a deleted, other-source or missing page [153.06ms]
+(pass) readPageInlineBody reads a page by id with its bodies, both null for a segmented page, and nothing for an unknown id [162.31ms]
+(pass) restoreUnwithdrawnFact gives a retired fact its recorded lifecycle and row number back, or the next free number, and refuses a fact that changed [241.80ms]
+(pass) restoreUnwithdrawnFact fails with the integer overflow error, and changes nothing, when the next free row number does not fit [191.16ms]
+(pass) restoreUnwithdrawnFact reads each recorded lifecycle id from its text as the SQL casts do, and a spelling the casts refuse changes nothing [288.28ms]
+(pass) deleteOrphanedFenceHoldRow deletes exactly the named orphaned hold and refuses a changed or non-orphaned one [233.63ms]
+[pglite arm] test/engine-parity/part7b-74-d.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-d.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-d.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part8-84-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.4 members are served > the page origin, twin and rename reads [263.54ms]
+(pass) engine parity: 8.4 members are served > the symbol and walk chunk reads [192.66ms]
+(pass) engine parity: 8.4 members are served > the source status counts and an empty queue answer alike [191.14ms]
+(pass) engine parity: 8.4 members are served > seeded queue rows count by source the way the status reports read them [106.23ms]
+(pass) engine parity: 8.4 members are served > getRawData with excludePrivate hides a private page and shows an open one [149.47ms]
+[pglite arm] test/engine-parity/part8-84-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-84-served.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-84-served.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/source-state-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a source reads its incarnation, archived flag, local path and config; an unknown id reads null [177.43ms]
+(pass) the shared-skill source policy reads the same source state on every engine [116.53ms]
+[pglite arm] test/engine-parity/source-state-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-state-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-state-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-proposals.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[budget] BUDGET_METER_NO_PRICING: model "parity-model" has no canonical pricing. Metering it at the Sonnet-tier fallback rate; set dream.budget.allow_unpriced=true to bypass. To meter its real price, look it up and register it: gbrain pricing set parity-model --input <usd-per-1M-input-tokens> --output <usd-per-1M-output-tokens> --source <pricing-page-url>
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > propose_takes proposes each claim once, records an empty page, skips other sources, generated pages and receipts, and hits its cache on a rerun [386.55ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > a rejected claim is not proposed again on the same page; reject and accept refuse a proposal acted on, missing or in another source [394.44ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > takes propose --accept promotes the proposal into a take on its page; a second accept refuses [941.41ms]
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > an accept whose take cannot be written releases its claim; a fresh claim with no take yet is not taken over [266.71ms]
+(pass) engine parity: the take proposal members called directly > each member reads and writes the same rows: cache key, claim and release, promoted row, reject, rejected claims, tombstones, candidates, checkpoint document [175.86ms]
+(pass) engine parity: the take proposal members called directly > an empty sourceIds list falls back to the scalar sourceId when listing candidate pages [130.08ms]
+(pass) engine parity: the take proposal members called directly > released failure tombstone slugs come back in UTF-16 order [120.99ms]
+(pass) engine parity: the take proposal members called directly > listPendingTakeProposals clamps an infinite or fractional limit like the SQL and fails a NaN one with the bigint error [107.94ms]
+(pass) engine parity: the take proposal members called directly > supersedeStaleTakeProposals supersedes the pending claims of an older body, restores them when the body returns and leaves a claim an operator rejected [163.10ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: a page propose_takes keeps failing is held, listed and released > three counted failed runs hold the page; takes propose --failed lists it and --retry-failed releases it [486.66ms]
+(pass) engine parity: a page propose_takes keeps failing is held, listed and released > a ledger record dropped by --retry-failed without --slug releases every held page and keeps the ledger [138.26ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: a nudge at a take proposal > a nudge at a stored proposal is logged; one at a missing proposal fails its foreign key; releasing the proposal deletes its nudges [425.55ms]
+(pass) the Rust arm compares 6 cases and stops on a typed refusal in 6 [0.12ms]
+[pglite arm] test/engine-parity/take-proposals.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-proposals.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-proposals.test.ts: 6 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the grade cache keeps the first verdict at a key, reads it back by its whole key and drops it [218.30ms]
+(pass) a take is found by its page and row number, and a live page by its slug in a source [147.03ms]
+(pass) a live page and its take at a row number are found in one read of a slug and a source [143.06ms]
+(pass) a take before-state is the stored row, by id or by row number, with the rows an incoming write replaces [125.50ms]
+(pass) a take before-state is found for an incoming row whose fields are accessors [119.08ms]
+(pass) the count of takes an MCP caller resolved follows the source and holder scope [159.39ms]
+(pass) the Rust arm compares every take read case, refusing none [0.10ms]
+[pglite arm] test/engine-parity/take-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-reads-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [6.07ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [0.92ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [26.83ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [16.58ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [1.44ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [3.28ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [1.44ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.83ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [14.07ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [8.89ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [5.44ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [4.82ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [3.04ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [5.88ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [28.09ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.52ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.29ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.38ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [876.67ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.24ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.66ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.49ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.79ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.91ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.59ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.73ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.41ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.75ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.87ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.79ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [4.62ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [0.82ms]
+
+test/extract-takes-sql-pin.test.ts:
+(pass) the takes re-extract sends the hand-written Postgres statements > readLivePageIdBySlug (getPageIdForSlug) [10.31ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > readPageTierRef (reconcileTier) [0.20ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > readPageTierRows (upsertProjectedTakes) [0.14ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > pageHasFrontmatterKey (the FS quarantine check) [0.11ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > listTakeIdsLeavingFence, removed (unheldTakes) [0.14ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > listTakeIdsLeavingFence, replaced (unheldTakes) [0.14ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > listTakePreimages (takePreimages) [0.12ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > TAKE_PREIMAGE_SQL keeps every take column but its vector and write attribution [0.03ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > deleteTakesByIds (the prune delete); an empty list sends nothing [0.28ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > findTakeId (the take-id read of upsertProjectedTakes) [0.09ms]
+(pass) the takes re-extract sends the hand-written Postgres statements > findLiveTakeId (the one-statement lookup of takes horizon set|clear) [0.20ms]
+
+test/generations-current-hold-ids-one-read.test.ts:
+  Setting up brain schema (v350)...
+(pass) P8-G2-4 currentHoldIds reads the held rows in one statement > a hold released after the held rows were listed is still answered by the read that saw it [7.09ms]
+(pass) P8-G2-4 currentHoldIds reads the held rows in one statement > the answer is one engine read of the held rows, not the source list plus a read per input [1.81ms]
+
+test/postgres-engine-gauge-golden.test.ts:
+(pass) EO9 checkoutGauge golden (fake connection) > gauge snapshot after each step of the fixed op sequence matches master [34.77ms]
+(pass) EO9 checkoutGauge golden (fake connection) > per-method gauge acquires for the W1 domain cases match master, and every acquire is released [756.50ms]
+
+test/postgres-rls-scope-inventory.test.ts:
+(pass) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [164.27ms]
+
+test/pregate-allowlist-cache-keys.test.ts:
+(pass) pregate allowlist: workflow cache keys > seven env.kv entries: this one, scoped to workflow files and a pattern, the operation-loader one, and five Rust lines [0.11ms]
+(pass) pregate allowlist: workflow cache keys > every pglite-snapshot cache key in the workflows is covered [0.17ms]
+(pass) pregate allowlist: workflow cache keys > a secret-shaped value on a key: line is still flagged [0.11ms]
+(pass) pregate allowlist: workflow cache keys > a long ** chain in a hashFiles argument is rejected without backtracking [0.05ms]
+(pass) pregate allowlist: generated operation loaders > every loader line in the generated table is covered, a secret-named operation included [0.50ms]
+(pass) pregate allowlist: generated operation loaders > a credential-shaped value in that file is still flagged [0.13ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > five entries, each for one exact file under the store crate, with no glob and no shared path [0.11ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > link_queries/link_temporal.rs: a line that only ends with the annotation is not covered at its credential [0.10ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > persistence/effect_worker.rs: a line that only ends with the annotation is not covered at its credential [0.06ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > occ_kv.rs: a line that only ends with the annotation is not covered at its credential [0.03ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > write_attribution.rs: a line that only ends with the annotation is not covered at its credential [0.03ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > cli_reads/reads.rs: a line that only ends with the annotation is not covered at its credential [0.03ms]
+(pass) pregate allowlist: Rust type annotations the secrets check reads as keys > each entry covers its own annotation and still flags a quoted credential on the same key [0.10ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > one entry per file and finding (a long list takes two), in order, each for one exact path with no glob and a pattern anchored at both ends [0.13ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > only the finding kinds the landing needs: env.kv, pem.private_key, pii.cc and pii.phone.e164 [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-napi/src/families/generations.rs (env.kv, entry 1): covers its 1 tail(s) and nothing a credential could ride on [0.09ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs (pem.private_key, entry 2): covers its 2 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/facts/write_path.rs (env.kv, entry 3): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/generations.rs (env.kv, entry 4): covers its 5 tail(s) and nothing a credential could ride on [0.07ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/generations/activations.rs (env.kv, entry 5): covers its 3 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/generations/fence_evidence.rs (env.kv, entry 6): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/generations/fence_restore.rs (env.kv, entry 7): covers its 2 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/generations/repair.rs (env.kv, entry 8): covers its 4 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/link_queries/link_temporal.rs (env.kv, entry 9): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/pages.rs (env.kv, entry 10): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/persistence/op_checkpoint.rs (env.kv, entry 11): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/persistence/publication.rs (env.kv, entry 12): covers its 1 tail(s) and nothing a credential could ride on [0.02ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/persistence/worktree_admission.rs (env.kv, entry 13): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/shared_skill_members.rs (env.kv, entry 14): covers its 2 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/shared_skill_publication.rs (env.kv, entry 15): covers its 1 tail(s) and nothing a credential could ride on [0.02ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/trust/belief_events.rs (env.kv, entry 16): covers its 2 tail(s) and nothing a credential could ride on [0.04ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/trust/belief_history.rs (env.kv, entry 17): covers its 2 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/src/trust/belief_redactions.rs (env.kv, entry 18): covers its 2 tail(s) and nothing a credential could ride on [0.07ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_doctor_derived_health.rs (pem.private_key, entry 19): covers its 2 tail(s) and nothing a credential could ride on [0.08ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_doctor_derived_health.rs (pii.cc, entry 20): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_doctor_derived_health.rs (pii.phone.e164, entry 21): covers its 4 tail(s) and nothing a credential could ride on [0.06ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_ops.rs (pii.phone.e164, entry 22): covers its 5 tail(s) and nothing a credential could ride on [0.07ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_ops.rs (pii.phone.e164, entry 23): covers its 4 tail(s) and nothing a credential could ride on [0.07ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/cli_reads_sweep_reads.rs (pii.phone.e164, entry 24): covers its 4 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/generation_atom_reads.rs (env.kv, entry 25): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/jobs_wake.rs (env.kv, entry 26): covers its 1 tail(s) and nothing a credential could ride on [0.02ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/owner_only_pages.rs (env.kv, entry 27): covers its 1 tail(s) and nothing a credential could ride on [0.03ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/relational_reads.rs (env.kv, entry 28): covers its 1 tail(s) and nothing a credential could ride on [0.02ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > rust/crates/gbrain-store/tests/repair_plan_scans.rs (pii.phone.e164, entry 29): covers its 4 tail(s) and nothing a credential could ride on [0.05ms]
+(pass) pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers > the standalone bench crate has a declared empty lane, as scripts/bench does, and no other new lane [0.08ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and the original journal entry position [0.07ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers the flagged value of the claim line and nothing a credential could ride on [0.49ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 0 in src/core/engine-sql/jobs.ts and rejects credential extensions [0.18ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 1 in src/core/persistence/sync-holds.ts and rejects credential extensions [0.05ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 2 in src/core/rust-engine/owner-ipc/typed-member-classes.ts and rejects credential extensions [0.03ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 3 in src/core/rust-engine/owner-ipc/typed-member-classes.ts and rejects credential extensions [0.02ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 4 in src/core/rust-engine/owner-ipc/typed-member-classes.ts and rejects credential extensions [0.02ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 5 in test/engine-parity/attest-rights.test.ts and rejects credential extensions [0.03ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 6 in test/engine-parity/link-reads.test.ts and rejects credential extensions [0.03ms]
+(pass) pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2) > covers exact continuation suffix 7 in src/core/rust-engine/store-members/vectors.ts and rejects credential extensions [0.03ms]
+
+test/rust-engine-store-boundaries.test.ts:
+(pass) check-store-boundaries.mjs > passes on the allowlisted fixture and fails each bad fixture (--self-test) [125.96ms]
+(pass) check-store-boundaries.mjs > fails when a new cross-domain import appears, and passes once the pair is allowlisted [63.13ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves crate glob imports before facts::FactRecord [25.51ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a super glob import before facts::FactRecord [24.37ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves super as a module-root alias [19.42ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves crate self as a module-root alias [22.05ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves an extern crate self alias [23.93ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a crate alias [25.48ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a bare root item through a super glob [37.57ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves self super interleaving [25.52ms]
+(pass) check-store-boundaries.mjs > review 1: fails on the real owner when it resolves a chained glob re-export to its real owner [22.27ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a core-owned non-root re-export to its real owner [19.79ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves an allowlisted non-root re-export to its real owner [20.85ms]
+(pass) check-store-boundaries.mjs > review 1: fails on the real owner when it resolves a root pub use facts glob to its real owner [23.38ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves raw identifiers in serde path strings [20.23ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a bare root serde path string [23.13ms]
+(pass) check-store-boundaries.mjs > review 9: fails on the real owner when it does not let comments mask a sibling serde dependency [20.45ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves turbofish paths in serde attribute strings [20.60ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves a $crate macro path [19.39ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it loads a production #[path] module outside src [19.55ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it loads a cfg_attr path module [18.60ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it loads a raw #[path] module name [19.25ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it loads include targets with a non-Rust extension [20.21ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it resolves Unicode module names [21.53ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it checks root cfg(test) globs under the root owner [19.96ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it surfaces chunk_queries through the facts owner-only re-export [19.66ms]
+(pass) check-store-boundaries.mjs > fails on the real owner when it surfaces memory and question reads through the facts generations re-export [19.63ms]
+(pass) check-store-boundaries.mjs > allows imports into core without an allowlist row [21.87ms]
+(pass) check-store-boundaries.mjs > exits 2 when the domain files are missing [14.17ms]
+(pass) check-store-boundaries.mjs > passes on the store crate of this checkout [4454.89ms]
+(pass) check-store-boundaries.mjs > maps each module to one domain and lists only cross-domain pairs of mapped modules [2.20ms]
+(pass) check-store-boundaries.mjs > keeps the allowlist at 685 used rows and exactly synchronized with Appendix A [4247.12ms]
+(pass) check-store-boundaries.mjs > review 10: freezes the production 685-pair baseline at the reviewed allowance digest [0.52ms]
+(pass) check-store-boundaries.mjs > review 10: rejects duplicate, cap-breaking, and baseline-unbacked allowance rows [26.15ms]
+(pass) check-store-boundaries.mjs > review 10: rejects duplicate Appendix A pairs in the standalone checker [20.45ms]
+(pass) check-store-boundaries.mjs > requires a domain for a new inline top-level module, and ignores nested and test-only ones [37.57ms]
+(pass) check-store-boundaries.mjs > follows a renamed root re-export to the domain it came from [37.84ms]
+(pass) check-store-boundaries.mjs > follows a chained root re-export, in either order [74.44ms]
+(pass) check-store-boundaries.mjs > does not read a bare path in a nested lib.rs module as a top-level module [18.67ms]
+(pass) check-store-boundaries.mjs > passes its self-test on a CRLF checkout [118.35ms]
+(pass) check-store-boundaries.mjs > checks a bare-path use in lib.rs like its crate:: spelling [20.90ms]
+(pass) check-store-boundaries.mjs > reads a raw identifier path (r#facts) as the plain module [18.66ms]
+(pass) check-store-boundaries.mjs > ignores documentation text but rejects a #[path] test module outside its directory [19.55ms]
+(pass) check-store-boundaries.mjs > keeps reading serde paths in an attribute that also carries a doc string [19.15ms]
+(pass) check-store-boundaries.mjs > follows a self-qualified root re-export to the domain it came from [37.63ms]
+(pass) check-store-boundaries.mjs > ignores a function-local use when it resolves root names, and a test-only alias in production code [38.63ms]
+(pass) check-store-boundaries.mjs > review 11: pins the nonvacuous explicit-alias assertion and exact failure line [0.33ms]
+(pass) check-store-boundaries.mjs > review 11: does not mistake facts::Kv for a facts-domain edge when an explicit alias wins [43.35ms]
+(pass) check-store-boundaries.mjs > excludes raw doc strings, comments, and harmless strings from dependencies [18.98ms]
+(pass) check-store-boundaries.mjs > does not demand a domain for a block-local module or a cfg(all(test, ..)) module [18.81ms]
+(pass) check-store-boundaries.mjs > reads a leading :: as an external crate, not a local module of the same name [18.13ms]
+(pass) check-store-boundaries.mjs > ship round 2: lets a lexical module binding shadow a crate-root alias [18.80ms]
+(pass) check-store-boundaries.mjs > ship round 2: does not re-export a private sibling import through a glob [18.43ms]
+(pass) check-store-boundaries.mjs > known limit: rejects pub(self) re-exports through a sibling glob [18.91ms]
+(pass) check-store-boundaries.mjs > review 9: strips comments inside a serde path string [18.63ms]
+(pass) check-store-boundaries.mjs > review 2: keeps a value-namespace fn named facts from shadowing the facts module path [18.74ms]
+(pass) check-store-boundaries.mjs > review 3: resolves $crate imports and aliases inside macro_rules bodies [56.10ms]
+(pass) check-store-boundaries.mjs > review 4: fails closed with computed_macro_path diagnostics for computed macro paths [77.57ms]
+(pass) check-store-boundaries.mjs > review 5: follows parenthesized, bracketed, braced, std-, core-, and leading-qualified include! forms [119.71ms]
+(pass) check-store-boundaries.mjs > review 6: resolves extern crate self aliases crate-wide, including leading :: paths [98.33ms]
+(pass) check-store-boundaries.mjs > review 7: follows an inline #[path] directory rather than its harmless default file [19.57ms]
+(pass) check-store-boundaries.mjs > review 7: follows a cfg_attr path union with its default module alternative [19.71ms]
+(pass) check-store-boundaries.mjs > review 8: resolves range bounds and macro in-paths without treating pub(in) as a dependency [80.91ms]
+(pass) check-store-boundaries.mjs > review 12: resolves a root-glob name through a distinct nested re-export bypass [21.23ms]
+(pass) check-store-boundaries.mjs > review 15: selfTest accepts an explicit fixture directory independent of the script location [113.60ms]
+(pass) check-store-boundaries.mjs > review 15: selfTest rejects an explicit fixture directory without bad cases or with an empty EXPECTED [87.67ms]
+(pass) check-store-boundaries.mjs > review 16: ignores doc/deprecated/prose attribute paths while still enforcing serde paths [19.70ms]
+(pass) check-store-boundaries.mjs > deciding exact: imported value alias cannot erase an owner [20.24ms]
+(pass) check-store-boundaries.mjs > deciding exact: enclosing conditional shadow cannot erase an owner [19.11ms]
+(pass) check-store-boundaries.mjs > deciding exact: conditional attribute shadow cannot erase an owner [19.49ms]
+(pass) check-store-boundaries.mjs > deciding 7c: value attribute rejects a non-value binding type [19.10ms]
+(pass) check-store-boundaries.mjs > deciding 7c: value attribute rejects a non-value binding macro_rules! [20.67ms]
+(pass) check-store-boundaries.mjs > deciding exact: conditional macro export keeps its owner [19.63ms]
+(pass) check-store-boundaries.mjs > deciding 1a nonmodule glob direct facts::FactKind::*: fails closed [22.68ms]
+(pass) check-store-boundaries.mjs > deciding 1b nonmodule glob reexport kv::FactKind::*: fails closed [21.47ms]
+(pass) check-store-boundaries.mjs > deciding 4a dead cfg struct facts cannot shadow a module: fails closed [18.58ms]
+(pass) check-store-boundaries.mjs > deciding 4b dead cfg use kv as facts cannot shadow a module: fails closed [20.23ms]
+(pass) check-store-boundaries.mjs > deciding 5 inline directory path is banned: fails closed [20.72ms]
+(pass) check-store-boundaries.mjs > deciding 6 core include import alias is rejected: fails closed [21.68ms]
+(pass) check-store-boundaries.mjs > deciding 6 std include import alias is rejected: fails closed [22.38ms]
+(pass) check-store-boundaries.mjs > deciding 7a escaped module hex path rejects a valid Rust source spelling: fails closed [18.93ms]
+(pass) check-store-boundaries.mjs > deciding 7a escaped include hex path rejects a valid Rust source spelling: fails closed [20.76ms]
+(pass) check-store-boundaries.mjs > deciding 7a escaped serde path is rejected: fails closed [19.64ms]
+(pass) check-store-boundaries.mjs > deciding 7b leading absolute serde path is rejected: fails closed [19.86ms]
+(pass) check-store-boundaries.mjs > deciding 7c bare serde module resolves through a crate glob: fails closed [21.13ms]
+(pass) check-store-boundaries.mjs > deciding 8 macro arguments inspect crate paths but not pub(in): fails closed [19.33ms]
+(pass) check-store-boundaries.mjs > deciding 8 dot-prefixed macro argument retains its crate path: fails closed [19.97ms]
+(pass) check-store-boundaries.mjs > deciding 9 imported exported macro crosses domains: fails closed [20.40ms]
+(pass) check-store-boundaries.mjs > deciding 9 qualified exported macro call crosses domains: fails closed [18.77ms]
+(pass) check-store-boundaries.mjs > deciding 9 macro_use bare call crosses domains: fails closed [21.36ms]
+(pass) check-store-boundaries.mjs > deciding 10 realpath source outside rust is rejected: fails closed [19.23ms]
+(pass) check-store-boundaries.mjs > deciding 7c: local bare deserializer and entity_identities float8 shape remain supported [18.95ms]
+(pass) check-store-boundaries.mjs > deciding 7c: rejects an unresolved bare deserializer path [21.64ms]
+(pass) check-store-boundaries.mjs > deciding 7c: a real default serde attribute remains supported [20.10ms]
+(pass) check-store-boundaries.mjs > deciding prose: should_panic never becomes a dependency [19.12ms]
+(pass) check-store-boundaries.mjs > deciding prose: rename never becomes a dependency [19.14ms]
+(pass) check-store-boundaries.mjs > deciding prose: alias never becomes a dependency [19.49ms]
+(pass) check-store-boundaries.mjs > review 13: keeps both Rust-workflow path filters and the boundary design document [0.17ms]
+(pass) check-store-boundaries.mjs > review 17: bounds the Rust workflow Bun install and store-boundary regression test [0.20ms]
+(pass) check-store-boundaries.mjs > review 14: derives design totals from --edges and keeps exactly three section-four headings [4402.46ms]
+(pass) check-store-boundaries.mjs > exits 2 on a data row with a missing field instead of dropping the module [15.53ms]
+(pass) check-store-boundaries.mjs > prints every row even when the reader of its output is slow [8697.40ms]
+(pass) check-store-boundaries.mjs > blanks comments, strings and char literals but keeps lines and lifetimes [0.33ms]
+(pass) check-store-boundaries.mjs > ban C1.1: bare serde with raw identifier [22.09ms]
+(pass) check-store-boundaries.mjs > ban C1.2: bare serde with whitespace [22.35ms]
+(pass) check-store-boundaries.mjs > ban C1.3: bare serde with comment [21.31ms]
+(pass) check-store-boundaries.mjs > ban C2.1: absolute serde after whitespace [23.07ms]
+(pass) check-store-boundaries.mjs > ban C2.2: absolute serde after comment [22.60ms]
+(pass) check-store-boundaries.mjs > ban C3.1: generated core helper alias facts cannot hide root facts [28.58ms]
+(pass) check-store-boundaries.mjs > ban C3.2: exact local fn dummy alias facts with root glob [27.94ms]
+(pass) check-store-boundaries.mjs > ban C3.3: generated core helper alias store_root cannot hide extern self [25.08ms]
+(pass) check-store-boundaries.mjs > ban C3.4: exact local fn dummy alias store_root with extern self [32.13ms]
+(pass) check-store-boundaries.mjs > ban C4.1: nested empty any under test cannot become a shadow [26.79ms]
+(pass) check-store-boundaries.mjs > ban C5.1: include inc part containing literal path ext [20.39ms]
+(pass) check-store-boundaries.mjs > ban C6.1: dot token relay emits include import then inc invocation [19.66ms]
+(pass) check-store-boundaries.mjs > ban C7.1: dot facts path in macro arguments cannot disappear [20.74ms]
+(pass) check-store-boundaries.mjs > ban C7.2: braced macro pub in argument is not a visibility exclusion [20.27ms]
+(pass) check-store-boundaries.mjs > ban C8.1: inner macro_use exposes a cross domain macro [18.07ms]
+(pass) check-store-boundaries.mjs > ban C8.2: cfg_attr macro_use exposes a cross domain macro [19.39ms]
+(pass) check-store-boundaries.mjs > ban C8.3: core pub crate macro relay retains facts path in macro body [19.01ms]
+(pass) check-store-boundaries.mjs > ban N1.1: explicit kv One resolves enum glob reexport owner [20.19ms]
+(pass) check-store-boundaries.mjs > ban N2.1: generated local submodule dummy alias facts [20.36ms]
+(pass) check-store-boundaries.mjs > ban N2.2: generated local submodule dummy alias store_root [22.26ms]
+(pass) check-store-boundaries.mjs > ban N3b.1: conditional k shadows non glob outer kv alias [18.58ms]
+(pass) check-store-boundaries.mjs > ban N3b.2: conditional root facts item cannot replace real root facts module [19.37ms]
+(pass) check-store-boundaries.mjs > ban N4.1: stringify struct facts is not a binding [20.30ms]
+(pass) check-store-boundaries.mjs > ban N4.2: stringify struct store_root is not a binding [18.48ms]
+(pass) check-store-boundaries.mjs > ban N4.3: stringify mod facts {} is not a binding [20.94ms]
+(pass) check-store-boundaries.mjs > ban N5.1: metavariable macro invocation cannot relay include [19.24ms]
+(pass) check-store-boundaries.mjs > ban N6c.1: skip_serializing_if escaped path string [18.67ms]
+(pass) check-store-boundaries.mjs > ban N6c.2: skip_serializing_if absolute path string [19.85ms]
+(pass) check-store-boundaries.mjs > ban N6c.3: serde bound serialize escaped type text [19.08ms]
+(pass) check-store-boundaries.mjs > ban N6c.4: serde bound serialize absolute type text [20.53ms]
+(pass) check-store-boundaries.mjs > ban N6c.5: serde bound deserialize escaped type text [20.02ms]
+(pass) check-store-boundaries.mjs > ban N6c.6: serde bound deserialize absolute type text [18.79ms]
+(pass) check-store-boundaries.mjs > ban N7.1: mutable reference absolute store_root path [19.09ms]
+(pass) check-store-boundaries.mjs > ban N7.2: return position absolute store_root path [20.15ms]
+(pass) check-store-boundaries.mjs > ban R2a.1: isolated value declaration cannot hide root glob type owner [20.40ms]
+(pass) check-store-boundaries.mjs > ban R2b.1: isolated type declaration cannot hide root glob value path [23.31ms]
+(pass) check-store-boundaries.mjs > ban R4c.1: uninvoked parenthesized macro fake body must not bind struct facts [19.51ms]
+(pass) check-store-boundaries.mjs > ban C3.2b: allowlisted ordinary local dummy alias facts remains supported [20.01ms]
+(pass) check-store-boundaries.mjs > ban C9: both Rust workflow filters include install dependencies [0.18ms]
+(pass) check-store-boundaries.mjs > ban policy: every source include delimiter and alias rejects even without an edge [99.95ms]
+(pass) check-store-boundaries.mjs > ban policy: all macro attribute spellings reject without a dependency edge [95.24ms]
+(pass) check-store-boundaries.mjs > ban policy: macro-generated structs cannot be imported even within an allowed domain [19.14ms]
+(pass) check-store-boundaries.mjs > ban S4: an earlier macro does not turn real pub in visibility into a reference [18.54ms]
+(pass) check-store-boundaries.mjs > ban S5: serde conversion keys use the type namespace [78.57ms]
+(pass) check-store-boundaries.mjs > ban NS2: same-owner type and function flags do not erase a valid callback [40.69ms]
+(pass) check-store-boundaries.mjs > ban N4: qualified macro argument tokens also never bind names [21.68ms]
+(pass) check-store-boundaries.mjs > ban N6c: unresolved bound paths fail closed but core type paths resolve [43.22ms]
+(pass) check-store-boundaries.mjs > ban N3b: conditional non-glob shadow refuses a nonempty predicate too [20.83ms]
+(pass) check-store-boundaries.mjs > final F1-original-core: Generated identifier imported from core is forbidden [17.90ms]
+(pass) check-store-boundaries.mjs > final F1-same-domain: Generated identifier imported from a same-domain sibling is forbidden [19.58ms]
+(pass) check-store-boundaries.mjs > final F1-cross-allowed: Generated identifier prohibition is not bypassed by a valid allowance [17.81ms]
+(pass) check-store-boundaries.mjs > final F2-cross-ordinary: An unrelated uninvoked macro does not taint an allowed ordinary import [16.58ms]
+(pass) check-store-boundaries.mjs > final F2-same-ordinary: An unrelated uninvoked macro does not taint an ordinary same-domain import [17.70ms]
+(pass) check-store-boundaries.mjs > final F2-invoked-unrelated: A generated namesake in a different module does not taint an ordinary import [18.51ms]
+(pass) check-store-boundaries.mjs > final F2-actual-generated: A literal generated definition still cannot be imported [17.50ms]
+(pass) check-store-boundaries.mjs > final F3-pages: Allow macro trait path with helper mapped to pages [17.13ms]
+(pass) check-store-boundaries.mjs > final F3-facts: Reject macro trait path with helper mapped to facts [16.96ms]
+(pass) check-store-boundaries.mjs > final F3-core: Reject macro trait path with helper mapped to core [17.52ms]
+(pass) check-store-boundaries.mjs > final F4-macro-parent: Reject parent-relative module loading emitted by a macro [16.79ms]
+(pass) check-store-boundaries.mjs > final F4-macro-hidden-cross: Reject loader even when its unseen target imports another domain [16.50ms]
+(pass) check-store-boundaries.mjs > final F4-macro-hidden-same: Loader syntax prohibition does not depend on target domain [16.56ms]
+(pass) check-store-boundaries.mjs > final F4-direct-parent: Existing control rejects the same parent-relative loader outside a macro [16.41ms]
+(pass) check-store-boundaries.mjs > final F4-direct-sibling: A direct same-directory module loader remains supported [16.84ms]
+(pass) check-store-boundaries.mjs > final F5-cross-escaped: Reject escaped serde skip_serializing_if nested in cfg_attr [16.56ms]
+(pass) check-store-boundaries.mjs > final F5-same-escaped: Nested serde escaped-path ban also holds for same-domain targets [16.63ms]
+(pass) check-store-boundaries.mjs > final F5-direct-escaped: Existing control rejects the direct escaped serde spelling [19.38ms]
+(pass) check-store-boundaries.mjs > final F5-same-plain: Allow ordinary nested serde same-domain paths [21.56ms]
+(pass) check-store-boundaries.mjs > final F5-cross-plain: Ordinary nested serde cross-domain path still creates an edge [19.24ms]
+(pass) check-store-boundaries.mjs > final META-use-leading-cross: Reject an import whose macro metavariable supplies the path root across domains [21.33ms]
+(pass) check-store-boundaries.mjs > final META-use-leading-same: Macro computed-import syntax ban also applies within one domain [20.68ms]
+(pass) check-store-boundaries.mjs > final META-path-leading-cross: Reject a type path whose macro metavariable supplies the path root [17.11ms]
+(pass) check-store-boundaries.mjs > final META-path-leading-same: Macro computed-path syntax ban also applies within one domain [16.57ms]
+(pass) check-store-boundaries.mjs > final META-use-root-segment: Investigate existing handling of a metavariable in a macro use path [17.42ms]
+(pass) check-store-boundaries.mjs > final META-path-segment: Reject a macro-computed path made from identifier segments [19.79ms]
+(pass) check-store-boundaries.mjs > last F1-unicode-decomposed [17.48ms]
+(pass) check-store-boundaries.mjs > last F1-unicode-precomposed-control [17.09ms]
+(pass) check-store-boundaries.mjs > last F1-unicode-same-domain [16.69ms]
+(pass) check-store-boundaries.mjs > last F1-unicode-module-alias [17.31ms]
+(pass) check-store-boundaries.mjs > last F2-directional-rename [17.04ms]
+(pass) check-store-boundaries.mjs > last F2-directional-rename-all [17.26ms]
+(pass) check-store-boundaries.mjs > last F2-directional-rename-all-fields [17.48ms]
+(pass) check-store-boundaries.mjs > last F2-nested-bound-control [17.02ms]
+(pass) check-store-boundaries.mjs > last F3-unrelated-macro-reexport [18.36ms]
+(pass) check-store-boundaries.mjs > last F3-ordinary-reexport-control [16.78ms]
+(pass) check-store-boundaries.mjs > last F4-generated-glob [16.77ms]
+(pass) check-store-boundaries.mjs > last F4-generated-explicit-control [17.12ms]
+(pass) check-store-boundaries.mjs > last F4-ordinary-glob-control [18.35ms]
+(pass) check-store-boundaries.mjs > last F4-generated-chained-glob [18.27ms]
+(pass) check-store-boundaries.mjs > closing F1-empty-all-serde [17.16ms]
+(pass) check-store-boundaries.mjs > closing F1-empty-any-serde [17.21ms]
+(pass) check-store-boundaries.mjs > closing F1-nonempty-unix-serde-control [16.32ms]
+(pass) check-store-boundaries.mjs > closing F1-empty-all-direct-control [15.99ms]
+(pass) check-store-boundaries.mjs > closing F2-uninvoked-declaration-macro [19.21ms]
+(pass) check-store-boundaries.mjs > closing F2-uninvoked-sibling-scope-macro [20.00ms]
+(pass) check-store-boundaries.mjs > closing F2-ordinary-glob-control [16.37ms]
+(pass) check-store-boundaries.mjs > closing F2-invoked-generated-glob-control [16.36ms]
+(pass) check-store-boundaries.mjs > closing lexical macro: function-local generated items do not taint ordinary module globs [19.05ms]
+(pass) check-store-boundaries.mjs > voice F1-macro-emitted-file-module [17.19ms]
+(pass) check-store-boundaries.mjs > voice F2-qualified-real-derive [17.88ms]
+(pass) check-store-boundaries.mjs > voice F3-parent-macro-child-generated-glob [17.34ms]
+(pass) check-store-boundaries.mjs > voice F4-cfg-feature-serde-default [17.47ms]
+(pass) check-store-boundaries.mjs > voice F5-root-file-test-module [17.04ms]
+(pass) check-store-boundaries.mjs > voice F6-local-macro-literal-serde-path [17.74ms]
+(pass) check-store-boundaries.mjs > voice N1-macro-argument-file-module [17.49ms]
+(pass) check-store-boundaries.mjs > voice G1-mixed-cfg-attr-path [17.21ms]
+(pass) check-store-boundaries.mjs > voice G3-serde-borrow-lifetime [17.39ms]
+(pass) check-store-boundaries.mjs > voice G4-uninvoked-macro-external-glob-name [17.01ms]
+(pass) check-store-boundaries.mjs > voice G4-aliased-macro-generated-import-control [18.25ms]
+(pass) check-store-boundaries.mjs > voice P2-metavariable-file-module [22.08ms]
+(pass) check-store-boundaries.mjs > voice P2-metavariable-file-module-list [16.48ms]
+(pass) check-store-boundaries.mjs > voice P2-macro-generated-reexport [17.26ms]
+(pass) check-store-boundaries.mjs > voice P2-test-macro-rules-before-production-module [17.23ms]
+(pass) check-store-boundaries.mjs > voice P2-test-macro-call-before-production-module [17.94ms]
+(pass) check-store-boundaries.mjs > voice P2-unrelated-function-mentions-unused-macro [17.27ms]
+(pass) check-store-boundaries.mjs > voice P2-inline-module-in-macro-argument [16.60ms]
+(pass) check-store-boundaries.mjs > voice P3-tt-terminated-file-module [17.51ms]
+(pass) check-store-boundaries.mjs > voice P3-tt-semicolon-file-module [16.76ms]
+(pass) check-store-boundaries.mjs > voice P3-tt-block-inline-module [16.68ms]
+(pass) check-store-boundaries.mjs > voice P3-enum-glob-beside-struct [17.38ms]
+(pass) check-store-boundaries.mjs > voice P3-serde-crate-key [18.44ms]
+(pass) check-store-boundaries.mjs > voice P3-macro-argument-reexport [16.97ms]
+(pass) check-store-boundaries.mjs > voice P3-repetition-invoked-include [16.83ms]
+(pass) check-store-boundaries.mjs > voice P3-repetition-invoked-reexport [16.90ms]
+(pass) check-store-boundaries.mjs > voice P3-enum-glob-variant-control [20.06ms]
+(pass) check-store-boundaries.mjs > voice P3-unreached-source-file [16.56ms]
+(pass) check-store-boundaries.mjs > voice P3-inline-module-in-macro-definition [20.27ms]
+(pass) check-store-boundaries.mjs > voice P3-test-path-macro-before-production-module [16.74ms]
+(pass) check-store-boundaries.mjs > voice P4-nonascii-serde-bound [21.39ms]
+(pass) check-store-boundaries.mjs > voice P4-allow-STRING-attribute [21.29ms]
+(pass) check-store-boundaries.mjs > pair n1-file-inner-test [18.37ms]
+(pass) check-store-boundaries.mjs > pair n1-root-inline-inner-test [17.20ms]
+(pass) check-store-boundaries.mjs > pair n1-root-file-inner-test [17.31ms]
+(pass) check-store-boundaries.mjs > pair n2-cfg-split-enum-variants [16.89ms]
+(pass) check-store-boundaries.mjs > pair n3-bound-serialize [16.49ms]
+(pass) check-store-boundaries.mjs > pair n3-bound-debug-plus [16.47ms]
+(pass) check-store-boundaries.mjs > pair n3-bound-deserialize-de [16.78ms]
+(pass) check-store-boundaries.mjs > pair n3-bound-deserialize-owned [16.90ms]
+(pass) check-store-boundaries.mjs > pair n3-bound-assoc-type [16.22ms]
+(pass) check-store-boundaries.mjs > pair n4-from-string [17.86ms]
+(pass) check-store-boundaries.mjs > pair n4-into-string [16.34ms]
+(pass) check-store-boundaries.mjs > pair n4-try-from-into-string [17.62ms]
+(pass) check-store-boundaries.mjs > pair n4-from-option-u32 [17.11ms]
+(pass) check-store-boundaries.mjs > pair n4-from-vec-string [17.29ms]
+(pass) check-store-boundaries.mjs > pair n4-from-u64 [17.70ms]
+(pass) check-store-boundaries.mjs > pair n4-from-imported-external [16.73ms]
+(pass) check-store-boundaries.mjs > pair n4-remote-duration [21.64ms]
+(pass) check-store-boundaries.mjs > pair n4-from-local-generic [21.14ms]
+(pass) check-store-boundaries.mjs > pair n5a-cfg-attr-derive [16.86ms]
+(pass) check-store-boundaries.mjs > pair n5a-cfg-attr-serde [17.12ms]
+(pass) check-store-boundaries.mjs > pair n5b-cfg-attr-lint-root-name [20.09ms]
+(pass) check-store-boundaries.mjs > pair n5b-cfg-root-name [16.93ms]
+(pass) check-store-boundaries.mjs > pair n5c-static-lifetime [17.56ms]
+(pass) check-store-boundaries.mjs > pair n5c-const-pointer [16.85ms]
+(pass) check-store-boundaries.mjs > pair n5d-cfg-inside-cfg-attr [16.53ms]
+(pass) check-store-boundaries.mjs > pair n6-cfg-ident-string [16.97ms]
+(pass) check-store-boundaries.mjs > pair n6-macro-cfg-ident-string [16.53ms]
+(pass) check-store-boundaries.mjs > pair ntrick1-root-macro-super [17.77ms]
+(pass) check-store-boundaries.mjs > pair c1a-thread-local-glob [17.10ms]
+(pass) check-store-boundaries.mjs > pair c1b-assert-root-alias [17.09ms]
+(pass) check-store-boundaries.mjs > pair c1c-macro-body-super-glob [16.89ms]
+(pass) check-store-boundaries.mjs > pair c2-block-path-module-mapped [17.82ms]
+(pass) check-store-boundaries.mjs > pair c2-block-path-module-unmapped [17.40ms]
+(pass) check-store-boundaries.mjs > pair c5-external-reexport [17.88ms]
+(pass) check-store-boundaries.mjs > pair c5-external-glob-scoped [17.23ms]
+(pass) check-store-boundaries.mjs > pair c5-static-mut-name [22.32ms]
+(pass) check-store-boundaries.mjs > pair ctrick1-repetition-include [20.62ms]
+(pass) check-store-boundaries.mjs > pair ctrick2-repetition-path-root [18.34ms]
+(pass) check-store-boundaries.mjs > pair limit6-raw-keyword-module [18.63ms]
+(pass) check-store-boundaries.mjs > pair r341-serde-cfg-name [17.80ms]
+(pass) check-store-boundaries.mjs > pair r366-serde-crate-absolute [16.67ms]
+(pass) check-store-boundaries.mjs > pair r366-serde-crate-cfg-attr [16.90ms]
+(pass) check-store-boundaries.mjs > pair r568-exported-macro-same-domain [17.18ms]
+(pass) check-store-boundaries.mjs > pair r673-root-generated-import [17.52ms]
+(pass) check-store-boundaries.mjs > pair r673-root-generated-glob [17.89ms]
+(pass) check-store-boundaries.mjs > pair macro-use-generated-import [17.04ms]
+(pass) check-store-boundaries.mjs > refuses outside-fifo module source before reading it [20.74ms]
+(pass) check-store-boundaries.mjs > refuses outside-dir module source before reading it [19.88ms]
+(pass) check-store-boundaries.mjs > refuses inside-fifo module source before reading it [20.02ms]
+
+test/rust-engine-store.test.ts:
+(pass) Rust engine on the store > seeded en_US remember guards and insertFact agree without cross-fold expiry [54.56ms]
+(pass) Rust engine on the store > opens a brain, serves a page and config, closes, and finds both after reopening [38.72ms]
+(pass) Rust engine on the store > a second engine on an open brain directory becomes a client of the first, and opens the store once the first closes [47.93ms]
+(pass) Rust engine on the store > a served member on a closed engine refuses engine_closed [28.97ms]
+(pass) Rust engine on the store > the store directory is private (0700) even when the owner socket path is too long to live in it [29.68ms]
+(pass) Rust engine on the store > pages stay in their source: the same slug in two sources is two pages [35.01ms]
+(pass) Rust engine on the store > a stale expectedRevision refuses with PageRevisionConflictError carrying the current revision [32.67ms]
+(pass) Rust engine on the store > an option the store does not keep refuses engine_capability_missing instead of being dropped [28.68ms]
+(pass) Rust engine on the store > excludePrivate on the salience and anomaly reads hides a private page the plain read returns [59.76ms]
+(pass) Rust engine on the store > excludePrivate refuses for a caller whose member identity changes the page policy PGLite renders [31.80ms]
+(pass) Rust engine on the store > a chunk vector of the wrong width is refused, and writes nothing [31.93ms]
+(pass) Rust engine on the store > a chunk that carries an image vector refuses chunks, and writes nothing [38.16ms]
+(pass) Rust engine on the store > getStats and getHealth refuse a brain whose config selects another embedding column [41.15ms]
+(pass) Rust engine on the store > raw data and files cross the binding as PGLite returns them [34.94ms]
+(pass) Rust engine on the store > a brain on a partial capability set reports exactly what the store serves [25.40ms]
+(pass) Rust store take bindings > a take or proposal id or row number that is not a whole number refuses invalid_argument instead of wrapping [25.52ms]
+(pass) Rust store members > every served member is a row of the member table, and a served capability needs all of its members [2.16ms]
+(pass) Rust store members > revertToVersion turns the store's page_body_segmented refusal into PGLite's segmentedRevertRefusal [0.38ms]
+(pass) Rust store page codec > a segmented shell page keeps a null content_hash and guards its body like PGLite rowToPage [0.31ms]
+(pass) Rust store page codec > an inline page reads its body and content_hash unchanged [0.06ms]
+
+test/rust-init-db-only.serial.test.ts:
+(pass) gbrain init --rust is the database-only init on the Rust engine > pglite --db-only (the reference) [3634.65ms]
+(pass) gbrain init --rust is the database-only init on the Rust engine > postgres --db-only equals the reference [1989.42ms]
+(pass) gbrain init --rust is the database-only init on the Rust engine > rust: the same receipt and sources, the engine and store path aside [2070.16ms]
+(pass) gbrain init --rust is the database-only init on the Rust engine > rust with --content-root or --git is refused by name, and no brain is created [978.63ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.73ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.51ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.08ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.10ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.48ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.05ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.04ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.26ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.05ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.23ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.06ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.04ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.69ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.56ms]
+
+test/takes-horizon-lookup-snapshot.test.ts:
+  Setting up brain schema (v350)...
+(pass) takes horizon set|clear resolve the live page and its take in one statement > set: a page renamed away and a take added at the row between the lookups is no take at the typed slug [28.61ms]
+(pass) takes horizon set|clear resolve the live page and its take in one statement > clear: a page renamed away and a take added at the row between the lookups is no take at the typed slug [9.81ms]
+
+test/shadow-follow-producer.test.ts:
+  Setting up brain schema (v350)...
+(pass) committed writes publish once after commit > a transaction publishes one batch with the rows and tables its writes touched [138.32ms]
+(pass) committed writes publish once after commit > a transaction whose writes need no pre-read keeps its row items [68.16ms]
+(pass) committed writes publish once after commit > a standalone write publishes right after it resolves; seq rises by one [66.11ms]
+(pass) committed writes publish once after commit > deletePage is sent at once, reads nothing and names the deleted page by its selector (the follower rechecks pages: the selector is not its key) [66.86ms]
+(pass) committed writes publish once after commit > removeTag names the removed tag row after the call (a delete) and still names the page row [58.61ms]
+(pass) committed writes publish once after commit > addTag resolves its page id after the call: the row item names the page the call wrote to [54.47ms]
+(pass) committed writes publish once after commit > a write that touches nothing the follower copies publishes nothing [40.44ms]
+(pass) rollbacks publish nothing > a rolled-back transaction publishes nothing [65.78ms]
+(pass) rollbacks publish nothing > a rolled-back savepoint inside a committed transaction publishes only the outer writes [57.64ms]
+(pass) rollbacks publish nothing > a committed savepoint merges into the outer batch [52.26ms]
+(pass) rollbacks publish nothing > a rejected standalone write publishes the relation-level answer and rethrows the original error [46.03ms]
+(pass) raw SQL and unmapped writes > executeRaw publishes the tables the statement writes, and nothing for a SELECT [44.08ms]
+(pass) raw SQL and unmapped writes > raw SQL inside a transaction publishes with the commit, not before [42.79ms]
+(pass) raw SQL and unmapped writes > raw SQL on a reserved connection publishes when the callback ends [44.07ms]
+(pass) raw SQL and unmapped writes > a migration publishes an invalid item [43.94ms]
+(pass) raw SQL and unmapped writes > onCheckout publishes nothing, and an unlisted member beside it still publishes unmapped_write [40.49ms]
+(pass) raw SQL and unmapped writes > a write member missing from the map publishes unmapped_write [42.62ms]
+(pass) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [50.75ms]
+(pass) persistence-journal bookkeeping > onCheckout, which every Postgres serve start calls to add a pool listener, publishes nothing [44.26ms]
+(pass) persistence-journal bookkeeping > each listed member publishes the tables its statements write as relation items, and the lock-only ones nothing [41.20ms]
+(pass) persistence-journal bookkeeping > a listed member whose statements write a page, link, chunk, alias or tag table makes that relation dirty; one the parser cannot read is invalid [40.48ms]
+(pass) persistence-journal bookkeeping > a real page, link, chunk, alias and tag write still publishes its rows [78.53ms]
+(pass) the shadow never changes what the caller sees > shadow off runs no pre-read and publishes nothing [59.98ms]
+(pass) the shadow never changes what the caller sees > a failing page-id read becomes a relation-level item and the write still succeeds [49.93ms]
+(pass) the shadow never changes what the caller sees > a sink that throws does not fail the write [44.41ms]
+(pass) invalidation items and lines > mergeItems drops duplicates, unions before_keys and lets a relation item stand for its rows [39.31ms]
+(pass) a failed pre-read > does not abort the transaction around it [50.93ms]
+(pass) a failed pre-read > does not undo sibling writes of the transaction that were in flight around it [121.28ms]
+(pass) a failed pre-read > a pre-read waits for a running nested transaction, whose own followed write never waits for it: both commit with no stall [99.88ms]
+(pass) a failed pre-read > a callback that throws at once rolls back the write its pre-read held [567.23ms]
+(pass) a failed pre-read > with write sampling on too, a call the sampler held does not wait for itself when it is let go [65.92ms]
+(pass) a failed pre-read > a followed write the callback did not await is sent before the COMMIT and commits [58.17ms]
+(pass) a failed pre-read > followed writes inside a nested transaction stay in its savepoint and never wait on it [48.64ms]
+(pass) a failed pre-read > writes keep their submission order beside a running nested transaction [131.77ms]
+(pass) a failed pre-read > a driver-handle write survives a failed shadow pre-read and reaches the follower [124.98ms]
+(pass) a failed pre-read > a write sent with the transaction handle's tagged template reaches the follower [61.21ms]
+(pass) a failed pre-read > a nested transaction beside held outer calls commits what it commits with shadow off (a nested rollback, a later outer write) [368.13ms]
+(pass) a failed pre-read > a call held behind a slow pre-read is rolled back with its transaction when the callback fails [411.97ms]
+(pass) a failed pre-read > a write sent while a nested transaction runs is not undone by that nested rollback [107.43ms]
+(pass) a failed pre-read > a call held behind a pre-read keeps its own caller's context (a stored legacy slug spelling) [83.85ms]
+(pass) a failed pre-read > a nested transaction already awaited does not make the next followed write busy [64.41ms]
+(pass) raw SQL write targets > insert [44.20ms]
+(pass) raw SQL write targets > insert with conflict update [46.48ms]
+(pass) raw SQL write targets > update [43.40ms]
+(pass) raw SQL write targets > delete [40.54ms]
+(pass) raw SQL write targets > merge [48.38ms]
+(pass) raw SQL write targets > truncate list [50.48ms]
+(pass) raw SQL write targets > data-modifying CTE [43.01ms]
+(pass) raw SQL write targets > quoted identifier [41.29ms]
+(pass) raw SQL write targets > schema-qualified public [46.00ms]
+(pass) raw SQL write targets > schema-qualified other [45.59ms]
+(pass) raw SQL write targets > two statements [45.76ms]
+(pass) raw SQL write targets > keyword inside a string and a comment [45.89ms]
+(pass) raw SQL write targets > dollar-quoted text [44.72ms]
+(pass) raw SQL write targets > comment markers inside a string [42.39ms]
+(pass) raw SQL write targets > block comment marker inside a string [42.20ms]
+(pass) raw SQL write targets > doubled quote inside a string [43.35ms]
+(pass) raw SQL write targets > backslash escape in an E string [41.32ms]
+(pass) raw SQL write targets > a backslash is plain in a normal string [40.36ms]
+(pass) raw SQL write targets > dollar quote with a tag around a comment marker [43.57ms]
+(pass) raw SQL write targets > a $1 parameter is not a dollar quote [41.29ms]
+(pass) raw SQL write targets > nested block comment [40.32ms]
+(pass) raw SQL write targets > comment marker inside a quoted name [42.83ms]
+(pass) raw SQL write targets > unterminated string [41.59ms]
+(pass) raw SQL write targets > unterminated block comment [39.91ms]
+(pass) raw SQL write targets > unterminated dollar quote [40.41ms]
+(pass) raw SQL write targets > unterminated quoted name [40.48ms]
+(pass) raw SQL write targets > plain select [44.15ms]
+(pass) raw SQL write targets > select for update [45.28ms]
+(pass) raw SQL write targets > select for no key update [99.25ms]
+(pass) raw SQL write targets > share update exclusive lock [45.89ms]
+(pass) raw SQL write targets > share update exclusive lock, then a write [42.41ms]
+(pass) raw SQL write targets > transaction control [41.04ms]
+(pass) raw SQL write targets > ddl create [46.23ms]
+(pass) raw SQL write targets > ddl alter [41.90ms]
+(pass) raw SQL write targets > ddl drop [41.65ms]
+(pass) raw SQL write targets > truncate cascade [41.50ms]
+(pass) raw SQL write targets > select into [48.74ms]
+(pass) raw SQL write targets > call [42.50ms]
+(pass) raw SQL write targets > copy [41.25ms]
+(pass) selectors match the real schema > every selector column and key column the write map uses exists on its relation [45.28ms]
+(pass) selectors match the real schema > members that delete rows run no read before their call and mark each relation they delete from [130.71ms]
+(pass) members that write more than their arguments name > a rename also reports the page versions, facts, withdrawals, page aliases and owner marks it rewrites [83.27ms]
+(pass) members that write more than their arguments name > the writers N3 added report the rows they touch: open loops, a page timeline, a source path [65.55ms]
+(pass) members that write more than their arguments name > the decide store members report the relation each one writes [48.73ms]
+(pass) members that write more than their arguments name > deleting pages also reports the owner marks and the slug stores it scrubs [66.87ms]
+(pass) write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [45.87ms]
+(pass) write map coverage > C1a registers six read-only members and thirteen unmapped writers [46.05ms]
+(pass) write map coverage > the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only [43.20ms]
+(pass) write map coverage > every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres) [44.94ms]
+(pass) write map coverage > a mapped member is never also ignored, and a map entry with no plan says which tables it writes [42.33ms]
+
+test/mcp-backup-nag.serial.test.ts:
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > warn cache + transport 'stdio' → extra block once per process; content[0] untouched [40.79ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport 'http' + warn cache → NO block (stdio-only notice); a later stdio call still gets it [5.75ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > transport UNSET + warn cache → NO block (fail-closed) [2.63ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > aggregate block never leaks local paths or source ids [2.56ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > ok cache → no backup block [2.61ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) maybeAttachBackupNotice (stdio aggregate block) > absent cache → no backup block [4.26ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > GBRAIN_BACKUP_CHECK=0 kill switch silences a warn cache [2.33ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > opts.remote:false (local gbrain call) → no backup block even with warn cache on stdio [1.68ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > hourly latch: an ok-cache consult blinds a warn cache written moments later, until reset [6.47ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) maybeAttachBackupNotice (stdio aggregate block) > nag-gate integration: one shown block records an mcp entry + global_shown_count 1 [2.58ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport 'http' NEVER computes: cache stays absent, sources query never issued [302.69ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+(pass) stdio-gated refresher (TRUST PIN) > transport UNSET is fail-closed: no compute, no sources query [304.18ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) stdio-gated refresher (TRUST PIN) > transport 'stdio' kicks the in-process refresher: absent cache gets computed + persisted [5.17ms]
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE unknown); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) stdio-gated refresher (TRUST PIN) > attempt floor arms on the fresh-cache no-op path: a deleted cache is NOT recomputed within the hour [413.90ms]
+
+test/part7-track2-write-classification.test.ts:
+(pass) all 33 converted members retain explicit read or fail-closed write classification [0.19ms]
+
+test/link-temporal-evidence.test.ts:
+(pass) dated timeline cues > left X to join Y dates both relationships [0.40ms]
+(pass) dated timeline cues > a cue never creates a relationship the page does not assert [0.09ms]
+(pass) dated timeline cues > leaving employment does not end an advisory relationship [0.19ms]
+(pass) dated timeline cues > advisory cues date advises [0.08ms]
+(pass) dated timeline cues > a meeting with a former employer is not a start [0.07ms]
+(pass) dated timeline cues > bare wikilinks resolve against asserted targets [0.13ms]
+(pass) dated timeline cues > event relations get their dated occurrence [0.22ms]
+(pass) dated timeline cues > fenced code is ignored [0.10ms]
+(pass) explicit grammar > Ended works_at needs no positive assertion on the page [0.15ms]
+(pass) explicit grammar > dream-labelled lines carry producer dream [0.15ms]
+(pass) explicit grammar > unusable explicit lines are reported, not silent [0.11ms]
+(pass) frontmatter since/until > relationship objects with since and until [0.39ms]
+(pass) frontmatter since/until > targets sharing a slug prefix: each object dates only its exact target when several match [0.30ms]
+(pass) frontmatter since/until > a single prefix match still dates its target; two prefix-only matches date nothing [0.12ms]
+(pass) assertion tense > past-tense mention only → past [0.07ms]
+(pass) assertion tense > present beats past on the same page [0.04ms]
+(pass) assertion tense > plain present mention → present [0.03ms]
+(pass) assertion tense > timeline lines do not set tense [0.05ms]
+(pass) normalizeLinkTarget [0.03ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > investing, meeting and event lines never start or end employment [0.12ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > a qualified reference is about something of the organization, not the organization [0.04ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > an advisory board possessive starts and ends advises [0.12ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > moved from / left A to / for B ends A and starts B, for the relation that ended only [0.15ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > wider join and leave verbs [0.25ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > "Started at [X]" is prose, not the explicit grammar; a snake_case token still is [0.10ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > present perfect and promotions read as present; plain past tense reads as past [0.14ms]
+(pass) conservative cues (only a cue that governs the relationship moves it) > frontmatter dates stored as UTC-midnight timestamps [0.12ms]
+
+test/link-temporal-put-page.test.ts:
+  Setting up brain schema (v350)...
+(pass) put_page derives temporal evidence > timeline cues close the old employer and open the new one [514.65ms]
+(pass) put_page derives temporal evidence > past-tense prose marks the assertion past and the relationship ended (date unknown) [322.00ms]
+(pass) put_page derives temporal evidence > an explicit closure line survives deleting the stale sentence, and editing it away reopens [502.30ms]
+
+test/link-temporal-reads.test.ts:
+  Setting up brain schema (v350)...
+(pass) get_links / get_backlinks > default returns live relationships with status and dates; notice names the history call [21.25ms]
+(pass) get_links / get_backlinks > status all, ended, as_of and during [54.87ms]
+(pass) get_links / get_backlinks > invalid temporal params are rejected with guidance [0.32ms]
+(pass) get_links / get_backlinks > graph.edge_validity off returns every edge as before [3.32ms]
+(pass) traverse_graph > walks live relationships by default, history with status all, the past with as_of [17.18ms]
+(pass) entity cards and context_pack text > card keeps every edge with status, live first, and carries the relationship note [36.31ms]
+(pass) relationship note on ambient and compiled context > one batched loader; ambient synopses and compiled entries carry the note, world scope only [129.80ms]
+(pass) relational search arm > present tense asks for live relationships; "former" asks for ended ones [19.97ms]
+(pass) add_link valid_from / valid_until > dated manual edges close and reopen; invalid dates are rejected [155.92ms]
+
+test/link-effective.test.ts:
+  Setting up brain schema (v350)...
+(pass) line_grammar.effective_ranges > turned off: a range is parsed but nothing is stored [133.80ms]
+(pass) line_grammar.effective_ranges > on by default: an ended range hides the edge from default reads; as_of finds it [116.56ms]
+(pass) line_grammar.effective_ranges > editing the range replaces the stored transitions [168.35ms]
+(pass) line_grammar.effective_ranges > turning the flag off drops the stored ranges on the next extraction [125.80ms]
+(pass) inlineTransitions > an event type stores its start and reports the end [0.22ms]
+(pass) inlineTransitions > a link the page does not store with the line type, or a reference type, stores nothing [0.11ms]
+
+test/derived-link-reconciliation.test.ts:
+  Setting up brain schema (v350)...
+(pass) derived link reconciliation (pglite) > reversed basename attendance requires the same origin, revision and person guards as Markdown attendance [97.70ms]
+(pass) derived link reconciliation (pglite) > retained frontmatter identities update and clear evidence metadata [91.52ms]
+(pass) derived link reconciliation (pglite) > preserving replacement rolls back deleted and updated evidence when insertion fails [43.92ms]
+(pass) derived link reconciliation (pglite) > full-source scans resolve new targets and retype unchanged origins without N+1 target reads [70.25ms]
+(pass) derived link reconciliation (pglite) > Markdown replacement keeps the same edge identity as legacy batch writers [14.96ms]
+(pass) derived link reconciliation (pglite) > an unrecognized link producer is named in the rejection [6.63ms]
+(pass) derived link reconciliation (pglite) > owner replacement removes old derived edges, preserves manual rows, and is replay-safe [37.56ms]
+(pass) derived link reconciliation (pglite) > profile meeting direction has no inverse edge and decisions never become attendees [21.69ms]
+(pass) derived link reconciliation (pglite) > duplicate slugs never borrow target types or origins from another source [21.02ms]
+(pass) derived link reconciliation (pglite) > explicit same-source frontmatter qualifications resolve without permitting foreign fallback [19.62ms]
+(pass) derived link reconciliation (pglite) > inspection and reconciliation agree on aliases, basenames, ambiguity and unsupported bare Markdown [190.05ms]
+(pass) derived link reconciliation (pglite) > failed insert rolls back deletion and returns failure without a freshness stamp [20.39ms]
+(pass) derived link reconciliation (pglite) > origin revision and target revision changes refuse replacement [20.21ms]
+(pass) derived link reconciliation (pglite) > a missing endpoint cannot silently delete the previously consistent graph [17.37ms]
+(pass) derived link reconciliation (pglite) > unattributable frontmatter fails closed; legacy outgoing markdown is safely replaced [17.55ms]
+(pass) derived link reconciliation (pglite) > incoming derived rows belong to their origin, not their from-page [20.45ms]
+(pass) derived link reconciliation (pglite) > bounded resume commits only successful origins and rejects recreated sources [17.30ms]
+(pass) derived link reconciliation (pglite) > bounded cursors use one ordering for punctuation and Unicode on both engines [25.25ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) derived link reconciliation (postgres) > reversed basename attendance requires the same origin, revision and person guards as Markdown attendance [83.23ms]
+(pass) derived link reconciliation (postgres) > retained frontmatter identities update and clear evidence metadata [65.61ms]
+(pass) derived link reconciliation (postgres) > preserving replacement rolls back deleted and updated evidence when insertion fails [24.01ms]
+(pass) derived link reconciliation (postgres) > full-source scans resolve new targets and retype unchanged origins without N+1 target reads [112.63ms]
+(pass) derived link reconciliation (postgres) > Markdown replacement keeps the same edge identity as legacy batch writers [20.35ms]
+(pass) derived link reconciliation (postgres) > an unrecognized link producer is named in the rejection [6.61ms]
+(pass) derived link reconciliation (postgres) > owner replacement removes old derived edges, preserves manual rows, and is replay-safe [72.55ms]
+(pass) derived link reconciliation (postgres) > profile meeting direction has no inverse edge and decisions never become attendees [55.65ms]
+(pass) derived link reconciliation (postgres) > duplicate slugs never borrow target types or origins from another source [50.66ms]
+(pass) derived link reconciliation (postgres) > explicit same-source frontmatter qualifications resolve without permitting foreign fallback [37.45ms]
+(pass) derived link reconciliation (postgres) > inspection and reconciliation agree on aliases, basenames, ambiguity and unsupported bare Markdown [142.80ms]
+(pass) derived link reconciliation (postgres) > failed insert rolls back deletion and returns failure without a freshness stamp [24.45ms]
+(pass) derived link reconciliation (postgres) > origin revision and target revision changes refuse replacement [33.74ms]
+(pass) derived link reconciliation (postgres) > a missing endpoint cannot silently delete the previously consistent graph [16.88ms]
+(pass) derived link reconciliation (postgres) > unattributable frontmatter fails closed; legacy outgoing markdown is safely replaced [14.62ms]
+(pass) derived link reconciliation (postgres) > incoming derived rows belong to their origin, not their from-page [30.82ms]
+(pass) derived link reconciliation (postgres) > bounded resume commits only successful origins and rejects recreated sources [17.00ms]
+(pass) derived link reconciliation (postgres) > bounded cursors use one ordering for punctuation and Unicode on both engines [29.45ms]
+
+test/whois.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois matches exactly, ignoring case, accents, width and quotes > unaccented query, accented title [147.11ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > accented query, unaccented title [99.05ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > upper case [105.18ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > mixed case [113.67ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > full-width forms and an ideographic space [116.45ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > surrounding quotes and whitespace [104.90ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > typographic quotes [99.42ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > decomposed accent in the query [97.52ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > stroke letter [100.02ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: frontmatter email, query in another case [113.20ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: second address of an emails list [105.61ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: angle brackets around the address [109.60ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > email: mixed-case stored address declared as an alias (contact shape) [99.73ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > a declared alias matches and is labeled alias; titles rank before aliases; ambiguity is explicit [100.95ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > an email match ranks before an alias holding the same address [101.19ms]
+(pass) whois matches exactly, ignoring case, accents, width and quotes > source_id narrows the lookup to one source [107.34ms]
+(pass) whois never matches a near name > short given name: explicit empty result, not an error [106.54ms]
+(pass) whois never matches a near name > nickname: explicit empty result, not an error [100.83ms]
+(pass) whois never matches a near name > typo: explicit empty result, not an error [96.20ms]
+(pass) whois never matches a near name > surname alone: explicit empty result, not an error [96.92ms]
+(pass) whois never matches a near name > given name alone: explicit empty result, not an error [98.96ms]
+(pass) whois never matches a near name > reordered name: explicit empty result, not an error [93.82ms]
+(pass) whois never matches a near name > first word of a title: explicit empty result, not an error [98.25ms]
+(pass) whois never matches a near name > the slug basename but not the title: explicit empty result, not an error [98.65ms]
+(pass) whois never matches a near name > different address: explicit empty result, not an error [102.52ms]
+(pass) whois never matches a near name > address local part only: explicit empty result, not an error [175.59ms]
+(pass) whois never matches a near name > a page whose body or longer title mentions the name is not a match [109.68ms]
+(pass) whois type filter > defaults to the schema pack entity types; types widens or narrows it [104.44ms]
+(pass) whois type filter > invalid parameters are refused [95.44ms]
+(pass) whois candidate read > every probe is served by an index: no sequential scan of pages or page_aliases [1369.69ms]
+(pass) whois read safety > a local caller sees every live page; deleted pages and archived sources never match [282.74ms]
+(pass) whois read safety > a remote caller never sees a page in an ungranted source [152.68ms]
+(pass) whois read safety > a remote caller never sees a private or quarantined page, by email, title or alias [120.23ms]
+
+test/whois-phone.test.ts:
+  Setting up brain schema (v350)...
+(pass) whois by phone > +1 555 555 0100 finds the page holding the same number [160.87ms]
+(pass) whois by phone > 555-555-0100 finds the page holding the same number [72.83ms]
+(pass) whois by phone > (555) 555-0100 finds the page holding the same number [69.80ms]
+(pass) whois by phone > 15555550100 finds the page holding the same number [66.41ms]
+(pass) whois by phone > +15555550100 finds the page holding the same number [68.77ms]
+(pass) whois by phone > 001 555 555 0100 finds the page holding the same number [71.15ms]
+(pass) whois by phone > every value of a phones list matches, and a number with its own country code matches across formats [79.57ms]
+(pass) whois by phone > two pages with the number are ambiguous [69.67ms]
+(pass) whois by phone > quoted phone query "+1 555 555 0100" classifies as phone and matches (#11113) [64.17ms]
+(pass) whois by phone > quoted phone query '+1 555 555 0100' classifies as phone and matches (#11113) [71.05ms]
+(pass) whois by phone > quoted phone query "(555) 555-0100" classifies as phone and matches (#11113) [67.52ms]
+(pass) whois by phone > quoted phone query “+1 555 555 0100” classifies as phone and matches (#11113) [68.32ms]
+(pass) whois by phone > quoted phone query «+1 555 555 0100» classifies as phone and matches (#11113) [67.70ms]
+(pass) whois by phone > quoted phone query   "555-555-0100"   classifies as phone and matches (#11113) [66.74ms]
+(pass) whois by phone > quoted non-phone name stays a name query and quoted partial phone does not match (#11113) [78.13ms]
+(pass) whois by phone > a partial number, the last digits or a different number never match [80.13ms]
+(pass) whois by phone > a remote caller never sees a private page or an ungranted source by phone [78.64ms]
+
+test/rank-entities.test.ts:
+  Setting up brain schema (v350)...
+(pass) rank_entities counting > ranks by inbound edges with deterministic ties, folding a redirect stub without double counting [161.29ms]
+(pass) rank_entities counting > direction out and both pick the ranking key [114.96ms]
+(pass) rank_entities counting > type filter, link_type filter and include_mentions [148.60ms]
+(pass) rank_entities counting > default types come from the schema pack entity types [107.14ms]
+(pass) rank_entities counting > self-links and links to or from deleted pages do not count [133.62ms]
+(pass) rank_entities counting > an edge that folds into a self-link is dropped [126.58ms]
+(pass) rank_entities counting > the same slug in two sources stays two rows; a stub folds only within its own source [132.51ms]
+(pass) rank_entities counting > limit caps rows after folding [124.81ms]
+(pass) rank_entities counting > coverage says when link extraction is behind [133.68ms]
+(pass) rank_entities remote visibility > private pages, private-origin links, quarantined pages and foreign-source pages change no remote counts, rows or folded entries [307.38ms]
+(pass) rank_entities remote visibility > a stub whose target is hidden stays unfolded remotely and never names the target [140.16ms]
+(pass) rank_entities remote visibility > remote coverage reports a state without page counts [135.48ms]
+(pass) rank_entities remote visibility > pages the caller cannot read change local coverage and leave remote coverage current [357.12ms]
+(pass) rank_entities remote visibility > a source outside the grant answers not_found [98.34ms]
+(pass) rank_entities parameter validation > rejects direction="sideways" with a corrected example [89.96ms]
+(pass) rank_entities parameter validation > rejects types="person" with a corrected example [98.86ms]
+(pass) rank_entities parameter validation > rejects types=[] with a corrected example [92.49ms]
+(pass) rank_entities parameter validation > rejects types=["person'; DROP TABLE links; --"] with a corrected example [114.75ms]
+(pass) rank_entities parameter validation > rejects link_type="x' OR '1'='1" with a corrected example [94.32ms]
+(pass) rank_entities parameter validation > rejects link_type="amends" with a corrected example [93.68ms]
+(pass) rank_entities parameter validation > rejects include_mentions="yes" with a corrected example [96.18ms]
+(pass) rank_entities parameter validation > rejects limit=0 with a corrected example [95.14ms]
+(pass) rank_entities parameter validation > rejects limit=101 with a corrected example [98.08ms]
+(pass) rank_entities parameter validation > rejects limit=2.5 with a corrected example [91.43ms]
+(pass) rank_entities parameter validation > rejects limit="10" with a corrected example [94.81ms]
+(pass) rank_entities parameter validation > rejects source_id="" with a corrected example [96.21ms]
+(pass) rank_entities parameter validation > the links table survives an injection-shaped type [92.54ms]
+(pass) rank_entities possible duplicates > a title-prefixed duplicate is listed, never folded [77.79ms]
+(pass) rank_entities possible duplicates > a private duplicate is not named to a remote caller [94.57ms]
+
+test/owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner identity (pglite, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [34.50ms]
+(pass) owner identity (pglite, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [33.61ms]
+(pass) owner identity (pglite, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [12.62ms]
+(pass) owner identity (pglite, repo-less) > an owner member falls back to its own member page and carries its email and links [11.77ms]
+(pass) owner identity (pglite, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [9.05ms]
+(pass) owner identity (pglite, repo-less) > an identifier two members claim counts for neither [14.60ms]
+(pass) owner identity (pglite, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [12.63ms]
+(pass) owner identity (pglite, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [12.83ms]
+(pass) owner identity (pglite, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [11.56ms]
+(pass) owner identity (pglite, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [8.90ms]
+(pass) owner identity (pglite, repo-less) > the owner picture follows edits at once (no cache) [5.71ms]
+(pass) owner identity (pglite, repo-less) > setMemberEmail on the owner adds the identifier [5.16ms]
+(pass) owner identity (pglite, repo-less) > an account stored with capitals still proves the page that spells it the same way [5.21ms]
+(pass) owner identity (pglite, repo-less) > pages titled like the owner email never crowd out the pages that carry it [88.07ms]
+(pass) owner identity (pglite, repo-less) > an unloadable schema pack is reported, not answered silently [19.54ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner identity (postgres, repo-less) > a personal brain with no members: the Google account proves the owner page by its email [35.35ms]
+(pass) owner identity (postgres, repo-less) > a name alone never proves the owner: a same-name page without the email is not chosen [22.17ms]
+(pass) owner identity (postgres, repo-less) > no identifiers at all: the reserved page, with nothing to conflict [7.12ms]
+(pass) owner identity (postgres, repo-less) > an owner member falls back to its own member page and carries its email and links [11.04ms]
+(pass) owner identity (postgres, repo-less) > a company brain: an unbound mailbox is nobody's, and a bound one belongs only to its member [14.33ms]
+(pass) owner identity (postgres, repo-less) > an identifier two members claim counts for neither [12.70ms]
+(pass) owner identity (postgres, repo-less) > several pages carrying an owner email all count as the owner, and the entity falls back with no conflict [7.79ms]
+(pass) owner identity (postgres, repo-less) > an owner member whose email sits on directory pages and a contact card: the member page, no one picks [30.08ms]
+(pass) owner identity (postgres, repo-less) > connector-built copies of the owner card beside a curated page: the curated page is the owner page [11.30ms]
+(pass) owner identity (postgres, repo-less) > only connector-built copies carry the owner email: the member page, no one picks [9.84ms]
+(pass) owner identity (postgres, repo-less) > the owner picture follows edits at once (no cache) [7.69ms]
+(pass) owner identity (postgres, repo-less) > setMemberEmail on the owner adds the identifier [7.94ms]
+(pass) owner identity (postgres, repo-less) > an account stored with capitals still proves the page that spells it the same way [5.90ms]
+(pass) owner identity (postgres, repo-less) > pages titled like the owner email never crowd out the pages that carry it [99.38ms]
+(pass) owner identity (postgres, repo-less) > an unloadable schema pack is reported, not answered silently [18.22ms]
+
+test/owner-identity-gst5200.test.ts:
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > detached hook with empty ancestry classifies inherited CODEX_THREAD_ID (!== sessionId) as agent-launched/detected [0.22ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > genuine top-level owner sessions remain owner: unset CODEX_THREAD_ID, self-matching CODEX_THREAD_ID, interactive harness, and remote-control host [0.33ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > deep truncated headless ancestry (codex exec with no launcher within max depth) still detects via inherited CODEX_THREAD_ID [0.05ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > GBRAIN_SESSION_AGENT precedence and speaker_owner_override_detected note with CODEX_THREAD_ID [0.47ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > end-to-end hook session-end --harness codex writes agent-launched/detected sidecar when detached (empty ancestry) with CODEX_THREAD_ID, and no sidecar for top-level owner [6.98ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > detached legacy SessionEnd hook (no GBRAIN_HOOK_ANCESTRY) still detects Codex worker via CODEX_THREAD_ID while keeping top-level owner as owner [809.12ms]
+(pass) GST-5200 Defect 1: CODEX_THREAD_ID worker fallback & cwd .env quarantine > cwd .env spoof of CODEX_THREAD_ID is quarantined, while real inherited CODEX_THREAD_ID is preserved when .env omits it [1.00ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page: attributed_to="user" + null or generic self-ref binds to people/<owner>, while third parties and unresolved entities stay untouched [256.91ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page where owner.label did NOT speak in the window: attributed_to="user" + null/self-ref does NOT bind to owner [106.49ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > unmarked page (gbrain capture meeting / recorder_label_absorbs): 100% fail-closed, never binds attributed_to="user" to owner [75.01ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > brain with no owner member and no owner person page configured falls back safely to memory/owner on marked pages and null on unmarked pages [97.43ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted page with Gmail-style owner.label: binds cleanly whether or not a person page exists [109.44ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > withdrawn owner claim is not resurrected when attributed_to="user" + null binds to people/<owner> [109.13ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > third-party claim withdrawn under Bob Example does not fall through and bind onto owner [117.37ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound [63.08ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > when facts.entity_inference is off, null-entity fallback stays disabled and a withdrawn owner claim with generic self-ref is not resurrected [87.19ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > re-extraction with --force preserves a prior free-relinked third-party entity under lock even when another page holds an unparented copy [62.62ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > export_user ChatGPT/Claude transcripts with User and Assistant turns bind user-attributed owner facts [58.37ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > owner-fallback rows are never marked exact for slot tagging so subjectless user statements cannot overwrite owner profile slots [76.64ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented append never copies an active relink from another window and never lets an older expired relink override a newer active row [54.12ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > keep-quiet private owner withdrawal never widens to world and never resurrects when facts.entity_inference is off [104.91ms]
+(pass) [pglite] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented move A -> B with A also in replace does not transfer moved-and-retained relink to fresh A or C [43.38ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page: attributed_to="user" + null or generic self-ref binds to people/<owner>, while third parties and unresolved entities stay untouched [210.32ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted speaker_owner page where owner.label did NOT speak in the window: attributed_to="user" + null/self-ref does NOT bind to owner [99.00ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > unmarked page (gbrain capture meeting / recorder_label_absorbs): 100% fail-closed, never binds attributed_to="user" to owner [125.22ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > brain with no owner member and no owner person page configured falls back safely to memory/owner on marked pages and null on unmarked pages [147.40ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > trusted page with Gmail-style owner.label: binds cleanly whether or not a person page exists [116.60ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > withdrawn owner claim is not resurrected when attributed_to="user" + null binds to people/<owner> [129.80ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > third-party claim withdrawn under Bob Example does not fall through and bind onto owner [175.46ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound [79.40ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > when facts.entity_inference is off, null-entity fallback stays disabled and a withdrawn owner claim with generic self-ref is not resurrected [115.35ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > re-extraction with --force preserves a prior free-relinked third-party entity under lock even when another page holds an unparented copy [80.08ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > export_user ChatGPT/Claude transcripts with User and Assistant turns bind user-attributed owner facts [65.79ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > owner-fallback rows are never marked exact for slot tagging so subjectless user statements cannot overwrite owner profile slots [122.53ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented append never copies an active relink from another window and never lets an older expired relink override a newer active row [105.07ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > keep-quiet private owner withdrawal never widens to world and never resurrects when facts.entity_inference is off [186.45ms]
+(pass) [postgres] GST-5200 Defect 2: guard-safe trusted-speaker_owner binding > segmented move A -> B with A also in replace does not transfer moved-and-retained relink to fresh A or C [58.83ms]
+
+test/doctor-owner-identity.test.ts:
+  Setting up brain schema (v350)...
+(pass) owner_identity doctor check (pglite, repo-less) > a fresh keyless brain is ok and names the reserved owner page [13.68ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an owner with an email is ok, and the email never reaches the check [16.18ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an identifier two members claim warns, points at gbrain identity, and still prints no identifier [11.39ms]
+(pass) owner_identity doctor check (pglite, repo-less) > two person pages carrying the owner email are ok: each counts as the owner [39.98ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an unloadable schema pack warns instead of reporting ok [21.14ms]
+(pass) owner_identity doctor check (pglite, repo-less) > an owner entity flip warns read-only with move-entity fix.argv and clears after moving [40.89ms]
+(pass) owner_identity doctor check (pglite, repo-less) > when both an identifier conflict and an entity flip exist, doctor points at gbrain identity first [12.68ms]
+(pass) owner_identity doctor check (pglite, repo-less) > pre-upgrade split derived facts on an alternate owner page warn read-only without a checkpoint record [16.16ms]
+(pass) owner_identity doctor check (pglite, repo-less) > rebound source resolves its current owner via sourceIdentity consistently with move-entity [17.95ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owner_identity doctor check (postgres, repo-less) > a fresh keyless brain is ok and names the reserved owner page [7.39ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an owner with an email is ok, and the email never reaches the check [16.49ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an identifier two members claim warns, points at gbrain identity, and still prints no identifier [10.52ms]
+(pass) owner_identity doctor check (postgres, repo-less) > two person pages carrying the owner email are ok: each counts as the owner [28.54ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an unloadable schema pack warns instead of reporting ok [27.25ms]
+(pass) owner_identity doctor check (postgres, repo-less) > an owner entity flip warns read-only with move-entity fix.argv and clears after moving [47.04ms]
+(pass) owner_identity doctor check (postgres, repo-less) > when both an identifier conflict and an entity flip exist, doctor points at gbrain identity first [14.69ms]
+(pass) owner_identity doctor check (postgres, repo-less) > pre-upgrade split derived facts on an alternate owner page warn read-only without a checkpoint record [20.19ms]
+(pass) owner_identity doctor check (postgres, repo-less) > rebound source resolves its current owner via sourceIdentity consistently with move-entity [19.95ms]
+
+test/identity-backfill-gst3216.test.ts:
+(pass) the renderer never puts the sent arrow on an incoming heading or hides an owner-label collision [1.34ms]
+(pass) proof requires connector evidence, exact turns and unambiguous labels [0.84ms]
+(pass) splicing preserves the rest of the file byte-for-byte, including CRLF and comments [0.84ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] identity backfill > a read-only preview pins the exact revision; applying keeps fresh work fresh without moving the watermark [193.39ms]
+(pass) [pglite] identity backfill > stale extraction tokens are not promoted, and a remote edit loses writer proof [316.52ms]
+(pass) [pglite] identity backfill > an unbound shared source or a source bound to two people is never upgraded [15.02ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] identity backfill > a read-only preview pins the exact revision; applying keeps fresh work fresh without moving the watermark [162.83ms]
+(pass) [postgres] identity backfill > stale extraction tokens are not promoted, and a remote edit loses writer proof [211.40ms]
+(pass) [postgres] identity backfill > an unbound shared source or a source bound to two people is never upgraded [17.36ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] managed approval survives a pending receipt and publishes only the reviewed file [1953.12ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] managed approval survives a pending receipt and publishes only the reviewed file [1447.51ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] connector files during identity backfill > Gmail commits only the marker, keeping original file bytes and mode private [195.47ms]
+(pass) [pglite] connector files during identity backfill > commit_lock_busy retries once then fails with fix.argv pointing to the approved apply [135.15ms]
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+(pass) [pglite] connector files during identity backfill > the iMessage owned folder can rebuild the trusted marker and the next sync does not hold the day [334.65ms]
+[import] WARNING: emails/[a].md shares content_hash with emails/1970/01/1970-01-01-example-b118d3d7 (46fe0146) but not its frontmatter.id. Indexing both.
+(pass) [pglite] connector files during identity backfill > Google backfill honors config.g_dir over local_path, skips missing canonical files, holds commit lock and pins --brain [255.75ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] connector files during identity backfill > Gmail commits only the marker, keeping original file bytes and mode private [155.67ms]
+(pass) [postgres] connector files during identity backfill > commit_lock_busy retries once then fails with fix.argv pointing to the approved apply [155.85ms]
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+[gbrain notice imessage_rebuilt_from_folder] iMessage source imessage-a: the helper on this Mac is not reachable (Nothing answered on 127.0.0.1:47001 for iMessage source imessage-a (fetch failed: connect ECONNREFUSED 127.0.0.1). The helper is stopped or the Mac is asleep. Nothing was imported.), so the database pages were rebuilt from .gbrain-owned/imessage-a/. Nothing new was read from Messages.
+(pass) [postgres] connector files during identity backfill > the iMessage owned folder can rebuild the trusted marker and the next sync does not hold the day [363.15ms]
+[import] WARNING: emails/[a].md shares content_hash with emails/1970/01/1970-01-01-example-b118d3d7 (46fe0146) but not its frontmatter.id. Indexing both.
+(pass) [postgres] connector files during identity backfill > Google backfill honors config.g_dir over local_path, skips missing canonical files, holds commit lock and pins --brain [290.00ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] a managed private iMessage day stays off disk even on a bound worktree [1872.05ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] a managed private iMessage day stays off disk even on a bound worktree [1407.18ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] managed resume refuses database-only approval once write-through enables a canonical Google file [1755.22ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] managed resume refuses database-only approval once write-through enables a canonical Google file [1342.26ms]
+
+test/setup-owner-card-gst3216.test.ts:
+(pass) ownerCardFrom and renderOwnerCard > carries name, aliases, emails and the owner page; drops phone numbers and link ids [0.33ms]
+(pass) ownerCardFrom and renderOwnerCard > strips markers, backticks and line breaks so a page cannot break out of the card [0.12ms]
+(pass) ownerCardFrom and renderOwnerCard > says nothing (null) with no name and no email; the rendered card names the opt-out [0.04ms]
+(pass) ownerCardFrom and renderOwnerCard > drops phone numbers written in any decimal digits (fullwidth included) [0.09ms]
+(pass) ownerCardFrom and renderOwnerCard > never truncates an email and never shows a phone-number page slug [0.06ms]
+(pass) ownerCardFrom and renderOwnerCard > a name or alias never proves identity: the card says so, and no address-like alias or title is listed [0.06ms]
+(pass) ownerCardStep > writes the card into a user-scope file after the block, once, and prints one line naming the file [1.42ms]
+(pass) ownerCardStep > never touches a project file, and never reads the owner for one [0.19ms]
+(pass) ownerCardStep > skips a thin-client (hosted or remote) brain and a brain that serves several people [0.50ms]
+(pass) ownerCardStep > --no-owner-card removes the card and is remembered; --owner-card opts back in; a declined block takes the card with it [2.73ms]
+(pass) ownerCardStep > a brain that turns out to serve several people (read from the brain) removes a card written earlier [1.33ms]
+(pass) ownerCardStep > an explicit --no-owner-card removes the card and is recorded even when the block itself was left as it was [1.35ms]
+(pass) ownerCardStep > a preserved brain-first block on a brain that now serves several people still loses the card [1.30ms]
+(pass) ownerCardStep > a dry run of a fresh install previews the card write [0.29ms]
+(pass) ownerCardStep > never writes into a file that resolves into a git repository, directly or through a symlink, and removes a card already there [0.49ms]
+(pass) ownerCardStep > a Claude Code local-scope or project .mcp.json entry that points at a hosted server also gets no card [0.67ms]
+(pass) ownerCardStep > a malformed project .mcp.json never hides a hosted user-scope entry [0.34ms]
+(pass) ownerCardStep > GIT_WORK_TREE=/ covers every file below the root [0.22ms]
+(pass) ownerCardStep > a work tree named by GIT_WORK_TREE (a bare dotfiles repo) counts as a repository; a damaged card there is reported, not called absent [0.31ms]
+(pass) ownerCardStep > a Claude Code entry that points at a hosted (HTTP) server gets no card from the local brain [0.26ms]
+(pass) ownerCardStep > a failed owner read says so: the card was not written, or one already there was not refreshed [0.55ms]
+(pass) ownerCardStep > a thin-client brain removes a card written earlier; --no-instructions with --no-owner-card records the opt-out [1.37ms]
+(pass) ownerCardStep > removing the card never deletes the file, even when nothing else is left in it [1.33ms]
+(pass) ownerCardStep > a brain with no owner yet, or an unreadable one, writes nothing; dry-run writes nothing [0.46ms]
+(pass) readOwnerCard > reads the owner from the brain setup pinned (--brain or a prior receipt), not the default one [1.16ms]
+(pass) gbrain setup and gbrain identity --card > setup writes the card into ~/.claude/CLAUDE.md and says so in one line; --remove takes it out [2764.31ms]
+(pass) gbrain setup and gbrain identity --card > setup --scope project never writes the card into the project file [966.57ms]
+(pass) gbrain setup and gbrain identity --card > --no-instructions and --no-owner-card remove the card; --owner-card brings it back [4896.35ms]
+  Setting up brain schema (v350)...
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > prints the owner card from the brain [16.65ms]
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > a running serve answers the same card through its owner_card administration [8.24ms]
+(pass) gbrain setup and gbrain identity --card > gbrain identity --card > says when the brain serves several people [6.09ms]
+(pass) gbrain identity --card while a running serve holds the PGLite brain > the serve answers over its local socket instead of the command failing with pglite_busy [5569.99ms]
+
+test/engine-parity/cli-reads-ops.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extraction pending pages > listExtractionPendingPages lists unverified auto-extracted pages in scope, newest first [333.78ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages skips held, pinned and archived pages and reads the source field as text [242.71ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages applies the caller page policy before its limit [158.44ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.10ms]
+[pglite arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-ops.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [529.97ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [369.51ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [481.64ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [552.16ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [487.07ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [446.45ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [477.41ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [602.27ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [406.18ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [267.81ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [67.63ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [344.81ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [79.80ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.14ms]
+[pglite arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part5-lineage-closed-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) Part 5 global lineage closure [pglite] > scanExactBatch hides SQL rows and Rust refuses under its own name [12.13ms]
+(pass) Part 5 global lineage closure [pglite] > listWantedPages hides SQL rows and Rust refuses under its own name [18.58ms]
+(pass) Part 5 global lineage closure [pglite] > matchSavedFacts hides SQL rows and Rust refuses under its own name [14.02ms]
+(pass) Part 5 global lineage closure [pglite] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [12.01ms]
+(pass) Part 5 global lineage closure [pglite] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [8.19ms]
+(pass) Part 5 global lineage closure [pglite] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [9.37ms]
+(pass) Part 5 global lineage closure [pglite] > listFactsByEntity hides SQL rows and Rust refuses under its own name [38.03ms]
+(pass) Part 5 global lineage closure [pglite] > getOntology hides SQL rows and Rust refuses under its own name [10.49ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [3.62ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [5.45ms]
+(pass) Part 5 global lineage closure [pglite] > searchKeyword hides SQL rows and Rust refuses under its own name [16.58ms]
+(pass) Part 5 global lineage closure [pglite] > searchTitles hides SQL rows and Rust refuses under its own name [6.12ms]
+(pass) Part 5 global lineage closure [pglite] > listSupersessions hides SQL rows and Rust refuses under its own name [8.25ms]
+(pass) Part 5 global lineage closure [pglite] > readReplacementTarget hides SQL rows and Rust refuses under its own name [6.01ms]
+(pass) Part 5 global lineage closure [pglite] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [13.71ms]
+(pass) Part 5 global lineage closure [pglite] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [11.31ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 global lineage closure [postgres] > scanExactBatch hides SQL rows and Rust refuses under its own name [5.44ms]
+(pass) Part 5 global lineage closure [postgres] > listWantedPages hides SQL rows and Rust refuses under its own name [8.66ms]
+(pass) Part 5 global lineage closure [postgres] > matchSavedFacts hides SQL rows and Rust refuses under its own name [7.31ms]
+(pass) Part 5 global lineage closure [postgres] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [6.44ms]
+(pass) Part 5 global lineage closure [postgres] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [4.24ms]
+(pass) Part 5 global lineage closure [postgres] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [3.97ms]
+(pass) Part 5 global lineage closure [postgres] > listFactsByEntity hides SQL rows and Rust refuses under its own name [23.45ms]
+(pass) Part 5 global lineage closure [postgres] > getOntology hides SQL rows and Rust refuses under its own name [5.89ms]
+(pass) Part 5 global lineage closure [postgres] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [2.11ms]
+(pass) Part 5 global lineage closure [postgres] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [3.14ms]
+(pass) Part 5 global lineage closure [postgres] > searchKeyword hides SQL rows and Rust refuses under its own name [6.92ms]
+(pass) Part 5 global lineage closure [postgres] > searchTitles hides SQL rows and Rust refuses under its own name [8.61ms]
+(pass) Part 5 global lineage closure [postgres] > listSupersessions hides SQL rows and Rust refuses under its own name [12.66ms]
+(pass) Part 5 global lineage closure [postgres] > readReplacementTarget hides SQL rows and Rust refuses under its own name [5.56ms]
+(pass) Part 5 global lineage closure [postgres] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [9.37ms]
+(pass) Part 5 global lineage closure [postgres] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [5.57ms]
+(pass) lineage readers preserve an ordinary populated note without owner-only marks [313.49ms]
+[pglite arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [228.84ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [174.02ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [175.91ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [171.59ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [222.16ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [261.83ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [363.79ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [150.35ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [269.08ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [186.53ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [201.24ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.10ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.27ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.21ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [38.71ms]
+
+test/part7b-71b-master-sql-pin.test.ts:
+(pass) listFreshExtractionOutcomes retains its master statement and bind vector [0.21ms]
+(pass) listFenceRowGroups retains its master statement and runs with no bind vector [0.10ms]
+(pass) countLegacyFactsPending retains its master statement and bind vector, answering the rows unparsed [0.08ms]
+(pass) findBulkFactDays retains its master statement and bind vector (no source filter) [0.93ms]
+(pass) findBulkFactDays retains its master statement and bind vector (a source filter) [0.53ms]
+(pass) readFenceRowOccupant retains its master statement and bind vector, answering the occupant id as a number or null [0.18ms]
+(pass) readFenceRowNumHint retains its master statement and bind vector, answering 0 for no row or a null maximum [0.15ms]
+(pass) listFenceRowSupersession retains its master statement and bind vector [0.09ms]
+(pass) listHeldWideningFactIds retains its master statement and bind vector [0.08ms]
+(pass) listExpirableFactIdsOfDeletedPage retains its master statement and bind vector, with and without a page id [0.09ms]
+(pass) readDeletedPageBody retains its master statement and bind vector, answering the newest row or null [0.12ms]
+(pass) listOntologyObservationSlugs retains its master statement and bind vector [0.10ms]
+(pass) listDeletedPageSlugsWithActiveFacts retains its master statement and bind vector [0.06ms]
+(pass) listHeldFactRows retains its master statement and bind vector (the age cutoff is bound as text) [0.25ms]
+(pass) listFencedFactsOfMissingPages retains its master statement and bind vector [0.11ms]
+(pass) listFactSourcePages retains its master statement and bind vector, copies the ids and answers numbers [0.21ms]
+(pass) listFactSourcePages with no ids makes no call [0.07ms]
+(pass) listFactHoldingRefs retains its master statement and bind vector, copies the ids and answers numeric ids [0.17ms]
+(pass) listFactHoldingRefs with no ids makes no call [0.10ms]
+(pass) listTypedClaimFactsAtPages retains its master statement and bind vector, copies both arrays and answers numeric ids [0.17ms]
+(pass) readFactWrittenDates retains its master statement and bind vector, copying the ids [0.09ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (an empty scope) [0.61ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (excludePrivate) [1.39ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (minTrust) [0.40ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (suppress) [0.34ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (all) [1.44ms]
+(pass) listReadablePageSlugs retains the master entityKeys statement and bind vector (withSources) [1.00ms]
+(pass) listReadablePageSlugs sends the limit master concatenated it, as a bind that inlines to the same text [0.21ms]
+(pass) listReadablePageSlugs refuses a limit that is not a safe integer before any statement runs [0.22ms]
+(pass) listFactsReconcileBacklog retains its master statements and bind vectors, answering the rows and the segmented count [0.45ms]
+(pass) readHeldAccessState retains its master statement and bind vector [0.15ms]
+(pass) listHeldMoveRows retains its master statement and bind vector [0.14ms]
+(pass) listStruckHeldRows retains its master statement and bind vector [0.13ms]
+(pass) the master-caller listHeldMoveRows, listStruckHeldRows and listFactsReconcileBacklog retain master statements, with no COLLATE (only bind numbering differs) [0.86ms]
+(pass) readHeldRowVisibility retains its master statement and bind vector, answering the row or null [0.37ms]
+(pass) readHeldConfigValue retains its master statement and bind vector, answering the value or null [0.19ms]
+(pass) readHeldPageLocation retains its master statement and bind vector and hands the read options to the executor [0.24ms]
+(pass) readHeldVersionsEdited retains its master statement and bind vector, answering 0 for no row or a null count [0.17ms]
+(pass) listClaimConflictPairs retains its master statement and bind vector [0.34ms]
+(pass) countClaimConflictPairs retains its master statement and bind vector, answering the row or null [0.30ms]
+(pass) listUnarchivedSourceRows retains its master statement and runs with no bind vector [0.12ms]
+(pass) listAllUnarchivedSourceIds retains its master statement and runs with no bind vector [0.08ms]
+(pass) readLiveFactEntityPage retains its master statement and bind vector, with and without the private-page floor [0.35ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a local reader) [0.27ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a remote reader) [0.12ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (private pages hidden) [0.51ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a remote reader, private pages hidden, a trust floor and flagged rows suppressed) [0.61ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (a trust floor) [0.17ms]
+(pass) listContestedProposalPairs retains its master statement and bind vector (flagged rows suppressed) [0.15ms]
+(pass) listContestedProposalPairs lets a failed read throw (the master caller caught it into contested_unavailable) [0.14ms]
+
+1 tests skipped:
+(skip) removeProbeFacts (pglite) > keeps a fact another session moved to a user page between the list and the delete
+
+ 1156 pass
+ 1 skip
+ 0 fail
+ 17323 expect() calls
+Ran 1157 tests across 52 files. [223.24s]

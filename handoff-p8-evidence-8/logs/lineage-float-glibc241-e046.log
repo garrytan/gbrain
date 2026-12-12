@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part5-lineage-closed-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) Part 5 global lineage closure [pglite] > scanExactBatch hides SQL rows and Rust refuses under its own name [15.52ms]
+(pass) Part 5 global lineage closure [pglite] > listWantedPages hides SQL rows and Rust refuses under its own name [14.84ms]
+(pass) Part 5 global lineage closure [pglite] > matchSavedFacts hides SQL rows and Rust refuses under its own name [18.84ms]
+(pass) Part 5 global lineage closure [pglite] > listUnattributedFacts hides SQL rows and Rust refuses under its own name [11.39ms]
+(pass) Part 5 global lineage closure [pglite] > readExactSnippetChunks hides SQL rows and Rust refuses under its own name [8.75ms]
+(pass) Part 5 global lineage closure [pglite] > listExactRescanChunks hides SQL rows and Rust refuses under its own name [7.64ms]
+(pass) Part 5 global lineage closure [pglite] > listFactsByEntity hides SQL rows and Rust refuses under its own name [32.09ms]
+(pass) Part 5 global lineage closure [pglite] > getOntology hides SQL rows and Rust refuses under its own name [9.27ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop member_access hides SQL rows and Rust refuses under its own name [3.80ms]
+(pass) Part 5 global lineage closure [pglite] > readRetirementHop caller hides SQL rows and Rust refuses under its own name [5.34ms]
+(pass) Part 5 global lineage closure [pglite] > searchKeyword hides SQL rows and Rust refuses under its own name [13.89ms]
+(pass) Part 5 global lineage closure [pglite] > searchTitles hides SQL rows and Rust refuses under its own name [7.21ms]
+(pass) Part 5 global lineage closure [pglite] > listSupersessions hides SQL rows and Rust refuses under its own name [9.03ms]
+(pass) Part 5 global lineage closure [pglite] > readReplacementTarget hides SQL rows and Rust refuses under its own name [6.39ms]
+(pass) Part 5 global lineage closure [pglite] > readClaimWithdrawal hides SQL rows and Rust refuses under its own name [14.40ms]
+(pass) Part 5 global lineage closure [pglite] > readMemberPageWithdrawal hides SQL rows and Rust refuses under its own name [8.81ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+93 |     && row.v1_circled === expected.v1_circled
+94 |     && row.current_i === expected.current_i;
+95 | }
+96 | 
+97 | function fingerprintRefusal(message: string): Error {
+98 |   return Object.assign(new Error(`shadow_seed_fingerprint_context: ${message}; no rows were imported`), {
+                                ^
+shadow_seed_fingerprint_context: the primary's lower() or [[:space:]] differs from the en-us-v1 table at 27 code point(s) (U+1C89, U+A7CB, U+A7CC, U+A7DA, U+A7DC), so its fingerprints would not match the store's; no rows were imported
+ code: "shadow_seed_fingerprint_context"
+
+      at fingerprintRefusal (/var/tmp/p8/wt-red/src/shadow/seed-fingerprint-context.ts:98:28)
+      at checkFoldTable (/var/tmp/p8/wt-red/src/shadow/seed-fingerprint-context.ts:87:9)
+      at async probeSeedFingerprintContext (/var/tmp/p8/wt-red/src/shadow/seed-fingerprint-context.ts:56:25)
+      at async <anonymous> (/var/tmp/p8/wt-red/src/shadow/seed.ts:350:13)
+(fail) Part 5 global lineage closure [postgres] > (unnamed) [1475.53ms]
+(pass) lineage readers preserve an ordinary populated note without owner-only marks [303.85ms]
+[pglite arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part5-lineage-closed-direct.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 17 pass
+ 1 fail
+ 87 expect() calls
+Ran 18 tests across 1 file. [8.01s]
