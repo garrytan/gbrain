@@ -101,6 +101,8 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'traversePathsDetailed',
   // part8-83: the readers a remote caller may not read, floored by the remote private-read policy (engine-sql/sources.ts).
   'readSourcesNotReadable',
+  // part9-412/414: get_calibration_profile is a read-scoped op; the call carries the caller's holder and source scope.
+  'getLatestCalibrationProfile',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */
