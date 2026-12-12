@@ -35,7 +35,8 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { openAsPreview } from '../src/cli/as-preview.ts';
 import { CORE_CONFIG_KEYS } from '../src/core/core-memory.ts';
-import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, currentCallerAccess, OWNER_MEMBER_KEY, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { isRemoteCaller, withRemoteCaller } from '../src/core/remote-caller.ts';
 import { coreAllowedSources } from '../src/core/ops/core-sources.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
@@ -210,6 +211,20 @@ for (const kind of testBackends()) {
         const as = (member: string) => withCallerAccess({ identity: [`member:${member}`], audience: [`member:${member}`], actor: { system: 'qm', external_id: 'U0X', member } },
           () => coreAllowedSources(ctx, false, 'default'));
         expect({ owner: await as(OWNER), bob: await as(MEMBER), carol: await as(OTHER) }).toEqual({ owner: [], bob: [], carol: null });
+      }, 60_000);
+
+      // Neon round 7 N6: the owner lookup that exempts the owner's own key is read as the dispatch preamble reads a floor
+      // (outside the caller record, not remote-marked), like the bound member and the source owners next to it.
+      test('the owner lookup runs outside the caller record and the remote mark', async () => {
+        const seen: Array<{ identity: number; remote: boolean }> = [];
+        const spy = new Proxy(engine, { get: (t, prop) => {
+          const v = Reflect.get(t, prop, t) as unknown;
+          if (prop === 'getConfig') return async (key: string) => { if (key === OWNER_MEMBER_KEY) seen.push({ identity: currentCallerAccess().identity.length, remote: isRemoteCaller() }); return (v as (k: string) => Promise<unknown>).call(t, key); };
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        } }) as BrainEngine;
+        const ctx = { engine: spy, remote: true, transport: 'http', auth: await verify('bob-key') } as never;
+        const out = await withRemoteCaller(true, () => withCallerAccess({ identity: [`member:${MEMBER}`] }, () => coreAllowedSources(ctx, false, 'default')));
+        expect({ out, seen }).toEqual({ out: [], seen: [{ identity: 0, remote: false }] });
       }, 60_000);
 
       test('guards: the owner\'s key, an audience of the owner on the owner\'s own key, --as <owner> and the trusted local caller keep the core page; --as <member> and a bound floor key drop it', async () => {
