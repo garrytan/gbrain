@@ -24,7 +24,8 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { WRITE_ATTRIBUTION_CONTENT_COLUMNS } from '../src/core/persistence/attribution-schema.ts';
-import { attributionPhase, attributionProvenSql } from '../src/core/engine-sql/part7b-7375-s.ts';
+import { attributionPhase, attributionProvenSql, type AttributionTable } from '../src/core/engine-sql/part7b-7375-s.ts';
+import { attributionFillSql } from '../src/core/engine-sql/part7b-7375-r.ts';
 import { attributionBackfillRepair } from '../src/core/repair/attribution-backfill.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { buildAttributionHistory } from './helpers/attribution-history-fixture.ts';
@@ -97,6 +98,15 @@ function explaining(engine: BrainEngine, plans: PlanNode[]): BrainEngine {
       if (prop === 'listProvenAttributionTargets') return async (table: Parameters<BrainEngine['listProvenAttributionTargets']>[0], sourceIds: string[]) => {
         await explain(target, `${attributionProvenSql(attributionPhase(table), false)} ORDER BY target_id`, [[...sourceIds]]);
         return target.listProvenAttributionTargets(table, sourceIds);
+      };
+      // The batch's proof and its fill likewise run inside typed members.
+      if (prop === 'listProvenAttributionBatch') return async (table: AttributionTable, sourceIds: string[], first: number, last: number) => {
+        await explain(target, attributionProvenSql(attributionPhase(table), true), [[...sourceIds], first, last]);
+        return target.listProvenAttributionBatch(table, sourceIds, first, last);
+      };
+      if (prop === 'fillProvenAttribution') return async (table: AttributionTable, sourceIds: string[], first: number, last: number) => {
+        await explain(target, attributionFillSql(attributionPhase(table)), [[...sourceIds], first, last]);
+        return target.fillProvenAttribution(table, sourceIds, first, last);
       };
       if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(tx => fn(explaining(tx, plans)));
       const value = Reflect.get(target, prop);
@@ -239,7 +249,7 @@ function failingProofs(engine: BrainEngine): BrainEngine {
         if (sql.includes('persistence_requests r')) throw new Error('proof failed');
         return target.executeRaw(sql, params);
       };
-      if (prop === 'listProvenAttributionTargets') return async () => { throw new Error('proof failed'); };
+      if (prop === 'listProvenAttributionTargets' || prop === 'listProvenAttributionBatch' || prop === 'fillProvenAttribution') return async () => { throw new Error('proof failed'); };
       if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(tx => fn(failingProofs(tx)));
       const value = Reflect.get(target, prop);
       return typeof value === 'function' ? value.bind(target) : value;

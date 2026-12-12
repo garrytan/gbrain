@@ -1,19 +1,33 @@
 /**
  * Part 7b parity, group r (the statements the repair and purge-replay callers ran through executeRaw): each member answers
  * the same on PGLite, Postgres and the Rust store, through the public BrainEngine surface only. A typed refusal on any arm is
- * a failure (`strict`, setup included), except where a case says a member is held on Rust.
+ * a failure (`strict`, setup included). Every case seeds positive rows and controls; a row's generated ids and sequences are
+ * compared by the label of the seed they name. Fixtures a SQL arm writes through a member the Rust engine does not serve yet
+ * (tombstones, belief events, compaction) go through the store's own native on Rust (test/helpers/part7b-7375-seed.ts).
  */
 import { afterAll, expect } from 'bun:test';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { PRINCIPAL, journalRequest, seedRequests } from '../helpers/part7b-7375-journal.ts';
 import { createSource } from './harness.ts';
+import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
+import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
+import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
+import { AUDIT_ROW_SOURCES } from '../../src/core/facts/audit-sources.ts';
+import { compactRequest, coverageRestored, seedBeliefEvent, seedFactPurge, seedPageLifetime, seedPagePurge, seedTakePurge, stampShape } from '../helpers/part7b-7375-seed.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import type { WriteRequest } from '../../src/core/persistence/model.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['readRepairCursor', 'writeRepairCursor', 'deleteRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
-  'readLivePageIdText', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listRequestStatesByIds', 'listAdmittedRequestIds'] as const;
+  'readLivePageIdText', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listRequestStatesByIds', 'listAdmittedRequestIds',
+  'listFactExtractionRequests', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans',
+  'listLaterRequestCounts', 'listSupersedingRequests', 'readPageUpdatedAfter', 'readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop',
+  'countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution', 'readReplayedPage', 'setWriteSources', 'listFactsByFingerprint',
+  'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasPurgeTombstoneForRequest', 'hasCoverageBeliefEvent',
+  'listRestoreCoverageEvents', 'listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'listAllSourceIncarnations'] as const;
 
 async function strict<T>(backend: ParityBackend, member: string, body: () => Promise<T>): Promise<T> {
   try { const result = await body(); reached.add(`${backend}:${member}`); return result; }
@@ -95,123 +109,425 @@ parityTest('page and journal lookups by slug and by request id answer the same: 
     states: states.map(r => `${r.request_id}:${r.state}`).sort(), admitted };
 });
 
-/** Members the Rust store keeps no data for (see the DECISION list): each case runs on the SQL arms and ends on the typed refusal on Rust. */
-async function heldSeed(e: BrainEngine, b: ParityBackend) {
-  await createSource(e, b, 'work');
-  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
-  await journalRequest(e, b, { operation: 'extract_facts', sourceId: 'work', slug: 'people/x', digest: 'e'.repeat(64),
-    intent: { kind: 'managed_facts_entity', inputDigest: 'dig-1', batchKey: 'batch-1' }, done: { state: 'conflict', errorCode: 'revision_conflict', errorMessage: 'moved' } });
-  const refused = await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', digest: 'a'.repeat(64),
-    done: { state: 'failed', errorCode: 'writer_coordinator_required', errorMessage: 'a writer holds the key' } });
-  await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/live', digest: 'a'.repeat(64), done: { state: 'committed', outcome: { status: 'created_or_updated' } } });
-  return refused;
+/** Labels a seeded request by its generated id, so a result names the seed and not the arm's uuid or sequence. */
+class Labels {
+  private readonly by = new Map<string, string>();
+  add(label: string, row: WriteRequest): WriteRequest { this.by.set(`id:${row.id}`, label); this.by.set(`request:${row.request_id}`, label); this.by.set(`seq:${String(row.sequence)}`, label); return row; }
+  id(id: string): string { return this.by.get(`id:${id}`) ?? `unknown-id:${id}`; }
+  request(id: string): string { return this.by.get(`request:${id}`) ?? `unknown-request:${id}`; }
+  sequence(sequence: string | null): string | null { return sequence === null ? null : this.by.get(`seq:${String(sequence)}`) ?? `unknown-sequence:${sequence}`; }
+}
+const uuid = (n: number) => `80000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const sha = (c: string) => c.repeat(64);
+
+/** Seeds one request and labels it; `done` finishes it, `compact` leaves it as the consumer does a finished one. */
+async function seed(e: BrainEngine, b: ParityBackend, labels: Labels, label: string, n: number, spec: Parameters<typeof journalRequest>[2], compact = false): Promise<WriteRequest> {
+  const row = labels.add(label, await journalRequest(e, b, { ...spec, requestId: uuid(n) }));
+  if (compact) await compactRequest(e, b, row);
+  return row;
 }
 
-parityTest('listFactExtractionRequests lists the entity requests of the given input digests (held on Rust)', { methods: ['listFactExtractionRequests'] }, async (e, b) => {
-  await heldSeed(e, b);
-  const rows = await e.listFactExtractionRequests(['work'], ['dig-1']);
-  const none = await e.listFactExtractionRequests(['work'], ['dig-none']);
-  expect(none).toEqual([]);
-  return { rows, none };
+parityTest('listFactExtractionRequests lists the managed entity requests of the given input digests, in the given sources', { methods: ['listFactExtractionRequests'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  const managed = (digest: string, batch: string) => ({ kind: 'managed_facts_entity', inputDigest: digest, batchKey: batch });
+  const labels = new Labels();
+  await seed(e, b, labels, 'conflict', 1, { operation: 'extract_facts', sourceId: 'work', slug: 'people/x', intent: managed('dig-1', 'batch-1'), done: { state: 'conflict', errorCode: 'revision_conflict', errorMessage: 'moved' } });
+  await seed(e, b, labels, 'queued', 2, { operation: 'extract_facts', sourceId: 'work', slug: 'people/y', intent: managed('dig-1', 'batch-2') });
+  await seed(e, b, labels, 'other-digest', 3, { operation: 'extract_facts', sourceId: 'work', slug: 'people/z', intent: managed('dig-2', 'batch-1'), done: { state: 'committed', outcome: { status: 'ok' } } });
+  await seed(e, b, labels, 'other-source', 4, { operation: 'extract_facts', sourceId: 'default', slug: 'people/x', intent: managed('dig-1', 'batch-1'), done: { state: 'committed', outcome: { status: 'ok' } } });
+  await seed(e, b, labels, 'other-kind', 5, { operation: 'extract_facts', sourceId: 'work', slug: 'people/k', intent: { kind: 'something_else', inputDigest: 'dig-1' } });
+  await seed(e, b, labels, 'other-operation', 6, { operation: 'put_page', sourceId: 'work', slug: 'people/o', intent: managed('dig-1', 'batch-1') });
+  await seed(e, b, labels, 'compacted', 7, { operation: 'extract_facts', sourceId: 'work', slug: 'people/c', intent: managed('dig-1', 'batch-1'), done: { state: 'committed', outcome: { status: 'ok' } } }, true);
+  const view = (rows: Awaited<ReturnType<BrainEngine['listFactExtractionRequests']>>) => rows.map(r => ({ ...r })).sort((x, y) => `${x.source_id}/${x.slug}`.localeCompare(`${y.source_id}/${y.slug}`));
+  const one = view(await strict(b, 'listFactExtractionRequests', () => e.listFactExtractionRequests(['work'], ['dig-1'])));
+  const both = view(await strict(b, 'listFactExtractionRequests', () => e.listFactExtractionRequests(['work', 'default'], ['dig-1', 'dig-2'])));
+  const none = await strict(b, 'listFactExtractionRequests', () => e.listFactExtractionRequests(['work'], ['dig-none']));
+  const noSource = await strict(b, 'listFactExtractionRequests', () => e.listFactExtractionRequests([], ['dig-1']));
+  expect(one.map(r => r.slug)).toEqual(['people/x', 'people/y']);
+  expect(both.map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/x', 'work:people/x', 'work:people/y', 'work:people/z']);
+  expect([none, noSource]).toEqual([[], []]);
+  return { one, both };
 });
 
-parityTest('readFactsAbsorbRun reads no run for a key no job holds (held on Rust)', { methods: ['readFactsAbsorbRun'] }, async (e) => {
-  const none = await e.readFactsAbsorbRun('facts-absorb:none');
-  expect(none).toBeNull();
-  return { none };
+parityTest('readFactsAbsorbRun reads the newest facts-absorb job under a key, and none for another key or name', { methods: ['readFactsAbsorbRun'] }, async (e, b) => {
+  const spec = (name: string, key: string, data: Record<string, unknown>) => ({
+    insert: { name, queue: 'default', status: 'waiting', priority: 0, data, max_attempts: 3, backoff_type: 'exponential', backoff_delay: 1000, backoff_jitter: 0.2, delay_until: null,
+      parent_job_id: null, on_child_fail: 'fail_parent', max_children: null, timeout_ms: null, lock_duration_ms: null, remove_on_complete: false, remove_on_fail: false,
+      idempotency_key: key, quiet_hours: null, stagger_key: null, private_queue_owner_job_id: null, private_queue_owner_token: null, private_queue_lease_until: null,
+      submission_authority: APPLICATION_AUTHORITY, spend_authorization: null, max_stalled: null },
+    paramCoalesce: null, quotaMaxWaiting: null, backpressure: null, maxSpawnDepth: 5,
+  } satisfies AdmitJobSpec);
+  const admit = (name: string, key: string, data: Record<string, unknown>) => e.admitJob(spec(name, key, data), { decide: (tx, row) => decideCoalesce(tx, row, APPLICATION_AUTHORITY) });
+  const none = await strict(b, 'readFactsAbsorbRun', () => e.readFactsAbsorbRun('facts-absorb:k1'));
+  await admit('facts-absorb', 'facts-absorb:k1', { which: 'first' });
+  await admit('facts-absorb', 'facts-absorb:k2', { which: 'other-key' });
+  await admit('some-other-job', 'facts-absorb:k3', { which: 'other-name' });
+  const run = await strict(b, 'readFactsAbsorbRun', () => e.readFactsAbsorbRun('facts-absorb:k1'));
+  const other = await strict(b, 'readFactsAbsorbRun', () => e.readFactsAbsorbRun('facts-absorb:k2'));
+  const wrongName = await strict(b, 'readFactsAbsorbRun', () => e.readFactsAbsorbRun('facts-absorb:k3'));
+  const missing = await strict(b, 'readFactsAbsorbRun', () => e.readFactsAbsorbRun('facts-absorb:none'));
+  expect({ none, wrongName, missing }).toEqual({ none: null, wrongName: null, missing: null });
+  return { run, other };
 });
 
-parityTest('listLostCallerWrites and countCompactedCallerRefusals census the refused caller writes (held on Rust)', { methods: ['listLostCallerWrites', 'countCompactedCallerRefusals'] }, async (e, b) => {
-  await heldSeed(e, b);
-  const lost = await e.listLostCallerWrites(['work'], ['put_page']);
-  const none = await e.listLostCallerWrites(['work'], ['edit_page']);
-  const compacted = await e.countCompactedCallerRefusals(['work'], ['put_page']);
-  expect(none).toEqual([]);
-  return { lost: lost.map(r => ({ slug: r.slug, operation: r.operation, reason: r.reason, unpinned: r.unpinned, stale: r.stale_revision })), compacted };
-});
-
-parityTest('listCommittedSlugSpans and listCommittedDigestSpans span the committed requests of a slug (held on Rust)', { methods: ['listCommittedSlugSpans', 'listCommittedDigestSpans'] }, async (e, b) => {
-  await heldSeed(e, b);
-  const slugs = await e.listCommittedSlugSpans(['work'], ['notes/live', 'notes/none'], ['delete_page']);
-  const digests = await e.listCommittedDigestSpans(['work'], ['notes/live'], ['a'.repeat(64), 'z'.repeat(64)]);
-  return { slugs: slugs.map(s => ({ slug: s.slug, removal: s.removal, write: s.write !== null })), digests: digests.map(d => ({ slug: d.slug, digest: d.digest, same: d.same !== null })) };
-});
-
-parityTest('listLaterRequestCounts and listSupersedingRequests count what came after a refused request (held on Rust)', { methods: ['listLaterRequestCounts', 'listSupersedingRequests'] }, async (e, b) => {
-  const refused = await heldSeed(e, b);
-  const later = await e.listLaterRequestCounts([refused.id]);
-  const superseding = await e.listSupersedingRequests([refused.id]);
-  return { later, superseding: superseding.map(r => ({ state: r.state, operation: r.operation, same_intent: r.same_intent })) };
-});
-
-parityTest('readPageUpdatedAfter says whether a page changed after a moment (held on Rust)', { methods: ['readPageUpdatedAfter'] }, async (e, b) => {
+parityTest('listLostCallerWrites and countCompactedCallerRefusals census the refused caller writes, with their pin and revision verdicts', { methods: ['listLostCallerWrites', 'countCompactedCallerRefusals'] }, async (e, b) => {
   await createSource(e, b, 'work');
   await e.putPage('notes/live', note('live'), { sourceId: 'work' });
-  const past = await e.readPageUpdatedAfter('work', 'notes/live', '2000-01-01T00:00:00Z');
-  const future = await e.readPageUpdatedAfter('work', 'notes/live', '2999-01-01T00:00:00Z');
-  const none = await e.readPageUpdatedAfter('work', 'notes/none', '2000-01-01T00:00:00Z');
-  return { past, future, none };
+  await e.putPage('notes/default', note('default'), { sourceId: 'default' });
+  const revision = (await e.readLivePageRevisionText('work', 'notes/live'))!;
+  const labels = new Labels();
+  const guard = { state: 'failed' as const, errorCode: 'writer_coordinator_required', errorMessage: 'a writer holds the key' };
+  const publication = { state: 'failed' as const, errorCode: 'storage_error', errorMessage: 'Publication failed (P0001): the gate refused' };
+  const drift = { state: 'conflict' as const, errorCode: 'source_changed', errorMessage: 'the source changed' };
+  const at = (operation: string, intent: unknown, done: Parameters<typeof journalRequest>[2]['done'], over: { sourceId?: string; slug?: string } = {}) => ({ operation, sourceId: 'work', slug: 'notes/live', intent, done, ...over });
+  await seed(e, b, labels, 'stale', 1, at('put_page', { expected_revision: 'not-the-revision' }, guard));
+  await seed(e, b, labels, 'current', 2, at('put_page', { expected_revision: revision }, guard));
+  await seed(e, b, labels, 'no-revision', 3, at('put_page', { body: 'x' }, publication));
+  await seed(e, b, labels, 'number-revision', 4, at('put_page', { expected_revision: 5 }, guard));
+  await seed(e, b, labels, 'absent-page', 5, at('put_page', { expected_revision: 'x' }, guard, { slug: 'notes/absent' }));
+  await seed(e, b, labels, 'absent-page-no-revision', 6, at('put_page', {}, guard, { slug: 'notes/absent' }));
+  await seed(e, b, labels, 'owner-write', 7, at('put_page', { kind: 'owner' }, guard));
+  await seed(e, b, labels, 'remember-pinned', 8, at('remember', { entity_slug: 'people/x' }, drift, { slug: 'people/x' }));
+  await seed(e, b, labels, 'remember-unpinned', 9, at('remember', { fact: 'f' }, drift, { slug: 'people/y' }));
+  await seed(e, b, labels, 'remember-number-pin', 10, at('remember', { entity_slug: 5 }, drift, { slug: 'people/z' }));
+  await seed(e, b, labels, 'edit', 11, at('edit_page', { find: 'a' }, guard));
+  await seed(e, b, labels, 'other-source', 12, at('put_page', { expected_revision: 'x' }, guard, { sourceId: 'default', slug: 'notes/default' }));
+  await seed(e, b, labels, 'other-code', 13, at('put_page', { expected_revision: 'x' }, { state: 'failed', errorCode: 'storage_error', errorMessage: 'disk full' }));
+  await seed(e, b, labels, 'other-state', 14, at('put_page', { expected_revision: 'x' }, { state: 'committed', outcome: { status: 'created_or_updated' } }));
+  await seed(e, b, labels, 'queued', 15, at('put_page', { expected_revision: 'x' }, undefined));
+  await seed(e, b, labels, 'compacted-guard', 16, at('put_page', { expected_revision: 'x' }, guard), true);
+  await seed(e, b, labels, 'compacted-drift', 17, at('remember', { fact: 'f' }, drift, { slug: 'people/c' }), true);
+  await seed(e, b, labels, 'compacted-committed', 18, at('put_page', { expected_revision: 'x' }, { state: 'committed', outcome: { status: 'created_or_updated' } }), true);
+  await seed(e, b, labels, 'compacted-other-source', 19, at('put_page', { expected_revision: 'x' }, guard, { sourceId: 'default', slug: 'notes/default' }), true);
+  const view = (rows: Awaited<ReturnType<BrainEngine['listLostCallerWrites']>>) => rows.map(r => ({ request: labels.request(r.request_id), id: labels.id(r.id), slug: r.slug, operation: r.operation, reason: r.reason, unpinned: r.unpinned, stale: r.stale_revision, sequence: labels.sequence(r.sequence) }));
+  const lost = view(await strict(b, 'listLostCallerWrites', () => e.listLostCallerWrites(['work'], ['put_page', 'remember'])));
+  const edits = view(await strict(b, 'listLostCallerWrites', () => e.listLostCallerWrites(['work', 'default'], ['edit_page'])));
+  const none = await strict(b, 'listLostCallerWrites', () => e.listLostCallerWrites([], ['put_page']));
+  const noOperation = await strict(b, 'listLostCallerWrites', () => e.listLostCallerWrites(['work'], []));
+  const compacted = await strict(b, 'countCompactedCallerRefusals', () => e.countCompactedCallerRefusals(['work'], ['put_page', 'remember']));
+  const compactedPut = await strict(b, 'countCompactedCallerRefusals', () => e.countCompactedCallerRefusals(['work'], ['put_page']));
+  const compactedBoth = await strict(b, 'countCompactedCallerRefusals', () => e.countCompactedCallerRefusals(['work', 'default'], ['put_page', 'remember']));
+  const noCompacted = await strict(b, 'countCompactedCallerRefusals', () => e.countCompactedCallerRefusals([], ['put_page']));
+  expect(lost.map(r => r.request)).toEqual(['stale', 'current', 'no-revision', 'number-revision', 'absent-page', 'absent-page-no-revision', 'remember-pinned', 'remember-unpinned', 'remember-number-pin']);
+  expect(lost.map(r => r.stale)).toEqual([true, false, null, false, true, false, false, false, false]);
+  expect(lost.map(r => r.unpinned)).toEqual([false, false, false, false, false, false, false, true, true]);
+  expect(edits.map(r => r.request)).toEqual(['edit']);
+  expect([none, noOperation, noCompacted]).toEqual([[], [], 0]);
+  expect({ compacted, compactedPut, compactedBoth }).toEqual({ compacted: 2, compactedPut: 1, compactedBoth: 3 });
+  return { lost, edits, compacted, compactedPut, compactedBoth };
 });
 
-parityTest('the planner nested-loop setting is read, turned off and put back inside a transaction (no planner on Rust)', { methods: ['readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop'] }, async (e) => {
+parityTest('listCommittedSlugSpans and listCommittedDigestSpans span the committed requests of a slug', { methods: ['listCommittedSlugSpans', 'listCommittedDigestSpans'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  const labels = new Labels();
+  const committed = { state: 'committed' as const, outcome: { status: 'created_or_updated' } };
+  const w = (operation: string, slug: string, digest: string, done: Parameters<typeof journalRequest>[2]['done'] = committed, sourceId = 'work') => ({ operation, sourceId, slug, digest, done });
+  await seed(e, b, labels, 'write-1', 1, w('put_page', 'notes/live', sha('a')));
+  await seed(e, b, labels, 'delete', 2, w('delete_page', 'notes/live', sha('c')));
+  await seed(e, b, labels, 'write-2', 3, w('put_page', 'notes/live', sha('b')));
+  await seed(e, b, labels, 'refused', 4, w('put_page', 'notes/live', sha('a'), { state: 'failed', errorCode: 'writer_coordinator_required', errorMessage: 'held' }));
+  await seed(e, b, labels, 'other-slug', 5, w('put_page', 'notes/other', sha('a')));
+  await seed(e, b, labels, 'only-delete', 6, w('delete_page', 'notes/gone', sha('d')));
+  await seed(e, b, labels, 'other-source', 7, w('put_page', 'notes/live', sha('a'), committed, 'default'));
+  const slugs = await strict(b, 'listCommittedSlugSpans', () => e.listCommittedSlugSpans(['work'], ['notes/live', 'notes/other', 'notes/gone', 'notes/none'], ['delete_page']));
+  const noRemovals = await strict(b, 'listCommittedSlugSpans', () => e.listCommittedSlugSpans(['work'], ['notes/live'], []));
+  const noSlugs = await strict(b, 'listCommittedSlugSpans', () => e.listCommittedSlugSpans(['work'], [], ['delete_page']));
+  const digests = await strict(b, 'listCommittedDigestSpans', () => e.listCommittedDigestSpans(['work'], ['notes/live', 'notes/other'], [sha('a'), sha('b'), sha('z')]));
+  const noDigests = await strict(b, 'listCommittedDigestSpans', () => e.listCommittedDigestSpans(['work'], ['notes/live'], []));
+  const slugView = (rows: typeof slugs) => rows.map(s => ({ source: s.source_id, slug: s.slug, removal: labels.sequence(s.removal), write: labels.sequence(s.write) })).sort((x, y) => x.slug.localeCompare(y.slug));
+  const digestView = digests.map(d => ({ source: d.source_id, slug: d.slug, digest: d.digest[0], same: labels.sequence(d.same) })).sort((x, y) => `${x.slug}${x.digest}`.localeCompare(`${y.slug}${y.digest}`));
+  expect(slugView(slugs)).toEqual([
+    { source: 'work', slug: 'notes/gone', removal: 'only-delete', write: 'only-delete' },
+    { source: 'work', slug: 'notes/live', removal: 'delete', write: 'write-2' },
+    { source: 'work', slug: 'notes/other', removal: null, write: 'other-slug' },
+  ]);
+  expect(slugView(noRemovals)).toEqual([{ source: 'work', slug: 'notes/live', removal: null, write: 'write-2' }]);
+  expect(digestView).toEqual([
+    { source: 'work', slug: 'notes/live', digest: 'a', same: 'write-1' },
+    { source: 'work', slug: 'notes/live', digest: 'b', same: 'write-2' },
+    { source: 'work', slug: 'notes/other', digest: 'a', same: 'other-slug' },
+  ]);
+  expect([noSlugs, noDigests]).toEqual([[], []]);
+  return { slugs: slugView(slugs), noRemovals: slugView(noRemovals), digests: digestView };
+});
+
+parityTest('listLaterRequestCounts and listSupersedingRequests count and name what came after a refused request', { methods: ['listLaterRequestCounts', 'listSupersedingRequests'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  const labels = new Labels();
+  const guard = { state: 'failed' as const, errorCode: 'writer_coordinator_required', errorMessage: 'held' };
+  const committed = { state: 'committed' as const, outcome: { status: 'created_or_updated' } };
+  const r = (operation: string, slug: string, digest: string, done: Parameters<typeof journalRequest>[2]['done']) => ({ operation, sourceId: 'work', slug, digest, done });
+  const aR = await seed(e, b, labels, 'a-refused', 1, r('put_page', 'notes/a', sha('a'), guard));
+  await seed(e, b, labels, 'a-other', 2, r('put_page', 'notes/a', sha('b'), committed));
+  await seed(e, b, labels, 'a-same', 3, r('put_page', 'notes/a', sha('a'), committed));
+  const bR = await seed(e, b, labels, 'b-refused', 4, r('put_page', 'notes/b', sha('a'), guard));
+  await seed(e, b, labels, 'b-other', 5, r('put_page', 'notes/b', sha('c'), committed));
+  const cR = await seed(e, b, labels, 'c-refused', 6, r('put_page', 'notes/c', sha('a'), guard));
+  const dR = await seed(e, b, labels, 'd-refused', 7, r('remember', 'notes/d', sha('a'), guard));
+  await seed(e, b, labels, 'd-later', 8, r('put_page', 'notes/d', sha('b'), committed));
+  const eR = await seed(e, b, labels, 'e-refused', 9, r('put_page', 'notes/e', sha('a'), guard));
+  await seed(e, b, labels, 'e-purge', 10, r('purge_page', 'notes/e', sha('f'), { state: 'failed', errorCode: 'x', errorMessage: 'x' }));
+  await seed(e, b, labels, 'e-queued', 11, r('delete_page', 'notes/e', sha('g'), undefined));
+  const ids = [aR, bR, cR, dR, eR].map(r => r.id);
+  const later = await strict(b, 'listLaterRequestCounts', () => e.listLaterRequestCounts(ids));
+  const superseding = await strict(b, 'listSupersedingRequests', () => e.listSupersedingRequests(ids));
+  const noLater = await strict(b, 'listLaterRequestCounts', () => e.listLaterRequestCounts([]));
+  const noSuperseding = await strict(b, 'listSupersedingRequests', () => e.listSupersedingRequests([]));
+  const laterView = later.map(l => ({ source: l.source_id, slug: l.slug, later: Number(l.later) })).sort((x, y) => x.slug.localeCompare(y.slug));
+  const supersedingView = superseding.map(s => ({ refused: labels.id(s.id), state: s.state, operation: s.operation, same_intent: s.same_intent })).sort((x, y) => x.refused.localeCompare(y.refused));
+  expect(laterView).toEqual([
+    { source: 'work', slug: 'notes/a', later: 2 }, { source: 'work', slug: 'notes/b', later: 1 }, { source: 'work', slug: 'notes/d', later: 1 }, { source: 'work', slug: 'notes/e', later: 2 },
+  ]);
+  expect(supersedingView.map(s => s.refused)).toEqual(['a-refused', 'b-refused', 'e-refused']);
+  expect(supersedingView.find(s => s.refused === 'a-refused')).toMatchObject({ same_intent: true, state: 'committed' });
+  expect([noLater, noSuperseding]).toEqual([[], []]);
+  return { later: laterView, superseding: supersedingView };
+});
+
+parityTest('readPageUpdatedAfter says whether a page changed after a moment, for a live, a deleted and a missing page', { methods: ['readPageUpdatedAfter'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
+  await e.putPage('notes/gone', note('gone'), { sourceId: 'work' });
+  await e.softDeletePage('notes/gone', { sourceId: 'work' });
+  const updated = new Date((await e.getPage('notes/live', { sourceId: 'work' }))!.updated_at as unknown as string);
+  const around = (ms: number) => new Date(updated.getTime() + ms).toISOString();
+  const read = (slug: string, at: string) => strict(b, 'readPageUpdatedAfter', () => e.readPageUpdatedAfter('work', slug, at));
+  const out = {
+    before: await read('notes/live', around(-60_000)), after: await read('notes/live', around(60_000)), past: await read('notes/live', '2000-01-01T00:00:00Z'),
+    future: await read('notes/live', '2999-01-01T00:00:00Z'), deleted: await read('notes/gone', '2000-01-01T00:00:00Z'), missing: await read('notes/none', '2000-01-01T00:00:00Z'),
+    otherSource: await strict(b, 'readPageUpdatedAfter', () => e.readPageUpdatedAfter('default', 'notes/live', '2000-01-01T00:00:00Z')),
+  };
+  expect(out).toEqual({ before: { later: true }, after: { later: false }, past: { later: true }, future: { later: false }, deleted: { later: true }, missing: null, otherSource: null });
+  return out;
+});
+
+parityTest('the planner nested-loop setting is read, turned off and put back inside a transaction', { methods: ['readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop'] }, async (e, b) => {
   return e.transaction(async tx => {
-    const prior = await tx.readPlannerNestLoop();
-    await tx.disablePlannerNestLoop();
-    const off = await tx.readPlannerNestLoop();
-    await tx.restorePlannerNestLoop(prior);
-    const back = await tx.readPlannerNestLoop();
-    expect({ off, back }).toEqual({ off: 'off', back: prior });
-    return { prior, off, back };
+    const prior = await strict(b, 'readPlannerNestLoop', () => tx.readPlannerNestLoop());
+    await strict(b, 'disablePlannerNestLoop', () => tx.disablePlannerNestLoop());
+    const off = await strict(b, 'readPlannerNestLoop', () => tx.readPlannerNestLoop());
+    await strict(b, 'restorePlannerNestLoop', () => tx.restorePlannerNestLoop(prior));
+    const back = await strict(b, 'readPlannerNestLoop', () => tx.readPlannerNestLoop());
+    await strict(b, 'restorePlannerNestLoop', () => tx.restorePlannerNestLoop('off'));
+    const forced = await strict(b, 'readPlannerNestLoop', () => tx.readPlannerNestLoop());
+    expect({ prior, off, back, forced }).toEqual({ prior: 'on', off: 'off', back: 'on', forced: 'off' });
+    return { prior, off, back, forced };
   });
 });
 
-parityTest('listProvenAttributionBatch and fillProvenAttribution fill what one committed request proves, once (held on Rust)', { methods: ['listProvenAttributionBatch', 'fillProvenAttribution'] }, async (e, b) => {
-  await createSource(e, b, 'work');
-  await e.putPage('notes/proved', note('proved'), { sourceId: 'work' });
-  await e.putPage('notes/unproved', note('unproved'), { sourceId: 'work' });
-  const revision = (await e.readLivePageRevisionText('work', 'notes/proved'))!;
-  const requestRow = await journalRequest(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/proved', requestId: D[0]!, done: { state: 'committed', outcome: { status: 'created_or_updated', revision } } });
-  const id = Number((await e.readLivePageIdText('work', 'notes/proved'))!);
-  const rows = (await e.listProvenAttributionBatch('pages', ['work'], id, id)) as unknown as Array<{ source_id: string; slug: string; target_id: number; request_id: string; principal_kind: string; principal_id: string }>;
-  const filled = await e.fillProvenAttribution('pages', ['work'], id, id);
-  const again = await e.fillProvenAttribution('pages', ['work'], id, id);
-  const after = await e.listProvenAttributionBatch('pages', ['work'], id, id);
-  expect({ again, after }).toEqual({ again: [], after: [] });
-  // The row id and the request's own id are generated per arm: compare what they name.
-  expect(rows.map(r => r.target_id)).toEqual([id]);
-  return { rows: rows.map(r => ({ source_id: r.source_id, slug: r.slug, principal_kind: r.principal_kind, principal_id: r.principal_id, requestIsId: r.request_id === requestRow.id })), filled: filled.map(n => n === id), again, after };
-});
+const committedPut = (revision: string, extra: Record<string, unknown> = {}) => ({ state: 'committed' as const, outcome: { status: 'created_or_updated', revision, ...extra } });
 
-/** The restore replay runs only against a restored PGLite or Postgres database; the Rust store keeps no restore archive, so each case ends on the typed refusal there (belief_ledger). */
-parityTest('the purge replay reads find the page an intent names, its facts, takes and tombstones (held on Rust)', {
-  methods: ['readReplayedPage', 'listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasPurgeTombstoneForRequest', 'hasCoverageBeliefEvent'],
+parityTest('listProvenAttributionBatch and fillProvenAttribution fill the pages and facts one committed request proves, once, inside the id range', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
 }, async (e, b) => {
   await createSource(e, b, 'work');
-  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
-  const hash = (await e.getPage('notes/live', { sourceId: 'work' }))!.content_hash!;
-  const page = await e.readReplayedPage({ source_id: 'work', content_hashes: [hash], lifetimes: [], slug: 'notes/live' }, false);
-  const none = await e.readReplayedPage({ source_id: 'work', content_hashes: ['nope'], lifetimes: [], slug: 'notes/live' }, false);
-  const facts = await e.listFactsByFingerprint('work', 'fp', 'world', '*');
-  const takes = await e.listTakesByFingerprint('work', 'fp', '*');
-  const pages = await e.listPagesBySlugsOrIds('work', ['notes/live', 'notes/none'], []);
-  const key = await e.readKnownFactBeliefKey('work', 'fp');
-  const tomb = await e.hasPurgeTombstoneForRequest(D[2]!);
-  const covered = await e.hasCoverageBeliefEvent('work', '00000000-0000-4000-8000-000000000000');
-  expect({ none, facts, takes, key, tomb, covered }).toEqual({ none: null, facts: [], takes: [], key: null, tomb: false, covered: false });
-  return { page: page && { slug: page.slug, source_path: page.source_path }, pages: pages.map(p => p.slug) };
+  await createSource(e, b, 'second');
+  const labels = new Labels();
+  const slugs = ['notes/a-proved', 'notes/b-ambiguous', 'notes/c-unproved', 'notes/d-noop', 'notes/e-proved-later', 'notes/f-refused'];
+  for (const slug of slugs) await e.putPage(slug, note(slug), { sourceId: 'work' });
+  await e.putPage('notes/g-other-source', note('g'), { sourceId: 'second' });
+  const revision = async (slug: string, sourceId = 'work') => (await e.readLivePageRevisionText(sourceId, slug))!;
+  const ids = Object.fromEntries(await Promise.all(slugs.map(async slug => [slug, Number((await e.readLivePageIdText('work', slug))!)])));
+  const put = (n: number, slug: string, done: Parameters<typeof journalRequest>[2]['done'], sourceId = 'work') => seed(e, b, labels, `request-${n}`, n, { operation: 'put_page', sourceId, slug, done });
+  await put(1, 'notes/a-proved', committedPut(await revision('notes/a-proved')));
+  await put(2, 'notes/b-ambiguous', committedPut(await revision('notes/b-ambiguous')));
+  await put(3, 'notes/b-ambiguous', committedPut(await revision('notes/b-ambiguous')));
+  await put(4, 'notes/d-noop', committedPut(await revision('notes/d-noop'), { noop: true }));
+  await put(5, 'notes/e-proved-later', committedPut(await revision('notes/e-proved-later')));
+  await put(6, 'notes/f-refused', { state: 'failed', errorCode: 'writer_coordinator_required', errorMessage: 'held' });
+  await put(7, 'notes/g-other-source', committedPut(await revision('notes/g-other-source', 'second')), 'second');
+  const slugOf = (id: number) => slugs.find(slug => ids[slug] === id) ?? `unknown-id:${id}`;
+  const batch = async (table: 'pages' | 'facts', first: number, last: number, sources = ['work']) =>
+    (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch(table, sources, first, last))).map(r => `${r.source_id}:${r.slug}`).sort();
+  const unfilled = (table: 'pages' | 'facts', sources = ['work']) => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution(table, sources));
+  const lo = ids['notes/a-proved']!, hi = ids['notes/f-refused']!;
+  const pages = {
+    unfilled: await unfilled('pages'), unfilledSecond: await unfilled('pages', ['second']),
+    narrow: await batch('pages', lo, lo), wide: await batch('pages', lo, hi), outside: await batch('pages', hi, hi), otherSource: await batch('pages', lo, hi, ['second']),
+    filledNarrow: (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', ['work'], lo, lo))).map(slugOf),
+    again: await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', ['work'], lo, lo)),
+    afterNarrow: await unfilled('pages'), wideAfter: await batch('pages', lo, hi),
+    filledWide: (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', ['work'], lo, hi))).map(slugOf).sort(),
+    afterWide: await unfilled('pages'), wideDone: await batch('pages', lo, hi),
+    filledNoSource: await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', [], lo, hi)),
+  };
+  expect(pages).toMatchObject({ unfilled: 6, unfilledSecond: 1, narrow: ['work:notes/a-proved'], filledNarrow: ['notes/a-proved'], again: [], afterNarrow: 5, filledWide: ['notes/e-proved-later'], afterWide: 4, wideDone: [], filledNoSource: [], otherSource: [] });
+
+  // Facts: a remember request names the fact it inserted.
+  const fact = async (text: string, sourceId = 'work') => (await e.insertFact({ fact: text, source: 'fixture', visibility: 'world', entity_slug: 'people/x' }, { source_id: sourceId })).id;
+  const [proven, twice, bare, uncommitted, otherSource] = [await fact('proven fact'), await fact('twice fact'), await fact('bare fact'), await fact('uncommitted fact'), await fact('second fact', 'second')];
+  const factSlugs = new Map<number, string>([[proven, 'proven'], [twice, 'twice'], [bare, 'bare'], [uncommitted, 'uncommitted'], [otherSource, 'second-source']]);
+  const remember = (n: number, id: number, status: string, done: 'committed' | 'failed', sourceId = 'work') => seed(e, b, labels, `request-${n}`, n, { operation: 'remember', sourceId, slug: `facts/${factSlugs.get(id)}-${n}`,
+    done: done === 'committed' ? { state: 'committed', outcome: { status, id } } : { state: 'failed', errorCode: 'x', errorMessage: 'x' } });
+  await remember(21, proven, 'inserted', 'committed');
+  await remember(22, twice, 'inserted', 'committed');
+  await remember(23, twice, 'superseded', 'committed');
+  await remember(24, uncommitted, 'inserted', 'failed');
+  await remember(25, otherSource, 'inserted', 'committed', 'second');
+  const lowest = Math.min(proven, twice, bare, uncommitted), highest = Math.max(proven, twice, bare, uncommitted);
+  const factName = (id: number) => factSlugs.get(id) ?? `unknown-fact:${id}`;
+  const facts = {
+    unfilled: await unfilled('facts'),
+    batch: await batch('facts', lowest, highest),
+    outside: await batch('facts', highest + 1000, highest + 2000),
+    filled: (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('facts', ['work'], lowest, highest))).map(factName),
+    again: await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('facts', ['work'], lowest, highest)),
+    afterFill: await unfilled('facts'), otherSourceUnfilled: await unfilled('facts', ['second']),
+  };
+  expect(facts).toMatchObject({ unfilled: 4, batch: ['work:facts/proven-21'], filled: ['proven'], again: [], afterFill: 3, outside: [], otherSourceUnfilled: 1 });
+  return { pages, facts };
 });
 
-parityTest('the restore tombstone and coverage reads list what the database holds (held on Rust)', {
-  methods: ['setWriteSources', 'listRestoreCoverageEvents', 'listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'listAllSourceIncarnations'],
-}, async (e) => {
-  return e.transaction(async tx => {
-    await tx.setWriteSources(['default']);
-    const coverage = await tx.listRestoreCoverageEvents();
-    const facts = await tx.listFactPurgeTombstones();
-    const takes = await tx.listTakePurgeTombstones();
-    const pages = await tx.listPagePurgeTombstones();
-    const sources = await tx.listAllSourceIncarnations();
-    expect({ coverage, facts, takes, pages }).toEqual({ coverage: [], facts: [], takes: [], pages: [] });
-    return { sources: sources.map(s => s.id).sort() };
+parityTest('the purge tombstone reads list what names a request, and hasPurgeTombstoneForRequest finds each kind', {
+  methods: ['listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'hasPurgeTombstoneForRequest', 'listAllSourceIncarnations'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  const factRequest = uuid(31), takeRequest = uuid(32), pageRequest = uuid(33), unknown = uuid(39);
+  await seedFactPurge(e, b, { sourceId: 'work', visibility: 'world', subject: 'people/x', factHash: 'fact-hash-1', requestId: factRequest, actor: 'operator', reason: 'asked' });
+  await seedFactPurge(e, b, { sourceId: 'default', visibility: 'private', subject: '*', factHash: 'fact-hash-2', requestId: factRequest, actor: null, reason: null });
+  await seedFactPurge(e, b, { sourceId: 'work', visibility: 'world', subject: '*', factHash: 'fact-hash-3', requestId: null, actor: 'operator', reason: 'no request' });
+  await seedTakePurge(e, b, { sourceId: 'work', subject: 'people/x', claimHash: 'take-hash-1', requestId: takeRequest });
+  await seedTakePurge(e, b, { sourceId: 'work', subject: '*', claimHash: 'take-hash-2', requestId: null });
+  await seedPagePurge(e, b, { sourceId: 'work', contentHashes: ['page-hash-1', 'page-hash-2'], slug: 'notes/purged', requestId: pageRequest });
+  await seedPagePurge(e, b, { sourceId: 'default', contentHashes: ['page-hash-3'], slug: 'notes/unnamed', requestId: null });
+  const facts = (await strict(b, 'listFactPurgeTombstones', () => e.listFactPurgeTombstones())).map(r => ({ ...r, at: stampShape(r.at) })).sort((x, y) => x.fact_hash.localeCompare(y.fact_hash));
+  const takes = (await strict(b, 'listTakePurgeTombstones', () => e.listTakePurgeTombstones())).map(r => ({ ...r, at: stampShape(r.at) })).sort((x, y) => x.claim_hash.localeCompare(y.claim_hash));
+  const pages = (await strict(b, 'listPagePurgeTombstones', () => e.listPagePurgeTombstones())).map(r => ({ ...r, at: stampShape(r.at) })).sort((x, y) => x.content_hash.localeCompare(y.content_hash));
+  const has = {
+    fact: await strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(factRequest)), take: await strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(takeRequest)),
+    page: await strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(pageRequest)), unknown: await strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(unknown)),
+  };
+  const sources = await strict(b, 'listAllSourceIncarnations', () => e.listAllSourceIncarnations());
+  const incarnations = await Promise.all(sources.map(async s => ({ id: s.id, matches: s.incarnation === (await e.readSourceMembership(s.id))?.incarnation && /^[0-9a-f-]{36}$/.test(s.incarnation) }))) ;
+  incarnations.sort((x, y) => x.id.localeCompare(y.id));
+  expect(facts.map(f => f.fact_hash)).toEqual(['fact-hash-1', 'fact-hash-2']);
+  expect(takes.map(t => t.claim_hash)).toEqual(['take-hash-1']);
+  expect(pages.map(p => p.content_hash)).toEqual(['page-hash-1', 'page-hash-2']);
+  expect(has).toEqual({ fact: true, take: true, page: true, unknown: false });
+  expect(incarnations).toEqual([{ id: 'default', matches: true }, { id: 'work', matches: true }]);
+  expect([...facts, ...takes, ...pages].every(t => t.at === 'timestamp')).toBe(true);
+  return { facts, takes, pages, has, incarnations };
+});
+
+parityTest('the restore coverage reads list the newest restored event of each source and tell whether an incarnation has coverage', {
+  methods: ['listRestoreCoverageEvents', 'hasCoverageBeliefEvent', 'readKnownFactBeliefKey'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  await createSource(e, b, 'bare');
+  await seedBeliefEvent(e, b, 'work', coverageRestored({ restore: 'first' }));
+  await seedBeliefEvent(e, b, 'work', coverageRestored({ restore: 'second' }));
+  await seedBeliefEvent(e, b, 'work', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: '["coverage"]', cause: { restore: 'not-restored' } });
+  await seedBeliefEvent(e, b, 'default', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: '["coverage"]', cause: { restore: 'only-partial' } });
+  await seedBeliefEvent(e, b, 'bare', { eventType: 'fact.asserted', subjectKind: 'fact', subjectKey: '["fact","other"]', slug: 'notes/f', claimFp: 'fp-other' });
+  const incarnation = async (id: string) => (await e.readSourceMembership(id))!.incarnation;
+  const events = (await strict(b, 'listRestoreCoverageEvents', () => e.listRestoreCoverageEvents())).map(r => ({ source_id: r.source_id, cause: r.cause, recorded: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r.recorded_at) }));
+  const covered = {
+    work: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('work', await incarnation('work'))),
+    default: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('default', await incarnation('default'))),
+    bare: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('bare', await incarnation('bare'))),
+    wrongIncarnation: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('work', await incarnation('bare'))),
+  };
+  expect(events).toEqual([{ source_id: 'work', cause: { restore: 'second' }, recorded: true }]);
+  expect(covered).toEqual({ work: true, default: true, bare: false, wrongIncarnation: false });
+
+  // The newest recorded event of a fact fingerprint names its key, slug and page lifetime.
+  await createSource(e, b, 'ledger');
+  const page = await e.putPage('notes/f', note('f'), { sourceId: 'ledger' });
+  const lifetime = await seedPageLifetime(e, b, 'ledger', 'notes/f', Number(page.id));
+  await seedBeliefEvent(e, b, 'ledger', { eventType: 'fact.asserted', subjectKind: 'fact', subjectKey: '["fact","old"]', slug: 'notes/old', claimFp: 'fp-1' });
+  await seedBeliefEvent(e, b, 'ledger', { eventType: 'fact.asserted', subjectKind: 'fact', subjectKey: '["fact","new"]', slug: 'notes/f', claimFp: 'fp-1', pageLifetime: lifetime });
+  await seedBeliefEvent(e, b, 'ledger', { eventType: 'page.created', subjectKind: 'page', subjectKey: '["page"]', slug: 'notes/p', claimFp: 'fp-1' });
+  await seedBeliefEvent(e, b, 'work', { eventType: 'fact.asserted', subjectKind: 'fact', subjectKey: '["fact","elsewhere"]', slug: 'notes/w', claimFp: 'fp-1' });
+  const known = await strict(b, 'readKnownFactBeliefKey', () => e.readKnownFactBeliefKey('ledger', 'fp-1'));
+  const unknown = await strict(b, 'readKnownFactBeliefKey', () => e.readKnownFactBeliefKey('ledger', 'fp-none'));
+  const otherSource = await strict(b, 'readKnownFactBeliefKey', () => e.readKnownFactBeliefKey('bare', 'fp-1'));
+  expect({ known: known && { ...known, page_lifetime: known.page_lifetime === lifetime }, unknown, otherSource }).toEqual({ known: { subject_key: '["fact","new"]', slug: 'notes/f', page_lifetime: true }, unknown: null, otherSource: null });
+  return { events, covered, known: known && { subject_key: known.subject_key, slug: known.slug, hasLifetime: known.page_lifetime === lifetime } };
+});
+
+parityTest('the purge replay reads find the page, facts, takes and pages an intent names, and setWriteSources scopes the transaction', {
+  methods: ['readReplayedPage', 'listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'setWriteSources'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  await createSource(e, b, 'second');
+  const claim = 'Fixture purge claim.', other = 'Another claim.';
+  const first = await e.putPage('notes/first', note('first'), { sourceId: 'work' });
+  const second = await e.putPage('notes/second', { ...note('second'), compiled_truth: 'different body' }, { sourceId: 'work' });
+  const elsewhere = await e.putPage('notes/first', note('first'), { sourceId: 'second' });
+  const hashOf = async (slug: string, sourceId = 'work') => (await e.getPage(slug, { sourceId }))!.content_hash!;
+  const [fp, otherFp] = await e.computeFactFingerprints([claim, other]);
+  const insert = (fact: string, entity: string | null, visibility: 'world' | 'private', sourceId = 'work', source = 'fixture') => e.insertFact({ fact, source, visibility, ...(entity ? { entity_slug: entity } : {}) }, { source_id: sourceId });
+  const names = new Map<number, string>();
+  const keep = async (name: string, made: Promise<{ id: number }>) => { const { id } = await made; names.set(Number(id), name); };
+  await keep('world-x', insert(claim, 'people/x', 'world'));
+  await keep('world-y', insert(claim, 'people/y', 'world'));
+  await keep('private-x', insert(claim, 'people/x', 'private'));
+  await keep('other-source', insert(claim, 'people/x', 'world', 'second'));
+  await keep('other-claim', insert(other, 'people/x', 'world'));
+  // An outcome marker row (an audit source and the marker text) is not a fact a purge can name; the same text from another source is.
+  const [markerFp] = await e.computeFactFingerprints(['EXTRACTION_COMPLETE']);
+  await keep('marker-text', insert('EXTRACTION_COMPLETE', 'people/x', 'world'));
+  await keep('outcome-marker', insert('EXTRACTION_COMPLETE', 'people/x', 'world', 'work', AUDIT_ROW_SOURCES[0]));
+  const takes = new Map<number, string>();
+  await e.addTakesBatch([{ page_id: Number(first.id), row_num: 1, claim, kind: 'belief', holder: 'world' }, { page_id: Number(second.id), row_num: 1, claim, kind: 'belief', holder: 'world' },
+    { page_id: Number(first.id), row_num: 2, claim: other, kind: 'belief', holder: 'world' }, { page_id: Number(elsewhere.id), row_num: 1, claim, kind: 'belief', holder: 'world' }]);
+  for (const page of [first, second, elsewhere]) for (const t of await e.listTakes({ page_id: Number(page.id) })) takes.set(Number(t.id), `${page === first ? 'first' : page === second ? 'second' : 'elsewhere'}:${t.row_num}`);
+  const pageName = (id: number) => id === Number(first.id) ? 'first' : id === Number(second.id) ? 'second' : `unknown-page:${id}`;
+  const factNames = (rows: Array<{ id: number }>) => rows.map(r => names.get(Number(r.id)) ?? `unknown:${r.id}`).sort();
+
+  const lifetime = await seedPageLifetime(e, b, 'work', 'notes/second', Number(second.id));
+  const replayed = async (intent: Parameters<BrainEngine['readReplayedPage']>[0], ledger: boolean) => {
+    const page = await strict(b, 'readReplayedPage', () => e.readReplayedPage(intent, ledger));
+    return page && { slug: page.slug, idIsPage: [Number(first.id), Number(second.id)].includes(Number(page.id)), source_path: page.source_path };
+  };
+  const hash = await hashOf('notes/first');
+  const pages = {
+    byHash: await replayed({ source_id: 'work', content_hashes: [hash], lifetimes: [], slug: 'notes/first' }, false),
+    noHash: await replayed({ source_id: 'work', content_hashes: ['nope'], lifetimes: [], slug: 'notes/first' }, false),
+    otherSource: await replayed({ source_id: 'second', content_hashes: [await hashOf('notes/second')], lifetimes: [], slug: 'notes/second' }, false),
+    byLifetime: await replayed({ source_id: 'work', content_hashes: [], lifetimes: [lifetime], slug: 'notes/second' }, true),
+    lifetimeNoLedger: await replayed({ source_id: 'work', content_hashes: [], lifetimes: [lifetime], slug: 'notes/second' }, false),
+    namedFirst: await replayed({ source_id: 'work', content_hashes: [hash, await hashOf('notes/second')], lifetimes: [], slug: 'notes/second' }, false),
+    otherLifetime: await replayed({ source_id: 'work', content_hashes: [], lifetimes: [uuid(77)], slug: 'notes/second' }, true),
+  };
+  const facts = {
+    all: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', fp!, 'world', '*'))),
+    subject: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', fp!, 'world', 'people/y'))),
+    privateOnly: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', fp!, 'private', '*'))),
+    otherClaim: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', otherFp!, 'world', '*'))),
+    marker: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', markerFp!, 'world', '*'))),
+    none: factNames(await strict(b, 'listFactsByFingerprint', () => e.listFactsByFingerprint('work', 'none', 'world', '*'))),
+  };
+  const takeNames = (rows: Array<{ id: number }>) => rows.map(r => takes.get(Number(r.id)) ?? `unknown:${r.id}`).sort();
+  const takesOut = {
+    all: takeNames(await strict(b, 'listTakesByFingerprint', () => e.listTakesByFingerprint('work', fp!, '*'))),
+    subject: takeNames(await strict(b, 'listTakesByFingerprint', () => e.listTakesByFingerprint('work', fp!, 'notes/second'))),
+    otherSource: takeNames(await strict(b, 'listTakesByFingerprint', () => e.listTakesByFingerprint('second', fp!, '*'))),
+    none: takeNames(await strict(b, 'listTakesByFingerprint', () => e.listTakesByFingerprint('work', 'none', '*'))),
+  };
+  const revised = async (slugs: string[], ids: number[], sourceId = 'work') => (await strict(b, 'listPagesBySlugsOrIds', () => e.listPagesBySlugsOrIds(sourceId, slugs, ids)))
+    .map(p => ({ slug: p.slug, page: pageName(Number(p.page_id)), revision: p.revision === undefined ? 'missing' : /^[0-9a-f-]{36}$/.test(p.revision) ? 'uuid' : p.revision })).sort((x, y) => x.slug.localeCompare(y.slug));
+  const listed = {
+    bySlug: await revised(['notes/first', 'notes/none'], []), byId: await revised([], [Number(second.id)]), both: await revised(['notes/first'], [Number(second.id)]),
+    otherSource: await revised(['notes/second'], [Number(second.id)], 'second'), none: await revised([], []),
+  };
+  const settings = await e.transaction(async tx => {
+    const before = (await tx.readTransactionSettings(['gbrain.write_sources']))[0] || null;
+    await strict(b, 'setWriteSources', () => tx.setWriteSources(['work', 'second']));
+    const within = (await tx.readTransactionSettings(['gbrain.write_sources']))[0] || null;
+    return { before, within };
   });
+  const after = (await e.readTransactionSettings(['gbrain.write_sources']))[0] || null;
+  expect(pages.byHash).toMatchObject({ slug: 'notes/first' });
+  expect(pages.noHash).toBeNull();
+  expect(pages.byLifetime).toMatchObject({ slug: 'notes/second' });
+  expect(pages.lifetimeNoLedger).toBeNull();
+  expect(pages.namedFirst).toMatchObject({ slug: 'notes/second' });
+  expect(facts).toEqual({ all: ['world-x', 'world-y'], subject: ['world-y'], privateOnly: ['private-x'], otherClaim: ['other-claim'], marker: ['marker-text'], none: [] });
+  expect(takesOut).toEqual({ all: ['first:1', 'second:1'], subject: ['second:1'], otherSource: ['elsewhere:1'], none: [] });
+  expect(listed.bySlug.map(p => p.slug)).toEqual(['notes/first']);
+  expect(listed.both.map(p => p.slug)).toEqual(['notes/first', 'notes/second']);
+  expect(listed.otherSource).toEqual([]);
+  expect(JSON.parse(settings.within ?? 'null')).toEqual(['work', 'second']);
+  return { pages, facts, takesOut, listed, settings: { before: settings.before, within: JSON.parse(settings.within ?? 'null'), after } };
 });

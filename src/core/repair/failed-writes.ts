@@ -46,6 +46,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isTimelineSection } from '../persistence/timeline-omission.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { digest } from '../persistence/digest.ts';
 import { isTerminal, principalKey, type WriteAuthority, type WriteRequest } from '../persistence/model.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
@@ -278,7 +279,12 @@ async function replayWalks(engine: BrainEngine, failedIds: string[]): Promise<Ma
   let pending = failedIds;
   for (let attempt = 0; pending.length; attempt++) {
     const found = new Map<string, WriteRequest>();
-    for (const row of await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id = ANY($1::uuid[])', [pending.map(id => replayId(id, attempt))])) {
+    const ids = pending.map(id => replayId(id, attempt));
+    // The engine without raw SQL (the Rust engine) reads each attempt by its typed member; SQL engines keep the one batched read.
+    const rows: WriteRequest[] = lacksRawSql(engine)
+      ? (await Promise.all(ids.map(id => engine.readWriteRequestRowByRequestId(id)))).filter((row): row is WriteRequest => row !== null)
+      : await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id = ANY($1::uuid[])', [ids]);
+    for (const row of rows) {
       if (!found.has(String(row.request_id))) found.set(String(row.request_id), row);
     }
     const next: string[] = [];

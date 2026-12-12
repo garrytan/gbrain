@@ -4,3 +4,4 @@ export * from './part7b-7375-s.ts';
 export * from './part7b-7375-f.ts';
 export * from './part7b-7375-t.ts';
 export * from './part7b-7375-r.ts';
+export * from './part7b-7375-r2.ts';

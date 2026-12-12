@@ -69,6 +69,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  fillProvenAttribution: {
+    tables: ['pages', 'page_versions', 'facts'], late: true,
+    plan: (a, r) => (Array.isArray(r) ? r.map((rowId: unknown): Target => ({ relation: a[0], sel: { id: id(rowId) } })) : null),
+  },
   // part7b-74
   // part7b-74-a1
   // part7b-74-a2
@@ -228,7 +232,7 @@ export const IGNORED_MEMBERS: ReadonlySet<string> = new Set([
   'connect', 'connectForRestore', 'connectWithHeldLock', 'disconnect', 'reconnect', 'initSchema', 'registerBeforeDisconnect',
   // Registers a pool checkout listener (PostgresEngine only; the persistence consumer's gauge): no statement at all.
   'onCheckout',
-  'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'applyForwardReferenceBootstrap',
+  'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'disablePlannerNestLoop', 'restorePlannerNestLoop', 'setWriteSources', 'factRelinkAttemptsTableExists', 'applyForwardReferenceBootstrap',
   'lockPageKeys', 'lockRegisteredSourceIds', 'keywordBoundedRead', 'rewriteLinks', 'matchTakeRows',
   // Locks.
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'deleteCycleLock', 'deleteCycleLockIfStale',
@@ -337,6 +341,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'lockFactEmbeddingConfig',
   // part7b-72
   // part7b-7375
+  'writeRepairCursor', 'deleteRepairCursor',
   // part7b-74
   // part7b-74-a1
   // part7b-74-a2

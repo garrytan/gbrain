@@ -1,7 +1,7 @@
 /** Part 7b (7.3 purge, 7.5 repair; group r): the SQL each member runs, moved verbatim from its caller at master 509054b0be. */
 import type { RequestState, WriteRequest } from '../persistence/model.ts';
 import type { RawQuery } from './executor.ts';
-import { attributionPhase, attributionProvenSql, type AttributionTable } from './part7b-7375-s.ts';
+import { attributionPhase, attributionProvenSql, type AttributionPhase, type AttributionTable } from './part7b-7375-s.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { DRIFT_REFUSAL, GUARD_REFUSAL, SUPERSESSION, SUPERSESSION_ORDER } from './part7b-7375-text.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
@@ -39,7 +39,7 @@ export async function listRequestStates(exec: RawQuery, principalKind: string, p
 /** One managed fact entity request of an extraction (every request sharing its source and input digest). */
 export interface ExtractionRequestRow { source_id: string; input_digest: string; slug: string; state: string; error_code: string | null; error_message: string | null; batch_key: string | null }
 /** A refused caller write the failed-writes census reads. */
-export interface LostCallerWriteRow { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: 'source_changed' | 'writer_guard'; unpinned: boolean; stale_revision: boolean }
+export interface LostCallerWriteRow { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: 'source_changed' | 'writer_guard'; unpinned: boolean; stale_revision: boolean | null }
 export interface CommittedSlugSpan { source_id: string; slug: string; removal: string | null; write: string | null }
 export interface CommittedDigestSpan { source_id: string; slug: string; digest: string; same: string }
 export interface SupersessionRow { id: string; state: string; operation: string; same_intent: boolean }
@@ -161,18 +161,23 @@ export async function restorePlannerNestLoop(exec: RawQuery, prior: string): Pro
 
 /** repair/attribution-backfill.ts fillBatch, the rows of one id range a single committed request proves. */
 export async function listProvenAttributionBatch(exec: RawQuery, table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<Array<{ source_id: string; slug: string }>> {
-  return exec.executeRaw<{ source_id: string; slug: string }>(attributionProvenSql(attributionPhase(table), true), [[...sourceIds], first, last]);
+  const rows = await exec.executeRaw<{ source_id: string; slug: string }>(attributionProvenSql(attributionPhase(table), true), [[...sourceIds], first, last]);
+  // The statement also answers the request that proves each row (fillProvenAttribution uses it); the member answers the page key only.
+  return rows.map(row => ({ source_id: row.source_id, slug: row.slug }));
+}
+
+/** The statement `fillProvenAttribution` runs for a phase (binds `$1` source ids, `$2` and `$3` the id range). */
+export function attributionFillSql(phase: AttributionPhase): string {
+  const [requestCol, kindCol, idCol] = phase.columns;
+  return [`UPDATE ${phase.table} t SET ${requestCol} = c.request_id::uuid, ${kindCol} = c.principal_kind, ${idCol} = c.principal_id
+         FROM (`, attributionProvenSql(phase, true), `) c
+        WHERE t.id = c.target_id AND t.${requestCol} IS NULL AND t.${kindCol} IS NULL
+       RETURNING t.id`].join('');
 }
 
 /** repair/attribution-backfill.ts fillBatch, the attribution of the proven rows of one id range, only while it is still unset; the ids filled. */
 export async function fillProvenAttribution(exec: RawQuery, table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<number[]> {
-  const phase = attributionPhase(table);
-  const [requestCol, kindCol, idCol] = phase.columns;
-  const updated = await exec.executeRaw<{ id: number }>(
-    [`UPDATE ${phase.table} t SET ${requestCol} = c.request_id::uuid, ${kindCol} = c.principal_kind, ${idCol} = c.principal_id
-         FROM (`, attributionProvenSql(phase, true), `) c
-        WHERE t.id = c.target_id AND t.${requestCol} IS NULL AND t.${kindCol} IS NULL
-       RETURNING t.id`].join(''), [[...sourceIds], first, last]);
+  const updated = await exec.executeRaw<{ id: number }>(attributionFillSql(attributionPhase(table)), [[...sourceIds], first, last]);
   return updated.map(row => Number(row.id));
 }
 
@@ -243,9 +248,11 @@ export async function hasCoverageBeliefEvent(exec: RawQuery, sourceId: string, i
 
 /** belief/purge-mirror.ts readRestorePurgeReplay: each source's newest `coverage.restored` event. */
 export async function listRestoreCoverageEvents(exec: RawQuery): Promise<Array<{ source_id: string; cause: unknown; recorded_at: string }>> {
-  return exec.executeRaw<{ source_id: string; cause: unknown; recorded_at: string }>(`SELECT DISTINCT ON (e.source_id) e.source_id, e.cause, e.recorded_at
+  const rows = await exec.executeRaw<{ source_id: string; cause: unknown; recorded_at: string | Date }>(`SELECT DISTINCT ON (e.source_id) e.source_id, e.cause, e.recorded_at
     FROM belief_events e JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
     WHERE e.subject_kind = 'coverage' AND e.event_type = 'coverage.restored' ORDER BY e.source_id, e.id DESC`);
+  // The driver answers a Date; the member answers the instant as ISO text on every engine (the caller reads it with `new Date`).
+  return rows.map(row => ({ source_id: row.source_id, cause: row.cause, recorded_at: new Date(row.recorded_at).toISOString() }));
 }
 
 /** belief/purge-mirror.ts purgeLinesFromDatabase: every fact tombstone that names a request. */

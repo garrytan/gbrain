@@ -20,7 +20,6 @@
  * column, so it needs no coordinator and bumps no revision.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { ATTRIBUTION_PHASES as PHASES } from '../engine-sql/part7b-7375-s.ts';
 import { validateSlug } from '../utils.ts';
 import type { RepairHandler, RepairItem, RepairScope } from './core.ts';
@@ -34,10 +33,9 @@ const BATCH = 1000;
  * once per outer row. The planner picks one whenever it takes few rows for
  * unattributed, as it does after v193's metadata-only ADD COLUMN left the
  * attribution columns without statistics (#6000); a hash join reads the
- * journal once. The Rust engine has no query planner, so it runs `fn` as is.
+ * journal once. The Rust engine has no query planner: it keeps the setting for the transaction and the store ignores it.
  */
 async function withoutNestedLoops<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
-  if (lacksRawSql(engine)) return fn(engine);
   return engine.transaction(async tx => {
     const prior = await tx.readPlannerNestLoop();
     await tx.disablePlannerNestLoop();
