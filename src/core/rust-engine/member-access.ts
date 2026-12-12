@@ -407,12 +407,6 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
   'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
-  // @gen85:reads
-  // Part 8.5 served reads
-  'countBeliefBaselineSlugs', 'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates',
-  'listOrphanLifetimes', 'readBeliefCoverageEvents', 'readLatestBeliefCoverage', 'readMovedBeliefLifetimes',
-  'readNewestBeliefEvent',
-  // @gen85-end:reads
   // @gen85:reads-d
   // Part 8.5 reads a held part 8 member now serves
   'countUnscannedTrustRows', 'getTrustProposal', 'getWriteGateHoldRow', 'listAmendmentsNotApplied',
@@ -422,6 +416,16 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'pickValidTimeEdition', 'readBeliefFactsById', 'readBeliefHistoryRows', 'readBeliefStateRows', 'readCursorEdition',
   'readOpenBeliefLifetimes', 'readPageVersionEdition', 'readTrustScanCeilings', 'readTrustScanCursor',
   // @gen85-end:reads-d
+  // @gen85:reads
+  // Part 8.5 served reads
+  'countBeliefBaselineSlugs', 'countClaimLiftedRows', 'countPageTrustTiers', 'countRowTrustTiers',
+  'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates', 'listFactWithdrawalDates',
+  'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
+  'listTrustColumns', 'listWithdrawalChunks', 'pendingTrustProposalsFor', 'readBeliefCoverageEvents',
+  'readFactForOwnerAction', 'readFactWithdrawnBacking', 'readFactWithdrawnRow', 'readLatestBeliefCoverage',
+  'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights', 'readPairFactRow',
+  'readTakeTrustRef',
+  // @gen85-end:reads
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -667,15 +671,18 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
   // Part 8.5 served writes: a belief page lifetime.
   'mintBeliefLifetime',
-  // @gen85:writes
-  // Part 8.5 served writes
-  'insertBeliefRedaction', 'releaseBeliefRedactions', 'renameBeliefLifetime',
-  // @gen85-end:writes
   // @gen85:writes-d
   // Part 8.5 writes a held part 8 member now serves
   'endBeliefLifetime', 'insertBeliefEvents', 'insertTrustProposal', 'invalidateWithdrawnPages', 'markBeliefCommits',
   'upsertPageWriteGateReceipt', 'upsertWriteGateHold', 'upsertWriteGateReceipt', 'writeTrustScanCursor',
   // @gen85-end:writes-d
+  // @gen85:writes
+  // Part 8.5 served writes
+  'appendFactForgetReason', 'bumpWithdrawnPageRevisions', 'decideWriteGateHold', 'deleteChunksForPages',
+  'deleteStalePageWriteGateReceipts', 'deleteStaleWriteGateReceipts', 'insertBeliefRedaction',
+  'queueWithdrawalReview', 'releaseBeliefRedactions', 'renameBeliefLifetime', 'restoreSupersededFact',
+  'transitionTrustProposal', 'updatePendingTrustProposalAfter',
+  // @gen85-end:writes
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

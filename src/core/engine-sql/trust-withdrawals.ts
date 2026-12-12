@@ -24,6 +24,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
  */
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
+import { FACT_WITHDRAWN_BACKING_SQL, FACT_WITHDRAWN_ROW_SQL } from '../facts/withdrawal-statements.ts';
 
 /** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`. */
 export async function isFactPurged(exec: LegacyUnscopedRead, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
@@ -77,4 +78,73 @@ export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string
 
 export async function moveFactWithdrawalSubject(exec: SqlExecutor, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
+}
+
+/** One claim of a fence: its row number, its text and its visibility. */
+export interface WithdrawalClaimRow { row_num: number; claim: string; visibility: string }
+
+/** The earliest withdrawal of a claim row. */
+export interface WithdrawalDateRow { row_num: number; withdrawn_at: Date }
+
+// Fingerprint each incoming claim once. Inside the join condition the planner
+// re-evaluates both fingerprint functions for every (claim, withdrawal) pair,
+// so a 28-row fence against 400 withdrawals spent 4 s in this query.
+export async function listFactWithdrawalDates(exec: LegacyUnscopedRead, sourceId: string, claims: readonly WithdrawalClaimRow[], subject: string | null): Promise<WithdrawalDateRow[]> {
+  if (!claims.length) return [];
+  const rows = await exec.executeRaw<{ row_num: number; withdrawn_at: Date | string }>(
+    `WITH incoming AS MATERIALIZED (SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v2(i.claim) AS fp_v2,
+        gbrain_fact_fingerprint_v1(i.claim) AS fp_v1, i.row_num
+        FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
+      SELECT incoming.row_num, min(w.withdrawn_at) AS withdrawn_at FROM incoming
+      JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
+        AND w.fact_hash IN (incoming.fp,incoming.fp_v2,incoming.fp_v1)
+        AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
+      GROUP BY incoming.row_num`,
+    [sourceId, JSON.stringify(claims.map(c => ({ row_num: c.row_num, claim: c.claim, visibility: c.visibility }))), subject],
+  );
+  return rows.map(r => ({ row_num: Number(r.row_num), withdrawn_at: r.withdrawn_at instanceof Date ? r.withdrawn_at : new Date(r.withdrawn_at) }));
+}
+
+/** A page a withdrawal changed: its id, slug and knowledge revision. */
+export interface WithdrawnPageRevision { id: number; slug: string; knowledge_revision: string }
+
+/**
+ * `readFactWithdrawnRow` / `readFactWithdrawnBacking`: the claim a save met a withdrawal of, its entity, the owned
+ * memory page it is checked on (ownedPageWithdrawalSubject), and whether the caller cannot read private pages.
+ */
+export interface FactWithdrawnSpec { sourceId: string; visibility: string; fact: string; entitySlug: string | null; ownedPage: string | null; excludePrivate: boolean }
+
+/** The withdrawal a refusal names: its subject, visibility and time (timestamptz text). */
+export interface FactWithdrawnRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
+
+export async function queueWithdrawalReview(exec: SqlExecutor, sourceId: string, factRef: string): Promise<void> {
+  await exec.executeRaw(`INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2) ON CONFLICT DO NOTHING`, [sourceId, factRef]);
+}
+
+export async function listSegmentedPagesBySlug(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string }>> {
+  return exec.executeRaw<{ id: number; slug: string }>(`SELECT id,slug FROM pages
+        WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage='segmented'`, [sourceId, slugs]);
+}
+
+export async function bumpWithdrawnPageRevisions(exec: SqlExecutor, sourceId: string, slugs: readonly string[]): Promise<WithdrawnPageRevision[]> {
+  return exec.executeRaw<WithdrawnPageRevision>(
+    `UPDATE pages SET knowledge_revision=gen_random_uuid(),text_projection_revision=NULL,embedding_signature=NULL
+          WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`, [sourceId, slugs]);
+}
+
+export async function appendFactForgetReason(exec: SqlExecutor, id: number, sourceId: string, note: string): Promise<void> {
+  await exec.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
+        WHERE id=$1 AND source_id=$2`, [id, sourceId, note]);
+}
+
+export async function readFactWithdrawnBacking(exec: LegacyUnscopedRead, spec: FactWithdrawnSpec): Promise<{ visible: boolean; hidden: boolean }> {
+  const [backing] = await exec.executeRaw<{ visible: boolean; hidden: boolean }>(FACT_WITHDRAWN_BACKING_SQL,
+    [spec.sourceId, spec.visibility, spec.fact, spec.entitySlug, spec.ownedPage]);
+  return { visible: backing?.visible === true, hidden: backing?.hidden === true };
+}
+
+export async function readFactWithdrawnRow(exec: LegacyUnscopedRead, spec: FactWithdrawnSpec): Promise<FactWithdrawnRow | null> {
+  const [row] = await exec.executeRaw<FactWithdrawnRow>(FACT_WITHDRAWN_ROW_SQL,
+    [spec.sourceId, spec.visibility, spec.fact, spec.entitySlug, spec.excludePrivate === true, spec.ownedPage]);
+  return row ?? null;
 }

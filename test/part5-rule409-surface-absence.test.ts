@@ -58,6 +58,8 @@ const PART7B_CARRIED_ALLOWED = [
 // Part 8.5 carries the belief ledger's coverage event read back with a three-engine implementation, for the coverage
 // report (belief/coverage-report.ts); it is reached on PGLite, Postgres and Rust by test/engine-parity/belief-ledger.test.ts.
 const PART8_85_ALLOWED = [
+  'deleteChunksForPages',
+  'listWithdrawalChunks',
   'readBeliefCoverageEvents',
 ];
 // Part 8 carries these historical names back, each with a three-engine implementation, for the part 8 callers that

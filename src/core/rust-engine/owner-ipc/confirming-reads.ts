@@ -371,9 +371,13 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
   // @gen85:typed
   // Part 8.5 typed reads
-  'countBeliefBaselineSlugs', 'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates',
-  'listOrphanLifetimes', 'readBeliefCoverageEvents', 'readLatestBeliefCoverage', 'readMovedBeliefLifetimes',
-  'readNewestBeliefEvent',
+  'countBeliefBaselineSlugs', 'countClaimLiftedRows', 'countPageTrustTiers', 'countRowTrustTiers',
+  'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates', 'listFactWithdrawalDates',
+  'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
+  'listTrustColumns', 'listWithdrawalChunks', 'pendingTrustProposalsFor', 'readBeliefCoverageEvents',
+  'readFactForOwnerAction', 'readFactWithdrawnBacking', 'readFactWithdrawnRow', 'readLatestBeliefCoverage',
+  'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights', 'readPairFactRow',
+  'readTakeTrustRef',
   // @gen85-end:typed
 ]);
 
@@ -900,9 +904,20 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
   // @gen85:confirm
   // Part 8.5
+  appendFactForgetReason: 'isFactWithdrawn for that fact',
+  bumpWithdrawnPageRevisions: 'readPageRevisions for those page ids (compare their knowledge revisions)',
+  decideWriteGateHold: 'getWriteGateHoldRow for that hold',
+  deleteChunksForPages: 'getChunks for that page',
+  deleteStalePageWriteGateReceipts: 'listWriteGateReceiptsFor that page',
+  deleteStaleWriteGateReceipts: 'listWriteGateReceiptsFor that page',
+  expireSupersededFact: 'readPairFactRow for the old fact id without a row lock (compare expired_at, valid_until and superseded_by)',
   insertBeliefRedaction: 'readBeliefRedactions',
+  queueWithdrawalReview: 'listDueDecideReviewQueue for kind withdraw and that source (look for the fact reference)',
   releaseBeliefRedactions: 'readBeliefRedactions',
   renameBeliefLifetime: 'readOpenBeliefLifetimes for that incarnation and the old and new slugs',
+  restoreSupersededFact: 'readPairFactRow for the old fact id without a row lock (compare expired_at, valid_until and superseded_by)',
+  transitionTrustProposal: 'getTrustProposal for that id',
+  updatePendingTrustProposalAfter: 'getTrustProposal for that id',
   // @gen85-end:confirm
 };
 

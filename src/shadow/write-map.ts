@@ -325,6 +325,10 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'selectClaimableWrite',
   'sweepJournalChunk',
   'wordLexemes',
+  // @gen85:ro
+  // Part 8.5 read-only members
+  'pendingTrustProposalsFor',
+  // @gen85-end:ro
 ]);
 export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema' | 'mapped' | 'unmapped';
 
@@ -580,7 +584,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
   // @gen85:unmapped
   // Part 8.5 typed writes
-  'insertBeliefRedaction', 'releaseBeliefRedactions',
+  'appendFactForgetReason', 'decideWriteGateHold', 'deleteChunksForPages', 'deleteStalePageWriteGateReceipts',
+  'deleteStaleWriteGateReceipts', 'insertBeliefRedaction', 'releaseBeliefRedactions',
   // @gen85-end:unmapped
 ]);
 

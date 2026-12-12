@@ -202,3 +202,26 @@ export async function getWriteGateHoldRow(exec: LegacyUnscopedRead, id: number):
   return rows[0] ? toHoldRow(rows[0]) : null;
 }
 
+/** The one statement `deleteStalePageWriteGateReceipts` sends (write_gate_receipts only): the shadow write sampler judges the member by it (shadow/write-capture.ts). */
+export const DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL = `DELETE FROM write_gate_receipts r USING pages p
+    WHERE r.target_table = 'pages' AND r.target_id = p.id::text AND p.source_id = $1 AND p.slug = $2 AND r.content_hash IS DISTINCT FROM $3`;
+
+export async function deleteStalePageWriteGateReceipts(exec: SqlExecutor, sourceId: string, slug: string, contentHash: string | null): Promise<void> {
+  await exec.executeRaw(DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL, [sourceId, slug, contentHash]);
+}
+
+export async function deleteStaleWriteGateReceipts(exec: SqlExecutor, olderThanDays: number): Promise<number> {
+  const rows = await exec.executeRaw<{ id: string }>(
+    `DELETE FROM write_gate_receipts r
+      WHERE r.last_seen_at < now() - make_interval(days => $1)
+        AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id::text = r.target_id AND h.status = 'held'))
+      RETURNING r.id::text AS id`, [olderThanDays]);
+  return rows.length;
+}
+
+export async function decideWriteGateHold(exec: SqlExecutor, id: number, status: 'released' | 'dropped', decidedBy: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ id: string }>(
+    `UPDATE write_gate_holds SET status = $2, decided_at = now(), decided_by = $3 WHERE id = $1 AND status = 'held' RETURNING id::text AS id`,
+    [id, status, decidedBy]);
+  return rows.length > 0;
+}
