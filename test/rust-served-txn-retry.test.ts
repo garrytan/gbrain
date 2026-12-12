@@ -16,6 +16,9 @@
  *    against a fake that never conflicts.
  * 4. Seam: a fake engine whose `transaction` behaves as the optimistic engine does on a lost commit (it runs the
  *    callback again and commits only the last run's writes), on a real owner server and loopback listener.
+ * 5. Also protects: a rollback the server's store cannot finish ends the client's transaction call (top level or nested)
+ *    with that failure, the callback's own error as its `cause`, as in process (rust-transaction-rollback-failure.test.ts);
+ *    the client dropped it (`.catch(() => undefined)`), so its caller read the store as rolled back.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -44,6 +47,8 @@ const committed: string[] = [];
 /** Per server transaction: the age and lost keys it started from (the rerun state the brain server carried in). */
 const started: Array<{ age: number; keys: string[] }> = [];
 let nextAge = 0;
+/** True: a rollback the fake runs after its callback failed fails too (the store could not write its ids forward). */
+let rollbackFails = false;
 /** Writes the fake took outside any transaction (a call on the engine itself, not on the transaction handle). */
 const outside: string[] = [];
 
@@ -64,7 +69,10 @@ const fake = {
         if (doomed > 0) { doomed--; throw Object.assign(new Error('write conflict on key 6d2a'), { code: 'write_conflict' }); }
         writes.push(String(slug)); return { slug };
       } };
-      const value = await fn(tx);
+      const value = await fn(tx).catch((error: unknown) => {
+        if (rollbackFails) throw Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
+        throw error;
+      });
       if (losses > 0) { losses--; rerun.keys.add(`6d2a${String(started.length).padStart(2, '0')}`); if (attempt > 8) throw Object.assign(new Error('contention'), { code: 'revision_conflict' }); continue; }
       committed.push(...writes);
       return value;
@@ -91,7 +99,7 @@ afterAll(async () => {
 });
 
 const undo: Array<() => void> = [];
-afterEach(() => { for (const u of undo.splice(0)) u(); losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
+afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
 
 async function servedEngine(): Promise<BrainEngine> {
   const engine = { kind: 'rust', capabilities: new Set<string>() };
@@ -181,5 +189,42 @@ describe('a rerun over the wire keeps its place in line (known red 6: C11 served
       expect(ages[OPTIMISTIC_TRANSACTION_RETRIES + 1]).not.toBe(ages[0]);
       expect(started[OPTIMISTIC_TRANSACTION_RETRIES + 1]!.keys).toEqual([]);
     } finally { connection.close(); }
+  });
+});
+
+describe('a rollback the server cannot finish', () => {
+  const callbackError = () => Object.assign(new Error('the callback failed'), { code: 'invalid_argument' });
+  async function failure(run: () => Promise<unknown>): Promise<Error & { code?: string; cause?: unknown }> {
+    try { await run(); } catch (error) { return error as Error & { code?: string; cause?: unknown }; }
+    throw new Error('the call resolved');
+  }
+
+  test('ends the top-level transaction call with the rollback failure, the callback error as its cause, and runs it once', async () => {
+    const engine = await servedEngine();
+    rollbackFails = true;
+    const thrown = callbackError();
+    let runs = 0;
+    const error = await failure(() => engine.transaction(async tx => { runs++; await tx.putPage('notes/rolled', {} as never); throw thrown; }));
+    expect({ code: error.code, cause: error.cause === thrown, runs, committed }).toEqual({ code: 'rust_store_unreadable', cause: true, runs: 1, committed: [] });
+  });
+
+  test('ends a nested transaction call with the rollback failure, the callback error as its cause', async () => {
+    const engine = await servedEngine();
+    const thrown = callbackError();
+    const outcome = await engine.transaction(async tx => {
+      rollbackFails = true;
+      const error = await failure(() => tx.transaction(async () => { throw thrown; }));
+      rollbackFails = false;
+      return { code: error.code, cause: error.cause === thrown };
+    });
+    expect(outcome).toEqual({ code: 'rust_store_unreadable', cause: true });
+  });
+
+  test('a rollback that succeeds still ends the call with the callback error itself', async () => {
+    const engine = await servedEngine();
+    const thrown = callbackError();
+    const error = await failure(() => engine.transaction(async () => { throw thrown; }));
+    expect(error.message).toBe('the callback failed');
+    expect(error.code).toBe('invalid_argument');
   });
 });
