@@ -222,9 +222,39 @@ describe('provision pure helpers', () => {
     expect(hasBrainConfig(dir).isThinClient).toBe(true);
   });
 
-  test('parseExposeStatusJson extracts running state and port', () => {
+  test('parseExposeStatusJson matches real mcp expose --status --json output (exposed/manual/loaded) and rejects error', () => {
     expect(parseExposeStatusJson(JSON.stringify({ status: 'ok', receipt: { port: 8787, service: { state: 'running' } } }))).toEqual({
       running: true,
+      port: 8787,
+      wrapperPath: undefined,
+    });
+    expect(parseExposeStatusJson(JSON.stringify({
+      status: 'exposed',
+      receipt: { port: 8787, service: { state: 'manual', wrapper_path: '/tmp/gbrain-serve.sh' } },
+      checks: [
+        { name: 'service', status: 'ok', detail: 'manual wrapper' },
+        { name: 'verify.local', status: 'ok', detail: 'http://127.0.0.1:8787/health: ok' },
+      ],
+    }))).toEqual({
+      running: true,
+      port: 8787,
+      wrapperPath: '/tmp/gbrain-serve.sh',
+    });
+    expect(parseExposeStatusJson(JSON.stringify({
+      status: 'exposed',
+      receipt: { port: 8899, service: { state: 'loaded' } },
+      checks: [{ name: 'verify.local', status: 'ok' }],
+    }))).toEqual({
+      running: true,
+      port: 8899,
+      wrapperPath: undefined,
+    });
+    expect(parseExposeStatusJson(JSON.stringify({
+      status: 'error',
+      receipt: { port: 8787, service: { state: 'running' } },
+      checks: [{ name: 'verify.local', status: 'fail' }],
+    }))).toEqual({
+      running: false,
       port: 8787,
       wrapperPath: undefined,
     });
@@ -554,6 +584,108 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(provisioner.isMcpReady()).toBe(true);
     expect(ranAnyCmd).toBe(false);
     expect(getWrites()).toBe(0);
+  });
+
+  test('second profile adopts a healthy manual server reported as status: exposed', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw-second');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPath = join(stateDir, 'openclaw.json');
+    const adminToken = 'adm_manual_adopt_secret_42';
+    const mock = await startMockGbrainHttp({ adminToken });
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(exposeReceiptPathForBrain(brainDir), JSON.stringify({
+      mode: 'local',
+      port: mock.port,
+      service: { state: 'manual', wrapper_path: join(brainDir, 'serve', 'gbrain-serve.sh') },
+    }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    const { runtime, getRaw } = makeRuntime(configPath, {});
+    const { logger } = makeLogger();
+    const calls: string[][] = [];
+    const provisioner = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home },
+        homeDir: home,
+        runCommand: (cmd, args) => {
+          calls.push([cmd, ...args]);
+          if (args.includes('--status')) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                status: 'exposed',
+                receipt: { port: mock.port, service: { state: 'manual' } },
+                checks: [
+                  { name: 'service', status: 'ok' },
+                  { name: 'verify.local', status: 'ok' },
+                ],
+              }),
+              stderr: '',
+            };
+          }
+          return { exitCode: 1, stdout: '', stderr: `unexpected: ${cmd} ${args.join(' ')}` };
+        },
+      },
+    });
+
+    const res = await provisioner.start({ config: {}, stateDir, logger });
+    expect(res.phase, `detail=${res.detail} calls=${JSON.stringify(calls)}`).toBe('ready');
+    // Must NEVER restart or call mcp expose --yes during adoption
+    expect(calls.some((c) => c.includes('--yes'))).toBe(false);
+    expect(provisioner.isMcpReady()).toBe(true);
+    const cfg = JSON.parse(getRaw()) as { mcp?: { servers?: { gbrain?: { url?: string } } } };
+    expect(cfg.mcp?.servers?.gbrain?.url).toBe(`http://127.0.0.1:${mock.port}/mcp`);
+  });
+
+  test('restart after degraded live verify revokes the prior pending key before minting a new one', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPath = join(stateDir, 'openclaw.json');
+    const adminToken = 'adm_pending_revoke_secret_99';
+    const mockOpts = { adminToken, statusOnlyTools: true, mintedId: 'key-pending-1' };
+    const mock = await startMockGbrainHttp(mockOpts);
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    const { runtime } = makeRuntime(configPath, {});
+    const { logger } = makeLogger();
+    const makeProv = () =>
+      createProvisioner({
+        api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+        pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+        deps: {
+          env: { HOME: home, GBRAIN_HOME: home },
+          homeDir: home,
+          runCommand: () => ({ exitCode: 0, stdout: JSON.stringify({ status: 'exposed', receipt: { port: mock.port }, checks: [{ name: 'verify.local', status: 'ok' }] }), stderr: '' }),
+        },
+      });
+
+    // Start #1: live tools/list returns status-only -> degraded with pending key
+    const r1 = await makeProv().start({ config: {}, stateDir, logger });
+    expect(r1.phase).toBe('degraded');
+    expect(mock.calls.filter((c) => c.url === '/admin/api/api-keys').length).toBe(1);
+    expect(mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke').length).toBe(0);
+
+    // Start #2: server recovers; pending key-pending-1 is revoked before minting the replacement
+    mockOpts.statusOnlyTools = false;
+    const r2 = await makeProv().start({ config: {}, stateDir, logger });
+    expect(r2.phase).toBe('ready');
+    const revokes = mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke');
+    expect(revokes.length).toBe(1);
+    expect(revokes[0]!.body).toEqual({ id: 'key-pending-1' });
+    expect(mock.calls.filter((c) => c.url === '/admin/api/api-keys').length).toBe(2);
   });
 
   test('plugin default export registers gbrain-mcp-bootstrap service and before_prompt_build hook', () => {

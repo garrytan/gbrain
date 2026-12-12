@@ -97,8 +97,8 @@ test('unparseable raw config fails closed without exposing input', async () => {
   expect(state.commits).toBe(0);
 });
 
-test('only a matching prior URL and digest allow rotation and drift removal', async () => {
-  const entry = { ...desired, headers: { authorization: `Bearer ${token}` }, extra: true };
+test('only a matching prior URL and digest allow rotation while preserving user-added fields and extra headers', async () => {
+  const entry = { ...desired, headers: { authorization: `Bearer ${token}`, 'X-Custom': 'keep-me' }, extra: true };
   expect(extractBearerTokenFromEntry(entry)).toBe(token);
   expect(inspectExistingGbrainEntry(JSON.stringify(config(entry)), owned)).toMatchObject({ kind: 'owned', token });
   const { state, opts } = setup(config(entry));
@@ -109,7 +109,24 @@ test('only a matching prior URL and digest allow rotation and drift removal', as
   }
   expect(state.commits).toBe(0);
   expect(await syncMcpServerConfig({ ...rotation, expectedOwnership: owned })).toEqual({ action: 'written', url: mcpUrl });
-  expect(state.config).toEqual(config({ ...desired, url: mcpUrl, headers: { Authorization: 'Bearer new-value' } }));
+  expect(state.config).toEqual(config({
+    ...desired,
+    extra: true,
+    url: mcpUrl,
+    headers: { 'X-Custom': 'keep-me', Authorization: 'Bearer new-value' },
+  }));
+});
+
+test('restart skips config commit when managed fields match even if user added extra fields or headers', async () => {
+  const customized = {
+    ...desired,
+    timeoutMs: 30000,
+    headers: { Authorization: `Bearer ${token}`, 'X-Trace': 'abc' },
+  };
+  const { state, opts } = setup(config(customized));
+  expect(await syncMcpServerConfig({ ...opts, expectedOwnership: owned })).toEqual({ action: 'unchanged', url: desired.url });
+  expect(state.commits).toBe(0);
+  expect(state.config).toEqual(config(customized));
 });
 
 test('missing mutation API returns an actionable upgrade result', async () => {

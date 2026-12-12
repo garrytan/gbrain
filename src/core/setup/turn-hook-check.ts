@@ -281,7 +281,7 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   if (state.state === 'not_supported') return { ok: true, state, reason: 'not_supported', message: state.detail };
   if (state.state === 'missing') return fail('missing', state.detail);
   if (state.state === 'untrusted') return fail('untrusted', state.detail);
-  if (state.via === 'plugin') return { ok: true, state, reason: 'plugin_lane', message: `${state.detail}; check it with ${state.native_inspect}` };
+  if (state.via === 'plugin' && harness !== 'openclaw') return { ok: true, state, reason: 'plugin_lane', message: `${state.detail}; check it with ${state.native_inspect}` };
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
     if (harness === 'claude-code' && state.source !== claudeUserSettingsPath()) return { ok: true, state, reason: 'project_unverified', message: `${state.detail}; a hook outside the user settings file (project or managed) is not run here, so check it with ${state.native_inspect}` };
@@ -295,12 +295,13 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
     return { ok: true, state, reason: 'ran', message: `${state.detail}; it ran and added the rule` };
   }
   if (harness === 'openclaw') {
+    const pluginId = state.via === 'plugin' ? OPENCLAW_CLAWHUB_PLUGIN_ID : OPENCLAW_TURN_PLUGIN_ID;
     const bin = find('openclaw');
     if (!bin) return { ok: true, state, reason: 'native_unavailable', message: `${state.detail}; openclaw is not on PATH, so run ${state.native_inspect} on the OpenClaw host` };
-    const r = run([bin, 'plugins', 'inspect', OPENCLAW_TURN_PLUGIN_ID, '--runtime', '--json']);
+    const r = run([bin, 'plugins', 'inspect', pluginId, '--runtime', '--json']);
     const loaded = r.ok && r.output.includes('before_prompt_build') && /"(?:status)"\s*:\s*"loaded"|"imported"\s*:\s*true/.test(r.output) && !/"status"\s*:\s*"(?:error|disabled)"/.test(r.output);
     return loaded ? { ok: true, state, reason: 'ran', message: `${state.detail}; openclaw loads it with before_prompt_build` }
-      : fail('not_loaded', `\`${state.native_inspect}\` does not show ${OPENCLAW_TURN_PLUGIN_ID} loaded with before_prompt_build`);
+      : fail('not_loaded', `\`${state.native_inspect}\` does not show ${pluginId} loaded with before_prompt_build`);
   }
   if (harness === 'hermes') {
     const bin = find('hermes');

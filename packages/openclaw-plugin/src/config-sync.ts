@@ -155,8 +155,7 @@ function inspect(config: Config, owner?: Ownership | null, desired?: { url: stri
   const token = extractBearerTokenFromEntry(entry);
   const tokenSha256 = token ? sha256Hex(token) : null;
   const matchesDesired = !!desired && url === desired.url && entry.transport === 'streamable-http' &&
-    Object.keys(entry).length === 3 && isObject(entry.headers) && Object.keys(entry.headers).length === 1 &&
-    entry.headers.Authorization === desired.bearer;
+    isObject(entry.headers) && entry.headers.Authorization === desired.bearer;
   if (matchesDesired || (url && owner?.url === url && tokenSha256 === owner.tokenSha256)) {
     return { kind: 'owned', url, token, tokenSha256, matchesDesired };
   }
@@ -225,7 +224,17 @@ export async function syncMcpServerConfig(opts: SyncMcpServerConfigOptions): Pro
         }
         const mcp = isObject(draft.mcp) ? draft.mcp : {};
         const servers = isObject(mcp.servers) ? mcp.servers : {};
-        const gbrain = { url: mcpUrl, transport: 'streamable-http', headers: { Authorization: desired.bearer } };
+        const existingGbrain = isObject(servers.gbrain) ? servers.gbrain : {};
+        const existingHeaders = isObject(existingGbrain.headers) ? existingGbrain.headers : {};
+        const preservedHeaders = Object.fromEntries(
+          Object.entries(existingHeaders).filter(([k]) => k.toLowerCase() !== 'authorization'),
+        );
+        const gbrain = {
+          ...existingGbrain,
+          url: mcpUrl,
+          transport: 'streamable-http',
+          headers: { ...preservedHeaders, Authorization: desired.bearer },
+        };
         draft.mcp = { ...mcp, servers: { ...servers, gbrain } };
       },
     });

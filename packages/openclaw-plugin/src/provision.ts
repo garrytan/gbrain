@@ -248,16 +248,19 @@ export function parseExposeStatusJson(
           ? doc.service.wrapper_path
           : undefined;
     const serviceState = String(doc.receipt?.service?.state ?? doc.service?.state ?? '');
-    const healthCheckOk = Array.isArray(doc.checks)
-      ? doc.checks.some((c) => c.name === 'health' && c.status === 'ok')
-      : false;
-    const serviceCheckOk = Array.isArray(doc.checks)
-      ? doc.checks.some((c) => c.name === 'service' && c.status === 'ok')
-      : false;
+    const checks = Array.isArray(doc.checks) ? doc.checks : [];
+    const localCheck = checks.find((c) => c.name === 'verify.local' || c.name === 'health');
+    const serviceCheck = checks.find((c) => c.name === 'service');
+    const explicitError =
+      doc.status === 'error' ||
+      localCheck?.status === 'fail' ||
+      serviceCheck?.status === 'fail';
+    const statusHealthy = doc.status === 'exposed' || doc.status === 'ok';
     const running =
-      doc.service?.running === true ||
-      serviceState === 'running' ||
-      (doc.status === 'ok' && (healthCheckOk || serviceCheckOk));
+      !explicitError &&
+      (doc.service?.running === true ||
+        serviceState === 'running' ||
+        (statusHealthy && (localCheck?.status === 'ok' || serviceCheck?.status === 'ok')));
     return { running, port, wrapperPath };
   } catch {
     return null;
@@ -704,6 +707,10 @@ export function createProvisioner(opts: {
       secretsToRedact.push(adminToken);
       const adminCookie = await loginAdminSession(baseUrl, adminToken, { fetchImpl: deps.fetchImpl });
       secretsToRedact.push(adminCookie);
+
+      if (existingProfile?.status === 'pending' && existingProfile.keyId) {
+        await revokeApiKey(baseUrl, adminCookie, existingProfile.keyId, { fetchImpl: deps.fetchImpl }).catch(() => false);
+      }
 
       const keyName = `openclaw-plugin-${profileHash}`;
       const minted = await mintScopedApiKey(baseUrl, adminCookie, keyName, { fetchImpl: deps.fetchImpl });

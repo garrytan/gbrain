@@ -258,10 +258,14 @@ async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof s
   const { tgz, cleanupDir } = await buildOrResolvePluginTgz();
   const results: Array<Record<string, unknown>> = [];
   let last: OpenClawRunHandle | null = null;
+  if (version && !mirror) {
+    throw new Error('--harness openclaw installs the live stable release unless --mirror is set; pass --mirror with --version or omit --version');
+  }
   let coreToolsVerified = false;
   let privateBoundaryVerified = false;
   let gatewayTurnVerified = false;
   let inspectHookCount: number | null = null;
+  let observedVersion: string | null = null;
 
   try {
     for (let i = 0; i < runs; i++) {
@@ -488,6 +492,11 @@ async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof s
         }
 
         const gbrainBin = join(home, '.gbrain', 'bin', 'gbrain');
+        if (i === 0) {
+          const verOut = await sh([gbrainBin, '--version'], env, workspaceDir);
+          const match = (verOut.stdout + verOut.stderr).match(/(\d+\.\d+\.\d+(?:\.\d+)?)/);
+          observedVersion = match ? match[1] : null;
+        }
         row = {
           run: i + 1,
           ok: true,
@@ -565,7 +574,7 @@ async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof s
             ok: sOk,
             serve_status_only: sStatusOnly,
             other: sOther,
-            caught_failure: sStatusOnly > 0 || sOther > 0 || sOk < concurrency,
+            caught_failure: sOk >= 1 && sStatusOnly >= 1 && sOther === 0,
           };
         }
       } finally {
@@ -585,6 +594,7 @@ async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof s
     const assetBytes = mirror ? Object.fromEntries(readdirSync(resolve(mirror)).map((n) => [n, statSync(join(resolve(mirror), n)).size])) : null;
     const summary = {
       tag,
+      observed_version: observedVersion,
       platform: `${process.platform}-${process.arch}`,
       harness,
       bun_free_path: true,
