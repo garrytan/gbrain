@@ -238,6 +238,7 @@ describePG('GST-6559 G2: two concurrent Postgres 16 MinionWorkers with lock defe
           sawDeferred = true;
           break;
         }
+        // gstack-timing-ok: polls Postgres minion_jobs until the live second worker transitions the contended job to delayed
         await new Promise((r) => setTimeout(r, 25));
       }
       expect(sawDeferred).toBe(true);
@@ -246,6 +247,7 @@ describePG('GST-6559 G2: two concurrent Postgres 16 MinionWorkers with lock defe
       for (let i = 0; i < 300; i++) {
         const [aRow, bRow] = await Promise.all([queue.getJob(jobAId), queue.getJob(jobBId)]);
         if (aRow?.status === 'completed' && bRow?.status === 'completed') break;
+        // gstack-timing-ok: polls Postgres minion_jobs until both live workers finish after the lock barrier opens
         await new Promise((r) => setTimeout(r, 25));
       }
 

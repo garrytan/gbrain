@@ -52,6 +52,17 @@ describe('GST-6559 L2: embedded catalogs, hostile-cwd isolation, and recipe CLI 
     expect(embeddedManifest.name).toBe(manifest.name);
   });
 
+  test('scripts/generate-bundled-catalogs.ts --check confirms generated catalogs are fresh', () => {
+    const res = Bun.spawnSync(['bun', join(REPO_ROOT, 'scripts/generate-bundled-catalogs.ts'), '--check'], {
+      cwd: REPO_ROOT,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 30_000,
+    });
+    expect(res.exitCode).toBe(0);
+  });
+
   test('CLI works from empty and hostile cwd with exact catalog parity and strict exit codes', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'gb-l2-cli-'));
     const home = join(tmp, 'home');
