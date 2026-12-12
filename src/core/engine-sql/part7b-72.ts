@@ -4,6 +4,7 @@
  * and the donor's fence-holds.ts, row-tier.ts and generation-fence-evidence.ts, re-cut from the master callers.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { GenerationRowKey } from './derived-generations.ts';
 import type { RowTrustTable } from '../engine-members/part7-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
@@ -24,13 +25,19 @@ export type HeldHomeRow = UnfencedFactRow & { held_since: string; old: boolean; 
 export interface FenceHoldFileRow { source_id: string; slug: string; database_only: boolean }
 export interface FactCacheWatermarkRow { n: number; at: string | null; rules: string | null }
 /** A `page_versions` row as `SELECT *` returns it. */
-export type PageVersionRow = PageVersion & { trust_tier: string | null };
+export type PageVersionRow = PageVersion & {
+  trust_tier: string | null;
+  write_request_id: string | null; write_principal_kind: string | null; write_principal_id: string | null;
+  archived_write_request_id: string | null; archived_principal_kind: string | null; archived_principal_id: string | null;
+  write_origin: Record<string, unknown> | null;
+  change_reason: string | null; successor_pruned: boolean | null;
+};
 export interface TierRow { id: number; trust_tier: string | null }
 
 const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
   f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to`;
 const PAGE_LIVE = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
-const ROW_TIER_SQL: Record<RowTrustTable, string> = { facts: 'facts', takes: 'takes', pages: 'pages' };
+const ROW_TIER_SQL = { facts: 'facts', takes: 'takes', pages: 'pages' } as const satisfies Record<RowTrustTable, string>;
 
 export async function listRetiredFenceItems(raw: EngineRawRead, sourceIds: readonly string[], only: { source_id: string; slug: string } | null): Promise<RetiredFenceItem[]> {
   return raw<RetiredFenceItem>(`SELECT g.kind, g.source_id, substr(g.owner_key, 6) AS slug, g.created_at::text AS retired_at, i.preimage
@@ -102,9 +109,9 @@ export async function listPageStates(raw: EngineRawRead, sourceId: string, slug:
 }
 
 export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<LiveEntityPageRow[]> {
-  const worldReadableSql = withoutCallerAccess(() => privatePagesFilterFragment('p'));
-  return raw<LiveEntityPageRow>(`SELECT p.slug, p.title, p.type, (${worldReadableSql}) AS world_readable FROM pages p
-        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT ${retiredPageSql('p')}`, [sourceId, [...slugs]]);
+  const { text, params } = renderFragment(withoutCallerAccess(() => sqlFragment`SELECT p.slug, p.title, p.type, (${trustedSql(privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
+        WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug = ANY(${[...slugs]}::text[]) AND NOT ${trustedSql(retiredPageSql('p'))}`));
+  return raw<LiveEntityPageRow>(text, params);
 }
 
 export async function listRecordedFenceItemKeys(raw: EngineRawRead, key: GenerationRowKey, itemKeys: readonly string[]): Promise<Array<{ item_key: string }>> {
@@ -127,11 +134,13 @@ export async function listFenceVersionBodies(raw: EngineRawRead, sourceId: strin
        ORDER BY v.id DESC LIMIT $4`, [sourceId, slug, before, limit]);
 }
 
+/** The text and bind numbering differ from master's (it reused `$1` for the source; a fragment binds each use), the statement sent is the same once binds are inlined (test/part7b-72-master-sql-pin.test.ts). */
 export async function listHeldHomeRows(raw: EngineRawRead, sourceId: string, days: number): Promise<HeldHomeRow[]> {
-  return raw<HeldHomeRow>(`SELECT ${ROW_COLUMNS}, ${PAGE_LIVE} AS page_exists, f.source_markdown_slug AS from_slug,
-      to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS held_since, f.created_at < now() - ($2 || ' days')::interval AS old
-     FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND ${holdingSlugSql('hp.slug')}) AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL
-      AND f.entity_slug IS NOT NULL AND NOT ${holdingSlugSql('f.entity_slug')} ORDER BY f.entity_slug, f.id`, [sourceId, String(days)]);
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(ROW_COLUMNS)}, ${trustedSql(PAGE_LIVE)} AS page_exists, f.source_markdown_slug AS from_slug,
+      to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS held_since, f.created_at < now() - (${String(days)} || ' days')::interval AS old
+     FROM facts f WHERE f.source_id=${sourceId} AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = ${sourceId} AND ${trustedSql(holdingSlugSql('hp.slug'))}) AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL
+      AND f.entity_slug IS NOT NULL AND NOT ${trustedSql(holdingSlugSql('f.entity_slug'))} ORDER BY f.entity_slug, f.id`);
+  return raw<HeldHomeRow>(text, params);
 }
 
 export async function listOrphanedFenceRows(raw: EngineRawRead, sourceId: string): Promise<Array<{ id: number | string; slug: string }>> {
@@ -157,7 +166,8 @@ export async function readFenceHoldFiles(raw: EngineRawRead, sourceIds: readonly
 
 export async function readRowTrustTier(raw: EngineRawRead, table: RowTrustTable, id: number): Promise<{ trust_tier: string } | null> {
   if (!Object.hasOwn(ROW_TIER_SQL, table)) throw new Error(`readRowTrustTier: unknown table ${String(table)}`);
-  const [row] = await raw<{ trust_tier: string }>(`SELECT trust_tier FROM ${ROW_TIER_SQL[table]} WHERE id = $1`, [id]);
+  const { text, params } = renderFragment(sqlFragment`SELECT trust_tier FROM ${trustedSql(ROW_TIER_SQL[table])} WHERE id = ${id}`);
+  const [row] = await raw<{ trust_tier: string }>(text, params);
   return row ?? null;
 }
 

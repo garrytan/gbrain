@@ -907,16 +907,19 @@ parityTest('readProposalTargetRevision reads the revision of the page a proposal
   const factId = await fact(e, 'a fact to target');
   const onFact = await proposeOn(e, b, 'facts', factId);
   const onMissing = await proposeOn(e, b, 'pages', Number(page.id) + 5_000);
+  const pageRevision = page.knowledge_revision as string;
+  expect(pageRevision).toEqual(expect.any(String));
   const before = await e.readProposalTargetRevision(first);
-  expect(before).toBe(page.knowledge_revision);
+  expect(before).toBe(pageRevision);
   const rewritten = await e.putPage('p/target', { ...note('Target'), compiled_truth: 'changed body' });
+  const rewrittenRevision = rewritten.knowledge_revision as string;
   const after = await e.readProposalTargetRevision(first);
-  expect(after).toBe(rewritten.knowledge_revision);
+  expect(after).toBe(rewrittenRevision);
   expect(after).not.toBe(before);
   await e.softDeletePage('p/target');
   const out = {
-    before: typeof before, matchesPage: before === page.knowledge_revision, moved: after !== before, afterMatches: after === rewritten.knowledge_revision,
-    deletedStill: (await e.readProposalTargetRevision(first)) === rewritten.knowledge_revision,
+    before: typeof before, matchesPage: before === pageRevision, moved: after !== before, afterMatches: after === rewrittenRevision,
+    deletedStill: (await e.readProposalTargetRevision(first)) === rewrittenRevision,
     onFact: await e.readProposalTargetRevision(onFact),
     onMissing: await e.readProposalTargetRevision(onMissing),
     unknown: await e.readProposalTargetRevision(first + 9_000),

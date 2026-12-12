@@ -14,6 +14,10 @@ import fixture from './fixtures/part7b-72-master-sql.json';
  * 509054b0be (file:line there, `${}` splices rendered), extracted from `git show 509054b0be:<file>`, never from the helpers
  * under test. For the nine members whose engine-sql helper already existed on master (`helpers` in the fixture) it holds what
  * the master helper sent for the probe inputs below. The bind vectors are written out here from the master call sites.
+ *
+ * Bind numbering: the helpers compose with sqlFragment (engine-sql guard, no hand-written `$n`), so a statement that reused a `$n` on master
+ * (listHeldHomeRows) is compared with every bind inlined (`flat`, as test/helpers/same-statements.ts on vorflux/part7b-7375 does); every other
+ * statement here is compared as sent, text and binds.
  */
 
 type Call = { text: string; params: unknown[] };
@@ -26,6 +30,8 @@ function recorder(rows: unknown[][] = []): { raw: EngineRawRead; calls: Call[] }
   const raw = (async (text: string, params: unknown[] = []) => { calls.push({ text, params }); return rows.shift() ?? []; }) as unknown as EngineRawRead;
   return { raw, calls };
 }
+/** A statement with each `$n` replaced by the value bound there and whitespace collapsed: two statements that agree after this send the same SQL, whatever the bind numbering. */
+const flat = (call: Call): string => call.text.replace(/\$(\d+)/g, (_match, n: string) => JSON.stringify(call.params[Number(n) - 1])).replace(/\s+/g, ' ').trim();
 const master = (key: string, params: unknown[]): Call => ({ text: callers[key]!.text, params });
 
 test('the fixture names a master caller line for every pinned statement', () => {
@@ -89,7 +95,11 @@ test('listHeldHomeRows and listOrphanedFenceRows retain their master statements 
   const { raw, calls } = recorder();
   await sql72.listHeldHomeRows(raw, 'a', 14);
   await sql72.listOrphanedFenceRows(raw, 'a');
-  expect(calls).toEqual([master('listHeldHomeRows', ['a', '14']), master('listOrphanedFenceRows', ['a'])]);
+  // listHeldHomeRows reuses master's `$1` for the source twice; the engine-sql guard bans a hand-written `$n`, so renderFragment numbers each use
+  // (`$1` the day count, `$2` and `$3` the source). Its bytes are compared with every bind inlined; the other statement is compared as sent.
+  expect(calls.map(flat)).toEqual([flat(master('listHeldHomeRows', ['a', '14'])), flat(master('listOrphanedFenceRows', ['a']))]);
+  expect(calls[0]!.params).toEqual(['14', 'a', 'a']);
+  expect(calls[1]).toEqual(master('listOrphanedFenceRows', ['a']));
 });
 
 test('readFenceOriginGone and readFenceHoldFiles retain their master statements and bind vectors', async () => {
@@ -173,7 +183,8 @@ test('the members whose helper already existed on master send master\'s statemen
 
 test('readPageVersion and readProposalTargetRevision retain the page-handlers statements and bind vectors', async () => {
   const { raw, calls } = recorder([[{ id: 4, page_id: 3, trust_tier: null }], [], [{ revision: 'rev-1' }], []]);
-  expect(await sql72.readPageVersion(raw, 4, 3)).toEqual({ id: 4, page_id: 3, trust_tier: null });
+  const row = { id: 4, page_id: 3, trust_tier: null };
+  expect(await sql72.readPageVersion(raw, 4, 3)).toEqual(row as never);
   expect(await sql72.readPageVersion(raw, 5, 3)).toBeNull();
   expect(await sql72.readProposalTargetRevision(raw, 11)).toBe('rev-1');
   expect(await sql72.readProposalTargetRevision(raw, 12)).toBeNull();
