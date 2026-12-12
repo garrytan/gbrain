@@ -129,6 +129,7 @@ import * as beliefStateImpl from '../engine-sql/belief-state.ts';
 import * as beliefPurgeImpl from '../engine-sql/belief-purge.ts';
 import * as notifierImpl from '../engine-sql/notifier.ts';
 import * as cliReadsImpl from '../engine-sql/cli-reads-import.ts';
+import type { LinkPageMetadataRow } from '../engine-sql/cli-reads-import-part6a.ts';
 import * as worktreeClaimImpl from '../engine-sql/worktree-claim.ts';
 import type { WorktreeClaimStore } from '../engine-sql/worktree-claim.ts';
 import type { WriterAdminStateOptions, WriterAdminStore } from '../engine-sql/writer-admin.ts';
@@ -275,6 +276,8 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]) { return factsTrustImpl.markNeedsRederive(this.rawRead, table, ids, sourceId, requestId, reason, hiddenNow); }
     listSlotRows(scope: factsTrustImpl.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: factsRecallImpl.SlotRowsOptions) { return factsRecallImpl.listSlotRows(this.rawRead, scope, slots, opts); }
     readUnslottedTransitionRows(q: factsRecallImpl.UnslottedTransitionQuery) { return factsRecallImpl.readUnslottedTransitionRows(this.rawRead, q); }
+    listLinkPageMetadata(sourceId?: string): Promise<LinkPageMetadataRow[]> { return cliReadsImpl.listLinkPageMetadata(unscopedExecutor(this.engineSql, 'cli reads: link page metadata inherited unscoped executor'), sourceId); }
+    listLinkPageMetadataForSlugs(sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> { return cliReadsImpl.listLinkPageMetadataForSlugs(unscopedExecutor(this.engineSql, 'cli reads: link page metadata inherited unscoped executor'), sourceId, slugs); }
     getSourceStrictness(sourceId: string) { return persistenceStateImpl.getSourceStrictness(unscopedExecutor(this.engineSql, 'persistence: strict-source read ran unscoped through executeRaw'), sourceId); }
     readPersistenceBrainId() { return persistenceStateImpl.readPersistenceBrainId(unscopedExecutor(this.engineSql, 'persistence: brain identity read ran unscoped through executeRaw')); }
     declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
