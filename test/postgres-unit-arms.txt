@@ -221,6 +221,7 @@ test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/exact-scan-direct.test.ts
+test/engine-parity/extract-relationship-sweep.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
@@ -327,6 +328,7 @@ test/engine-parity/part7-repair33-replay.test.ts
 test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/part7b-71a.test.ts
+test/engine-parity/part7b-71b.test.ts
 test/engine-parity/part7b-72-a.test.ts
 test/engine-parity/part7b-72-b.test.ts
 test/engine-parity/part7b-74-a1.test.ts

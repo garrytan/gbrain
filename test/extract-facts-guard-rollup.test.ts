@@ -26,12 +26,17 @@ function mkEngine(legacyCount: number): { calls: CapturedCall[]; engine: BrainEn
   const engine = {
     async executeRaw(sql: string, params: unknown[] = []) {
       calls.push({ sql: sql.trim().replace(/\s+/g, ' '), params });
-      if (/COUNT\(\*\) AS n/.test(sql)) return [{ n: String(legacyCount) }];
       if (sql.includes('FROM persistence_brain')) return [{ enabled: false }]; // #6482: the strict mode reader needs one well-formed unmanaged row.
       return [];
     },
     // The guest-source read moved off executeRaw onto the typed listGuestSourceIds; the raw stub answered it with no rows.
     async listGuestSourceIds() { return []; },
+    // The legacy-row gate's count moved off executeRaw onto the typed countLegacyFactsPending; the stub answers it with the same one row.
+    async listDeletedPageSlugsWithActiveFacts() { return []; },
+    async listOntologyObservationSlugs() { return []; },
+    async listHeldMoveRows() { return []; },
+    async listStruckHeldRows() { return []; },
+    async countLegacyFactsPending() { return [{ n: String(legacyCount) }]; },
     async getAllSlugs() { return []; },
     async getPage() { return null; },
     async deleteFactsForPage() { return { deleted: 0 }; },

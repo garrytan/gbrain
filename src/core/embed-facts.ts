@@ -75,18 +75,16 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       `The registered CLI writer cannot repair every fact of source ${opts.sourceId}: fact repair needs the local CLI lane with no slug prefixes and a grant covering that source. Show the grant to the user; widening it (gbrain auth local-writer register cli --replace) is their decision.`,
       { fix: readFix('Shows the local writer registrations and their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   }
-  const [source] = await engine.executeRaw<{ incarnation: string }>(
-    'SELECT incarnation::text FROM sources WHERE id=$1 AND archived=false', [opts.sourceId]);
-  if (!source) throw new Error('Fact backfill requires an active registered source');
+  const membership = await engine.readSourceMembership(opts.sourceId);
+  if (!membership || membership.archived) throw new Error('Fact backfill requires an active registered source');
+  const source = { incarnation: String(membership.incarnation) };
   const authority = verified ? await submissionAuthority({ engine, remote: false, sourceId: opts.sourceId } as OperationContext,
     'submit_job', opts.sourceId, source.incarnation, '__fact_embeddings__') : undefined;
   const authorize = async (target: BrainEngine, lock = false) => {
     if (!authority) return;
     await authorizeWrite(target, authority, 'submit_job', '__fact_embeddings__', lock);
-    const [row] = await target.executeRaw<{ unrestricted_slugs: boolean }>(
-      `SELECT grant_ceiling->'slugPrefixes' = 'null'::jsonb AS unrestricted_slugs
-       FROM persistence_local_writers WHERE id=$1::uuid`, [authority.principal.id]);
-    if (row?.unrestricted_slugs !== true) throw opError('permission_denied', 'Fact backfill requires a current source-wide CLI grant',
+    const writer = await target.readLocalWriterRow(authority.principal.id);
+    if (writer?.grant_ceiling?.slugPrefixes !== null) throw opError('permission_denied', 'Fact backfill requires a current source-wide CLI grant',
       `The current CLI writer registration has slug prefixes, so it cannot repair every fact of source ${opts.sourceId}. Show the grant to the user; replacing it with an unprefixed grant is their decision.`,
       { fix: readFix('Shows the local writer registrations and their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   };
@@ -164,9 +162,8 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         if (call.kind !== 'embedding') throw new Error('Fact backfill permits embedding calls only');
         await assertEnabled(engine);
         await authorize(engine);
-        const currentSource = await engine.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false',
-          [opts.sourceId, source.incarnation]);
-        if (!currentSource.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        const currentSource = await engine.readSourceMembership(opts.sourceId);
+        if (!currentSource || currentSource.archived || currentSource.incarnation !== source.incarnation) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
         if (await engine.getConfig('embedding_model') !== dbModel || await engine.getConfig('embedding_dimensions') !== dbDims) {
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
         }
@@ -186,11 +183,10 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       const columnType = shape.columnType;
       const installed = await engine.transaction(async tx => {
         await opts.assertOwned?.(tx);
-        const current = await tx.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false FOR SHARE',
-          [opts.sourceId, source.incarnation]);
-        if (!current.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        const current = await tx.readSourceMembership(opts.sourceId, { lock: true });
+        if (!current || current.archived || current.incarnation !== source.incarnation) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
         await authorize(tx, true);
-        await tx.executeRaw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
+        await tx.lockFactEmbeddingConfig();
         await assertEnabled(tx);
         if (await tx.getConfig('embedding_model') !== dbModel || await tx.getConfig('embedding_dimensions') !== dbDims) {
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
