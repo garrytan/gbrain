@@ -16,6 +16,7 @@ import { maintenanceTransaction } from '../../src/core/persistence/attribution.t
 import type { TrustTier, WriteTrust } from '../../src/core/trust/tier.ts';
 import { publishFenceGeneration, fenceOwnerKey, fenceReadOf, FACT_FENCE_KIND, TAKE_FENCE_KIND, fenceRowKey, factRowIdentity, takeRowIdentity, type FenceGenerationRequest } from '../../src/core/generations/fence.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../src/core/facts-fence.ts';
+import master from '../fixtures/part7b-72-master-sql.json';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
@@ -66,6 +67,7 @@ afterAll(() => {
 });
 
 const SRC = 'default';
+const MASTER_LATEST_VERSION_SQL = (master.callers as unknown as Record<string, { text: string }>).latestPageVersionId!.text;
 const LONG_AGO = new Date('2020-01-01T00:00:00Z');
 const note = (title: string, compiled_truth = title, extra: Record<string, unknown> = {}) => ({ type: 'note' as const, title, compiled_truth, timeline: '', ...extra });
 const trustAt = (tier: TrustTier): WriteTrust => ({ tier, origin: { channel: 'test:fixture' } });
@@ -699,11 +701,17 @@ parityTest('readPageKind answers the stored page kind of a page by id (the unfen
   return { kind, unknown, refused };
 }));
 
-parityTest('readLatestVersionId answers the newest version id of a page as the page-handlers read does: null with no version, the newest after writes, null for another page', { methods: ['readLatestVersionId'] }, tracked(async (e) => {
+parityTest('readLatestVersionId answers the newest version id of a page as the page-handlers read does: null with no version, the newest after writes, null for another page', { methods: ['readLatestVersionId'] }, tracked(async (e, b) => {
   const pageId = Number((await e.putPage('v/page', note('V1'))).id);
   const other = Number((await e.putPage('v/other', note('O1'))).id);
   const none = await e.readLatestVersionId(pageId);
   expect(none).toBeNull();
+  // The statement latestPageVersionId ran on master (509054b0be, page-handlers.ts:124) returns ZERO rows for a page with no version,
+  // where the member's max(id) is one NULL row: the caller's answer is null either way. The SQL arms run the master statement itself.
+  const masterRows = b === 'rust' ? null : await e.executeRaw<{ id: number }>(MASTER_LATEST_VERSION_SQL, [pageId]);
+  if (masterRows !== null) expect(masterRows).toEqual([]);
+  const masterAnswer = masterRows === null ? null : masterRows[0] ? Number(masterRows[0].id) : null;
+  expect(masterAnswer).toBe(none);
   await e.createVersion('v/page');
   await e.putPage('v/page', note('V2'));
   await e.createVersion('v/page');
@@ -711,6 +719,7 @@ parityTest('readLatestVersionId answers the newest version id of a page as the p
   expect(newest).toEqual(expect.any(Number));
   const versions = await e.getVersions('v/page');
   expect(newest).toBe(Math.max(...versions.map(v => Number(v.id))));
+  if (b !== 'rust') expect(Number((await e.executeRaw<{ id: number }>(MASTER_LATEST_VERSION_SQL, [pageId]))[0]!.id)).toBe(newest);
   expect(await e.readLatestVersionId(other)).toBeNull();
   expect(await e.readLatestVersionId(pageId + 1000)).toBeNull();
   return { none, versions: versions.length, newestIsMax: newest === Math.max(...versions.map(v => Number(v.id))) };

@@ -20,7 +20,6 @@ import { digest } from '../persistence/digest.ts';
 import { renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { readGenerationsConfig } from './config.ts';
 import type { GenerationKey, HeldReason, Preimage } from './contract.ts';
-import { listOrphanedFenceHoldRows } from '../engine-sql/fence-holds.ts';
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld, type LedgerItem } from './publish.ts';
 
 export const FACT_FENCE_KIND = 'fact_fence';
@@ -190,12 +189,7 @@ export type FenceHoldEntry = FenceHold & { fix: Action };
 
 /** #10669: held fence rows whose page was physically purged (neither live nor soft-deleted) and has no active rows remaining. */
 export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<Array<FenceHold & { id: number; hold_id: string }>> {
-  const rows = await listOrphanedFenceHoldRows(
-    db.executeRaw.bind(db),
-    sources,
-    FENCE_GENERATION_KINDS,
-    slug === undefined ? {} : { ownerKey: fenceOwnerKey(slug) },
-  );
+  const rows = await db.listOrphanedFenceHoldRows(sources, FENCE_GENERATION_KINDS, slug === undefined ? {} : { ownerKey: fenceOwnerKey(slug) });
   return rows.map(row => ({
     id: row.id,
     hold_id: row.hold_id,

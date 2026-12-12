@@ -155,6 +155,21 @@
    "file": "src/core/facts/unfenced-facts.ts",
    "line": 823,
    "text": "SELECT page_kind FROM pages WHERE id = $1"
+  },
+  "readPageVersion": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 117,
+   "text": "SELECT * FROM page_versions WHERE id = $1 AND page_id = $2"
+  },
+  "latestPageVersionId": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 124,
+   "text": "SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id DESC LIMIT 1"
+  },
+  "readProposalTargetRevision": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 220,
+   "text": "SELECT p.knowledge_revision::text AS revision\n    FROM trust_proposals t JOIN pages p ON p.id = t.target_id WHERE t.id = $1 AND t.target_table = 'pages'"
   }
  },
  "helpers": {
@@ -307,6 +322,44 @@
      "params": [
       "src",
       "notes/a"
+     ]
+    }
+   ]
+  },
+  "listOrphanedFenceHoldRows": {
+   "file": "src/core/engine-sql/fence-holds.ts",
+   "calls": [
+    {
+     "text": "SELECT g.id, g.source_id, g.kind, g.owner_key, g.held_reason, g.hold_id, g.held_context, g.created_at::text AS created_at\n       FROM derived_generations g\n      WHERE g.source_id = ANY($1::text[]) AND g.kind = ANY($2::text[])\n        AND g.state = 'held'\n      AND starts_with(g.owner_key, 'page:')\n      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6))\n      AND (g.kind <> 'fact_fence' OR NOT EXISTS (\n        SELECT 1 FROM facts f\n         WHERE f.source_id = g.source_id\n           AND f.source_markdown_slug = substring(g.owner_key from 6)\n           AND f.expired_at IS NULL AND f.superseded_by IS NULL\n      ))\n      ORDER BY g.created_at, g.id",
+     "params": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "fact_fence",
+       "take_fence"
+      ]
+     ]
+    }
+   ]
+  },
+  "listOrphanedFenceHoldRowsFiltered": {
+   "file": "src/core/engine-sql/fence-holds.ts",
+   "calls": [
+    {
+     "text": "SELECT g.id, g.source_id, g.kind, g.owner_key, g.held_reason, g.hold_id, g.held_context, g.created_at::text AS created_at\n       FROM derived_generations g\n      WHERE g.source_id = ANY($1::text[]) AND g.kind = ANY($2::text[])\n        AND g.state = 'held'\n      AND starts_with(g.owner_key, 'page:')\n      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6))\n      AND (g.kind <> 'fact_fence' OR NOT EXISTS (\n        SELECT 1 FROM facts f\n         WHERE f.source_id = g.source_id\n           AND f.source_markdown_slug = substring(g.owner_key from 6)\n           AND f.expired_at IS NULL AND f.superseded_by IS NULL\n      )) AND g.owner_key = $3 AND g.run_id = $4 AND g.created_at >= $5::timestamptz AND g.id = $6\n      ORDER BY g.created_at, g.id",
+     "params": [
+      [
+       "a"
+      ],
+      [
+       "fact_fence"
+      ],
+      "page:notes/x",
+      "run-1",
+      "2027-01-01T00:00:00.000000Z",
+      7
      ]
     }
    ]

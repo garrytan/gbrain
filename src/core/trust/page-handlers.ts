@@ -114,9 +114,7 @@ function versionMarkdown(snapshot: PageSnapshot, version: PageVersion): string {
 }
 
 export async function readPageVersion(engine: BrainEngine, pageId: number, versionId: number): Promise<(PageVersion & { trust_tier: string | null }) | null> {
-  const [version] = await engine.executeRaw<PageVersion & { trust_tier: string | null }>(
-    'SELECT * FROM page_versions WHERE id = $1 AND page_id = $2', [versionId, pageId]);
-  return version ?? null;
+  return engine.readPageVersion(versionId, pageId);
 }
 
 /** The most recent version of a page (the content just before its latest archived write). */
@@ -216,9 +214,8 @@ type OwnerPageIntent = {
 async function closeProposal(tx: BrainEngine, proposal: PageActionInput['proposal'], by: Principal | null | undefined): Promise<void> {
   if (!proposal) return;
   // GST-2518: an accepted held-label proposal records the revision its accept wrote, so an undo applies only to that page.
-  const [accepted] = proposal.to === 'accepted' && heldPrivacyLabels(proposal.after) ? await tx.executeRaw<{ revision: string }>(`SELECT p.knowledge_revision::text AS revision
-    FROM trust_proposals t JOIN pages p ON p.id = t.target_id WHERE t.id = $1 AND t.target_table = 'pages'`, [proposal.id]) : [];
-  const after = accepted ? { ...proposal.after, accepted_revision: accepted.revision } : proposal.after;
+  const revision = proposal.to === 'accepted' && heldPrivacyLabels(proposal.after) ? await tx.readProposalTargetRevision(proposal.id) : null;
+  const after = revision !== null ? { ...proposal.after, accepted_revision: revision } : proposal.after;
   if (!(await transitionTrustProposal(tx, proposal.id, proposal.from ?? 'pending', proposal.to, { after, decidedBy: by ?? null }))) {
     throw opError('preview_changed', `Trust proposal tp${proposal.id} was decided by someone else meanwhile; nothing was changed.`,
       'Run gbrain trust review to see its current state.');

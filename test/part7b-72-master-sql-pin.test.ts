@@ -3,6 +3,7 @@ import * as sql72 from '../src/core/engine-sql/part7b-72.ts';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
 import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
 import * as fenceCensus from '../src/core/engine-sql/fence-census.ts';
+import * as fenceHolds from '../src/core/engine-sql/fence-holds.ts';
 import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import fixture from './fixtures/part7b-72-master-sql.json';
 
@@ -168,4 +169,29 @@ test('the members whose helper already existed on master send master\'s statemen
   await probe('readWithdrawalAnchor', raw => factsTrust.readWithdrawalAnchor(raw, 5, 'src'));
   await probe('countSegmentedFencePages', raw => fenceCensus.countSegmentedFencePages(raw, ['a', 'b'], ['a']));
   await probe('listHeldFenceFactRows', raw => factsPurge.listHeldFenceFactRows(raw, 'src', 'notes/a'));
+});
+
+test('readPageVersion and readProposalTargetRevision retain the page-handlers statements and bind vectors', async () => {
+  const { raw, calls } = recorder([[{ id: 4, page_id: 3, trust_tier: null }], [], [{ revision: 'rev-1' }], []]);
+  expect(await sql72.readPageVersion(raw, 4, 3)).toEqual({ id: 4, page_id: 3, trust_tier: null });
+  expect(await sql72.readPageVersion(raw, 5, 3)).toBeNull();
+  expect(await sql72.readProposalTargetRevision(raw, 11)).toBe('rev-1');
+  expect(await sql72.readProposalTargetRevision(raw, 12)).toBeNull();
+  expect(calls).toEqual([master('readPageVersion', [4, 3]), master('readPageVersion', [5, 3]), master('readProposalTargetRevision', [11]), master('readProposalTargetRevision', [12])]);
+});
+
+test('listOrphanedFenceHoldRows keeps the statement and bind vectors master sent, and a typed id', async () => {
+  const probe = async (key: string, filter: fenceHolds.OrphanedFenceHoldFilter, sources: string[], kinds: string[]) => {
+    const { raw, calls } = recorder([[{ id: '9', source_id: 'a', kind: 'fact_fence', owner_key: 'page:x', hold_id: 'h', held_reason: 'fence_absent', held_context: null, created_at: 't' }]]);
+    const rows = await fenceHolds.listOrphanedFenceHoldRows(raw, sources, kinds, filter);
+    expect(calls, key).toEqual(helpers[key]!.calls);
+    expect(rows[0]!.id, key).toBe(9);
+  };
+  await probe('listOrphanedFenceHoldRows', {}, ['a', 'b'], ['fact_fence', 'take_fence']);
+  await probe('listOrphanedFenceHoldRowsFiltered', { ownerKey: 'page:notes/x', runId: 'run-1', since: '2027-01-01T00:00:00.000000Z', id: 7 }, ['a'], ['fact_fence']);
+});
+
+test('the version-id read the page handlers made returned zero rows for a page with no version, which the member answers as null', () => {
+  // The statement itself runs against both SQL engines in the parity case readLatestVersionId (part7b-72-a); here the pin is its text.
+  expect(callers.latestPageVersionId!.text).toBe('SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id DESC LIMIT 1');
 });

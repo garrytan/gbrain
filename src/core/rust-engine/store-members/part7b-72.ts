@@ -10,6 +10,7 @@ import type { StoreBrain } from '../store.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
+import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 
@@ -83,6 +84,12 @@ export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (bra
 export const listHeldHomeRows: Member<'listHeldHomeRows'> = async (brain, sourceId, days) => {
   if (!Number.isSafeInteger(days)) refuseMember('listHeldHomeRows', 'a day count that is not a whole number');
   return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
+};
+/** The store answers the held fence rows whose page is gone, `id` a number and `created_at` the `timestamptz::text`, as master's statement reads them. */
+export const listOrphanedFenceHoldRows: Member<'listOrphanedFenceHoldRows'> = async (brain, sourceIds, kinds, filter = {}) => {
+  if (filter.id !== undefined) whole('listOrphanedFenceHoldRows', 'a generation id', filter.id);
+  const rows = await call('listOrphanedFenceHoldRows', () => brain.listOrphanedFenceHoldRows([...sourceIds], [...kinds], { ...checkedRepairFilter(filter) })) as Row[];
+  return rows.map(row => ({ ...row, id: Number(row.id) })) as never;
 };
 export const listOrphanedFenceRows: Member<'listOrphanedFenceRows'> = (brain, sourceId) => call('listOrphanedFenceRows', () => brain.listOrphanedFenceRows({ sourceId }));
 
@@ -162,3 +169,14 @@ export const listRecordedFenceItemKeys: Member<'listRecordedFenceItemKeys'> = (b
 export const hasBodylessPageVersion: Member<'hasBodylessPageVersion'> = (brain, sourceId, slug) => call('hasBodylessPageVersion', () => brain.hasBodylessPageVersion(sourceId, slug), { sourceId });
 export const listFenceVersionBodies: Member<'listFenceVersionBodies'> = (brain, sourceId, slug, before, limit) =>
   call('listFenceVersionBodies', () => brain.listFenceVersionBodies(sourceId, slug, before, limit), { sourceId });
+
+/** The store answers the whole `page_versions` row; `snapshot_at` reads as the Date a SQL engine returns. */
+export const readPageVersion: Member<'readPageVersion'> = async (brain, versionId, pageId) => {
+  whole('readPageVersion', 'a version or page id', versionId, pageId);
+  const row = await call('readPageVersion', () => brain.readPageVersion(versionId, pageId)) as Row | null;
+  return row === null ? null : withDates(row, ['snapshot_at']) as never;
+};
+export const readProposalTargetRevision: Member<'readProposalTargetRevision'> = (brain, proposalId) => {
+  whole('readProposalTargetRevision', 'a proposal id', proposalId);
+  return call('readProposalTargetRevision', () => brain.readProposalTargetRevision(proposalId));
+};

@@ -9,6 +9,7 @@ import * as sql72 from './part7b-72.ts';
 import * as factsPurge from './facts-purge.ts';
 import * as factsTrust from './facts-trust.ts';
 import * as fenceCensus from './fence-census.ts';
+import * as fenceHolds from './fence-holds.ts';
 import type { GenerationRowKey } from './derived-generations.ts';
 import type { RowTrustTable } from '../engine-members/part7-facts.ts';
 
@@ -37,6 +38,7 @@ export class Part7b72SqlMembers {
   listInlineVersionTexts(pageId: number) { return sql72.listInlineVersionTexts(this._raw72, pageId); }
   listLiveEntityPages(sourceId: string, slugs: readonly string[]) { return sql72.listLiveEntityPages(this._raw72, sourceId, slugs); }
   listLivePersonTitles(sourceId: string, slugs: string[]) { return factsTrust.listLivePersonTitles(this._raw72, sourceId, slugs); }
+  listOrphanedFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], filter: fenceHolds.OrphanedFenceHoldFilter = {}) { return fenceHolds.listOrphanedFenceHoldRows(this._raw72, sourceIds, kinds, filter); }
   listOrphanedFenceRows(sourceId: string) { return sql72.listOrphanedFenceRows(this._raw72, sourceId); }
   listPageAliasNames(sourceId: string, slugs: string[]) { return factsTrust.listPageAliasNames(this._raw72, sourceId, slugs); }
   listPageStates(sourceId: string, slug: string) { return sql72.listPageStates(this._raw72, sourceId, slug); }
@@ -47,6 +49,8 @@ export class Part7b72SqlMembers {
   listUnfencedFactRows(opts: { fenceableSourceIds: string[] }) { return factsPurge.listUnfencedFactRows(this._raw72, opts); }
   readPageKind(pageId: number) { return sql72.readPageKind(this._raw72, pageId); }
   readFactEntitySlugById(id: number) { return factsTrust.readFactEntitySlugById(this._raw72, id); }
+  readPageVersion(versionId: number, pageId: number) { return sql72.readPageVersion(this._raw72, versionId, pageId); }
+  readProposalTargetRevision(proposalId: number) { return sql72.readProposalTargetRevision(this._raw72, proposalId); }
   readFactCacheWatermark(sourceId: string) { return sql72.readFactCacheWatermark(this._raw72, sourceId); }
   readFactTrustTier(id: number) { return sql72.readFactTrustTier(this._raw72, id); }
   readFenceHoldFiles(sourceIds: readonly string[], slugs: readonly string[]) { return sql72.readFenceHoldFiles(this._raw72, sourceIds, slugs); }

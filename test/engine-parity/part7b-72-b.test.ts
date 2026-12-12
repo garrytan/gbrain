@@ -1,7 +1,7 @@
 /**
- * Part 7b (7.2 fences, trust tiers and fact text, second half): parity for 15 of the BrainEngine members area 72 adds.
+ * Part 7b (7.2 fences, trust tiers and fact text, second half): parity for 18 of the BrainEngine members area 72 adds.
  * Every case seeds through typed members (the harness fixtures `createSource`, `restrictFolder` and the write-gate receipt
- * writer behind a backend switch are the only exceptions, as in the other parity files), reads through the member under
+ * writer and, for `readProposalTargetRevision`, the store's proposal writer behind a backend switch are the only exceptions, as in the other parity files), reads through the member under
  * test, and owns a positive effect and a control. Each scenario runs behind `track`: a typed refusal from ANY call (setup,
  * a member, a transaction handle) fails the case, and the afterAll check proves every arm reached every member.
  */
@@ -17,6 +17,7 @@ const MEMBERS = [
   'countRelinkCandidates', 'listRelinkCandidateRows', 'countUnfencedFactGroups', 'listUnfencedFactRows', 'listHeldFenceFactRows',
   'listHeldHomeRows', 'listOrphanedFenceRows', 'listLiveEntityPages', 'listLivePersonTitles', 'listPageAliasNames',
   'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'readReviewAcceptedMark', 'readSupersessionReplacement', 'readWithdrawalAnchor',
+  'listOrphanedFenceHoldRows', 'readPageVersion', 'readProposalTargetRevision',
 ] as const;
 const MEMBER_SET: ReadonlySet<string> = new Set(MEMBERS);
 const onlyMember = process.env.P7B72B_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
@@ -63,6 +64,13 @@ const LONG_AGO = new Date('2020-01-01T00:00:00Z');
 const note = (title: string, frontmatter: Record<string, unknown> = {}, type = 'note') => ({ type: type as 'note', title, compiled_truth: title, frontmatter });
 const iso = (v: unknown): string | null => (v == null ? null : new Date(v as string).toISOString());
 const num = (v: unknown): number | null => (v == null ? null : Number(v));
+/** Runs one call; a plain rejection answers `rejected`, a typed refusal (the Rust arm cannot answer) still fails the case. */
+async function settle<T>(run: () => Promise<T>): Promise<{ value: T } | { rejected: true }> {
+  try { return { value: await run() }; } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' || String((error as Error)?.message).includes('typed refusal')) throw error;
+    return { rejected: true };
+  }
+}
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** One fact through the typed `insertFact`; returns the id as a number. */
@@ -797,5 +805,122 @@ parityTest('readWithdrawalAnchor says whether the withdrawal ledger covers one f
     scoped: { withdrawn: true }, scopedOtherEntity: { withdrawn: false }, otherSourceFact: { withdrawn: false }, wrongSource: null,
     memberPageStarWithdrawal: { withdrawn: false }, memberPageOwnWithdrawal: { withdrawn: true }, missing: null,
   });
+  return out;
+}));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The A1 reads: orphaned fence holds, a page version row, the revision a proposal targets
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A held fence row through the typed `recordHeldGenerationRow`. */
+const hold = (e: BrainEngine, kind: string, owner: string, runId: string, holdId: string) =>
+  e.recordHeldGenerationRow({ sourceId: SRC, kind, ownerKey: owner }, { holdId, runId, inputPin: null, inputSize: null, setHash: `set-${holdId}`, reason: 'fence_absent', context: JSON.stringify({ read: 'absent', rows: 2, writer: 'w' }), proposal: null, proposalBytes: 0 });
+
+parityTest('listOrphanedFenceHoldRows lists held fence rows whose page is gone and which keep no live fact, and narrows by owner, run, id and time', { methods: ['listOrphanedFenceHoldRows'] }, tracked(async (e, b) => {
+  await createSource(e, b, 'other');
+  await e.putPage('kept/page', note('Kept'));
+  await e.putPage('soft/page', note('Soft'));
+  await e.softDeletePage('soft/page');
+  await fenced(e, [{ fact: 'still live', row_num: 1, source_markdown_slug: 'live/facts' }]);
+  const gone = await fenced(e, [{ fact: 'expired', row_num: 1, source_markdown_slug: 'lapsed/facts' }]);
+  expect(await e.expireFact(gone[0]!)).toBe(true);
+  await hold(e, 'fact_fence', 'page:gone/page', 'run-1', 'h-orphan');
+  await hold(e, 'take_fence', 'page:gone/page', 'run-2', 'h-take-orphan');
+  await hold(e, 'fact_fence', 'page:kept/page', 'run-1', 'h-kept');
+  await hold(e, 'fact_fence', 'page:soft/page', 'run-1', 'h-soft');
+  await hold(e, 'fact_fence', 'page:live/facts', 'run-1', 'h-live-facts');
+  await hold(e, 'take_fence', 'page:live/facts', 'run-1', 'h-live-facts-take');
+  await hold(e, 'fact_fence', 'page:lapsed/facts', 'run-1', 'h-lapsed');
+  await hold(e, 'fact_fence', 'not-a-page', 'run-1', 'h-not-page');
+  await hold(e, 'other_kind', 'page:gone/other-kind', 'run-1', 'h-other-kind');
+  const kinds = ['fact_fence', 'take_fence'];
+  const view = (rows: Awaited<ReturnType<BrainEngine['listOrphanedFenceHoldRows']>>) => rows.map(r => ({
+    kind: r.kind, owner: r.owner_key, hold: r.hold_id, reason: r.held_reason, context: r.held_context, source: r.source_id,
+    idIsNumber: typeof r.id === 'number', createdIsText: typeof r.created_at === 'string' && r.created_at.length > 10,
+  }));
+  const all = await e.listOrphanedFenceHoldRows([SRC], kinds);
+  expect(view(all).map(r => r.hold)).toEqual(['h-orphan', 'h-take-orphan', 'h-live-facts-take', 'h-lapsed']);
+  const first = all[0]!;
+  const out = {
+    all: view(all),
+    ordered: all.every((r, i) => i === 0 || r.created_at >= all[i - 1]!.created_at),
+    oneOwner: view(await e.listOrphanedFenceHoldRows([SRC], kinds, { ownerKey: 'page:gone/page' })),
+    oneRun: view(await e.listOrphanedFenceHoldRows([SRC], kinds, { runId: 'run-2' })),
+    oneId: view(await e.listOrphanedFenceHoldRows([SRC], kinds, { id: first.id })),
+    since: view(await e.listOrphanedFenceHoldRows([SRC], kinds, { since: '2020-01-01T00:00:00.000Z' })).length,
+    later: await e.listOrphanedFenceHoldRows([SRC], kinds, { since: '2999-01-01T00:00:00.000Z' }),
+    factOnly: view(await e.listOrphanedFenceHoldRows([SRC], ['fact_fence'])).map(r => r.hold),
+    otherSource: await e.listOrphanedFenceHoldRows(['other'], kinds),
+    noKinds: await e.listOrphanedFenceHoldRows([SRC], []),
+  };
+  expect(out.oneOwner.map(r => r.hold)).toEqual(['h-orphan', 'h-take-orphan']);
+  expect(out.oneRun.map(r => r.hold)).toEqual(['h-take-orphan']);
+  expect(out.oneId.map(r => r.hold)).toEqual(['h-orphan']);
+  expect(out.since).toBe(4);
+  expect(out.later).toEqual([]);
+  expect(out.factOnly).toEqual(['h-orphan', 'h-lapsed']);
+  return out;
+}));
+
+parityTest('readPageVersion reads the whole version row of a page by version id and page id, and nothing for another page or an unknown id', { methods: ['readPageVersion', 'createVersion'] }, tracked(async (e) => {
+  const page = await e.putPage('v/page', { ...note('V', { k: 1 }), compiled_truth: 'first body', timeline: 'a timeline' });
+  await e.addTag('v/page', 'alpha');
+  const made = await e.createVersion('v/page');
+  const other = await e.putPage('v/other', note('Other'));
+  const otherMade = await e.createVersion('v/other');
+  await e.putPage('v/page', { ...note('V', { k: 2 }), compiled_truth: 'second body' });
+  const row = (await e.readPageVersion(Number(made.id), Number(page.id)))!;
+  expect(row).not.toBeNull();
+  const shape = Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null ? 'null' : v instanceof Date ? 'date' : Array.isArray(v) ? 'array' : typeof v])) as Record<string, string>;
+  const out = {
+    columns: Object.keys(row).sort(),
+    shape,
+    body: { compiled_truth: row.compiled_truth, timeline: row.timeline, title: row.title, type: row.type, tags: row.tags, frontmatter: row.frontmatter, is_deleted: row.is_deleted, source_path: row.source_path },
+    segmented: { body_storage: row.body_storage, body_generation: row.body_generation, body_bytes: row.body_bytes },
+    receipts: { write_request_id: row.write_request_id, change_reason: row.change_reason, successor_pruned: row.successor_pruned, write_origin: row.write_origin },
+    trust_tier: row.trust_tier,
+    ids: { id: Number(row.id) === Number(made.id), page: Number(row.page_id) === Number(page.id) },
+    revision: row.knowledge_revision === made.knowledge_revision,
+    snapshotAt: Number.isNaN(new Date(row.snapshot_at as never).getTime()) ? 'invalid' : 'valid',
+    otherPage: await e.readPageVersion(Number(made.id), Number(other.id)),
+    otherVersion: (await e.readPageVersion(Number(otherMade.id), Number(other.id)))?.compiled_truth,
+    wrongPageForOther: await e.readPageVersion(Number(otherMade.id), Number(page.id)),
+    unknown: await e.readPageVersion(Number(made.id) + 10_000, Number(page.id)),
+    negative: await e.readPageVersion(-1, Number(page.id)),
+    refused: await settle(() => e.readPageVersion(Number(made.id) + 0.5, Number(page.id))),
+  };
+  expect(out.body.compiled_truth).toBe('first body');
+  expect(out.otherPage).toBeNull();
+  return out;
+}));
+
+/** A pending trust proposal: the typed member on the SQL arms, the store's own writer on Rust (which serves no engine member for it yet). */
+async function proposeOn(e: BrainEngine, b: ParityBackend, table: 'pages' | 'facts', id: number): Promise<number> {
+  const input = { action: 'forget' as const, sourceId: SRC, target: { table, id }, before: {}, proposer: 'parity' };
+  const made = b === 'rust' ? await (e as unknown as RustEngine).openStore('readProposalTargetRevision').brain.insertTrustProposal(input as never) as { id: number } : await e.insertTrustProposal(input);
+  return Number(made.id);
+}
+
+parityTest('readProposalTargetRevision reads the revision of the page a proposal targets, and nothing for another table, a missing page or an unknown proposal', { methods: ['readProposalTargetRevision'] }, tracked(async (e, b) => {
+  const page = await e.putPage('p/target', note('Target'));
+  const first = await proposeOn(e, b, 'pages', Number(page.id));
+  const factId = await fact(e, 'a fact to target');
+  const onFact = await proposeOn(e, b, 'facts', factId);
+  const onMissing = await proposeOn(e, b, 'pages', Number(page.id) + 5_000);
+  const before = await e.readProposalTargetRevision(first);
+  expect(before).toBe(page.knowledge_revision);
+  const rewritten = await e.putPage('p/target', { ...note('Target'), compiled_truth: 'changed body' });
+  const after = await e.readProposalTargetRevision(first);
+  expect(after).toBe(rewritten.knowledge_revision);
+  expect(after).not.toBe(before);
+  await e.softDeletePage('p/target');
+  const out = {
+    before: typeof before, matchesPage: before === page.knowledge_revision, moved: after !== before, afterMatches: after === rewritten.knowledge_revision,
+    deletedStill: (await e.readProposalTargetRevision(first)) === rewritten.knowledge_revision,
+    onFact: await e.readProposalTargetRevision(onFact),
+    onMissing: await e.readProposalTargetRevision(onMissing),
+    unknown: await e.readProposalTargetRevision(first + 9_000),
+    refused: await settle(() => e.readProposalTargetRevision(first + 0.5)),
+  };
   return out;
 }));

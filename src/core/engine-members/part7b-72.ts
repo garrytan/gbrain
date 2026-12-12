@@ -3,6 +3,7 @@ import type { PageKind } from '../types.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as Sql72 from '../engine-sql/part7b-72.ts';
+import type { OrphanedFenceHoldFilter, OrphanedFenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { GenerationRowKey } from '../engine-sql/derived-generations.ts';
 import type { RowTrustTable } from './part7-facts.ts';
 
@@ -24,6 +25,7 @@ export interface Part7b72Members {
   listInlineVersionTexts(pageId: number): Promise<Sql72.FenceVersionBodyRow[]>;
   listLiveEntityPages(sourceId: string, slugs: readonly string[]): Promise<Sql72.LiveEntityPageRow[]>;
   listLivePersonTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  listOrphanedFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], filter?: OrphanedFenceHoldFilter): Promise<OrphanedFenceHoldRow[]>;
   listOrphanedFenceRows(sourceId: string): Promise<Array<{ id: number | string; slug: string }>>;
   listPageAliasNames(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; alias_norm: string }>>;
   listPageStates(sourceId: string, slug: string): Promise<Sql72.PageStateRow[]>;
@@ -35,6 +37,8 @@ export interface Part7b72Members {
   readFactCacheWatermark(sourceId: string): Promise<Sql72.FactCacheWatermarkRow>;
   readFactEntitySlugById(id: number): Promise<string | null>;
   readPageKind(pageId: number): Promise<PageKind | null>;
+  readPageVersion(versionId: number, pageId: number): Promise<Sql72.PageVersionRow | null>;
+  readProposalTargetRevision(proposalId: number): Promise<string | null>;
   readFactTrustTier(id: number): Promise<string | null>;
   readFenceHoldFiles(sourceIds: readonly string[], slugs: readonly string[]): Promise<Sql72.FenceHoldFileRow[]>;
   readFenceOriginGone(sourceId: string, slug: string): Promise<boolean>;

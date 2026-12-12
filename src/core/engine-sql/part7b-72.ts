@@ -11,6 +11,7 @@ import { retiredPageSql } from '../entities/resolve.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { PageKind } from '../types.ts';
 import type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
+import type { PageVersion } from '../page-state/version-types.ts';
 
 export interface RetiredFenceItem { kind: 'fact_fence' | 'take_fence'; source_id: string; slug: string; retired_at: string; preimage: Record<string, unknown> }
 export interface FenceRowClaim { row_num: number; fact: string; source: string | null }
@@ -22,6 +23,8 @@ export interface FenceVersionBodyRow { id: number; compiled_truth: string; timel
 export type HeldHomeRow = UnfencedFactRow & { held_since: string; old: boolean; from_slug: string };
 export interface FenceHoldFileRow { source_id: string; slug: string; database_only: boolean }
 export interface FactCacheWatermarkRow { n: number; at: string | null; rules: string | null }
+/** A `page_versions` row as `SELECT *` returns it. */
+export type PageVersionRow = PageVersion & { trust_tier: string | null };
 export interface TierRow { id: number; trust_tier: string | null }
 
 const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
@@ -170,4 +173,17 @@ export async function readTrustGeneration(raw: EngineRawRead): Promise<string> {
   const [row] = await raw<{ generation: string | number | bigint }>('SELECT generation::text AS generation FROM trust_policy_state WHERE id = 1');
   if (row?.generation === undefined || row.generation === null) throw new Error('trust generation unreadable: trust_policy_state has no row');
   return String(row.generation);
+}
+
+/** `closeProposal`'s read: the revision of the page a trust proposal targets, null when it targets no page. */
+export async function readProposalTargetRevision(raw: EngineRawRead, proposalId: number): Promise<string | null> {
+  const [row] = await raw<{ revision: string }>(`SELECT p.knowledge_revision::text AS revision
+    FROM trust_proposals t JOIN pages p ON p.id = t.target_id WHERE t.id = $1 AND t.target_table = 'pages'`, [proposalId]);
+  return row?.revision ?? null;
+}
+
+/** The page-handlers' version read: the whole `page_versions` row of a version of the page, null when there is none. */
+export async function readPageVersion(raw: EngineRawRead, versionId: number, pageId: number): Promise<PageVersionRow | null> {
+  const [version] = await raw<PageVersionRow>('SELECT * FROM page_versions WHERE id = $1 AND page_id = $2', [versionId, pageId]);
+  return version ?? null;
 }

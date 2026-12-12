@@ -8,8 +8,8 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1008/1248
-# part7b_72: 38/38
+# covered: 1011/1251
+# part7b_72: 41/41
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -283,6 +283,7 @@ listHeldHomeRows	part7b_72	yes	1	no	yes	yes	serves
 listInlineVersionTexts	part7b_72	yes	2	no	yes	yes	serves
 listLiveEntityPages	part7b_72	yes	2	no	yes	yes	serves
 listLivePersonTitles	part7b_72	yes	1	no	yes	yes	serves
+listOrphanedFenceHoldRows	part7b_72	yes	1	no	yes	yes	serves
 listOrphanedFenceRows	part7b_72	yes	1	no	yes	yes	serves
 listPageAliasNames	part7b_72	yes	1	no	yes	yes	serves
 listPageStates	part7b_72	yes	1	no	yes	yes	serves
@@ -294,6 +295,8 @@ listUnfencedFactRows	part7b_72	yes	2	no	yes	yes	serves
 readFactCacheWatermark	part7b_72	yes	1	no	yes	yes	serves
 readFactEntitySlugById	part7b_72	yes	2	no	yes	yes	serves
 readPageKind	part7b_72	yes	1	no	yes	yes	serves
+readPageVersion	part7b_72	yes	1	no	yes	yes	serves
+readProposalTargetRevision	part7b_72	yes	1	no	yes	yes	serves
 readFactTrustTier	part7b_72	yes	2	no	yes	yes	serves
 readFenceHoldFiles	part7b_72	yes	1	no	yes	yes	serves
 readFenceOriginGone	part7b_72	yes	1	no	yes	yes	serves
@@ -1218,7 +1221,7 @@ readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
-createVersion	versions	yes	11	no	yes	yes	serves
+createVersion	versions	yes	12	no	yes	yes	serves
 getVersions	versions	yes	7	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
