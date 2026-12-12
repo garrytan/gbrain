@@ -1,0 +1,2 @@
+file	resolution
+(none)	clean plain 2-parent merge of 6b91edacbb + 2326a906e9; regen:all --goldens and coverage.ts --write produced no diff; docrows re-counted 0 rows (683 pairs, 8,900 sites)

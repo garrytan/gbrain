@@ -23,6 +23,22 @@ RLS-inventory-green-part8-e046d2830d.log	1	0
 RLS-inventory-green.log	1	0	
 RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
 RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
+U1-6b91edacbb/U1-NOPG-engine-swap-failback.log	16	0	
+U1-6b91edacbb/U1-NOPG-rust-owner-ipc.log	50	0	
+U1-6b91edacbb/U1-NOPG-shadow-follow-seal.log	108	0	
+U1-6b91edacbb/U1-PG-engine-swap-failback.log	32	0	
+U1-6b91edacbb/U1-PG-rust-owner-ipc.log	50	0	
+U1-6b91edacbb/U1-PG-shadow-follow-seal.log	108	0	
+U1-6b91edacbb/U1-green-NOPG.log	4	0	
+U1-6b91edacbb/U1-green-PG.log	6	0	
+U1-6b91edacbb/U1-green-pin.log	1	0	
+U1-6b91edacbb/U1-mut-extra-unsafe.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
+U1-6b91edacbb/U1-mut-rawsys.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
+U1-6b91edacbb/U1-mut-utf8name.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
+U1-6b91edacbb/U1-napi-lib.log			
+U1-6b91edacbb/U1-red-NOPG.log	3	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
+U1-6b91edacbb/U1-red-PG.log	5	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
+U1-6b91edacbb/U1-revert-red.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
 attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 attribution/1cbb948a85-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
 attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
@@ -147,6 +163,62 @@ merge4-c98482db0c/sweep/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0
 merge4-c98482db0c/sweep/test_rust-owner-ipc-orphans.test.ts.log	21	0	
 merge4-c98482db0c/sweep/test_same-statements-helper.test.ts.log	4	0	
 merge4-c98482db0c/sweep/test_takes-reservation-callers.test.ts.log	1	0	
+merge5-0d9d72a61e/clippy-m5.log			
+merge5-0d9d72a61e/gates/function-size.log			
+merge5-0d9d72a61e/gates/master-preserved.log			
+merge5-0d9d72a61e/gates/module-size.log			
+merge5-0d9d72a61e/gates/postgres-lanes.log			
+merge5-0d9d72a61e/gates/raw-sql-ratchet.log			
+merge5-0d9d72a61e/gates/regen-all.log			
+merge5-0d9d72a61e/gates/rust-ci-evidence.log	12	0	
+merge5-0d9d72a61e/gates/store-boundary-tests.log	281	0	
+merge5-0d9d72a61e/gates/store-boundary.log			
+merge5-0d9d72a61e/gates/typecheck.log			
+merge5-0d9d72a61e/gates/verify.log			
+merge5-0d9d72a61e/napi-m5.log			
+merge5-0d9d72a61e/regen-m5.log			
+merge5-0d9d72a61e/soc-glibc241.log	4	0	
+merge5-0d9d72a61e/soc-nopg.log	0	0	
+merge5-0d9d72a61e/soc-pglite.log	4	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_derived-link-options.test.ts.log	11	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_rank-identity-members.test.ts.log	13	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-swap-cli.test.ts.log	63	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_part5-rule409-reachable-guards.test.ts.log	2	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_repair-explicit-only.test.ts.log	10	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_rust-engine-store-boundaries.test.ts.log	281	0	
+merge5-0d9d72a61e/sweep/lane0-port5452/test_same-statements-helper.test.ts.log	4	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	4	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_export-bytes.test.ts.log	2	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_shared-skill-members.test.ts.log	20	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-swap-collation-report.test.ts.log	9	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_part5-rule409-surface-absence.test.ts.log	2	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_repair-lost-fence-rows.test.ts.log	48	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
+merge5-0d9d72a61e/sweep/lane1-port5453/test_shadow-follow-seal.test.ts.log	108	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_import-command.test.ts.log	9	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part7-repair33.test.ts.log	12	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part8-83-served.test.ts.log	8	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_take-trust-reads.test.ts.log	3	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-swap-failback.test.ts.log	32	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_part7-repair33-caller-bytes.test.ts.log	13	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-arm-harness.test.ts.log	13	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+merge5-0d9d72a61e/sweep/lane2-port5454/test_takes-reservation-callers.test.ts.log	1	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part8-84-served.test.ts.log	5	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-surface-coverage.test.ts.log	22	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_fix-wave-5-integration.test.ts.log	8	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-engine-special-json-members.test.ts.log	6	0	
+merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-owner-ipc.test.ts.log	50	0	
 sweep-merge2/test_attendance-retrieval.test.ts.log	389	0	
 sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
 sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy

@@ -6,7 +6,7 @@
 | test/part7-repair33-caller-bytes.test.ts | CLOSED at c98482db0c | 13/0 on the Rust arm, pinned pg16, after merging 7b cb7f780e47 (merge4-c98482db0c/sweep) | 7b (closed) |
 | test/engine-swap-cli.test.ts | CLOSED at c98482db0c | 63/0 on the Rust arm, pinned pg16, after merging 7b cb7f780e47 (705cc32b08) (merge4-c98482db0c/sweep) | 7b (closed) |
 | test/cli-contract.test.ts (setup --json, 1) | master red, master follow-up | fails on master 1cbb948a85 (with doctor and value: 3 fails), 7b 9f7deeca95 and part 8 76ff565473 (3 each), and b25f028624 (setup only); attribution/ | master follow-up for Ember main |
-| test/e2e/shadow-off-cost.test.ts (Postgres, 1) | WAITS (relayed EMBER-p8-shadowoffcost-1) | green on master and 7b; red from part 8: 9fb1301e72 adds engine member listSharedSkillFollowSources, which the helper's /shadow\|follow/i name check rejects (test/helpers/shadow-off-cost.ts:89); attribution/ | part 8 |
+| test/e2e/shadow-off-cost.test.ts (Postgres, 1) | CLOSED at 0d9d72a61e | 4/0 Postgres pinned pg16 (sweep lane), 4/0 PGLite twin test/shadow-off-cost.test.ts, 4/0 on floating glibc 2.41 pg16; fixed by part 8 2326a906e9 rename to listSharedSkillEnrollableSources (merge5-0d9d72a61e) | part 8 (closed) |
 | test/part5-rule409-reachable-guards.test.ts | environment | refuses to skip without PART5_RULE409_REACHABLE_PRODUCT=1 (the CI lane sets it, rust-addon-required.yml:182); 2/0 with it (merge4-c98482db0c/sweep/*PRODUCT-ENV.log) | test environment |
 | test/engine-swap-kill.serial.test.ts | environment | fails only with DATABASE_URL set; 10/0 without it (engine-swap-kill-no-DATABASE_URL.log) | test environment |
 
