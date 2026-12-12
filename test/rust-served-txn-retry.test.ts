@@ -281,3 +281,13 @@ describe('a rollback the server answers write_conflict (neon round 7 N4)', () =>
     expect(outcome).toEqual({ code: 'write_conflict', cause: true });
   });
 });
+
+describe('two served engines with nested callbacks inside each other (carbon round 7 K4)', () => {
+  test('a call through engine B\'s enclosing handle from inside engine A\'s nested callback goes to B\'s nested transaction', async () => {
+    const [a, b] = [await servedEngine(), await servedEngine()];
+    const outcome = await b.transaction(async btx => btx.transaction(async () =>
+      a.transaction(async atx => atx.transaction(async () => { await btx.putPage('notes/two-engines', {} as never); return 'written'; }))))
+      .then(value => value, (error: { code?: unknown; message?: unknown }) => ({ code: error.code, message: error.message }));
+    expect({ outcome, committed: committed.includes('notes/two-engines') }).toEqual({ outcome: 'written', committed: true });
+  });
+});
