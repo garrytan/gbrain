@@ -123,3 +123,8 @@ engine-swap-cli-base.log	61	1	(fail) the swap report names each write type crite
 producer-at-bfb1bcb72e.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [51.20
 producer-at-cb3216f8e9.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [42.16
 sf-a-producer-base.log	89	2	(fail) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [45.51
+HOLDERS-green.log	4	0	
+HOLDERS-red-postgres-only.log	3	1	(fail) getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then [30.
+HOLDERS-red-rust-arm.log	3	1	(fail) getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then [117
+HOLDERS-red.log	3	1	(fail) getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then [47.
+HOLDERS-revert-red.log	3	1	(fail) getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then [51.

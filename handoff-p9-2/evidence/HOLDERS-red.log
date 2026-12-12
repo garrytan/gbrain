@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/calibration-profiles-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) getLatestCalibrationProfile is served and returns the newest profile for a holder and source filter, ties by id, REAL columns as the shortest number [224.83ms]
+(pass) getLatestCalibrationProfile reads an empty brain as no profile [93.73ms]
+(pass) purgeCalibrationProfilesByWave counts a wave on a dry run and deletes only that wave, leaving the latest read on the others [122.01ms]
+170 |       noSourceIds: await get({ holder: 'garry', holders: aliases, sourceIds: [] }),
+171 |       oneNameUsesHolder: await get({ holder: 'garry', holders: ['garry-tan'] }),
+172 |       emptyListUsesHolder: await get({ holder: 'stranger', holders: [] }),
+173 |       unknownAliases: await get({ holder: 'garry', holders: ['nobody', 'nobody-else'] }),
+174 |     };
+175 |     expect(out.anySource?.model_id).toBe('tie-second');
+                                          ^
+error: [pglite] expect(received).toBe(expected)
+
+Expected: "tie-second"
+Received: "tie-first"
+
+      at <anonymous> (/var/tmp/p9/wt-holders/test/engine-parity/calibration-profiles-direct.test.ts:175:37)
+      at async <anonymous> (/var/tmp/p9/wt-holders/test/engine-parity/harness.ts:477:25)
+(fail) getLatestCalibrationProfile reads the newest profile of any owner-holder alias when holders has two or more names, and ignores holder then [47.49ms]
+[pglite arm] test/engine-parity/calibration-profiles-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/calibration-profiles-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/calibration-profiles-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 1 fail
+ 218 expect() calls
+Ran 4 tests across 1 file. [7.58s]
