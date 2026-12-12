@@ -91,8 +91,11 @@ export const listTakeProposalTombstones: StoreMember<[sourceId: string, prefix: 
   return rows.map(row => ({ ...row, id: Number(row.id) }));
 };
 
-export const deleteTakeProposalTombstones: StoreMember<[sourceId: string, prefix: string, slug?: string], string[]> = (brain, sourceId, prefix, slug) =>
-  storeCall({ member: 'deleteTakeProposalTombstones' }, () => brain.deleteTakeProposalTombstones(sourceId, prefix, slug ?? null));
+/** The slugs come back in the SQL adapter's order: JS `.sort()` (UTF-16 code units), not the store's UTF-8 byte order. */
+export const deleteTakeProposalTombstones: StoreMember<[sourceId: string, prefix: string, slug?: string], string[]> = async (brain, sourceId, prefix, slug) => {
+  const slugs = await storeCall({ member: 'deleteTakeProposalTombstones' }, () => brain.deleteTakeProposalTombstones(sourceId, prefix, slug ?? null));
+  return [...slugs].sort();
+};
 
 export const listProposeTakesCandidatePages: StoreMember<[scope: ProposeTakesCandidateScope], ProposeTakesPageRow[]> = (brain, scope) => {
   const spec: Record<string, unknown> = { types: scope.types ? [...scope.types] : null, limit: int('listProposeTakesCandidatePages', scope.limit) };
