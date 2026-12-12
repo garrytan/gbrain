@@ -10,7 +10,7 @@ import { parityArms, createSource, restrictFolder, sorted, type ParityBackend } 
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
-import { settleRejection } from '../helpers/parity-rejections.ts';
+import { rejectionOf, settleRejection } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 
@@ -409,17 +409,21 @@ parityTest('listHeldHomeRows lists the rows a holding page holds about another e
 /**
  * The SQL reads `days` as `(days || ' days')::interval` in the row's `old` column: a fraction counts as hours, a spelling with an
  * exponent, `NaN` or `Infinity` fails (22007), whole days outside int4 fail (22015), and a cutoff outside the timestamp range fails
- * (22008; Postgres 16 and PGLite word the most negative count differently, so only that code is compared). The cast is a per-row
- * expression: with no held row nothing fails.
+ * (22008, "timestamp out of range"). The cast is a per-row expression: with no held row nothing fails. Every answer is compared
+ * across the arms with its message, except one: the most negative count does not negate, and the server version words that 22008
+ * differently (PGLite's Postgres 17 says "interval out of range", Postgres 16 says "timestamp out of range"). Its message is pinned
+ * per arm: PGLite and Rust must give PGLite's text byte for byte, and the Postgres arm must give its own server's text for the cast.
  */
-parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held', { methods: ['listHeldHomeRows'] }, tracked(async (e, _b) => {
+const MOST_NEGATIVE_DAYS = '-2147483648';
+const PGLITE_MOST_NEGATIVE = { code: '22008', message: 'interval out of range' };
+const rejectionText = (error: unknown) => ({ ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) });
+parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held', { methods: ['listHeldHomeRows'] }, tracked(async (e, b) => {
   const DAYS = [0, 0.5, -0.5, 1.5, 2_000_000, NaN, Infinity, 1e21, 1e-7, 2_147_483_648, 2_147_483_647, 2_500_000, -2_147_483_648];
   const answer = async (days: number): Promise<unknown> => {
     try {
       return (await e.listHeldHomeRows(SRC, days)).map(r => r.old);
     } catch (error) {
-      const { code, message } = error as { code?: unknown; message?: unknown };
-      return code === '22008' ? { code } : { code, message };
+      return rejectionText(error);
     }
   };
   const answers = async () => { const out: Record<string, unknown> = {}; for (const days of DAYS) out[String(days)] = await answer(days); return out; };
@@ -427,8 +431,13 @@ parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions 
   await e.putPage('people/alice', note('Alice', {}, 'person'));
   const empty = await answers();
   await fenced(e, [{ fact: 'held for alice', entity_slug: 'people/alice', source_markdown_slug: HOLDING, row_num: 1 }]);
-  const held = await answers();
+  const { [MOST_NEGATIVE_DAYS]: mostNegative, ...held } = await answers();
+  // The SQL arms' oracle is their own server's answer to the same cast; the Rust arm owes PGLite's text.
+  const serverCast = async () => e.executeRaw(`SELECT now() - ($1 || ' days')::interval AS cutoff`, [MOST_NEGATIVE_DAYS]).then(() => null, rejectionText);
+  expect({ backend: b, mostNegative }).toEqual({ backend: b, mostNegative: b === 'rust' ? PGLITE_MOST_NEGATIVE : await serverCast() });
+  if (b === 'pglite') expect(mostNegative).toEqual(PGLITE_MOST_NEGATIVE);
   expect(empty).toEqual(Object.fromEntries(DAYS.map(days => [String(days), []])));
+  const outOfRange = { code: '22008', message: 'timestamp out of range' };
   expect(held).toEqual({
     '0': [true], '0.5': [false], '-0.5': [true], '1.5': [false], '2000000': [false],
     NaN: { code: '22007', message: 'invalid input syntax for type interval: "NaN days"' },
@@ -436,9 +445,9 @@ parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions 
     '1e+21': { code: '22007', message: 'invalid input syntax for type interval: "1e+21 days"' },
     '1e-7': { code: '22007', message: 'invalid input syntax for type interval: "1e-7 days"' },
     '2147483648': { code: '22015', message: 'interval field value out of range: "2147483648 days"' },
-    '2147483647': { code: '22008' }, '2500000': { code: '22008' }, '-2147483648': { code: '22008' },
+    '2147483647': outOfRange, '2500000': outOfRange,
   });
-  return { empty, held };
+  return { empty, held, mostNegativeCode: (mostNegative as { code?: unknown }).code };
 }));
 
 parityTest('listOrphanedFenceRows lists the live fence rows whose page is gone or deleted, in id order, for one source', { methods: ['listOrphanedFenceRows'] }, tracked(async (e, b) => {
