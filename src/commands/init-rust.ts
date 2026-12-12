@@ -15,6 +15,8 @@ import type { ResolvedAIOptions } from './init.ts';
 export async function initRust(opts: {
   jsonOutput: boolean; customPath: string | null; aiOpts: ResolvedAIOptions;
   apiKey: string | null; schemaPack: string; skipEmbedCheck: boolean;
+  /** Test seam: the engine constructor (default createEngine). */
+  engineFactory?: typeof createEngine;
 }) {
   const database_path = resolve(opts.customPath ?? gbrainPath('brain.rust'));
   if (existsSync(database_path)) throw new Error('Rust init requires a new store directory; existing stores stay unchanged.');
@@ -36,7 +38,7 @@ export async function initRust(opts: {
     ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}), schema_pack: opts.schemaPack });
   if (!identity.embedding_model) { delete config.embedding_model; delete config.embedding_dimensions; }
   if (!ai.noEmbedding) delete config.embedding_disabled;
-  const engine = await createEngine(config);
+  const engine = await (opts.engineFactory ?? createEngine)(config);
   try {
     await engine.connect(config);
     await engine.initSchema();
