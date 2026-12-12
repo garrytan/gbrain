@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { createInvocationSlot } from '../ai/invocation-guard.ts';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -23,7 +23,7 @@ export interface ActiveSkillOptBackgroundChat {
   recordAndVerify(refs: readonly BackgroundChatSourceRef[]): Promise<void>;
 }
 
-const skilloptBgScope = new AsyncLocalStorage<ActiveSkillOptBackgroundChat>();
+const skilloptBgScope = createInvocationSlot<ActiveSkillOptBackgroundChat>();
 
 export function currentSkillOptBackgroundChat(): ActiveSkillOptBackgroundChat | undefined {
   return skilloptBgScope.getStore();

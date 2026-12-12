@@ -1730,7 +1730,7 @@ async function ocrBudgetExceeded(engine: BrainEngine): Promise<string | null> {
 }
 
 async function maybeOcr(engine: BrainEngine, imgBuf: Buffer, mime: string, sourceId: string): Promise<{ text: string; successful: boolean }> {
-  if (!(await isImageOcrAllowedForSource(engine, sourceId))) return { text: '', successful: false };
+  if (process.env.GBRAIN_EMBEDDING_IMAGE_OCR !== 'true' || !(await isImageOcrAllowedForSource(engine, sourceId))) return { text: '', successful: false };
   let successful = false;
   const text = await maybeOcrGated(engine, imgBuf, mime, sourceId, () => { successful = true; });
   return { text, successful };
@@ -1869,7 +1869,7 @@ export async function importImageFile(
       `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
          FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${safeChunksFilter('p')}`,
       [sourceOpts.sourceId, imageSlug]);
-    const ocrWanted = !opts.noEmbed && await isImageOcrAllowedForSource(engine, sourceOpts.sourceId);
+    const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true' && await isImageOcrAllowedForSource(engine, sourceOpts.sourceId);
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
     const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {

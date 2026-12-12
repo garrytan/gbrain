@@ -104,7 +104,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
-import { checkSynthesizeBackgroundChat, rethrowIfBackgroundChatRefused, withSynthesizePreflight } from './synthesize-background-chat.ts';
+import { checkSynthesizeBackgroundChat, classifySynthesisChildren, rethrowIfBackgroundChatRefused, skippedSynthesisChildren, withSynthesizePreflight } from './synthesize-background-chat.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -1185,9 +1185,10 @@ async function runPhaseSynthesizeInner(
 
     const summarySlug = buildDreamSummarySlug(config.outputRoot, summaryDate);
     const writtenSlugs = writtenRefs.map(r => r.slug);
-    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending) {
+    const { nonPolicyChildren, deadChildren, allPolicySkipped, allDead } = classifySynthesisChildren(childOutcomes);
+    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending && (!allPolicySkipped || writtenSlugs.length)) {
       const preserveSummary = !writtenRefs.length && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
-      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
+      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), nonPolicyChildren, cycleSourceId, opts.signal, maintenance, summaryRevision)
         .then(held => held && fileHolds.push(held), (e: unknown) => { deferPublishOrThrow(e, summarySlug); publishPending++; });
     }
 
@@ -1299,38 +1300,12 @@ async function runPhaseSynthesizeInner(
         : null,
     };
 
-    // CDX-4 phase outcome gate: dead children must not masquerade as a clean
-    // phase. Vocabulary discipline: 'dead'/'cancelled' are TERMINAL failures
-    // (nothing will ever be written for that key); 'timeout' means the PARENT
-    // stopped waiting — the child's real outcome is unknown and may still
-    // land, so it degrades the phase but is never grounds for the ALL-DEAD
-    // error. ALL children terminally failed → the phase itself failed (mirror
-    // patterns.ts's outcome gate — "22 dead jobs, zero pages, phase ok" was
-    // barely better than the #4217 incident). ANY child non-completed → the
-    // cooldown stamp is SKIPPED: dead jobs release their idempotency keys
-    // (queue.ts), so the next nightly run retries exactly the failed
-    // transcripts instead of being suppressed for cooldown_hours.
-    const policySkippedChildren = childOutcomes.filter(o => o.status === 'cancelled' && o.errorText === 'source_background_chat_off');
-    const deadChildren = childOutcomes.filter(o => o.status === 'dead' || (o.status === 'cancelled' && o.errorText !== 'source_background_chat_off'));
+    // A timeout is not terminal. Every non-completion, including a policy skip, still prevents cooldown.
+    if (allPolicySkipped) return skippedSynthesisChildren(childOutcomes, transcripts.length, start, spendBlock);
     const failedChildren = childOutcomes.filter(o => o.status !== 'completed');
-    if (childOutcomes.length > 0 && policySkippedChildren.length === childOutcomes.length) {
-      return {
-        phase: 'synthesize',
-        status: 'skipped',
-        duration_ms: Date.now() - start,
-        summary: `synthesize: skipped — ${policySkippedChildren.length} child job(s) withheld because source background_chat is off`,
-        details: {
-          reason: 'source_background_chat_off',
-          transcripts_discovered: transcripts.length,
-          children_submitted: childIds.length,
-          child_outcomes: childOutcomes,
-          spend: spendBlock,
-        },
-      };
-    }
-    if (childOutcomes.length > 0 && deadChildren.length === childOutcomes.length) {
+    if (allDead) {
       return failed(makeError('InternalError', 'SYNTH_ALL_CHILDREN_DEAD',
-        `all ${childOutcomes.length} synthesis child job(s) ended '${deadChildren[0].status}' ` +
+        `all ${deadChildren.length} synthesis child job(s) ended '${deadChildren[0].status}' ` +
         `(${deadChildren.map(o => `${o.jobId}:${o.status}`).slice(0, 5).join(', ')}${deadChildren.length > 5 ? ', …' : ''}); ` +
         `nothing was written — see minion_jobs error_text for the cause`),
         // Keep fan-out observability on the failure path: operators (and the

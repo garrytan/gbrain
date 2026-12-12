@@ -227,6 +227,7 @@ async function runTypesafe(req: DecideRequest, ctx: DecideContext, cfg: DecideCo
           responseInvocationUsage,
         );
         if (response.status === 429) {
+          inputTokens += batch.estimatedInputTokens;
           spendRow(batch.estimatedInputTokens, 'failed');
           charged = true;
           throw new RateLimitedError(parseRetryAfterMs(response.headers.get('retry-after'), a.now()));

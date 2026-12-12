@@ -748,15 +748,10 @@ export class MinionQueue {
    * every surface keyed on a reason prefix (jobs stats, doctor) would
    * silently report zero without this parameter.
    */
-  async cancelJobs(ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor }): Promise<MinionJob[]> {
+  async cancelJobs(ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; lockToken?: string; owner?: JobOwner; ownerClientId?: string; ownerActor?: JobActor }): Promise<MinionJob[]> {
     if (ids.length === 0) return [];
-    // opts.rootStatuses re-checks each ROOT id's status ATOMICALLY inside the
-    // cancel UPDATE's CTE seed. The waiting-TTL sweep passes ['waiting'] to
-    // close its SELECT→cancel race: claim() and the sweep both target the
-    // oldest waiting rows, so without this a job claimed between the sweep's
-    // SELECT and this UPDATE would be cancelled while ACTIVE (lock_token
-    // NULLed under the running handler). Operator cancels omit it — killing
-    // an active job is exactly what `jobs cancel` means.
+    // Recheck root status (e.g. waiting-TTL sweep) and lock the matching claim
+    // before following descendants: a stale worker must not cancel a new claim.
     //
     // opts.owner (#4098, GST-4010) fences the CTE SEED on jobOwnedSql: a fenced remote caller can cancel only roots it
     // owns; the older ownerClientId / ownerActor pair still fences, as that OAuth client. Descendants of an owned root
@@ -766,11 +761,15 @@ export class MinionQueue {
       ? { principal: { kind: 'oauth_client', id: opts.ownerClientId }, clientId: opts.ownerClientId, actor: opts.ownerActor ?? NO_JOB_ACTOR } : undefined);
     return this.engine.transaction(async (tx) => {
       const rows = await tx.executeRaw<Record<string, unknown>>(
-        `WITH RECURSIVE descendants AS (
-          SELECT id, 0 AS d FROM minion_jobs
+        `WITH RECURSIVE roots AS (
+          SELECT id FROM minion_jobs
            WHERE id = ANY($1::int[])
              AND ($3::text[] IS NULL OR status = ANY($3::text[]))
-             ${owner ? `AND ${jobOwnedSql(4)}` : ''}
+             AND ($4::text IS NULL OR lock_token = $4)
+             ${owner ? `AND ${jobOwnedSql(5)}` : ''}
+             ${opts?.lockToken != null ? 'FOR UPDATE' : ''}
+        ), descendants AS (
+          SELECT id, 0 AS d FROM roots
           UNION ALL
           SELECT m.id, descendants.d + 1
             FROM minion_jobs m
@@ -792,7 +791,7 @@ export class MinionQueue {
          WHERE id IN (SELECT id FROM descendants)
            AND status IN ('waiting','active','delayed','waiting-children','paused')
          RETURNING *`,
-        [ids, opts?.reason ?? null, rootStatuses, ...(owner ? jobOwnerParams(owner) : [])]
+        [ids, opts?.reason ?? null, rootStatuses, opts?.lockToken ?? null, ...(owner ? jobOwnerParams(owner) : [])]
       );
       if (rows.length === 0) return [];
       await interruptBackfills(tx, rows);

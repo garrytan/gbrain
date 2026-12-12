@@ -223,7 +223,6 @@ function insufficientOriginsSkip(
 /** One patterns child over one partition of the reflections; `keys` are that partition's evidence watermark and cadence stamp. */
 async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, config: PatternsConfig,
   reflections: ReflectionRef[], keys: { evidence: string; cadence: string }): Promise<PhaseResult> {
-  const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
     const resolveOrigin = buildCohortOriginResolver(reflections);
@@ -423,8 +422,9 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     }
 
     await recordPatternsLastRun(engine, { duration_ms: Date.now() - submittedAt, reflections: submitted.length, outcome, error_text: errorText }); // #6177: every child, timed out or failed too
-    if (outcome === 'completed') await engine.setConfig(keys.cadence, new Date().toISOString()); // #6297: cadence counts from completed runs
-    if (outcome === 'completed' && submitOpts.idempotency_key) await clearPatternsSourceDeaths(engine, opts.sourceId ?? 'default'); // #6236: only consecutive deaths trip
+    const policySkipped = outcome === 'cancelled' && errorText === 'source_background_chat_off';
+    if (outcome === 'completed' || policySkipped) await engine.setConfig(keys.cadence, new Date().toISOString());
+    if (policySkipped || (outcome === 'completed' && submitOpts.idempotency_key)) await clearPatternsSourceDeaths(engine, opts.sourceId ?? 'default');
 
     if (opts.yieldDuringPhase) {
       try { await opts.yieldDuringPhase(); } catch { /* best-effort */ }
@@ -457,10 +457,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // subagent-capable worker slot free for the whole wait window) and zero
     // pattern pages were written — a silent no-op for days.
     if (outcome !== 'completed') {
-      if (outcome === 'cancelled' && errorText === 'source_background_chat_off' && finalized.length === 0 && appends.length === 0 && appendedUnverified === 0) {
-        return skipped('source_background_chat_off', `subagent job ${job.id} withheld: source background_chat is off`);
-      }
       if (finalized.length === 0 && appends.length === 0 && appendedUnverified === 0) {
+        if (policySkipped) return skipped('source_background_chat_off', `subagent job ${job.id} withheld: source background_chat is off`);
         return {
           phase: 'patterns',
           status: 'fail',
@@ -520,7 +518,6 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
         );
       }
     }
-    void start;
   }
 }
 

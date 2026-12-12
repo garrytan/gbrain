@@ -34,7 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { isBackgroundChatSkippedSubagentResult } from '../minions/handlers/subagent-background-chat.ts';
+import { cancelBackgroundChatSkip, isBackgroundChatSkippedSubagentResult } from '../minions/handlers/subagent-background-chat.ts';
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import type { MinionHandler, MinionJob, MinionJobContext } from '../minions/types.ts';
@@ -376,7 +376,7 @@ async function drainLoop(
         if (handlerRan) {
           const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
           if (isBackgroundChatSkippedSubagentResult(stored)) {
-            await queue.cancelJobs([job.id], { reason: 'source_background_chat_off', rootStatuses: ['active'] });
+            await cancelBackgroundChatSkip(queue, job.id, lockToken);
             return;
           }
           await queue.completeJob(job.id, lockToken, stored);

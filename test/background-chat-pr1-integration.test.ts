@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +30,13 @@ import { callJudgment } from '../src/core/content-repair/llm.ts';
 import { dailyLedger, FENCE_REPAIR_LEDGER } from '../src/core/budget/daily-ledger.ts';
 import { attemptStore } from '../src/core/fence-repair/attempts.ts';
 import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
-import { invokeSubagentLegacyTurn } from '../src/core/minions/handlers/subagent-background-chat.ts';
+import { invokeSubagentLegacyTurn, runSubagentWithBackgroundChat } from '../src/core/minions/handlers/subagent-background-chat.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
+import { runPhaseSynthesize, runSubagentsInline } from '../src/core/cycle/synthesize.ts';
+import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
+import { patternsCadenceKey } from '../src/core/cycle/patterns-plan.ts';
+import { countDeadDreamSubmissions } from '../src/core/cycle/dream-breaker.ts';
 import { guardDelegatedTools } from '../src/core/minions/delegated-tools.ts';
 import { runSkillOptWithBackgroundChat } from '../src/core/skillopt/background-chat.ts';
 import { buildWriteCaptureRegistry } from '../src/core/skillopt/write-capture.ts';
@@ -40,7 +46,7 @@ import { markAIInvocationRefused } from '../src/core/ai/invocation-guard-scope.t
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { runGuardedGrounding } from '../src/core/cycle/synthesize-background-chat.ts';
 import { chronicleSettings } from '../src/core/chronicle/config.ts';
-import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
+import { CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from '../src/core/chronicle/contract.ts';
 import { recordChronicleDecision } from '../src/core/chronicle/ledger.ts';
 import { executeChronicleRow, claimChronicleRow } from '../src/core/chronicle/execute.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
@@ -54,6 +60,11 @@ import type { MinionJobContext, ToolDef } from '../src/core/minions/types.ts';
 
 const MARKER_A = 'MARKER_A_ALLOWED_SYNTHETIC';
 const MARKER_B = 'MARKER_B_WITHHELD_SYNTHETIC';
+const model = 'openai:gpt-4o-mini';
+const syntheticChat = {
+  text: '{"score":0.9,"content_type":"meeting","reasons":["example"]}', blocks: [], stopReason: 'end' as const,
+  usage: { input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0 }, model, providerId: 'openai',
+};
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m0AAAAASUVORK5CYII=',
   'base64',
@@ -103,6 +114,7 @@ for (const backend of testBackends() as TestBackend[]) {
     let engine: BrainEngine;
     let closePostgres: (() => Promise<void>) | undefined;
     let tmpDir: string;
+    let schemaVersion: string;
 
     beforeAll(async () => {
       tmpDir = mkdtempSync(join(tmpdir(), `gbrain-bgchat-${backend}-`));
@@ -116,6 +128,7 @@ for (const backend of testBackends() as TestBackend[]) {
         await pgLite.initSchema();
         engine = pgLite;
       }
+      schemaVersion = (await engine.getConfig('version'))!;
     }, 180_000);
 
     afterEach(() => {
@@ -138,9 +151,182 @@ for (const backend of testBackends() as TestBackend[]) {
         await engine.executeRaw(`TRUNCATE pages, content_chunks, sources, minion_jobs, subagent_messages, subagent_tool_executions, budget_ledger, budget_reservations, chronicle_page_state, take_grade_cache, config RESTART IDENTITY CASCADE`);
         await engine.executeRaw(`INSERT INTO sources (id, name, config, archived) VALUES ('default', 'default', '{}'::jsonb, false) ON CONFLICT DO NOTHING`);
       }
+      await engine.setConfig('version', schemaVersion);
       await seedSource(engine, 'source-a', { background_chat: true });
       await seedSource(engine, 'source-b', { background_chat: false });
       await seedSource(engine, 'source-c', {});
+    });
+
+    for (const path of ['worker', 'inline']) {
+      test(`policy skip from a stale ${path} cannot cancel the winning reclaim`, async () => {
+        const queue = new MinionQueue(engine);
+        const job = await queue.add('subagent', {}, { max_stalled: 3 }, { allowProtectedSubmit: true });
+        let winner: string | undefined;
+        const stale = async () => {
+          await engine.executeRaw(`UPDATE minion_jobs SET lock_until = now() - interval '1 hour' WHERE id=$1`, [job.id]);
+          await queue.handleStalled(0);
+          const claims = await Promise.all(['worker-b', 'worker-c'].map(token => queue.claim(token, 60_000, job.queue, ['subagent'])));
+          expect(claims.filter(Boolean)).toHaveLength(1);
+          winner = claims.find(Boolean)!.lock_token!;
+          return { stop_reason: 'source_background_chat_off', pages_written: 0 };
+        };
+        if (path === 'worker') {
+          const worker = new MinionWorker(engine);
+          worker.register('subagent', stale);
+          const first = await queue.claim('worker-a', 60_000, job.queue, ['subagent']);
+          const timer = setInterval(() => {}, 60_000);
+          try { await worker['executeJob'](first!, 'worker-a', new AbortController(), timer); }
+          finally { clearInterval(timer); }
+          const current = await queue.getJob(job.id);
+          expect([current?.status, current?.lock_token]).toEqual(['active', winner]);
+        } else {
+          const claim = queue.claim.bind(queue);
+          queue.claim = async (...args) => {
+            if (winner) await queue.completeJob(job.id, winner, {});
+            return claim(...args);
+          };
+          await runSubagentsInline(engine, queue, job.queue, undefined, stale);
+          expect((await queue.getJob(job.id))?.status).toBe('completed');
+        }
+      });
+    }
+
+    test('policy skip after tokens is not a patterns breaker death', async () => {
+      const queue = new MinionQueue(engine);
+      const job = await queue.add('subagent', {}, { idempotency_key: 'dream:patterns:example' }, { allowProtectedSubmit: true });
+      await queue.claim('worker-a', 60_000, job.queue, ['subagent']);
+      await engine.executeRaw('UPDATE minion_jobs SET tokens_input=10 WHERE id=$1', [job.id]);
+      await queue.cancelJobs([job.id], { reason: 'source_background_chat_off' });
+      expect(await countDeadDreamSubmissions(engine)).toEqual([]);
+    });
+
+    async function withChildOutcomes<T>(firstDead: boolean, run: () => Promise<T>) {
+      configureGateway({ env: { OPENAI_API_KEY: 'test' }, chat_model: model });
+      __setChatTransportForTests(async () => syntheticChat);
+      const add = MinionQueue.prototype.add;
+      const spy = spyOn(MinionQueue.prototype, 'add').mockImplementation(async function (this: MinionQueue, ...args) {
+        const job = await add.apply(this, args);
+        const dead = firstDead;
+        firstDead = false;
+        await engine.executeRaw(`UPDATE minion_jobs SET status=$2, error_text=$3, tokens_input=10, finished_at=now() WHERE id=$1`,
+          [job.id, dead ? 'dead' : 'cancelled', dead ? 'real failure' : 'source_background_chat_off']);
+        return job;
+      });
+      try { return await run(); } finally { spy.mockRestore(); }
+    }
+
+    test('policy skip after tokens stamps patterns cadence and ends consecutive deaths', async () => {
+      await engine.setConfig('models.dream.patterns', model);
+      const queue = new MinionQueue(engine);
+      const prior = await queue.add('subagent', {}, { idempotency_key: 'dream:patterns:prior' }, { allowProtectedSubmit: true });
+      await engine.executeRaw(`UPDATE minion_jobs SET status='dead', finished_at=now()-interval '1 hour' WHERE id=$1`, [prior.id]);
+      expect(await countDeadDreamSubmissions(engine)).toHaveLength(1);
+      for (const id of ['one', 'two', 'three']) {
+        await engine.putPage(`wiki/personal/reflections/${id}`, { type: 'note', title: id, compiled_truth: MARKER_A });
+      }
+      const result = await withChildOutcomes(false, () => runPhasePatterns(engine, { brainDir: tmpDir, dryRun: false }));
+      expect(result.details?.reason, result.summary).toBe('source_background_chat_off');
+      expect(await engine.getConfig(await patternsCadenceKey(engine, 'default'))).toBeTruthy();
+      expect(await countDeadDreamSubmissions(engine)).toEqual([]);
+    });
+
+    for (const mixed of [true, false]) {
+      test(`policy skip in synthesis ${mixed ? 'does not mask dead siblings' : 'does not publish a failure summary'}`, async () => {
+        const date = '2026-06-01';
+        const inputFile = join(tmpDir, `${date}-example.md`);
+        writeFileSync(inputFile, 'Discussed the project roadmap and agreed on milestones.\n'.repeat(7200));
+        await engine.setConfig('dream.synthesize.max_prompt_tokens', '100000');
+        await engine.setConfig('models.dream.triage', model);
+        await engine.setConfig('models.dream.synthesize', model);
+        const result = await withChildOutcomes(mixed, () => runPhaseSynthesize(engine,
+          { brainDir: tmpDir, dryRun: false, inputFile, cycleDate: date }));
+        expect(result.details?.child_outcomes, result.summary).toHaveLength(2);
+        expect(result.status).toBe(mixed ? 'fail' : 'skipped');
+        if (!mixed) expect((await engine.getPage(`dream-cycle-summaries/${date}`))?.compiled_truth).toBeUndefined();
+      });
+    }
+
+    for (const job of ['facts-absorb', 'subagent']) {
+      test(`policy lookup failure in ${job} defers only before dispatch`, async () => {
+        const slug = 'notes/example';
+        await engine.putPage(slug, { type: 'note', title: 'Example', compiled_truth: 'The example project reached its first milestone on June 1 and released the new storage protocol. '.repeat(8) }, { sourceId: 'source-a' });
+        configureGateway({ env: { OPENAI_API_KEY: 'test' }, chat_model: model });
+        let calls = 0;
+        const invalidate = () => seedSource(engine, 'source-a', { background_chat: 'invalid' });
+        __setChatTransportForTests(async () => {
+          calls++;
+          await invalidate();
+          return { ...syntheticChat, text: '[{', stopReason: 'length' };
+        });
+        const ctx = makeJobCtx(201, { slug, sourceId: 'source-a', model });
+        const run = () => job === 'facts-absorb' ? makeFactsAbsorbHandler(engine)(ctx)
+          : runSubagentWithBackgroundChat(engine, ctx, { prompt: 'example', source_id: 'source-a' }, async () => {
+            const turn = () => chat({ messages: [{ role: 'user', content: MARKER_A }] });
+            await turn();
+            await turn();
+            throw new Error('retry should be refused');
+          });
+        await invalidate();
+        await expect(run()).rejects.toBeInstanceOf(JobDeferredError);
+        expect(calls).toBe(0);
+        await seedSource(engine, 'source-a', {});
+        const error = await run().catch(err => err);
+        expect(calls).toBe(1);
+        expect(error).toBeInstanceOf(BackgroundChatRefusedError);
+      });
+    }
+
+    async function chronicleClaim(campaign: boolean) {
+      const slug = 'meetings/lease';
+      const page = await engine.putPage(slug, { type: 'meeting', title: 'Example', compiled_truth: 'Discussed the roadmap and assigned quarterly milestones on 2026-06-01.\n'.repeat(8) });
+      await engine.executeRaw(`UPDATE pages SET effective_date='2026-06-01', effective_date_source='frontmatter', content_hash='hash-lease' WHERE id=$1`, [page.id]);
+      const [pending] = await engine.executeRaw<ChronicleLedgerRow>(
+        `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, trigger, state, decided_at, campaign_id, max_attempts)
+         VALUES ('default', $1, 'hash-lease', $2, $3, $4, 'pending', '2026-06-01T01:00Z', $5, 3) RETURNING *`,
+        [page.id, CHRONICLE_EXTRACTOR_VERSION, slug, campaign ? 'backfill' : 'auto', campaign ? '00000000-0000-4000-8000-000000000001' : null]);
+      const row = await claimChronicleRow(engine, pending!);
+      const ctx = { engine, settings: await chronicleSettings(engine), gate: { enforceCap: false }, tz: 'UTC', maintenance: null, now: () => new Date('2026-06-01T12:00Z') };
+      return { row: row!, ctx };
+    }
+
+    test('policy refusal of Chronicle fallback retains the paid primary, attempt and daily slot', async () => {
+      const { row, ctx } = await chronicleClaim(false);
+      configureGateway({ env: { OPENAI_API_KEY: 'test' }, chat_model: model, chat_fallback_chain: ['openai:gpt-5-mini'], chat_fallback_on_refusal: true });
+      let calls = 0;
+      __setChatTransportForTests(async () => {
+        calls++;
+        await engine.executeRaw(`UPDATE sources SET config='{"background_chat":false}' WHERE id='default'`);
+        return { ...syntheticChat, text: '', stopReason: 'refusal' };
+      });
+      const result = await executeChronicleRow({ ...ctx, judge: defaultJudge(engine) }, row);
+      expect(calls).toBe(1);
+      const [receipt] = await engine.executeRaw(`SELECT attempts, cost_usd > 0 AS paid,
+        EXISTS (SELECT 1 FROM chronicle_judge_reservations WHERE content_hash='hash-lease') AS reserved FROM chronicle_page_state WHERE page_id=$1`, [row.page_id]);
+      expect(receipt).toEqual({ attempts: 1, paid: true, reserved: true });
+      expect(result).toMatchObject({ kind: 'done', judged: true, reason: 'judge_chat_error' });
+    });
+
+    test('policy refusal of a current Chronicle campaign claim releases its lease and attempt', async () => {
+      const { row, ctx } = await chronicleClaim(true);
+      await executeChronicleRow({ ...ctx, judge: async () => { throw new BackgroundChatRefusedError('background_chat_off', ['default']); } }, row);
+      expect(await engine.executeRaw('SELECT attempts,next_attempt_at FROM chronicle_page_state WHERE page_id=$1', [row.page_id]))
+        .toEqual([{ attempts: 0, next_attempt_at: null }]);
+    });
+
+    test('policy refusal of a stale Chronicle campaign claim preserves the winning lease and attempt', async () => {
+      const { row, ctx } = await chronicleClaim(true);
+      expect(row.attempts).toBe(1);
+      let lease: ChronicleLedgerRow['next_attempt_at'] = null;
+      await executeChronicleRow({ ...ctx, judge: async () => {
+        await engine.executeRaw(`UPDATE chronicle_page_state SET next_attempt_at=next_attempt_at-interval '16 minutes' WHERE page_id=$1`, [row.page_id]);
+        const winners = (await Promise.all([claimChronicleRow(engine, row), claimChronicleRow(engine, row)])).filter(Boolean);
+        expect(winners).toHaveLength(1);
+        lease = winners[0]!.next_attempt_at;
+        throw new BackgroundChatRefusedError('background_chat_off', ['default']);
+      } }, row);
+      expect(lease).not.toBeNull();
+      expect(await engine.executeRaw('SELECT attempts,next_attempt_at FROM chronicle_page_state WHERE page_id=$1', [row.page_id]))
+        .toEqual([{ attempts: 2, next_attempt_at: lease }]);
     });
 
     test('SQL predicate and typed policy checks match across PGLite and Postgres (including invalid JSONB shapes)', async () => {

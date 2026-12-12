@@ -197,6 +197,7 @@ export type ProposeTakesExtractor = (input: {
   pagePath: string;
   pageBody: string;
   existingTakes: Array<{ claim: string; kind: string; holder: string; weight: number }>;
+  onTruncated?: () => void;
   modelHint?: string;
   /**
    * #4494: output cap for the extractor call (default
@@ -592,12 +593,8 @@ export async function defaultExtractor(
       `[propose_takes] WARN: extractor output truncated at maxTokens=${baseMaxTokens} ` +
       `(${input.pagePath}); retrying once at ${retryMaxTokens}\n`,
     );
-    try {
-      result = await call(retryMaxTokens);
-    } catch (err) {
-      if (err instanceof BackgroundChatRefusedError) REFUSED_AFTER_DISPATCH.add(err);
-      throw err;
-    }
+    input.onTruncated?.();
+    result = await call(retryMaxTokens);
     if (result.stopReason === 'length') {
       throw new Error(
         `propose_takes extractor: output truncated (stopReason=length) even at ` +
@@ -795,8 +792,6 @@ export function resolveProposeTakesDeadlineMs(
   return Math.min(fractioned, PROPOSE_TAKES_FALLBACK_DEADLINE_MS);
 }
 
-const REFUSED_AFTER_DISPATCH = new WeakSet<object>();
-
 async function guardedProposeExtract(
   engine: BrainEngine,
   sourceId: string,
@@ -809,16 +804,17 @@ async function guardedProposeExtract(
   if (!verdict.permitted) return { kind: 'withheld' };
   const budget = checkBudget();
   if (!budget.allowed) return { kind: 'budget', budget };
-  let dispatchedCalls = 0;
+  let dispatched = false;
+  const markDispatched = () => { dispatched = true; };
   try {
     const proposals = await withAIInvocationMeter(
-      (ev) => { if (ev.outcome !== 'refused') dispatchedCalls += 1; },
-      () => withBackgroundChatPreflight(engine, [{ sourceId, expectedIncarnation: verdict.incarnation }], () => extractor(input)),
+      (ev) => { if (ev.outcome !== 'refused') markDispatched(); },
+      () => withBackgroundChatPreflight(engine, [{ sourceId, expectedIncarnation: verdict.incarnation }], () => extractor({ ...input, onTruncated: markDispatched })),
     );
     return { kind: 'ok', proposals };
   } catch (err) {
     if (err instanceof BackgroundChatRefusedError) {
-      if (dispatchedCalls === 0 && !REFUSED_AFTER_DISPATCH.has(err)) {
+      if (!dispatched) {
         refundBudget(budget.estimatedCostUsd, `propose_takes:${input.pagePath}`, 'source_background_chat_off');
       }
       return { kind: 'withheld' };

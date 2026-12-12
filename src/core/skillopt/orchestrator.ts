@@ -934,13 +934,7 @@ async function runOptimizationLoop(
     if (err instanceof BackgroundChatRefusedError && tracker.totalSpent === 0) throw err;
     caught = classifyAbortError(err, opts);
     if (err instanceof BudgetExhausted && err.reason === 'cost') caught.abortDetail += BUDGET_ADMISSION_HINT;
-    logEvent({
-      kind: 'abort',
-      run_id: runId,
-      skill: skillName,
-      reason: caught.abortReason,
-      detail: caught.abortDetail,
-    } as never);
+    logEvent({ kind: 'abort', run_id: runId, skill: skillName, reason: caught.abortReason, detail: caught.abortDetail } as never);
     // Handled abort: bank the spend; the cursor stays on the interrupted step
     // so --resume re-runs it, and the saved tally is the step-start copy so
     // that re-run does not count the step's optimizer calls twice.

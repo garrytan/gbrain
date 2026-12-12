@@ -12,6 +12,29 @@ export type SynthesizeBackgroundChatGate =
   | { permitted: true; ref: { sourceId: string; expectedIncarnation?: string | null } }
   | { permitted: false; skipResult: PhaseResult };
 
+type ChildOutcome = { jobId: number; status: string; errorText?: string | null };
+
+export function classifySynthesisChildren(children: ChildOutcome[]) {
+  const nonPolicyChildren = children.filter(o => o.status !== 'cancelled' || o.errorText !== 'source_background_chat_off');
+  const deadChildren = nonPolicyChildren.filter(o => o.status === 'dead' || o.status === 'cancelled');
+  return {
+    nonPolicyChildren, deadChildren,
+    allPolicySkipped: children.length > 0 && nonPolicyChildren.length === 0,
+    allDead: nonPolicyChildren.length > 0 && deadChildren.length === nonPolicyChildren.length,
+  };
+}
+
+export function skippedSynthesisChildren(children: ChildOutcome[], discovered: number, start: number, spend: unknown): PhaseResult {
+  return {
+    phase: 'synthesize', status: 'skipped', duration_ms: Date.now() - start,
+    summary: `synthesize: skipped — ${children.length} child job(s) withheld because source background_chat is off`,
+    details: {
+      reason: 'source_background_chat_off', transcripts_discovered: discovered,
+      children_submitted: children.length, child_outcomes: children, spend,
+    },
+  };
+}
+
 export async function checkSynthesizeBackgroundChat(
   engine: BrainEngine,
   sourceId: string,

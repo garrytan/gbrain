@@ -1,8 +1,8 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { BrainEngine } from '../../engine.ts';
 import { abortableSleep } from '../../retry.ts';
 import type { MinionJobContext, SubagentHandlerData, SubagentResult, ToolDef } from '../types.ts';
+import type { MinionQueue } from '../queue.ts';
 import { JobDeferredError } from '../errors.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import {
@@ -13,7 +13,7 @@ import {
   withBackgroundChatPreflight,
   type BackgroundChatSourceRef,
 } from '../../background-chat-policy.ts';
-import { invokeAI, sdkInvocationUsage } from '../../ai/invocation-guard.ts';
+import { createInvocationSlot, invokeAI, sdkInvocationUsage, withAIInvocationMeter } from '../../ai/invocation-guard.ts';
 import { chatInvocation } from '../../ai/guarded-generation.ts';
 import { hasAIInvocationGuardForKind, hasMeteredAIInvocationGuard } from '../../ai/invocation-guard-scope.ts';
 import { normalizeModelId } from '../../model-id.ts';
@@ -29,7 +29,7 @@ export interface ActiveSubagentBackgroundChat {
   verifyToolOutput(toolName: string, output: unknown): Promise<void>;
 }
 
-const subagentBgScope = new AsyncLocalStorage<ActiveSubagentBackgroundChat>();
+const subagentBgScope = createInvocationSlot<ActiveSubagentBackgroundChat>();
 
 export function currentSubagentBackgroundChat(): ActiveSubagentBackgroundChat | undefined {
   return subagentBgScope.getStore();
@@ -108,6 +108,11 @@ export function isBackgroundChatSkippedSubagentResult(result: unknown): boolean 
   if (!result || typeof result !== 'object') return false;
   const r = result as { stop_reason?: unknown; pages_written?: unknown };
   return r.stop_reason === 'source_background_chat_off' && Number(r.pages_written ?? 0) === 0;
+}
+
+export async function cancelBackgroundChatSkip(queue: MinionQueue, jobId: number, lockToken: string): Promise<void> {
+  const cancelled = await queue.cancelJobs([jobId], { reason: 'source_background_chat_off', rootStatuses: ['active'], lockToken });
+  if (!cancelled.length) console.warn(`Job ${jobId} policy-skip cancel dropped (claim no longer active)`);
 }
 
 function makeSkippedResult(
@@ -303,13 +308,16 @@ export async function runSubagentWithBackgroundChat(
     },
   };
 
+  let dispatchedCalls = 0;
   try {
-    return await subagentBgScope.run(state, () =>
-      withBackgroundChatPreflight(engine, () => [...touchedRefs.values()], run),
-    );
+    return await subagentBgScope.run(state, () => withAIInvocationMeter(
+      event => { if (event.outcome !== 'refused') dispatchedCalls++; },
+      () => withBackgroundChatPreflight(engine, () => [...touchedRefs.values()], run),
+    ));
   } catch (err) {
     if (err instanceof BackgroundChatRefusedError) {
       if (!isExplicitBackgroundChatOptOut(err.reason)) {
+        if (dispatchedCalls) throw err;
         throw new JobDeferredError(err.reason, err.lookupError ?? err.message, 60_000);
       }
       let latestMessages = priorMessages;

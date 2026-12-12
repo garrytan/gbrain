@@ -29,12 +29,10 @@ export async function runImportGuardrails(
   }
 }
 
-/** True when global image OCR opt-in is enabled AND the source allows background chat. */
 export async function isImageOcrAllowedForSource(
   engine: BrainEngine,
   sourceId: string | undefined,
 ): Promise<boolean> {
-  if (process.env.GBRAIN_EMBEDDING_IMAGE_OCR !== 'true') return false;
   const decision = await checkBackgroundChatSource(engine, sourceId ?? 'default');
   return decision.permitted;
 }

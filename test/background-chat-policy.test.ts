@@ -91,6 +91,25 @@ test('refusing the first decide batch releases the tracker and writes no spend r
   expect(tracker.snapshot().callsRecorded).toBe(0);
 });
 
+test('decide retains the charged 429 estimate when policy refuses the retry', async () => {
+  await engine.executeRaw('DELETE FROM decide_spend');
+  const tracker = new BudgetTracker({ label: 'test', maxCostUsd: 1 });
+  let calls = 0;
+  __setDecideTransportForTests(async () => {
+    calls++;
+    return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+  });
+  await expect(withBudgetTracker(tracker, () => withBackgroundChatPreflight(engine,
+    () => [calls ? 'source-b' : 'source-a'], () => runDecide({ ...request('retry'), lane: 'background' }, { engine, config }))))
+    .rejects.toBeInstanceOf(BackgroundChatRefusedError);
+  await flushDecideWrites();
+  expect(calls).toBe(1);
+  const rows = await engine.executeRaw<{ cost: number }>('SELECT cost_usd::float8 AS cost FROM decide_spend');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.cost).toBeGreaterThan(0);
+  expect(tracker.totalSpent).toBeCloseTo(rows[0]!.cost, 8);
+});
+
 test('unpacked decide stops scheduling on refusal, waits for siblings and preserves their spend', async () => {
   await engine.executeRaw('DELETE FROM decide_spend');
   let checks = 0;
