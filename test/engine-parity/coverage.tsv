@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1467/1644
+# covered: 1468/1644
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -296,7 +296,7 @@
 # jobs_health: 8/8
 # trust_tier_reads: 5/20
 # withdrawal_discovery: 1/1
-# belief_reads: 0/1
+# belief_reads: 1/1
 # search_vector: 0/1
 # open_loops: 5/7
 # write_misc: 15/42
@@ -1812,7 +1812,7 @@ readPageVersionEdition	trust_tier_reads	no	0	no	-	-	-
 readCursorEdition	trust_tier_reads	no	0	no	-	-	-
 pageAwaitsRederive	trust_tier_reads	yes	2	no	yes	yes	serves
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
-listCoveredSources	belief_reads	no	0	no	-	-	-
+listCoveredSources	belief_reads	yes	1	no	yes	yes	serves
 countSearchVectorRows	search_vector	no	0	no	-	-	-
 upsertOpenLoop	open_loops	yes	14	no	yes	yes	serves
 closeOpenLoop	open_loops	yes	7	no	yes	yes	serves

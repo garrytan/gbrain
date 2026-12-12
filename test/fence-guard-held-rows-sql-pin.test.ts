@@ -82,8 +82,12 @@ describe('a brain with no raw SQL takes the typed member, keyed by the page', ()
     });
   });
 
-  test('with no page row there is no page to read: nothing is held and nothing is read', async () => {
+  test('with no page row it refuses (fail closed) and reads nothing; with no ids there is nothing to guard', async () => {
     const { calls, engine } = store();
-    expect({ held: [...await heldRows(engine, 'timeline_entries', null, [5])], calls }).toEqual({ held: [], calls: [] });
+    const refused = await heldRows(engine, 'timeline_entries', null, [5]).then(() => null, (e: { code?: string; message?: string }) => ({ code: e.code, message: e.message }));
+    expect({ refused, calls, none: [...await heldRows(engine, 'timeline_entries', null, [])] }).toEqual({
+      refused: { code: 'engine_capability_missing', message: expect.stringContaining('listHeldRows (held rows need a page)') },
+      calls: [], none: [],
+    });
   });
 });
