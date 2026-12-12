@@ -65,7 +65,7 @@ const LONG_AGO = new Date('2020-01-01T00:00:00Z');
 const note = (title: string, frontmatter: Record<string, unknown> = {}, type = 'note') => ({ type: type as 'note', title, compiled_truth: title, frontmatter });
 const iso = (v: unknown): string | null => (v == null ? null : new Date(v as string).toISOString());
 const num = (v: unknown): number | null => (v == null ? null : Number(v));
-/** Runs one call; an ordinary rejection answers `{ rejected, code }` (the SQLSTATE or engine code), while a panic-derived `internal_error` or a typed refusal (the Rust arm cannot answer) fails the case. */
+/** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
 const settle = settleRejection;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

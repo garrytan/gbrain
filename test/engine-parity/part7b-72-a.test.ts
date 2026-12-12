@@ -88,7 +88,7 @@ const namer = (names: Record<string, number | undefined>) => {
   const byId = new Map(Object.entries(names).filter(([, id]) => id !== undefined).map(([name, id]) => [Number(id), name]));
   return (id: unknown): string | null => (id == null ? null : byId.get(Number(id)) ?? `unknown:${String(id)}`);
 };
-/** Runs one call; an ordinary rejection answers `{ rejected, code }` (the SQLSTATE or engine code), while a panic-derived `internal_error` or a typed refusal (the Rust arm cannot answer) fails the case. */
+/** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
 const settle = settleRejection;
 /** A timestamp text from any engine (`2026-03-01 00:00:00+00`, ISO) as one ISO instant. */
 const instant = (text: string | null): string | null => {
@@ -594,9 +594,9 @@ parityTest('readRowTrustTier reads the stored tier of a fact, a take or a page b
 
 parityTest('readRowTrustTier refuses a table that is not facts, takes or pages, on every engine', { methods: ['readRowTrustTier'] }, tracked(async (e) => {
   const factId = await fact(e, 'a fact', {}, SRC, 'operator_curated');
-  // The SQL arms throw a plain error (no code) for a table outside the list; the Rust store rejects it as `invalid_argument`.
-  const refused = await settle(() => e.readRowTrustTier('timeline_entries' as never, factId), null);
-  const injected = await settle(() => e.readRowTrustTier('facts; select 1' as never, factId), null);
+  // Every engine throws the same plain error (no code) for a table outside the list, before it reads anything.
+  const refused = await settle(() => e.readRowTrustTier('timeline_entries' as never, factId));
+  const injected = await settle(() => e.readRowTrustTier('facts; select 1' as never, factId));
   const fine = await e.readRowTrustTier('facts', factId);
   expect({ refused, injected, fine }).toEqual({ refused: { rejected: true, code: null }, injected: { rejected: true, code: null }, fine: { trust_tier: 'operator_curated' } });
   return { refused, injected, fine };

@@ -53,13 +53,12 @@ afterAll(() => {
 });
 
 /**
- * The refusal reduced to the constraint or cast its message names and the SQLSTATE it carries, or 'ok'. A panic-derived `internal_error`
- * or a typed refusal fails the case, whatever its message says; the Rust store's own code for the SQLSTATE's class (`constraint_violation`,
- * `invalid_argument`) is accepted as that SQLSTATE and no other code is (test/helpers/parity-rejections.ts).
+ * The refusal reduced to the constraint or cast its message names and the SQLSTATE it carries exactly, or 'ok'. A panic-derived
+ * `internal_error`, a typed refusal or a JavaScript runtime error fails the case, whatever its message says (test/helpers/parity-rejections.ts).
  */
-async function refusal(run: () => Promise<unknown>, pattern: RegExp, sqlstate: string): Promise<string> {
+async function refusal(run: () => Promise<unknown>, pattern: RegExp): Promise<string> {
   try { await run(); return 'ok'; } catch (error) {
-    const { code } = rejectionOf(error, sqlstate);
+    const { code } = rejectionOf(error);
     return `${pattern.exec(error instanceof Error ? error.message : String(error))?.[0] ?? `unmatched: ${error instanceof Error ? error.message : String(error)}`} [${code}]`;
   }
 }
@@ -104,8 +103,8 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   const scanOther = (await e.listHorizonScanRows('other')).map(r => ({ ...r, id: label(r.id) }));
   const scanNone = await e.listHorizonScanRows('missing-source');
   const refusals = {
-    missingTake: await refusal(() => e.upsertTakeHorizon({ takeId: 999_999, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'owner' }), /take_horizons_take_id_fkey/, '23503'),
-    badBasis: await refusal(() => e.upsertTakeHorizon({ takeId: t2, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'guess' as never }), /take_horizons_basis_check/, '23514'),
+    missingTake: await refusal(() => e.upsertTakeHorizon({ takeId: 999_999, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'owner' }), /take_horizons_take_id_fkey/),
+    badBasis: await refusal(() => e.upsertTakeHorizon({ takeId: t2, claimSha256: SHA, horizonDate: '2026-01-01', basis: 'guess' as never }), /take_horizons_basis_check/),
   };
   const afterRefusals = (await e.listTakeHorizons(null)).length;
   const cleared = { first: await e.deleteTakeHorizon(t1), again: await e.deleteTakeHorizon(t1), never: await e.deleteTakeHorizon(t2) };
@@ -136,7 +135,7 @@ parityTest('take horizons: a calendar-impossible horizon date is refused by the 
   const page = await e.putPage('notes/bad-date', note('bad date'));
   await e.addTakesBatch([{ page_id: Number(page.id), row_num: 1, claim: 'a dated bet', kind: 'bet', holder: 'alice', since_date: '2024-01-01' }]);
   const [take] = await e.listTakes({ page_id: Number(page.id) });
-  const badDate = await refusal(() => e.upsertTakeHorizon({ takeId: Number(take!.id), claimSha256: SHA, horizonDate: '2026-02-30', basis: 'owner' }), /date\/time field value out of range/, '22008');
+  const badDate = await refusal(() => e.upsertTakeHorizon({ takeId: Number(take!.id), claimSha256: SHA, horizonDate: '2026-02-30', basis: 'owner' }), /date\/time field value out of range/);
   const stored = (await e.listTakeHorizons(null)).map(r => r.horizon_date);
   if (backend === 'postgres') {
     // Master's Postgres path never reaches the server's date check: postgres.js serializes a `date` parameter through
@@ -328,7 +327,7 @@ parityTest('dream journal reads: a deferral receipt by journal id, the later req
   const receipt = await e.readDreamDeferralReceipt(first.id);
   const queuedReceipt = await e.readDreamDeferralReceipt(queued.id);
   const missing = await e.readDreamDeferralReceipt(randomUUID());
-  const badId = await refusal(() => e.readDreamDeferralReceipt('not-a-uuid'), /invalid input syntax for type uuid: "not-a-uuid"/, '22P02');
+  const badId = await refusal(() => e.readDreamDeferralReceipt('not-a-uuid'), /invalid input syntax for type uuid: "not-a-uuid"/);
   const answers = {
     later: shape(laterRows), laterAfterQueued: shape(laterAfterQueued), otherIncarnation: otherIncarnation.length,
     committed: committed.map(c => ({ request: c.request.request_id, state: c.request.state, operation: c.request.operation, slug: c.request.slug, revision: (c.request.outcome as { revision?: string } | null)?.revision })),

@@ -148,9 +148,11 @@ export const readWithdrawalAnchor: Member<'readWithdrawalAnchor'> = (brain, fact
   return call('readWithdrawalAnchor', () => brain.readWithdrawalAnchor({ factId, sourceId }), { sourceId });
 };
 /** A table the SQL reads is checked before the id, as the SQL checks it before it binds one; the id then fails the bigint cast as it does there (22P02, not the store's own code). */
-export const readRowTrustTier: Member<'readRowTrustTier'> = (brain, table, id) => {
-  if (table === 'facts' || table === 'takes' || table === 'pages') whole('readRowTrustTier', 'id', id);
-  return call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
+export const readRowTrustTier: Member<'readRowTrustTier'> = async (brain, table, id) => {
+  // The SQL helper's own refusal (engine-sql/part7b-72.ts readRowTrustTier): a plain error, before any read or id cast.
+  if (table !== 'facts' && table !== 'takes' && table !== 'pages') throw new Error(`readRowTrustTier: unknown table ${String(table)}`);
+  whole('readRowTrustTier', 'id', id);
+  return await call('readRowTrustTier', () => brain.readRowTrustTier(table, id));
 };
 
 type StoredPage = { page: { deleted_at?: string | null; source_path?: string | null } } | null;

@@ -1,7 +1,8 @@
 /** Part 7b (7.6 write journal and its prerequisites): the Rust store adapters for the members in engine-members/part7b-76.ts. */
 import type { DreamDeferralReceipt, HorizonScanRow, Part7b76Members, PredictionLedgerEvent, PredictionRow, TakeGradeRow, TakeHorizonRow } from '../../engine-members/part7b-76.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
-import { requestRow, withDates } from '../store-codec.ts';
+import { requestRow, uuidText, withDates } from '../store-codec.ts';
+import { refusing } from './constraint-errors.ts';
 import { dateOutOfRange, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -20,7 +21,8 @@ export const upsertTakeHorizon: Member<'upsertTakeHorizon'> = async (brain, h) =
   ints('upsertTakeHorizon', [h.takeId]);
   const outOfRange = dateOutOfRange(h.horizonDate); // the SQL's `$::date` cast refuses a day that is not on the calendar (22008) before it reads the take
   if (outOfRange) throw outOfRange;
-  await storeCall({ member: 'upsertTakeHorizon' }, () => brain.upsertTakeHorizon({ takeId: h.takeId, claimSha256: h.claimSha256, horizonDate: h.horizonDate, basis: h.basis }));
+  // The store's take_horizons_take_id_fkey / take_horizons_basis_check refusals as the SQL engines raise them (23503 / 23514).
+  await refusing('upsertTakeHorizon', () => brain.upsertTakeHorizon({ takeId: h.takeId, claimSha256: h.claimSha256, horizonDate: h.horizonDate, basis: h.basis }));
 };
 
 export const deleteTakeHorizon: Member<'deleteTakeHorizon'> = async (brain, takeId) => {
@@ -60,8 +62,11 @@ export const readLatestTakeGrades: Member<'readLatestTakeGrades'> = async (brain
   return rows.map(r => withDates(r, ['graded_at']));
 };
 
-export const readDreamDeferralReceipt: Member<'readDreamDeferralReceipt'> = async (brain, receiptId) =>
-  await storeCall({ member: 'readDreamDeferralReceipt' }, () => brain.readDreamDeferralReceipt(receiptId)) as DreamDeferralReceipt | null;
+/** The SQL binds the id to a `uuid` parameter, so text that is not a uuid is that cast's 22P02 before any read. */
+export const readDreamDeferralReceipt: Member<'readDreamDeferralReceipt'> = async (brain, receiptId) => {
+  const id = uuidText(receiptId);
+  return await storeCall({ member: 'readDreamDeferralReceipt' }, () => brain.readDreamDeferralReceipt(id)) as DreamDeferralReceipt | null;
+};
 
 export const listLaterPersistenceRequests: Member<'listLaterPersistenceRequests'> = async (brain, sourceId, incarnation, slug, sequence) => {
   const rows = await storeCall({ member: 'listLaterPersistenceRequests', slug, sourceId }, () => brain.listLaterPersistenceRequests(sourceId, incarnation, slug, String(sequence))) as unknown[];
