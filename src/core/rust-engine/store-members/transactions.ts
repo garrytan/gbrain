@@ -30,6 +30,7 @@ import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
 import { cloneCallsSettled, cloneWritesSettled, nestedEnded, nestedStarted, newCloneCalls, orderedCallsBefore, type CloneCalls } from '../clone-calls.ts';
 import { insideNestedCallback, runInNestedCallback, type NestedScope } from '../nested-callback.ts';
+import { rollbackFailure } from '../rollback-failure.ts';
 import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { isRollbackOnly } from '../optimistic-transaction.ts';
@@ -359,12 +360,15 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
         await settleLeftCalls(scope, inner);
+        let rollbackFailed: { error: unknown } | undefined;
         try {
           await brain.rollbackSavepoint(depth);
         } catch (rollbackError) {
           // The store refused to roll back (a nested savepoint is still open, for one): the failed savepoint's writes are
-          // still in the transaction, so it must not commit. The caller still gets the original error.
+          // still in the transaction, so it must not commit. The nested call ends with that failure, the callback's error as
+          // its cause, as a top-level rollback failure does (rollback-failure.ts): its caller must not read it as rolled back.
           scope.savepointRollbackFailed ??= rollbackError;
+          rollbackFailed = { error: rollbackError };
         }
         scope.savepointDepth = depth - 1;
         clearFailureAt(scope, depth);
@@ -375,7 +379,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
         await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });
-        throw error;
+        throw rollbackFailed ? rollbackFailure(rollbackFailed.error, error) : error;
       }
       nested.ended = true;
       leftPending();
