@@ -17,7 +17,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { OperationError, type AuthInfo } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
@@ -63,6 +64,11 @@ for (const kind of testBackends()) {
       __resetPrivateVisibilityCacheForTests();
       return asText(await asCliCall(engine, MEMBER, op, params));
     });
+    // The --as side of each check below, shared with the self-check at the end so it exercises the very same call.
+    const asRemoveLink = (to: string) => as('remove_link', { request_id: randomUUID(), from: HUB, to });
+    const rememberParams = () => ({ request_id: randomUUID(), fact: HELD_CLAIM, provenance: 'chat', entity: HELD_PAGE });
+    const asRemember = () => as('remember', rememberParams());
+    const asAdvisor = () => as('advisor', {});
     const local = async (op: string, params: Record<string, unknown>) => withEnv({ GBRAIN_HOME: home }, async () => {
       __resetPrivateVisibilityCacheForTests();
       return asText(await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: 'default' }));
@@ -103,7 +109,7 @@ for (const kind of testBackends()) {
       const removed = (t: string) => /"removed":\s*1/.test(t);
       const seen = {
         remote: removed(await remote('remove_link', { request_id: randomUUID(), from: HUB, to: 'notes/zqowner-only-1' })),
-        as: removed(await as('remove_link', { request_id: randomUUID(), from: HUB, to: 'notes/zqowner-only-2' })),
+        as: removed(await asRemoveLink('notes/zqowner-only-2')),
         local: removed(await local('remove_link', { request_id: randomUUID(), from: HUB, to: 'notes/zqowner-only-3' })),
       };
       expect(seen).toEqual({ remote: false, as: false, local: true });
@@ -113,8 +119,7 @@ for (const kind of testBackends()) {
 
     test('withPrivacyHoldReplies: the reply to a held remember names no proposal on a private fact the member cannot read, for --as as for the member\'s key', async () => {
       const named = (t: string) => t.includes('proposal_ref');
-      const params = () => ({ request_id: randomUUID(), fact: HELD_CLAIM, provenance: 'chat', entity: HELD_PAGE });
-      const seen = { remote: named(await remote('remember', params())), as: named(await as('remember', params())) };
+      const seen = { remote: named(await remote('remember', rememberParams())), as: named(await asRemember()) };
       expect(seen).toEqual({ remote: false, as: false });
       const held = await engine.executeRaw<{ n: number | string }>(
         `SELECT count(*) AS n FROM trust_proposals WHERE action = 'supersede_fact' AND before_state->'visibility' IS NOT NULL`);
@@ -131,8 +136,27 @@ for (const kind of testBackends()) {
 
     test('advisor host-detail gate: an unpublished advisor is refused to a --as preview, as to the member\'s key', async () => {
       const refused = (t: string) => t.includes('advisor is not published') && !t.includes('"findings"');
-      expect({ remote: refused(await remote('advisor', {})), as: refused(await as('advisor', {})), local: refused(await local('advisor', {})) })
+      expect({ remote: refused(await remote('advisor', {})), as: refused(await asAdvisor()), local: refused(await local('advisor', {})) })
         .toEqual({ remote: true, as: true, local: false });
+    }, 120_000);
+
+    test('self-check: a --as call that ends on an unrelated refusal satisfies none of the checks above', async () => {
+      // remove_link and remember expect a successful reply (nothing removed, no proposal named); the advisor expects its
+      // own permission_denied. A handler that refuses with some other code before doing its work must fail the call,
+      // even when its message reads like the expected one.
+      const checks: Array<[string, () => Promise<string>]> = [
+        ['remove_link', () => asRemoveLink('notes/zqowner-only-2')], ['remember', asRemember], ['advisor', asAdvisor]];
+      for (const [name, call] of checks) {
+        const op = operationsByName[name]!;
+        const real = op.handler;
+        op.handler = (async () => { throw new OperationError('invalid_params', 'unrelated refusal: The advisor is not published over MCP'); }) as never;
+        try {
+          await expect(call()).rejects.toThrow('unrelated refusal');
+        } finally {
+          op.handler = real;
+        }
+      }
+      expect((await engine.getLinks(HUB)).map(l => l.to_slug).sort()).toEqual(['notes/zqowner-only-1', 'notes/zqowner-only-2']);
     }, 120_000);
   });
 }
