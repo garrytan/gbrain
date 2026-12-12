@@ -17,6 +17,87 @@
 import type { NewFact } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { parseFactsFence, parseNumericCell, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { facetOfMetric, PROFILE_METRIC_PREFIX, PROFILE_METRIC_SQL_PATTERN } from '../profile/facets.ts';
+
+/**
+ * v0.35.4 (D-ENG-4) — normalized metric vocabulary.
+ *
+ * Seed map for common founder/company metrics. Free-text labels normalize
+ * to lowercase snake_case so trajectory queries don't fragment across
+ * capitalization variants. Unknown labels still pass through (lowercased
+ * + spaces → underscores) so the user can author arbitrary metrics
+ * without a code change. Exported so tests can pin the map.
+ */
+export const METRIC_NORMALIZATION_MAP: ReadonlyMap<string, string> = new Map([
+  // Revenue / financial
+  ['mrr', 'mrr'],
+  ['monthly recurring revenue', 'mrr'],
+  ['arr', 'arr'],
+  ['annual recurring revenue', 'arr'],
+  ['revenue', 'revenue'],
+  ['burn', 'burn_rate'],
+  ['burn rate', 'burn_rate'],
+  ['runway', 'runway'],
+  ['cash', 'cash'],
+  ['gross margin', 'gross_margin'],
+  // Funding
+  ['fundraise', 'fundraise'],
+  ['raise', 'fundraise'],
+  // People
+  ['headcount', 'headcount'],
+  ['team size', 'team_size'],
+  ['team', 'team_size'],
+  // Users / engagement
+  ['users', 'users'],
+  ['mau', 'mau'],
+  ['monthly active users', 'mau'],
+  ['dau', 'dau'],
+  ['daily active users', 'dau'],
+  ['churn', 'churn_rate'],
+  ['churn rate', 'churn_rate'],
+  // Unit economics
+  ['cac', 'cac'],
+  ['ltv', 'ltv'],
+]);
+
+/**
+ * Normalize a free-text metric label to lowercase snake_case. Known
+ * labels (seed map above) map to canonical names; unknown labels are
+ * lowercased + whitespace-collapsed → underscores. Returns undefined for
+ * empty / whitespace-only input so the caller can treat it as "no
+ * metric set" without an extra null check.
+ */
+export function normalizeMetricLabel(raw: string | undefined | null): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  // Lane 3 P1: a profile.<facet> metric with a valid facet (profile/facets.ts) is kept as written; any other profile.* label normalizes as before.
+  const facet = facetOfMetric(trimmed);
+  if (facet) return PROFILE_METRIC_PREFIX + facet;
+  const seed = METRIC_NORMALIZATION_MAP.get(trimmed);
+  if (seed) return seed;
+  // Collapse runs of whitespace to single underscore, strip non-alphanumeric
+  // edges. Allows users to write "Net Promoter Score" → `net_promoter_score`
+  // without registering it.
+  return trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+}
+
+export function canonicalMetricLabel(raw: string | undefined | null): string | null {
+  return normalizeMetricLabel(raw) || raw?.trim().toLowerCase() || null;
+}
+
+const METRIC_ALIASES_SQL = [...METRIC_NORMALIZATION_MAP]
+  .filter(([label, metric]) => label !== metric)
+  .map(([label, metric]) => `WHEN '${label}' THEN '${metric}'`).join(' ');
+
+export function canonicalMetricSql(col: string): string {
+  const label = `lower(btrim(${col}, E' \\t\\n\\r\\f\\013'))`;
+  return `(CASE WHEN ${col} IS NULL THEN NULL
+    WHEN ${label} ~ '${PROFILE_METRIC_SQL_PATTERN}' THEN regexp_replace(${label}, '\\s+', '', 'g')
+    ELSE CASE ${label} ${METRIC_ALIASES_SQL}
+      ELSE COALESCE(NULLIF(regexp_replace(regexp_replace(${label}, '\\s+', '_', 'g'), '[^a-z0-9_]', '', 'g'), ''), NULLIF(${label}, ''))
+    END END)`;
+}
 
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
 export type ClaimParamKey = typeof CLAIM_PARAM_KEYS[number];
@@ -144,11 +225,11 @@ export function claimBucketForTimestampSql(alias: string, tsExpr: string): strin
 interface SlotRow { claim_metric?: string | null; claim_unit?: string | null; claim_period?: string | null; valid_from: Date | string | null; created_at?: Date | string | null }
 
 export function matchingClaimOrUntypedSql(slot: SlotRow, bucket: string | null, params: unknown[]): string {
-  const metric = params.push(slot.claim_metric);
+  const metric = params.push(canonicalMetricLabel(slot.claim_metric));
   const unit = params.push(slot.claim_unit ?? null);
   const period = params.push(slot.claim_period ?? null);
   const date = bucket === null ? '' : ` AND ${claimBucketSql('facts')} = $${params.push(bucket)}::text`;
-  return ` AND (claim_metric IS NULL OR (claim_metric = $${metric}::text
+  return ` AND (claim_metric IS NULL OR (${canonicalMetricSql('claim_metric')} = $${metric}::text
     AND claim_unit IS NOT DISTINCT FROM $${unit}::text AND claim_period IS NOT DISTINCT FROM $${period}::text${date}))`;
 }
 
@@ -160,9 +241,11 @@ export function matchingClaimOrUntypedSql(slot: SlotRow, bucket: string | null, 
  * (#10288) is as of its save time, as in claimBucketSql; one not yet saved is as of now.
  */
 export function sameClaimSlot(a: SlotRow, b: SlotRow): boolean {
-  if (!a.claim_metric && !b.claim_metric) return true;
+  const metricA = canonicalMetricLabel(a.claim_metric);
+  const metricB = canonicalMetricLabel(b.claim_metric);
+  if (!metricA && !metricB) return true;
   const asOf = (r: SlotRow) => r.valid_from ?? r.created_at ?? new Date();
-  return a.claim_metric === b.claim_metric && (a.claim_unit ?? null) === (b.claim_unit ?? null)
+  return metricA === metricB && (a.claim_unit ?? null) === (b.claim_unit ?? null)
     && (a.claim_period ?? null) === (b.claim_period ?? null) && claimBucket(a.claim_period, asOf(a)) === claimBucket(b.claim_period, asOf(b));
 }
 
@@ -174,8 +257,9 @@ export function typedClaimObservationKey(row: {
   valid_from?: Date | string | null;
   created_at?: Date | string | null;
 }): string {
-  if (!row.claim_metric) return '';
+  const metric = canonicalMetricLabel(row.claim_metric);
+  if (!metric) return '';
   const asOf = row.valid_from ?? row.created_at ?? new Date();
   const val = row.claim_value === undefined || row.claim_value === null ? null : Number(row.claim_value);
-  return JSON.stringify([row.claim_metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, asOf)]);
+  return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, asOf)]);
 }

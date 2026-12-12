@@ -202,8 +202,9 @@ export type FenceRowInput = Pick<UnfencedFactRow, 'kind' | 'visibility' | 'conte
 export function fenceRowOf(row: FenceRowInput, rowNum: number, claim: string): ParsedFact {
   const validFromStr = row.valid_from == null ? undefined
     : formatFenceDate(row.valid_from instanceof Date ? row.valid_from : new Date(row.valid_from));
-  const validUntilStr = row.valid_until
-    ? formatFenceDate(row.valid_until instanceof Date ? row.valid_until : new Date(row.valid_until))
+  const validUntilDate = row.valid_until ? (row.valid_until instanceof Date ? row.valid_until : new Date(row.valid_until)) : null;
+  const validUntilStr = validUntilDate
+    ? (validUntilDate.getUTCMilliseconds() ? validUntilDate.toISOString() : formatFenceDate(validUntilDate))
     : undefined;
   return {
     rowNum,

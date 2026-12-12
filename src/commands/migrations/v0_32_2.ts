@@ -48,7 +48,7 @@ import type { Page } from '../../core/types.ts';
 import { loadConfig, toEngineConfig } from '../../core/config.ts';
 import { createEngine } from '../../core/engine-factory.ts';
 import { normalizeClaimWhitespace, parseFactsFenceFor, type FactsFenceParseResult } from '../../core/facts-fence.ts';
-import { duplicateActiveFenceRows } from '../../core/facts/extract-from-fence.ts';
+import { duplicateActiveFenceRows, FACT_DATE_SOURCES } from '../../core/facts/extract-from-fence.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../../core/write-through.ts';
 import { serializePageToMarkdown } from '../../core/markdown.ts';
 import { managedPersistenceEnabled } from '../../core/persistence/ownership.ts';
@@ -330,12 +330,13 @@ async function phaseCVerify(
         : (g.cli_rows ?? []);
       const hasOrdinary = ordinaryRows.length > 0;
       let parsed: FactsFenceParseResult;
+      let page: Page | null = null;
       const target = managed ? null : await resolvePageWriteTarget(engine, g.source_markdown_slug, g.source_id);
       const fileExists = target?.ok === true && existsSync(target.filePath);
       const root = localPathById.get(g.source_id) ?? (target?.ok ? target.writeRoot : null);
       let databaseOnly = managed || writeThroughOff || !!root && isSourceDbOnlySlug(root, g.source_markdown_slug, 'refuse');
       if (!databaseOnly && !fileExists) {
-        const page = await engine.getPage(g.source_markdown_slug, { sourceId: g.source_id });
+        page = await engine.getPage(g.source_markdown_slug, { sourceId: g.source_id });
         databaseOnly = !!page && !page.source_path?.trim() && !page.source_uri?.trim();
       }
       if (databaseOnly) {
@@ -346,6 +347,7 @@ async function phaseCVerify(
           else mismatches.push(`${g.source_markdown_slug} (page missing)`);
           continue;
         }
+        page = snapshot.page;
         if (snapshot.page.body_storage === 'segmented') {
           parsed = await readSegmentedFactsFence(engine, snapshot.page, g.source_id, g.source_markdown_slug);
         } else {
@@ -383,7 +385,11 @@ async function phaseCVerify(
       // #5814: a duplicate active row may be absent from the index.
       // extract_facts indexes it once (#1781) while the managed publication
       // projection indexes every fence row, so both states are in sync.
-      const duplicates = duplicateActiveFenceRows(parsed.facts);
+      if (!page && parsed.facts.some(f => f.active && f.claimMetric && !f.validFrom)) {
+        page = await engine.getPage(g.source_markdown_slug, { sourceId: g.source_id });
+      }
+      const pageEffectiveDate = page?.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
+      const duplicates = duplicateActiveFenceRows(parsed.facts, { pageEffectiveDate });
       const notIndexed = [...fenced].filter(n => !indexed.has(n) && !duplicates.has(n)).sort((a, b) => a - b);
       const notInFence = [...indexed].filter(n => !fenced.has(n)).sort((a, b) => a - b);
       if (notIndexed.length > 0 || notInFence.length > 0) {

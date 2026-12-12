@@ -36,8 +36,9 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
-import { typedClaimObservationKey } from '../facts/typed-claim.ts';
-import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
+import { canonicalMetricLabel, typedClaimObservationKey } from '../facts/typed-claim.ts';
+import { FACT_DATE_SOURCES, parseValidDate } from '../facts/extract-from-fence.ts';
+import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage, type ParsedFact } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { coordinatedDatabaseWrite } from '../persistence/database-write.ts';
@@ -215,13 +216,16 @@ export const duplicateFactsRepair: RepairHandler = {
 };
 
 /** The rows still active, unsuperseded and stating the group's claim on the entity and fence row the preview saw. */
-async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: DuplicateRow[]): Promise<DuplicateRow[]> {
+async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: DuplicateRow[], lock = false, fence?: Map<number, ParsedFact>): Promise<DuplicateRow[]> {
+  const params: unknown[] = [group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint];
+  if (fence) params.push(rows.map(r => fence.get(r.row_num!)?.claim ?? null));
   const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null;
     claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null; created_at: Date | string }>(
     `SELECT id, entity_slug, row_num, source_markdown_slug, claim_metric, claim_value, claim_unit, claim_period, valid_from, created_at FROM facts
       WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility=$3 AND gbrain_fact_fingerprint(fact)=$4
-        AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND superseded_by IS NULL`,
-    [group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint]);
+        AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND superseded_by IS NULL
+        ${fence ? `AND id IN (SELECT fact_id FROM unnest($2::bigint[], $5::text[]) AS snapshot(fact_id, claim)
+          WHERE gbrain_fact_fingerprint(claim)=$4)` : ''}${lock ? ' FOR UPDATE' : ''}`, params);
   const byId = new Map(live.map(r => [Number(r.id), r]));
   return rows.filter(r => {
     const now = byId.get(r.id);
@@ -246,7 +250,13 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
   const retired: number[] = [];
   const dbOnly = live.filter(r => r.fence_page === null);
   if (dbOnly.length) {
-    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], tx => tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint)));
+    const keys = [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])];
+    retired.push(...await databaseWrite(ctx, group, keys, async tx => {
+      if (!(await unchanged(tx, group, [group.kept], true)).length) return [];
+      const stillLive = await unchanged(tx, group, dbOnly, true);
+      if (!stillLive.length) return [];
+      return tx.supersedeDuplicateFacts(group.source_id, stillLive.map(r => r.id), group.kept.id, group.visibility, group.fingerprint);
+    }));
   }
   const fenced = live.filter(r => r.fence_page !== null);
   if (!fenced.length) return { retired, segmented: [], repeatedFence: [] };
@@ -267,9 +277,28 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   if (isSegmentedPage(snapshot.page)) return 'segmented';
   let page = { ...snapshot.page, compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' };
   if (hasRepeatedFactsFenceMarker(page.compiled_truth) || hasRepeatedFactsFenceMarker(page.timeline)) return 'repeated_fence';
-  const fence = [...parseFactsFence(page.compiled_truth).facts, ...parseFactsFence(page.timeline).facts];
-  if (!fence.some(f => f.rowNum === group.kept.row_num && f.active)) return [];
-  const struck = rows.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
+  const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
+  const fence = new Map<number, ParsedFact>();
+  for (const f of [...parseFactsFence(page.compiled_truth).facts, ...parseFactsFence(page.timeline).facts]) {
+    if (fence.has(f.rowNum)) return 'repeated_fence';
+    fence.set(f.rowNum, f);
+  }
+  const slot = group.slot_key ? JSON.parse(group.slot_key) : null;
+  const matches = (r: DuplicateRow) => {
+    const f = fence.get(r.row_num!);
+    if (!f?.active || f.visibility !== group.visibility) return false;
+    const metric = canonicalMetricLabel(f.claimMetric);
+    if (!slot || !metric) return !slot && !metric;
+    const validFrom = parseValidDate(f.validFrom) ?? pageEffectiveDate;
+    if (!validFrom) return metric === slot[0] && (f.claimValue ?? null) === slot[1]
+      && (f.claimUnit ?? null) === slot[2] && (f.claimPeriod ?? null) === slot[3];
+    return typedClaimObservationKey({ claim_metric: f.claimMetric, claim_value: f.claimValue,
+      claim_unit: f.claimUnit, claim_period: f.claimPeriod, valid_from: validFrom }) === group.slot_key;
+  };
+  if (!matches(group.kept)) return [];
+  const checked = await unchanged(ctx.engine, group, [group.kept, ...rows.filter(matches)], false, fence);
+  if (checked[0] !== group.kept) return [];
+  const struck = checked.slice(1);
   if (!struck.length) return [];
   for (const r of struck) page = strikeFactRowInPage(page, r.row_num!, group.kept.row_num!);
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: group.source_id,

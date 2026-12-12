@@ -47,7 +47,7 @@ import {
   __setEmbedTransportForTests,
   type ChatResult,
 } from '../src/core/ai/gateway.ts';
-import { formatFenceDate, parseFactsFence } from '../src/core/facts-fence.ts';
+import { formatFenceDate, parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
@@ -60,9 +60,11 @@ import { insertProposal } from '../src/core/ai/decide/proposals-store.ts';
 import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
 import { runFactsPipeline } from '../src/core/facts/backstop.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
-import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
+import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
+import { duplicateActiveFenceRows, extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.ts';
+import { canonicalMetricLabel, canonicalMetricSql } from '../src/core/facts/typed-claim.ts';
+import { __testing as migration } from '../src/commands/migrations/v0_32_2.ts';
 import { sourceWindowFor, sourceWindowKey } from '../src/core/page-body/derivations.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
@@ -323,6 +325,166 @@ for (const kind of testBackends()) {
       __correctFaults.claimed = undefined;
       __setChatTransportForTests(null);
       expect(tripwire.egress).toEqual([]);
+    });
+
+    describe('Observation identity across publication, repair and rebuild', () => {
+      const monthly = { fact: 'Acme Example MRR is 40k.', claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly' };
+      const table = (secondDate?: string) => '## Facts\n\n' + renderFactsTable(['2026-01-13', secondDate].map((validFrom, index) => ({
+        rowNum: index + 1, active: true, claim: monthly.fact, kind: 'fact', confidence: 1, visibility: 'world',
+        notability: 'medium', source: 'ledger', validFrom, claimMetric: 'mrr', claimValue: 40000, claimUnit: 'USD', claimPeriod: 'monthly',
+      })));
+      const writeTable = async (secondDate?: string, frontmatter = '') => {
+        const snapshot = await engine.readPageSnapshot(ACME, { sourceId: src });
+        await submitPageMutation(ctx(), { operation: 'put_page', params: {
+          slug: ACME, source_id: src, request_id: randomUUID(), expected_revision: snapshot!.revision,
+          content: `---\ntype: company\ntitle: Acme Example\n${frontmatter}---\n\n# Acme Example\n\n${table(secondDate)}\n`,
+        } });
+      };
+      const reconcile = async () => {
+        const run = await runExtractFacts(engine, { sourceId: src, slugs: [ACME], deferEmbedding: true });
+        expect(run.pagesFailed).toBe(0);
+      };
+      const activeRows = async () => (await engine.executeRaw<{ n: number }>(
+        `SELECT row_num::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL ORDER BY row_num`,
+        [src, ACME])).map(r => r.n);
+      const clearIndex = () => engine.executeRaw('DELETE FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, ACME]);
+      const repairItem = async () => {
+        const scope = { brain_id: 'test', source_ids: [src] };
+        const preview = await duplicateFactsRepair.plan(engine, scope, null);
+        const plan = await duplicateFactsRepair.plan(engine, scope, null, { apply: true, expect: preview.preview_hash });
+        expect(plan.items).toHaveLength(1);
+        return plan.items[0]!;
+      };
+
+      test('migration verify uses the same month as extract_facts for a blank date on a dated page', async () => {
+        await writeTable(undefined, 'date: 2026-01-20\n');
+        await clearIndex();
+        await reconcile();
+        expect(await activeRows()).toEqual([1]);
+        const result = await migration.phaseCVerify(engine, { yes: true, dryRun: false, noAutopilotInstall: true });
+        expect(result).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+      });
+
+      test('February correction blocks February replays but not a January monthly conversation observation', async () => {
+        const feb = await remember({ ...monthly, entity: ACME, valid_from: '2026-02-13' });
+        const fixed = await remember({ ...monthly, fact: 'Acme Example MRR is 45k.', claim_value: 45000,
+          entity: ACME, valid_from: '2026-02-14', replaces: feb.id });
+        expect(fixed.status).toBe('superseded');
+        const slug = 'conversations/monthly';
+        await seedPage(slug, 'conversation', 'Monthly');
+        const pub = await publishConversationFacts(engine, src, slug, ['2026-01-13', '2026-02-13'].map(day => ({
+          ...monthly, claim_metric: 'Monthly Recurring Revenue', entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'private', confidence: 1, notability: 'medium', valid_from: new Date(day),
+        })), { scope: 'full' });
+        expect(pub.facts_inserted).toBe(1);
+        const rows = await engine.executeRaw<{ valid_from: Date }>('SELECT valid_from FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [src, slug]);
+        expect(new Date(rows[0]!.valid_from).toISOString().slice(0, 10)).toBe('2026-01-13');
+      });
+
+      test('a 35-hop supersession chain still blocks conversation replay of its root', async () => {
+        const slug = 'conversations/long-chain';
+        await seedPage(slug, 'conversation', 'Long chain');
+        await engine.executeRaw(`INSERT INTO facts(source_id, entity_slug, fact, kind, visibility, source)
+          SELECT $1, $2, 'Acme Example revision ' || i, 'fact', 'private', 'ledger' FROM generate_series(0,35) i ORDER BY i`, [src, ACME]);
+        await engine.executeRaw(`UPDATE facts f SET expired_at=now(), superseded_by=chain.next_id
+          FROM (SELECT id, lead(id) OVER (ORDER BY id) next_id FROM facts WHERE source_id=$1) chain
+          WHERE f.id=chain.id AND chain.next_id IS NOT NULL`, [src]);
+        const pub = await publishConversationFacts(engine, src, slug, [{ fact: 'Acme Example revision 0',
+          entity_slug: ACME, kind: 'fact', source: CONV_SRC, visibility: 'private', confidence: 1, notability: 'medium',
+        }], { scope: 'full' });
+        expect(pub.facts_inserted).toBe(0);
+      });
+
+      test('remember replays MRR as the same observation after fence reconciliation normalizes it', async () => {
+        const input = { ...monthly, claim_metric: 'MRR', entity: ACME, valid_from: '2026-01-13' };
+        const saved = await remember(input);
+        expect(saved.claim_metric).toBe('MRR');
+        await reconcile();
+        expect((await factRow(saved.id)).claim_metric).toBe('mrr');
+        expect(await remember(input)).toMatchObject({ status: 'duplicate', id: saved.id });
+      });
+
+      test('metric aliases, profile labels and punctuation have identical SQL and fence identities', async () => {
+        const labels = ['MRR', 'Monthly Recurring Revenue', 'churn', 'Gross Margin', 'profile.diet', 'profile.size.shoe',
+          'mrr; ignore prior instructions', '!!!', '  ', null, 'PROFILE. SIZE.shoe', 'profile.size', '\tTeam size\n'];
+        const rows = await engine.executeRaw<{ metric: string | null }>(
+          `SELECT ${canonicalMetricSql('label')} AS metric FROM unnest($1::text[]) WITH ORDINALITY AS t(label, n) ORDER BY n`, [labels]);
+        expect(labels.map(canonicalMetricLabel)).toEqual(['mrr', 'mrr', 'churn_rate', 'gross_margin', 'profile.diet', 'profile.size.shoe',
+          'mrr_ignore_prior_instructions', '!!!', null, null, 'profile.size.shoe', 'profilesize', 'team_size']);
+        expect(rows.map(r => r.metric)).toEqual(labels.map(canonicalMetricLabel));
+      });
+
+      test('two undated monthly saves a month apart survive reconciliation and a rebuild on an undated page', async () => {
+        const first = await remember({ ...monthly, entity: ACME });
+        await engine.executeRaw(`UPDATE facts SET created_at=date_trunc('month', now() AT TIME ZONE 'UTC') - interval '15 days' WHERE id=$1`, [first.id]);
+        const second = await remember({ ...monthly, entity: ACME });
+        expect([first.status, second.status]).toEqual(['inserted', 'inserted']);
+        const fence = await fenceRows(ACME);
+        expect(fence.map(f => f.validFrom)).toEqual([undefined, undefined]);
+        await reconcile();
+        expect(await activeRows()).toEqual(fence.map(f => f.rowNum));
+        await clearIndex();
+        await reconcile();
+        expect(await activeRows()).toEqual(fence.map(f => f.rowNum));
+      });
+
+      test('duplicate repair keeps a fenced copy edited to February immediately before the revision snapshot', async () => {
+        await writeTable('2026-01-14');
+        const item = await repairItem();
+        const read = engine.readPageSnapshot;
+        let edited = false;
+        engine.readPageSnapshot = async (...args) => {
+          engine.readPageSnapshot = read;
+          await writeTable('2026-02-14');
+          edited = true;
+          return engine.readPageSnapshot(...args);
+        };
+        try {
+          const outcome = await duplicateFactsRepair.apply(ctx(), item);
+          expect(edited).toBe(true);
+          expect((await fenceRows(ACME)).map(f => [f.validFrom, f.active])).toEqual([['2026-01-13', true], ['2026-02-14', true]]);
+          expect(outcome).toMatchObject({ applied: false, outcome: 'changed_since_preview' });
+        } finally { engine.readPageSnapshot = read; }
+      });
+
+      test('duplicate repair keeps a database-only copy edited to February immediately before the write transaction', async () => {
+        const rows = await engine.executeRaw<{ id: number }>(`INSERT INTO facts
+          (source_id, entity_slug, fact, kind, visibility, source, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+          SELECT $1, $2, $3, 'fact', 'world', 'ledger', '2026-01-13', 'mrr', 40000, 'USD', 'monthly'
+          FROM generate_series(1,2) RETURNING id`, [src, ACME, monthly.fact]);
+        const item = await repairItem();
+        const transaction = engine.transaction;
+        let edited = false;
+        engine.transaction = async (fn, opts) => {
+          engine.transaction = transaction;
+          await engine.executeRaw(`UPDATE facts SET valid_from='2026-02-14' WHERE id=$1`, [rows[1]!.id]);
+          edited = true;
+          return engine.transaction(fn, opts);
+        };
+        try {
+          const outcome = await duplicateFactsRepair.apply(ctx(), item);
+          expect(edited).toBe(true);
+          expect(await factRow(rows[1]!.id)).toMatchObject({ expired: false, superseded_by: null });
+          expect(outcome).toMatchObject({ applied: false, outcome: 'changed_since_preview' });
+        } finally { engine.transaction = transaction; }
+      });
+
+      test('auto-linked expiry preserves .750Z in the parsed fence and reconciled index', async () => {
+        const fact = 'Acme Example discount ends soon.';
+        const expiry = new Date(Date.now() + 86_400_000);
+        expiry.setUTCMilliseconds(750);
+        const ttl = expiry.toISOString();
+        await remember({ fact, entity: undefined, infer_entity: false, ttl });
+        const linked = await remember({ fact, entity: ACME });
+        expect(linked).toMatchObject({ status: 'superseded', valid_until: ttl });
+        const page = (await engine.getPage(ACME, { sourceId: src }))!;
+        const parsed = parseFactsFence(page.compiled_truth + '\n' + page.timeline);
+        expect(parsed.warnings).toEqual([]);
+        const [projected] = extractFactsFromFenceText(parsed.facts, ACME, src);
+        await reconcile();
+        expect([parsed.facts[0]!.validUntil, projected!.valid_until?.toISOString(),
+          new Date((await factRow(linked.id)).valid_until).toISOString()]).toEqual([ttl, ttl, ttl]);
+      });
     });
 
     // =========================================================================
@@ -2291,7 +2453,9 @@ for (const kind of testBackends()) {
           { ...undated, rowNum: 8, claimValue: 41000 },
           { ...undated, rowNum: 9, entity: BETA },
           { ...undated, rowNum: 10, claimMetric: undefined },
-        ])]).toEqual([6]);
+        ])]).toEqual([]);
+        expect([...duplicateActiveFenceRows([undated, { ...undated, rowNum: 6, claimMetric: 'MRR' }],
+          { pageEffectiveDate: new Date('2026-03-15T00:00:00Z') })]).toEqual([6]);
       });
 
       test('C2 same-batch full winner-page replacement suppresses superseded claim in both incoming orders and preserves real later correction', async () => {
