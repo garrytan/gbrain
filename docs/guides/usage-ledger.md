@@ -19,7 +19,7 @@ Pricing binds directly to `src/core/model-pricing.ts` (`CANONICAL_PRICING`, `CAN
 
 - **Priced models:** Computed per event using the model's exact per-MTok rates, applying `long_prompt` tiers strictly when `input_tokens + cache_read_tokens + cache_write_tokens > threshold_tokens`.
 - **Free local providers:** `ollama`, `llama-server`, `llama.cpp`, `lmstudio`, and `local` report `pricing_status: "free"` and `cost_usd: 0`.
-- **Unknown or unpriced router models:** Any model missing from `CANONICAL_PRICING`—including router/proxy-prefixed models (e.g., `openrouter`, `litellm`, `together`) without an exact router row, which never fall back to native vendor rates—reports `pricing_status: "unknown"` and `cost_usd: null` (never `$0.00`). Aggregate rollups report `knownCostUsd` alongside `costUsd: null`, `unknownCostEvents`, `unknownCostTokens`, and `hasUnknownPricing: true`.
+- **Unknown or unpriced router models:** Any model missing from `CANONICAL_PRICING`—including router/proxy-prefixed models (e.g., `openrouter`, `litellm`, `together`) without an exact router row, which never fall back to native vendor rates—reports `pricing_status: "unknown"` and `cost_usd: null` (never `$0.00`). A priced model with measured `cache_write_tokens > 0` but no canonical cache-write rate is reported the same way. Aggregate rollups report `knownCostUsd` alongside `costUsd: null`, `unknownCostEvents`, `unknownCostTokens`, and `hasUnknownPricing: true`.
 
 ## Prompt-cache health and legacy counters
 
