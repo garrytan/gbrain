@@ -145,7 +145,7 @@ async function runInitBranches(args: string[]) {
     nonInteractive: isNonInteractive,
     ...(isRust ? { engine: 'rust' as const } : {}),
   });
-  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck });
+  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface });
   // db-availability loop (5a): Postgres-first ladder for agent-harness
   // installs. Explicit opt-in flag — the zero-config `gbrain init` default
   // stays PGLite (owner decision; the preference lives in the plugin lane).

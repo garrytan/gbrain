@@ -8,6 +8,11 @@ import { resolveSchemaEmbeddingDim } from '../core/embedding-dim-check.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { recordInitEmbedding } from './init-embedding-plane.ts';
 import { initJsonError, setInitJsonResult } from './init-json.ts';
+import { firstRunBundle, firstRunJson } from './init-first-run.ts';
+import { runModePicker, type SearchModeChoice } from './init-mode-picker.ts';
+import { writeCliNotices } from '../core/interop-notices.ts';
+import type { SearchMode } from '../core/search/mode.ts';
+import type { McpSurface } from '../mcp/surface.ts';
 import { convertedLocalConfig } from './init-existing-engine.ts';
 import { INIT_EMBEDDING_HINT, type ResolvedAIOptions } from './init.ts';
 
@@ -15,6 +20,8 @@ import { INIT_EMBEDDING_HINT, type ResolvedAIOptions } from './init.ts';
 export async function initRust(opts: {
   jsonOutput: boolean; customPath: string | null; aiOpts: ResolvedAIOptions;
   apiKey: string | null; schemaPack: string; skipEmbedCheck: boolean;
+  /** `--search-mode` / `--surface`, parsed by init.ts: persisted and reported exactly as the PGLite path does. */
+  searchMode?: SearchModeChoice; surface?: McpSurface;
   /** Test seam: the engine constructor (default createEngine). */
   engineFactory?: typeof createEngine;
 }) {
@@ -47,11 +54,18 @@ export async function initRust(opts: {
     await engine.connect(config);
     await engine.initSchema();
     if (identity.embedding_model && identity.embedding_dimensions) await recordInitEmbedding(engine, identity.embedding_model, identity.embedding_dimensions);
-    const pages = (await engine.getStats()).page_count;
     preserveConversionConfig(false);
     saveConfig(config);
-    if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check });
-    else console.log(`Rust brain ready at ${database_path}. Managed storage is not enabled.`);
+    // Same first-run tail as the PGLite path: the search-mode choice (persisted after the config exists), then one success stream.
+    let searchMode: { mode: SearchMode; reason: string } | undefined;
+    await runModePicker(engine, { jsonOutput: opts.jsonOutput, ...opts.searchMode, onDecision: d => { searchMode = d; } });
+    const pages = (await engine.getStats()).page_count;
+    if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check, ...firstRunJson(await firstRunBundle(engine, searchMode, opts.surface)) });
+    else {
+      console.log(`Rust brain ready at ${database_path}. Managed storage is not enabled.`);
+      writeCliNotices(await firstRunBundle(engine, searchMode, opts.surface));
+      (await import('./init-first-value.ts')).deferQuickstart({ emptyBrain: pages === 0, keyless: config.embedding_disabled === true, surface: opts.surface });
+    }
   } finally {
     try { await engine.disconnect(); } catch { /* best-effort: never hide the init outcome */ }
   }
