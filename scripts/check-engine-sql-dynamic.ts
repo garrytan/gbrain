@@ -188,6 +188,13 @@ const VETTED_BUILDERS: Record<string, string> = {
   rehomeNeedsRederiveSql: 'src/core/persistence/rederive.ts: constant rehome CTE predicate over a fixed placeholder',
   owedPurgeTombstoneSql: 'src/core/engine-sql/retention-purge.ts: constant tombstone predicate',
   releaseStaleHoldsSql: 'src/core/engine-sql/stale-origin-release.ts: constant stale-origin release statement',
+  fileReadableSql: 'src/core/engine-sql/files-ops.ts: GBRA-218 readable-file predicate over the files alias f: the constant TRUE, or a constant NOT EXISTS over privatePagesFilterForCaller (vetted); no values',
+  pageReadableSql: 'src/core/engine-sql/files-ops.ts: the constant TRUE, or privatePagesFilterForCaller (vetted) over the constant alias fp; no values',
+  fileListFilterSql: 'src/core/engine-sql/files-ops.ts: one of two constant texts keyed by whether a slug scopes the list; the slug itself binds as $2, never spliced',
+  fileListOrderSql: 'src/core/engine-sql/files-ops.ts: one of two constant ORDER BY texts keyed by whether a slug scopes the list; no values',
+  foregroundPriorityText: 'src/core/engine-sql/persistence-claims.ts: one of three constant texts (true, false or the config-row predicate) from the closed PRIORITY_SQL table keyed by a boolean|null; no values',
+  folderRulesAllowedSql: 'src/core/search/private-visibility.ts: GBRA-218 folder-layer predicate over a caller alias; satisfied rule ids splice only after validQualifiedRuleId (else empty), coverage prefixes and source ids only after isValidSourceId/validPrefix (else AND FALSE)',
+  versionPrivacySql: 'src/core/engine-sql/pages.ts: get_versions privacy predicate over the constant aliases p and pv, composed only of vetted builders (privatePagesFilterForCaller, callerReadersAllowedSql, privacyForCaller, privateSnapshotFilterFragment) and one constant pinned_question test; no values',
 };
 
 const SQL_ARG_METHODS: Record<string, number> = { query: 0, unsafe: 0, executeRaw: 0 };
