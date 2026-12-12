@@ -64,7 +64,7 @@ logs `/var/tmp/p8/logs/astra/<ID>-*.log`, result `/var/tmp/p8/astra/fix-<id>.md`
 | w85 | `vorflux/part8-w85` | Cut 8.5 + must-fix 2 (privacy; red `ff40b6675a`, green `ff25de79b7` + `a84af1e73a`, TS pin `cb9d5f09fe`). 22 carried members incl. listActivationSuppressedPageIds, listFlaggedPages. P8-G4-5, P8-G4-6. Waits for my message that part 8 has the 8.2 members, then one plain `git merge vorflux/part8`. |
 | fxa | `vorflux/part8-fxa` | Rust: G1-1, G1-2, G5-11, G5-12, G5-13, G5-18, oracles G5-22, G5-47. |
 | fxb | `vorflux/part8-fxb` | TS: G1-4, G1-5, G1-6, G2-4, G2-5, G3-1, G5-1, G5-2, G5-3. |
-| fxc | `vorflux/part8-fxc` | Tests: G3-4, G3-5, G3-6, G4-1, G4-4, G4-8, G4-9, G4-11. Not harness.ts. |
+| fxc | `vorflux/part8-fxc` head `9758e3153e` | DONE 22:16 PST. Tests: G3-4 `dcf468b7c2`, G3-5 `1707e0a26f`, G3-6 `8e6b99d063`, G4-1 `b6d0670ea9`, G4-4 `20d638e7ff`, G4-8 `501c6dd088`, G4-9 `9cf18b08f0` + `9758e3153e`, G4-11 `a7b7ff7ef8`. Red/green/revert-red logs per ID; table `/var/tmp/p8/astra/fix-fxc.md`. tsc 0. Ready to merge. |
 | fxd | `vorflux/part8-fxd` | Rust init findings 1-6 (INIT-ROUTING, INIT-OPTIONS, INIT-CONFIG, INIT-ERRORS, EMBED-UPGRADE, NO-EMBED-HINT). Reports whether the cli-flag-registry needs a regen. |
 
 Branches come from `2ec10be9e7`. The branches are local only (not pushed).
