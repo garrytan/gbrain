@@ -10,6 +10,7 @@ import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { PRINCIPAL, journalRequest, seedRequests } from '../helpers/part7b-7375-journal.ts';
 import { createSource } from './harness.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
@@ -560,6 +561,34 @@ parityTest('fillProvenAttribution reports a row that holds only a principal id a
   // The statement's trigger keeps a row's whole old triple while any field of it is set: both rows come back as filled, only the bare one is.
   expect(out).toMatchObject({ pages: { unfilled: 2, filled: ['notes/bare-page', 'notes/partial-page'], after: 1 }, facts: { unfilled: 2, filled: ['bare', 'partial'], after: 1 } });
   return out;
+});
+
+parityTest('fillProvenAttribution refuses a list with a NUL byte in any source id as a whole, fills no row of the other sources, and fills them once the list is clean', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const NUL = '\u0000';
+  const labels = new Labels();
+  await e.putPage('notes/nul-fill', note('nul fill'), { sourceId: 'default' });
+  await seed(e, b, labels, 'put', 1, { operation: 'put_page', sourceId: 'default', slug: 'notes/nul-fill', done: committedPut((await e.readLivePageRevisionText('default', 'notes/nul-fill'))!) });
+  const unfilled = () => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('pages', ['default']));
+  const fill = (sources: string[]) => settleRejectionExact(() => strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', sources, 1, 1_000_000_000)));
+  const list = (sources: string[]) => settleRejectionExact(() => strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('pages', sources, 1, 1_000_000_000)));
+  const out = {
+    before: await unfilled(),
+    listedMixed: await list(['default', 'de' + NUL + 'fault']),
+    mixed: await fill(['default', 'de' + NUL + 'fault']),
+    afterMixed: await unfilled(),
+    reversed: await fill(['x' + NUL, 'default']),
+    afterReversed: await unfilled(),
+    onlyNul: await fill(['de' + NUL + 'fault']),
+    afterOnlyNul: await unfilled(),
+    clean: await fill(['default']),
+    afterClean: await unfilled(),
+  };
+  const refused = { rejected: true, code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+  expect(out).toMatchObject({ before: 1, listedMixed: refused, mixed: refused, afterMixed: 1, reversed: refused, afterReversed: 1, onlyNul: refused, afterOnlyNul: 1, afterClean: 0 });
+  expect('value' in out.clean && out.clean.value.length).toBe(1);
+  return { ...out, clean: 'value' in out.clean ? out.clean.value.length : out.clean };
 });
 
 parityTest('listProvenAttributionBatch and fillProvenAttribution read an id bound past 2^53 as the digits JavaScript prints for it', {

@@ -316,6 +316,9 @@ impl Store {
         last: i64,
     ) -> Result<Value> {
         let table = checked_table(table)?;
+        // Refuse the whole list before the first write, as the one statement does: no source is filled.
+        let source_texts: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+        crate::pg_input::no_nul_pg(&source_texts)?;
         self.write(|tx| {
             let rows = proven_in_range(&*tx, table, source_ids, first, last)?;
             let mut filled = Vec::new();
