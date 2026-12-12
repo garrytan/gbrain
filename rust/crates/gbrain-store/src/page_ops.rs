@@ -360,7 +360,7 @@ fn like_tokens(pattern: &str, fold: bool) -> Vec<LikeToken> {
 
 fn push_char(out: &mut Vec<LikeToken>, c: char, fold: bool) {
     if fold {
-        out.extend(c.to_lowercase().map(LikeToken::Char));
+        out.push(LikeToken::Char(crate::cli_reads::pg_text::lower_char(c)));
     } else {
         out.push(LikeToken::Char(c));
     }
@@ -370,7 +370,7 @@ fn push_char(out: &mut Vec<LikeToken>, c: char, fold: bool) {
 fn like(text: &str, pattern: &str, fold: bool) -> bool {
     let tokens = like_tokens(pattern, fold);
     let chars: Vec<char> = if fold {
-        text.chars().flat_map(char::to_lowercase).collect()
+        text.chars().map(crate::cli_reads::pg_text::lower_char).collect()
     } else {
         text.chars().collect()
     };
