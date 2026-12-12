@@ -21,6 +21,7 @@ import { transientDatabaseFailure, transientInterruption } from '../persistence/
 import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
+import { ReadDeadlineError, withReadDeadline } from '../read-deadline.ts';
 import { isRuleSlug } from '../rules/record.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
 
@@ -249,6 +250,14 @@ export function planningView(engine: BrainEngine, deadlineAt: number): BrainEngi
       Object.defineProperty(bounded, 'autocommitSql', { get: boundedSql });
       return (value as (...args: unknown[]) => unknown).bind(bounded);
     }
+    // holdingHome's writer-binding read is a typed member that runs on the engine's own connection (preparationRead), so it
+    // takes the deadline from withReadDeadline; one ended there rejects as the plan's other reads do (#6318).
+    if (key === 'getWorktreeBinding') return (...args: unknown[]) =>
+      withReadDeadline(deadlineAt, () => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)).catch((error: unknown) => {
+        if (error instanceof ReadDeadlineError) throw new PreparationDeadlineError('held_move_plan', null, error);
+        if (isStatementTimeout(error)) throw new PreparationDeadlineError('held_move_plan', error.code, error);
+        throw error;
+      });
     if (key === 'getConfig') return async (name: string) => {
       const held = await requestConfigValue(target, name);
       if (held !== undefined) return held;
