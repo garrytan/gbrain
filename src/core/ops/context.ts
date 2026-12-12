@@ -706,7 +706,9 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   if (ctx.sourceId === ALL_SOURCES) {
     if (!appliesHiddenCitationPolicy(ctx)) return {};
     // A --as preview spans its member's floor (the sources the member's key reads), never the brain; with no floor it
-    // fails closed on the literal, as a remote caller's does.
+    // fails closed on the literal, as a remote caller's does. The owner's preview has no floor to narrow to (the owner
+    // reads every source, as the owner's key and the trusted local caller do), so its `__all__` spans the brain.
+    if (previewing(ctx) && currentCallerAccess().owner) return {};
     return previewing(ctx) && ctx.localFederatedSourceIds?.length ? { sourceIds: [...ctx.localFederatedSourceIds] } : { sourceId: ctx.sourceId };
   }
   if (ctx.sourceId) return { sourceId: ctx.sourceId };
