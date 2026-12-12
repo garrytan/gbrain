@@ -7,8 +7,8 @@
  * Extracted here so all three share one regression point.
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { hostname } from 'os';
+import { existsSync, readFileSync, statSync } from 'fs';
+import { hostname, uptime } from 'os';
 import { processStartTime } from '../pglite-lock.ts';
 import { VERSION } from '../../version.ts';
 import { runtimeInstallRoot } from '../runtime-build.ts';
@@ -35,6 +35,7 @@ export function readSupervisorPid(pidFile: string): SupervisorPidStatus {
     if (Number.isNaN(parsed) || parsed <= 0) return { pid: null, running: false };
     const host = lines[2]?.trim();
     const recorded = host ? { host } : {};
+    if (pidFileFromEarlierBoot(pidFile)) return { pid: parsed, running: false, ...recorded };
     try {
       process.kill(parsed, 0);
       return { pid: parsed, running: true, ...recorded };
@@ -45,6 +46,21 @@ export function readSupervisorPid(pidFile: string): SupervisorPidStatus {
     }
   } catch {
     return { pid: null, running: false };
+  }
+}
+
+/**
+ * A PID file last written before this boot names no live supervisor. A reboot kills the supervisor before its exit
+ * listener removes the file (the worker drain alone takes up to 35 s), and after boot the pid is free for any
+ * process. Where the start time is unknown (every platform but Linux) that stranger otherwise reads as a live
+ * supervisor: each restart exits "already running" and `jobs supervisor stop` signals it. If a clock step
+ * misdates the file, the DB singleton lock still refuses a second supervisor.
+ */
+export function pidFileFromEarlierBoot(pidFile: string, now: number = Date.now(), uptimeSeconds: number = uptime()): boolean {
+  try {
+    return statSync(pidFile).mtimeMs < now - uptimeSeconds * 1000;
+  } catch {
+    return false;
   }
 }
 

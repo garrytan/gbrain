@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, rmSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, rmSync, utimesSync } from 'fs';
 import { spawn } from 'child_process';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -207,6 +207,18 @@ describe('MinionSupervisor', () => {
       }
       expect(isAlive).toBe(true);
       expect(existingPid).toBe(process.pid);
+    });
+
+    it('takes over a PID file from an earlier boot even when its pid is alive (recycled)', () => {
+      const sup = new MinionSupervisor({} as BrainEngine, { cliPath: '/bin/true', pidFile: TEST_PID_FILE });
+      const acquire = () => (sup as unknown as { acquirePidLock(): string }).acquirePidLock();
+
+      writeFileSync(TEST_PID_FILE, `${process.ppid}\n`);
+      expect(acquire()).toBe('held');
+
+      utimesSync(TEST_PID_FILE, 1, 1);
+      expect(acquire()).toBe('acquired');
+      expect(readFileSync(TEST_PID_FILE, 'utf8').split('\n')[0]).toBe(String(process.pid));
     });
   });
 

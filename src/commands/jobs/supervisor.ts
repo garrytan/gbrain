@@ -317,7 +317,8 @@ const STOP_WAIT_MS = 45_000;
  * a worker is live only when its pid is alive with the start time recorded at
  * spawn; a run with no `started` row on record is `unverified`, never
  * `drained`; and a PID file whose pid now belongs to a different process
- * (start time mismatch) is reported `stale_pid_file` without signaling it.
+ * (start time mismatch, or the file predates this boot) is reported
+ * `stale_pid_file` without signaling it.
  */
 async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: string, jsonMode: boolean): Promise<void> {
   const { existsSync, readFileSync } = await import('fs');
@@ -326,6 +327,7 @@ async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: stri
   const { supervisorLockId } = await import('../../core/minions/supervisor.ts');
   const { inspectLock } = await import('../../core/db-lock.ts');
   const { processStartTime } = await import('../../core/pglite-lock.ts');
+  const { pidFileFromEarlierBoot } = await import('../../core/minions/supervisor-pid.ts');
   const report = (payload: Record<string, unknown>, human: string, ok: boolean): never => {
     if (jsonMode) console.log(JSON.stringify(payload));
     else if (ok) console.log(human);
@@ -359,7 +361,7 @@ async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: stri
 
   const before = readSupervisorRun(supervisorPid, { supervisorStart: recordedStart });
   const supervisorStart = recordedStart ?? before.started?.supervisor_start;
-  if (isAlive(supervisorPid) && !sameProcess(supervisorPid, supervisorStart)) {
+  if (isAlive(supervisorPid) && (pidFileFromEarlierBoot(pidFile) || !sameProcess(supervisorPid, supervisorStart))) {
     report({ stopped: false, reason: 'stale_pid_file', supervisor_pid: supervisorPid, pid_file: pidFile },
       `PID file ${pidFile} names pid ${supervisorPid}, which now belongs to a different process; the supervisor is not running and nothing was signaled.`, true);
   }
