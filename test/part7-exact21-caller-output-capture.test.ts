@@ -155,6 +155,8 @@ test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argum
         if (text.includes('FROM fact_withdrawals')) return [{ '?column?': 1 }];
         return [];
       },
+      // The slug read of the facts this withdrawal expires is the typed member listWithdrawalSlugs now; master ran it as the raw DISTINCT COALESCE read this fake answered with no rows.
+      listWithdrawalSlugs: async () => [],
       expireFactsByWithdrawal: async (...args: unknown[]) => { typed.push(args); return []; },
     }),
   } as never;
@@ -190,6 +192,8 @@ test('expireBatch reaches lockApprovedFacts then expireApprovedFacts with the ma
     applyTransactionSettings: async () => {},
     // classifyPurgedPageFacts' candidate read: one evidenced row (a recorded page purge, no exclusions).
     executeRaw: async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }],
+    // The candidate read is the typed member listPurgedPageFactCandidates now; master ran it as a raw statement this fake answered with the same row.
+    listPurgedPageFactCandidates: async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }],
     lockApprovedFacts: async (...args: unknown[]) => { lock.push(args); },
     expireApprovedFacts: async (...args: unknown[]) => { expire.push(args); return [5]; },
   } as never;
@@ -207,6 +211,7 @@ test('clearBatch reaches replaceVersionChangeReasons with the master argument ve
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
     executeRaw: async () => [],
+    lockSourceRow: async () => {}, // the source lock is the typed member now (master ran SELECT ... FOR UPDATE through executeRaw)
     replaceVersionChangeReasons: async (...args: unknown[]) => { typed.push(args); return [9]; },
   } as never;
   const result = await clearBatch(tx, batch, [{ id: 9, text: 'leak' }]);
