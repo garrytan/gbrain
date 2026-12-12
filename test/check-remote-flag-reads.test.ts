@@ -365,7 +365,13 @@ describe('check-remote-flag-reads.ts', () => {
     expect(r.out).toContain(`the ceiling rose from 3 to 4 in commit ${raise}`);
     writeFileSync(join(root, BASELINE), baseline(4, raisedRows, 3).replace('# ceiling: 4', `# scope-change: ${raise}\n# ceiling: 4`));
     git(root, 'commit', '-qam', 'name the scope change');
-    expect(run(root).code).toBe(0);
+    // A sha named after the fact is forgeable (anyone can name any past rise), so only the one sha pinned in the script is honoured.
+    const named = run(root);
+    expect(named.code).toBe(1);
+    expect(named.out).toContain('not the one commit pinned in the script');
+    expect(named.out).toContain(`the ceiling rose from 3 to 4 in commit ${raise}`);
+    writeFileSync(join(root, BASELINE), baseline(4, raisedRows, 3));
+    git(root, 'commit', '-qam', 'unname it again');
     writeFileSync(join(root, BASELINE), baseline(4, raisedRows, 4).replace('# ceiling: 4', `# scope-change: ${raise}\n# ceiling: 4`));
     git(root, 'commit', '-qam', 'raise ops');
     const opsRaise = git(root, 'rev-parse', 'HEAD');
@@ -390,5 +396,247 @@ describe('check-remote-flag-reads.ts', () => {
     const b = run(bad);
     expect(b.code).toBe(1);
     expect(b.out).toContain('src/core/x.ts code is classed COMMENT but reads ctx.remote in code (lines 1)');
+  });
+
+  // ---- round 20: the ratchet could be bypassed through history, class swaps, scanner gaps and a forgeable marker ----
+
+  const SCRIPT = 'scripts/check-remote-flag-reads.ts';
+  const CORE = 'export function coreWrite(ctx: { remote?: boolean }) { return ctx.remote === false; }\n';
+  const RAISED_ROWS = `${CLEAN_ROWS}src/core/persistence-w.ts\tcoreWrite\t1\tWRITE-TRUST\tgates a write\n`;
+  const scannerStub = (version: number): string => `// stub of the scanner for history tests\nexport const SCANNER_VERSION = ${version};\n`;
+  const MARKER = '# scope-change: scanner=2 ceiling=3->4 the scanner now also reads core writes';
+  const withMarkers = (text: string, ...markers: string[]): string => text.replace('# ceiling: ', `${markers.join('\n')}\n# ceiling: `);
+
+  function repo(files: Record<string, string>): string {
+    const root = tree(files);
+    git(root, 'init', '-q', '-b', 'main'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'first');
+    return root;
+  }
+  function commitAll(root: string, message: string): string {
+    git(root, 'add', '-A'); git(root, 'commit', '-qm', message);
+    return git(root, 'rev-parse', 'HEAD');
+  }
+
+  test('deleting the allowlist in one commit and re-creating it with a higher ceiling and new rows in the next fails', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    expect(run(root).code).toBe(0);
+    git(root, 'rm', '-q', BASELINE);
+    const deleted = commitAll(root, 'delete the allowlist');
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), baseline(4, RAISED_ROWS, 3));
+    const recreated = commitAll(root, 're-create it, higher');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`commit ${deleted} deleted ${BASELINE}`);
+    expect(r.out).toContain(`the ceiling rose from 3 to 4 in commit ${recreated}`);
+    expect(r.out).toContain('a new row src/core/persistence-w.ts coreWrite (1)');
+  });
+
+  test('deleting the allowlist fails even when a later commit puts the same bytes back, and in the working tree', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    const original = readFileSync(join(root, BASELINE), 'utf8');
+    git(root, 'rm', '-q', BASELINE);
+    const deleted = commitAll(root, 'delete the allowlist');
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, BASELINE), original);
+    commitAll(root, 'put it back unchanged');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`commit ${deleted} deleted ${BASELINE}`);
+
+    const live = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    rmSync(join(live, BASELINE));
+    const w = run(live);
+    expect(w.code).toBe(1);
+    expect(w.out).toContain(`the working tree deleted ${BASELINE}`);
+  });
+
+  test('a row cannot change class: COMMENT to TRANSPORT at the same count fails, and so does any other change except classing an OPEN row', () => {
+    const quiet = '/** keyed on ctx.remote once */\nexport function documented(ctx: { remote?: boolean }) { return 1; }\n';
+    const live = 'export function documented(ctx: { remote?: boolean }) { return ctx.remote ? 1 : 2; }\n';
+    const root = repo({ 'src/core/x.ts': quiet, [BASELINE]: baseline(1, 'src/core/x.ts\tdocumented\t1\tCOMMENT\tprose\n', 0) });
+    expect(run(root).code).toBe(0);
+    writeFileSync(join(root, 'src/core/x.ts'), live);
+    writeFileSync(join(root, BASELINE), baseline(1, 'src/core/x.ts\tdocumented\t1\tTRANSPORT\treads the transport\n', 0));
+    const dirty = run(root);
+    expect(dirty.code).toBe(1);
+    expect(dirty.out).toContain('the row src/core/x.ts documented changed class from COMMENT to TRANSPORT in the working tree');
+    const swap = commitAll(root, 'swap a comment for a live read');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`the row src/core/x.ts documented changed class from COMMENT to TRANSPORT in commit ${swap}`);
+
+    const trust = repo({ 'src/core/x.ts': live, [BASELINE]: baseline(1, 'src/core/x.ts\tdocumented\t1\tWRITE-TRUST\tgates a write\n', 0) });
+    writeFileSync(join(trust, BASELINE), baseline(1, 'src/core/x.ts\tdocumented\t1\tTRANSPORT\treads the transport\n', 0));
+    const moved = commitAll(trust, 'reclassify');
+    const t = run(trust);
+    expect(t.code).toBe(1);
+    expect(t.out).toContain(`changed class from WRITE-TRUST to TRANSPORT in commit ${moved}`);
+
+    const open = repo({ 'src/core/x.ts': live, [BASELINE]: baseline(1, 'src/core/x.ts\tdocumented\t1\tOPEN\tTODO\n', 0) });
+    writeFileSync(join(open, BASELINE), baseline(1, 'src/core/x.ts\tdocumented\t1\tTRANSPORT\treads the transport\n', 0));
+    commitAll(open, 'class the open row');
+    const o = run(open);
+    expect(o.out).toContain('check-remote-flag-reads: ok');
+    expect(o.code).toBe(0);
+  });
+
+  test('a shallow clone fails closed: the history cannot be read, and the message says how to fetch it', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(root, 'src/core/ops/things.ts'), `${OPS}\n`);
+    commitAll(root, 'second');
+    const full = mkdtempSync(join(tmpdir(), 'gbrain-remote-flag-reads-clone-'));
+    const shallow = mkdtempSync(join(tmpdir(), 'gbrain-remote-flag-reads-clone-'));
+    dirs.push(full, shallow);
+    rmSync(full, { recursive: true }); rmSync(shallow, { recursive: true });
+    git(root, 'clone', '-q', `file://${root}`, full);
+    git(root, 'clone', '-q', '--depth', '1', `file://${root}`, shallow);
+    expect(git(shallow, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    const f = run(full);
+    expect(f.out).toContain('check-remote-flag-reads: ok');
+    expect(f.code).toBe(0);
+    const s = run(shallow);
+    expect(s.code).toBe(1);
+    expect(s.out).toContain('history cannot be read');
+    expect(s.out).toContain('shallow');
+    expect(s.out).toContain('git fetch --unshallow');
+    expect(s.out).toContain('fetch-depth: 0');
+  });
+
+  test('the scanner also counts ctx[\'remote\'], a computed destructured key, a .remote on a parameter typed as an operation context, and aliased or re-exported isRemoteCaller', () => {
+    const OC = "import type { OperationContext } from './ops/contract.ts';\n";
+    const root = tree({
+      'src/core/ops/things.ts': OPS,
+      'src/core/p1.ts': "export function bracket(ctx: { remote?: boolean }) { return ctx['remote']; }\n",
+      'src/core/p2.ts': 'export function doubleQuoted(ctx: any) { return ctx["remote"]; }\n',
+      'src/core/p3.ts': "export function optsBracket(opts: any) { return opts['remote']; }\n",
+      'src/core/p4.ts': "export function optionalBracket(ctx: any) { return ctx?.['remote']; }\n",
+      'src/core/p5.ts': "export function computed(ctx: any) { const { ['remote']: r } = ctx; return r; }\n",
+      'src/core/p6.ts': `${OC}export function typed(c: OperationContext) { return c.remote; }\n`,
+      'src/core/p7.ts': "import type { OperationContext as OC } from './ops/contract.ts';\nexport function aliasedType(context: OC) { return context?.remote; }\n",
+      'src/core/p8.ts': `${OC}type Ctx = Readonly<OperationContext>;\nexport const arrow = (x: Ctx) => x.remote;\n`,
+      'src/core/p9.ts': "export const other = {\n  name: 'other',\n  handler: async (c, p) => c.remote,\n};\n",
+      'src/core/p10.ts': "import { isRemoteCaller as irc } from './remote-caller.ts';\nexport function viaImport(ctx: unknown) { return irc(ctx); }\n",
+      'src/core/p11.ts': "import { isRemoteCaller } from './remote-caller.ts';\nexport { isRemoteCaller as callerIsRemote };\n",
+      'src/core/p12.ts': "import { callerIsRemote } from './p11.ts';\nexport function viaReexport(ctx: unknown) { return callerIsRemote(ctx); }\n",
+      'src/core/p13.ts': "export async function dynamic(ctx: unknown) { const { isRemoteCaller: q } = await import('./remote-caller.ts'); return q(ctx); }\n",
+      'src/core/p14.ts': "import { isRemoteCaller } from './remote-caller.ts';\nconst f = isRemoteCaller;\nexport function viaConst(ctx: unknown) { return f(ctx); }\n",
+      'src/core/n1.ts': "declare const git: (a: string, b: string[]) => string;\nexport const probe = git('r', ['remote']);\nexport function notAFlag(reader: { remote: boolean }, c: SomethingElse) { return reader.remote && c.remote; }\n",
+      [BASELINE]: baseline(3, CLEAN_ROWS),
+    });
+    const r = run(root);
+    expect(r.code).toBe(1);
+    for (const hit of [
+      'src/core/p1.ts:1 1 ctx.remote read(s) in bracket', 'src/core/p2.ts:1 1 ctx.remote read(s) in doubleQuoted',
+      'src/core/p3.ts:1 1 ctx.remote read(s) in optsBracket', 'src/core/p4.ts:1 1 ctx.remote read(s) in optionalBracket',
+      'src/core/p5.ts:1 1 ctx.remote read(s) in computed', 'src/core/p6.ts:2 1 ctx.remote read(s) in typed',
+      'src/core/p7.ts:2 1 ctx.remote read(s) in aliasedType', 'src/core/p8.ts:3 1 ctx.remote read(s) in arrow',
+      'src/core/p9.ts:3 1 ctx.remote read(s) in op:other',
+      'src/core/p10.ts:1 1 ctx.remote read(s) in <module>', 'src/core/p10.ts:2 1 ctx.remote read(s) in viaImport',
+      'src/core/p11.ts:2 1 ctx.remote read(s) in <module>', 'src/core/p12.ts:2 1 ctx.remote read(s) in viaReexport',
+      'src/core/p13.ts:1 2 ctx.remote read(s) in dynamic', 'src/core/p14.ts:2 1 ctx.remote read(s) in f', 'src/core/p14.ts:3 1 ctx.remote read(s) in viaConst',
+    ]) {
+      expect(r.out).toContain(`FAIL: ${hit}`);
+    }
+    expect(r.out).not.toContain('src/core/n1.ts');
+  });
+
+  test('a scope change survives a squash merge: a content marker with the exact ceiling, in a commit that also bumps the scanner version, authorizes the rise; ceiling-ops never rises', () => {
+    const files = { 'scripts/check-remote-flag-reads.ts': scannerStub(1), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) };
+    const widen = (root: string): void => {
+      writeFileSync(join(root, SCRIPT), scannerStub(2));
+      writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+      writeFileSync(join(root, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), MARKER));
+    };
+    const linear = repo(files);
+    widen(linear);
+    commitAll(linear, 'widen the scanner and raise the ceiling');
+    const l = run(linear);
+    expect(l.out).toContain('check-remote-flag-reads: ok');
+    expect(l.code).toBe(0);
+
+    const squashed = repo(files);
+    git(squashed, 'checkout', '-q', '-b', 'feature');
+    writeFileSync(join(squashed, SCRIPT), scannerStub(2));
+    commitAll(squashed, 'widen the scanner');
+    writeFileSync(join(squashed, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(squashed, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), MARKER));
+    commitAll(squashed, 'raise the ceiling');
+    git(squashed, 'checkout', '-q', 'main');
+    git(squashed, 'merge', '-q', '--squash', 'feature');
+    git(squashed, 'commit', '-qm', 'squash merge');
+    const s = run(squashed);
+    expect(s.out).toContain('check-remote-flag-reads: ok');
+    expect(s.code).toBe(0);
+
+    const ops = repo(files);
+    writeFileSync(join(ops, SCRIPT), scannerStub(2));
+    writeFileSync(join(ops, 'src/core/ops/more.ts'), CORE);
+    writeFileSync(join(ops, BASELINE), withMarkers(baseline(4, `${CLEAN_ROWS}src/core/ops/more.ts\tcoreWrite\t1\tWRITE-TRUST\tgates a write\n`, 4), MARKER));
+    const opsCommit = commitAll(ops, 'raise ops too');
+    const o = run(ops);
+    expect(o.code).toBe(1);
+    expect(o.out).toContain(`the ceiling-ops rose from 3 to 4 in commit ${opsCommit}`);
+  });
+
+  test('a scope-change marker cannot be forged: without a scanner bump, with other numbers, as a second marker, as a pinned-sha line, or edited or removed later', () => {
+    const files = { 'scripts/check-remote-flag-reads.ts': scannerStub(1), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) };
+    const raise = (root: string, markers: string[], ceiling = 4): void => {
+      writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+      writeFileSync(join(root, BASELINE), withMarkers(baseline(ceiling, RAISED_ROWS, 3), ...markers));
+    };
+
+    const noBump = repo(files);
+    raise(noBump, [MARKER]);
+    const nb = commitAll(noBump, 'marker without touching the scanner');
+    const a = run(noBump);
+    expect(a.code).toBe(1);
+    expect(a.out).toContain(`the scope-change marker added in commit ${nb} needs the scanner to be widened in the same commit`);
+    expect(a.out).toContain(`the ceiling rose from 3 to 4 in commit ${nb}`);
+
+    const sameVersion = repo(files);
+    writeFileSync(join(sameVersion, SCRIPT), `${scannerStub(1)}// a comment edit is not a widening\n`);
+    raise(sameVersion, [MARKER]);
+    commitAll(sameVersion, 'edit the script without bumping');
+    expect(run(sameVersion).out).toContain('needs the scanner to be widened in the same commit');
+
+    const wrong = repo(files);
+    writeFileSync(join(wrong, SCRIPT), scannerStub(2));
+    raise(wrong, ['# scope-change: scanner=2 ceiling=3->9 nine is plenty']);
+    const w = commitAll(wrong, 'marker names other numbers');
+    const b = run(wrong);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain('the scope-change marker says ceiling 3->9 but the ceiling went 3->4');
+    expect(b.out).toContain(`the ceiling rose from 3 to 4 in commit ${w}`);
+
+    const two = repo(files);
+    writeFileSync(join(two, SCRIPT), scannerStub(2));
+    raise(two, [MARKER, '# scope-change: scanner=2 ceiling=4->5 and one more']);
+    commitAll(two, 'two markers at once');
+    expect(run(two).out).toContain('more than one new scope-change marker');
+
+    const sha = repo(files);
+    raise(sha, []);
+    const raised = commitAll(sha, 'plain raise');
+    writeFileSync(join(sha, BASELINE), readFileSync(join(sha, BASELINE), 'utf8').replace('# ceiling: 4', `# scope-change: ${raised}\n# ceiling: 4`));
+    commitAll(sha, 'name it afterwards');
+    const c = run(sha);
+    expect(c.code).toBe(1);
+    expect(c.out).toContain('not the one commit pinned in the script');
+
+    const edited = repo(files);
+    writeFileSync(join(edited, SCRIPT), scannerStub(2));
+    raise(edited, [MARKER]);
+    commitAll(edited, 'the real scope change');
+    expect(run(edited).code).toBe(0);
+    writeFileSync(join(edited, BASELINE), readFileSync(join(edited, BASELINE), 'utf8').replace('ceiling=3->4', 'ceiling=3->40'));
+    const rewritten = commitAll(edited, 'edit the marker');
+    const e = run(edited);
+    expect(e.code).toBe(1);
+    expect(e.out).toContain(`a scope-change marker was edited or removed in commit ${rewritten}`);
+    writeFileSync(join(edited, BASELINE), readFileSync(join(edited, BASELINE), 'utf8').replace(/^# scope-change:.*\n/m, ''));
+    const removed = commitAll(edited, 'remove the marker');
+    expect(run(edited).out).toContain(`a scope-change marker was edited or removed in commit ${removed}`);
   });
 });

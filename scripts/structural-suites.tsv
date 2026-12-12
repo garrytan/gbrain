@@ -68,7 +68,7 @@ test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
 test/check-bootstrap-guards.test.ts	check-opencode-pin.sh	6	readFileSync
 test/check-bootstrap-guards.test.ts	verify + workflow wiring	5	readFileSync
-test/check-remote-flag-reads.test.ts	check-remote-flag-reads.ts	18	readFileSync
+test/check-remote-flag-reads.test.ts	check-remote-flag-reads.ts	25	readFileSync
 test/check-skill-refs.test.ts	check-skill-refs CLI-ref lane (#6197)	4	exec-scan
 test/check-skill-refs.test.ts	check-skill-refs on the shipped trees	1	exec-scan
 test/check-skill-refs.test.ts	check-skill-refs outside-root links (#6198)	3	exec-scan
