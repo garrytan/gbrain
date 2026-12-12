@@ -99,7 +99,11 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       # The mode proof, on each shard: without it, a run whose switches the preload stripped would pass while checking nothing.
       - name: The self-check is on (the store opens multi-user and compares a caller read)
+        # The same switches the parity step gets: the file's last test requires them to reach the process (kept past the preload).
         env:
+          GBRAIN_TEST_KEEP_AMBIENT_ENV: '1'
+          GBRAIN_RUST_MULTIUSER: '1'
+          GBRAIN_RUST_ACCESS_SELF_CHECK: '1'
           GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
         run: bun test --timeout=120000 test/rust-access-selfcheck-mode.serial.test.ts
       # Every parity file whose position in the sorted list, counted from 1, leaves shard - 1 when divided by 2.

@@ -19,6 +19,9 @@ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const SWITCHES = ['GBRAIN_RUST_MULTIUSER', 'GBRAIN_RUST_ACCESS_SELF_CHECK'] as const;
+// What this process was handed, read before the setup below clears it: the lane's own environment, as the parity files' processes get it.
+const AMBIENT: Record<string, string | undefined> = Object.fromEntries(SWITCHES.map(k => [k, process.env[k]]));
+const LANE_ENV = process.env.GBRAIN_TEST_KEEP_AMBIENT_ENV === '1';
 const saved: Record<string, string | undefined> = {};
 let engine: RustEngine;
 let dir: string;
@@ -53,6 +56,27 @@ describe('the access self-check mode', () => {
   });
 
   test('a brain reopened with the switches set is multi-user and checks every caller read', async () => {
+    await engine.disconnect();
+    await connect();
+    expect(engine.openStore('selfcheck-mode').multiuser).toBe(true);
+    const before = accessSelfCheckStats();
+    expect(await read()).toBe(false);
+    const after = accessSelfCheckStats();
+    expect(after.compared).toBeGreaterThan(before.compared);
+    expect(after.refused).toBe(before.refused);
+  });
+
+  // The parity files run in processes started like this one by the lane (the workflow gives this file the same environment as the
+  // parity step). The two tests above set the switches themselves, so on their own they pass even when the lane's switches never
+  // reach a test process (the preload strips them unless GBRAIN_TEST_KEEP_AMBIENT_ENV=1). This one uses only what the process was given.
+  test('the lane\'s ambient switches reach this process (kept past the preload), and a brain opened under them is multi-user and checks a caller read', async () => {
+    if (!LANE_ENV) {
+      // Outside the lane the preload clears the switches: a run that only sets variables must not read as multi-user.
+      expect(AMBIENT).toEqual({ GBRAIN_RUST_MULTIUSER: undefined, GBRAIN_RUST_ACCESS_SELF_CHECK: undefined });
+      return;
+    }
+    expect(AMBIENT).toEqual({ GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_ACCESS_SELF_CHECK: '1' });
+    for (const k of SWITCHES) process.env[k] = AMBIENT[k]!;
     await engine.disconnect();
     await connect();
     expect(engine.openStore('selfcheck-mode').multiuser).toBe(true);
