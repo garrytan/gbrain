@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../../core/config.ts';
 import { resolveServeGbrainCommand } from '../../core/serve-service.ts';
 import type { ServiceDefinition } from '../../core/engine-swap/plan.ts';
-import { swapRefusal } from '../../core/engine-swap/refusals.ts';
+import { SWAP_RECOVERY, swapRefusal } from '../../core/engine-swap/refusals.ts';
 import { swapSourceKind, type SwapSourceKind } from '../../core/engine-swap/source.ts';
 import { brainIdentity } from '../../shadow/state.ts';
 import type { OperationError } from '../../core/ops/contract.ts';
@@ -64,12 +64,24 @@ function sourceIdentity(config: GBrainConfig): string | null {
   return id ? `${id.engine}:${id.identity}` : null;
 }
 
+/** Where the approved brain lives, for the refusal text and the keys to restore: never a user name or password. */
+function approvedBrainLabel(config: GBrainConfig): { where: string; keys: string } {
+  const id = brainIdentity(toEngineConfig(config));
+  if (id?.engine === 'postgres') return { where: `the Postgres database ${id.identity.replace(/^postgres:\/\/[^@/]*@/, '').replace(/^postgres:\/\//, '')}`, keys: 'database_url' };
+  return { where: id ? `the PGLite brain at ${id.identity.replace(/^pglite:/, '')}` : 'the approved brain', keys: 'engine and database_path' };
+}
+
 /** `brain_in_use` when the config file no longer names the brain the run verified (an operator repointed it mid-run). */
 export function configuredSourceRefusal(approved: GBrainConfig, file: GBrainConfig | null = loadConfigFileOnly()): OperationError | null {
   const expected = sourceIdentity(approved);
   if (file && expected !== null && sourceIdentity(file) === expected) return null;
-  return swapRefusal('brain_in_use', 'the configured brain changed while this run verified the brain it approved.',
-    'The switch would have published this run\'s Rust store over another brain\'s route, so nothing was switched and the config is as it was. The approved brain stays fenced: put its configuration back and run --resume, or leave it fenced and read gbrain engine swap --status.');
+  const brain = approvedBrainLabel(approved);
+  const why = 'The switch would have published this run\'s Rust store over another brain\'s route, so nothing was switched and the config is as it was. The approved brain stays fenced: put its configuration back and run --resume, or leave it fenced and read gbrain engine swap --status.';
+  return swapRefusal('brain_in_use',
+    `the configured brain changed while this run verified the brain it approved (${brain.where}). Restore ${brain.keys} in the gbrain config to that brain, then run gbrain engine swap --to rust --resume.`, why,
+    { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume'], consent: [], actor: 'user', requires_exclusive: false, docs: SWAP_RECOVERY.brain_in_use.anchor,
+      verify: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--status', '--json'] },
+      why: 'The configured brain is not the one this run approved and verified; the approved brain stays fenced until the config names it again.' });
 }
 
 /**

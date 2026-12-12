@@ -16,6 +16,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { opError } from '../src/core/ops/contract.ts';
+import { configuredSourceRefusal } from '../src/commands/engine-swap-world/route.ts';
 import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { brainRefFor, READINESS_POLICY, type ReadinessPolicy } from '../src/core/engine-swap/policy.ts';
 import { readinessReadyFor, noSeedGaps } from './helpers/swap-ready-status.ts';
@@ -218,5 +219,46 @@ describe('the readiness policy (criterion 1 minimum shadow duration)', () => {
     const p = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { ...lag, policy: { ...READINESS_POLICY, shadow_min: { kind: 'not_required' }, approved_by: 'test' } })).stdout);
     expect(p.criteria[0].state).toBe('fail');
     expect(p.reason).toBe('follower_behind');
+  });
+});
+
+describe('the refusal when the configured brain changed during verification (brain_in_use)', () => {
+  const render = (e: unknown, json: boolean): string => {
+    const r = renderCliError(e, { json, command: 'engine swap', tty: false });
+    return json ? r.stdout! : r.stderr!;
+  };
+
+  test('a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume', () => {
+    const e = configuredSourceRefusal({ engine: 'pglite', database_path: '/brains/a/brain.pglite' } as never, { engine: 'pglite', database_path: '/brains/b/brain.pglite' } as never)!;
+    expect(e.code).toBe('engine_swap_refused');
+    expect(e.reason).toBe('brain_in_use');
+    expect(e.message).toContain('configured brain changed');
+    expect(e.message).toContain('/brains/a/brain.pglite');
+    expect(e.message).toContain('database_path');
+    expect(e.message).not.toContain('/brains/b/');
+    const human = render(e, false);
+    expect(human).toMatch(/^Fix: .*engine swap --to rust --resume/m);
+    expect(human).not.toContain('stops that process');
+    const json = JSON.parse(render(e, true));
+    expect(json.fix.argv ?? json.fix.command).toBeDefined();
+    expect(JSON.stringify(json.fix)).toContain('--resume');
+    expect(JSON.stringify(json.fix)).not.toContain('Another process');
+  });
+
+  test('a postgres brain: the message names host and database and never the user or password', () => {
+    const approved = { engine: 'postgres', database_url: 'postgresql://alice:s3cret@db.example.test:5432/brain_a' } as never;
+    const e = configuredSourceRefusal(approved, { engine: 'pglite', database_path: '/brains/b/brain.pglite' } as never)!;
+    expect(e.message).toContain('db.example.test:5432/brain_a');
+    expect(e.message).toContain('database_url');
+    for (const text of [e.message, render(e, false), render(e, true)]) {
+      expect(text).not.toContain('s3cret');
+      expect(text).not.toContain('alice');
+    }
+  });
+
+  test('the same brain, or no config file at all: same brain passes, a missing file refuses', () => {
+    const a = { engine: 'pglite', database_path: '/brains/a/brain.pglite' } as never;
+    expect(configuredSourceRefusal(a, { engine: 'pglite', database_path: '/brains/a/../a/brain.pglite', search: { keyword_statement_timeout_ms: 5 } } as never)).toBeNull();
+    expect(configuredSourceRefusal(a, null)?.reason).toBe('brain_in_use');
   });
 });
