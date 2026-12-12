@@ -7,6 +7,8 @@
 import { describe, expect, test } from 'bun:test';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { toAgentError, type Transport } from '../src/core/agent-output.ts';
+import { readReadableFileForUrl } from '../src/core/engine-sql/files-ops.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 
 const op = (name: string) => operations.find(o => o.name === name)!;
 
@@ -14,6 +16,10 @@ function engine(managed = false, rows: unknown[] = []) {
   return {
     kind: 'pglite',
     executeRaw: async (sql: string) => (/persistence_brain/.test(sql) ? [{ enabled: managed }] : rows),
+    // file_url reads the file row through this typed member now; it sends the same files read through this stub's executeRaw.
+    readReadableFileForUrl(this: { executeRaw: (sql: string, params?: unknown[]) => Promise<unknown[]> }, storagePath: string, excludePrivate: boolean) {
+      return readReadableFileForUrl(((sql: string, params?: unknown[]) => this.executeRaw(sql, params)) as EngineRawRead, storagePath, excludePrivate);
+    },
     getConfig: async () => null,
   } as unknown as OperationContext['engine'];
 }

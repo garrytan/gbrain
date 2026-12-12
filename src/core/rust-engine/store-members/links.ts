@@ -3,7 +3,7 @@ import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import type { LinkBatchInput } from '../../engine.ts';
 import { annotateTemporalRow, type LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
-import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -39,6 +39,9 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
     return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources, refresh }));
   };
 
+/** The fields of EdgeTemporalOpts (link-validity.ts) the store reads. */
+const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];
+
 /**
  * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies
  * to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f` and `t`,
@@ -46,9 +49,10 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  * store's refuses (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never
  * read by the link SQL, so they change nothing here either. A temporal read returns each row's relationship columns
  * (`temporalLinkJoinSql` under the read's page policy), annotated here as `finishTemporal` of engine-sql/links.ts does.
- * The keyset page still refuses.
+ * The keyset page still refuses, and so does a temporal option with a field outside EdgeTemporalOpts (link-validity.ts).
  */
 async function linkScope(brain: StoreBrain, member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Promise<Record<string, unknown>> {
+  if (opts?.temporal && Object.entries(opts.temporal).some(([k, v]) => v !== undefined && !TEMPORAL_FIELDS.includes(k))) refuseMember(member, 'option temporal');
   const scope = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
   const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };

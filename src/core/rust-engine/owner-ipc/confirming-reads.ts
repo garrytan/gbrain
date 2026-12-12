@@ -643,6 +643,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deletePurgeWriteGateReceipts: 'getPage for the affected source and slug; do not repeat an unknown write',
   blankPurgeCoreEditNotices: 'getPage for the affected source and slug; do not repeat an unknown write',
   deletePurgedFacts: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deleteProbePageFacts: 'listFactsForPage for each probe slug in that source; repeating the delete is safe',
   deletePurgedChunks: 'getPage for the affected source and slug; do not repeat an unknown write',
   updatePageBodyForPurge: 'getPage for the affected source and slug; do not repeat an unknown write',
 

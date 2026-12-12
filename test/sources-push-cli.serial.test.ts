@@ -25,6 +25,8 @@ import { runSources } from '../src/commands/sources.ts';
 import { acquirePushLock, resolveWorkspaceRoot, PUSH_STREAM_SCAN_MAX_BYTES } from '../src/core/workspace-push.ts';
 import { SCAN_ALLOW_FILENAME, patternSince } from '../src/core/secret-scan.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { getSource as readSourceRow } from '../src/core/engine-sql/sources.ts';
+import type { RawQuery } from '../src/core/engine-sql/executor.ts';
 import { PROVIDER_KEY_SHAPES } from './helpers/provider-keys.ts';
 
 const T = 60_000; // explicit per-test timeout — bun ignores bunfig.toml's key
@@ -124,11 +126,14 @@ async function runPushCli(engine: BrainEngine, args: string[]): Promise<CliRun> 
 
 /** Engine stub whose executeRaw serves canned source rows (and records params). */
 function stubEngine(rows: Array<Record<string, unknown>>, calls: unknown[][] = []): BrainEngine {
+  const executeRaw = async (_sql: string, params?: unknown[]) => {
+    calls.push(params ?? []);
+    return rows;
+  };
   return {
-    executeRaw: async (_sql: string, params?: unknown[]) => {
-      calls.push(params ?? []);
-      return rows;
-    },
+    executeRaw,
+    // The push reads the row through getSource now; it runs the same single-row read through the stub's executeRaw.
+    getSource: (id: string) => readSourceRow({ executeRaw } as unknown as RawQuery, id),
   } as unknown as BrainEngine;
 }
 

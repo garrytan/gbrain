@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1492/1678
+# covered: 1493/1679
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -230,7 +230,7 @@
 # journal_group_direct: 3/3
 # persistence_upkeep_direct: 1/1
 # belief_purge_ledger_direct: 14/14
-# fact_purge_writes: 12/12
+# fact_purge_writes: 13/13
 # journal_receipt_reads: 6/6
 # sync_hold_checkpoint_store: 18/18
 # named_sync_statements: 1/1
@@ -570,7 +570,7 @@ readAdmittedPageRefs	pages_p8_82	yes	1	no	yes	yes	serves
 readPageSynopses	pages_p8_82	yes	1	no	yes	yes	serves
 readSeedTitleSlugs	pages_p8_82	yes	2	no	yes	yes	serves
 listPageIdSlugs	pages_p8_82	yes	1	no	yes	yes	serves
-getFactsByIds	facts_p8_82	yes	1	no	yes	yes	serves
+getFactsByIds	facts_p8_82	yes	2	no	yes	yes	serves
 findLiveFactsByText	facts_p8_82	yes	2	no	yes	yes	serves
 hasTable	eval_harness_reads_p8_82	yes	1	no	yes	yes	serves
 hasColumn	eval_harness_reads_p8_82	yes	2	no	yes	yes	serves
@@ -1152,6 +1152,7 @@ deletePurgeWriteGateReceipts	fact_purge_writes	yes	1	no	yes	yes	serves
 blankPurgeCoreEditNotices	fact_purge_writes	yes	1	no	yes	yes	refuses:facts
 deletePurgedFacts	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgedChunks	fact_purge_writes	yes	1	no	yes	yes	serves
+deleteProbePageFacts	fact_purge_writes	yes	1	no	yes	yes	serves
 readWriteRequestProgress	journal_receipt_reads	yes	3	no	yes	yes	serves
 countOutstandingBySource	journal_receipt_reads	yes	3	no	yes	yes	serves
 listTopologyRecoveries	journal_receipt_reads	yes	2	no	yes	yes	serves
@@ -1662,9 +1663,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	69	yes	yes	yes	serves
-insertFacts	facts	yes	91	no	yes	yes	serves
+insertFacts	facts	yes	92	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	30	no	yes	yes	serves
+expireFact	facts	yes	31	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	3	no	yes	yes	serves

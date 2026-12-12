@@ -181,6 +181,7 @@ export const FACTS_MEMBERS = {
   deletePurgeWriteGateReceipts: 'facts',
   blankPurgeCoreEditNotices: 'facts',
   deletePurgedFacts: 'facts',
+  deleteProbePageFacts: 'facts',
   deletePurgedChunks: 'facts',
   listPagesForPurgeRewrite: 'facts',
   updatePageBodyForPurge: 'facts',

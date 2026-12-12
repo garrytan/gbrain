@@ -20,6 +20,7 @@ import { runImport } from '../src/commands/import.ts';
 import { loadSyncFailures } from '../src/core/sync-failure-ledger.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
 import { rustStandIn } from './helpers/rust-stand-in.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -59,8 +60,20 @@ async function runCaptured(view: BrainEngine) {
   return { stdout: lines.join('\n'), error, ledger, returned: out.r };
 }
 
+/**
+ * The Rust store now serves every member the import reaches (master refused writeTextProjectionSeal, a `chunks` member,
+ * inside each file's write), so the per-file write refuses here the way an unserved member does.
+ */
+function refusingFileWrite(view: BrainEngine): BrainEngine {
+  return new Proxy(view, { get(target, key) {
+    if (key === 'transaction') return async () => { throw capabilityMissing('chunks', 'writeTextProjectionSeal'); };
+    const value = (target as unknown as Record<PropertyKey, unknown>)[key];
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }) as unknown as BrainEngine;
+}
+
 test('a capability refusal on a file ends the import with that refusal, no partial result and no ledger row', async () => {
-  const { stdout, error, ledger } = await runCaptured(rustStandIn(engine));
+  const { stdout, error, ledger } = await runCaptured(refusingFileWrite(rustStandIn(engine)));
   expect(isEngineCapabilityRefusal(error), `rejected with ${String(error)}`).toBe(true);
   expect(ledger).toBe(0);
   expect(stdout).not.toContain('"status":"partial"');

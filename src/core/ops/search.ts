@@ -275,8 +275,7 @@ async function hasUnsealedPagesInScope(ctx: OperationContext, scope: SourceScope
   // The same page filters the search itself applied: a withheld page it could never return is not a gap.
   try {
     return await ctx.engine.hasUnsealedPages({ ...scope, excludePrivate, types: filters.types, excludeSlugPrefixes: filters.excludeSlugPrefixes });
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
+  } catch {
     return false;
   }
 }

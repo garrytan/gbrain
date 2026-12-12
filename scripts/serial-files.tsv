@@ -511,3 +511,5 @@ test/apply-migrations-orchestration-lock-rust.serial.test.ts	global-state	global
 test/apply-migrations-rust-smoke-stop.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts) that run the whole migration chain, including v0.11.0's synchronous gbrain jobs smoke child, on one on-disk Rust brain in a temp GBRAIN_HOME
 test/migrations-v0_14_0-engines.serial.test.ts	global-state	global-state: spawns one orchestrator child per engine on a temp GBRAIN_HOME (on-disk PGLite or Rust brain); the Postgres arm creates and drops an isolated database on the DATABASE_URL server
 test/migrations-v0_28_0-engines.serial.test.ts	global-state	global-state: spawns one orchestrator child per engine on a temp GBRAIN_HOME (on-disk PGLite or Rust brain), twice per case; the Postgres arm creates and drops an isolated database on the DATABASE_URL server
+test/rust-init-db-only.serial.test.ts	global-state	global-state: runs real init CLI children across PGLite, Postgres and Rust homes
+test/rust-init-embedding-width.serial.test.ts	global-state	global-state: starts a local embedding server and real CLI children across all engine homes
