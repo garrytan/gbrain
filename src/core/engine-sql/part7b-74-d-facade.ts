@@ -5,6 +5,7 @@
 import type { SqlExecutor } from './executor.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { refuseAborted } from './abort-aware.ts';
+import { deadlineRead } from './deadline-read.ts';
 import { deleteOrphanedFenceHoldRow } from './fence-holds.ts';
 import * as repair from './part7b-74-d.ts';
 import type { OrphanedFenceHoldKey, UnwithdrawnFactRestore } from '../engine-members/part7b-74-d.ts';
@@ -19,7 +20,7 @@ export class Part7b74DSqlMembers {
   listLiveSlugSources(slug: string, sourceIds: readonly string[]) { return repair.listLiveSlugSources(this._part7b74dSql, slug, sourceIds); }
   listRetainedVersionBodies(pageId: number, limit: number) { return repair.listRetainedVersionBodies(this._part7b74dSql, pageId, limit); }
   readPageSourcePath(sourceId: string, slug: string) { return repair.readPageSourcePath(this._part7b74dSql, sourceId, slug); }
-  readPageInlineBody(pageId: number) { return repair.readPageInlineBody(this._part7b74dSql, pageId); }
+  readPageInlineBody(pageId: number) { return deadlineRead(this, () => this._part7b74dSql, exec => repair.readPageInlineBody(exec, pageId)); }
   restoreUnwithdrawnFact(restore: UnwithdrawnFactRestore) { return repair.restoreUnwithdrawnFact(this._part7b74dSql, restore); }
   deleteOrphanedFenceHoldRow(row: OrphanedFenceHoldKey) {
     const sql = this._part7b74dSql;

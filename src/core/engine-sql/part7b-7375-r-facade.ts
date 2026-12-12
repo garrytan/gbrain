@@ -3,6 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import { Part7b7375Base } from './part7b-7375-base.ts';
 import * as r from './part7b-7375-r.ts';
 import type { AttributionTable } from './part7b-7375-s.ts';
+import { deadlineRead } from './deadline-read.ts';
 
 export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   readRepairCursor(fingerprint: string) { return r.readRepairCursor(this._part7bSql, fingerprint); }
@@ -13,11 +14,11 @@ export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   listFactExtractionRequests(sourceIds: readonly string[], digests: readonly string[]) { return r.listFactExtractionRequests(this._part7bSql, sourceIds, digests); }
   readLivePageIdText(sourceId: string, slug: string) { return r.readLivePageIdText(this._part7bSql, sourceId, slug); }
   readFactsAbsorbRun(key: string) { return r.readFactsAbsorbRun(this._part7bSql, key); }
-  listLostCallerWrites(sourceIds: readonly string[], replayable: readonly string[]) { return r.listLostCallerWrites(this._part7bSql, sourceIds, replayable); }
-  countCompactedCallerRefusals(sourceIds: readonly string[], operations: readonly string[]) { return r.countCompactedCallerRefusals(this._part7bSql, sourceIds, operations); }
-  listCommittedSlugSpans(sourceIds: readonly string[], slugs: readonly string[], removals: readonly string[]) { return r.listCommittedSlugSpans(this._part7bSql, sourceIds, slugs, removals); }
-  listCommittedDigestSpans(sourceIds: readonly string[], slugs: readonly string[], digests: readonly string[]) { return r.listCommittedDigestSpans(this._part7bSql, sourceIds, slugs, digests); }
-  listRequestStatesByIds(requestIds: readonly string[]) { return r.listRequestStatesByIds(this._part7bSql, requestIds); }
+  listLostCallerWrites(sourceIds: readonly string[], replayable: readonly string[]) { return deadlineRead(this, () => this._part7bSql, exec => r.listLostCallerWrites(exec, sourceIds, replayable)); }
+  countCompactedCallerRefusals(sourceIds: readonly string[], operations: readonly string[]) { return deadlineRead(this, () => this._part7bSql, exec => r.countCompactedCallerRefusals(exec, sourceIds, operations)); }
+  listCommittedSlugSpans(sourceIds: readonly string[], slugs: readonly string[], removals: readonly string[]) { return deadlineRead(this, () => this._part7bSql, exec => r.listCommittedSlugSpans(exec, sourceIds, slugs, removals)); }
+  listCommittedDigestSpans(sourceIds: readonly string[], slugs: readonly string[], digests: readonly string[]) { return deadlineRead(this, () => this._part7bSql, exec => r.listCommittedDigestSpans(exec, sourceIds, slugs, digests)); }
+  listRequestStatesByIds(requestIds: readonly string[]) { return deadlineRead(this, () => this._part7bSql, exec => r.listRequestStatesByIds(exec, requestIds)); }
   readLivePageRevisionText(sourceId: string, slug: string) { return r.readLivePageRevisionText(this._part7bSql, sourceId, slug); }
   readWriteRequestRowByRequestId(requestId: string) { return r.readWriteRequestRowByRequestId(this._part7bSql, requestId); }
   listLaterRequestCounts(ids: readonly string[]) { return r.listLaterRequestCounts(this._part7bSql, ids); }
