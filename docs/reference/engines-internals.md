@@ -1174,10 +1174,13 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
   case that ends on a typed capability refusal that this member raised, for an option or input the case lists in its
   `declines` (`{ member, option }`, the option being the text in the refusal's parentheses): a refusal that another member
   raised, even one with the same capability, proves nothing for it, and neither does the served member's own capability
-  alone. A served member that a case declares in `methods` and that is neither credited nor refused is `unproven`. A
+  alone. The harness records every typed refusal that a call on the engine, or on a store handle the engine returned,
+  raises, whether it is thrown at once or later and whether or not the case catches it; a refusal that no recorded call
+  raised, which the case threw itself, is listed under `the case itself` and earns no member anything. A served member that a case declares in `methods` and that is neither credited nor refused is `unproven`. A
   `declines` entry that its case no longer raises fails the case. When every registered case of a file reaches the Rust
   arm, the file logs a `[rust arm proof]` line and fails if any served member is `unproven`. A run filtered to some
-  cases with `-t` skips this; a run with `GBRAIN_TEST_RUST_ADDON_REQUIRED=1` and no filter fails when the proof was skipped. A member the store does not serve needs
+  cases with `-t` skips this, and says so with `GBRAIN_TEST_RUST_FILTERED=1` (Bun hides `-t` from the test process, so the
+  command line cannot say it); a run with `GBRAIN_TEST_RUST_ADDON_REQUIRED=1` and without that variable fails when the proof was skipped. A member the store does not serve needs
   no proof. `test/rust-expected-divergence/search.tsv` holds no rows today.
 - **CLI parity** (`test/rust-cli-parity.serial.test.ts`, `test/rust-cli-parity-compare.ts`). Both brains are filled from
   `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, its reads are compared with a third
@@ -1190,7 +1193,8 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
   the engine does not serve, such as `executeRaw`, in `test/rust-cli-parity-unsupported-refusals.ts` (a command that is
   not listed for it fails, though the member is unsupported everywhere), and a member it serves, with the option, in
   `test/rust-cli-parity-option-refusals.ts`. A refusal that names no member, or that is not listed, fails, and so does an
-  entry of either list that no command raised any more. A
+  entry of either list that no command raised any more (judged once every command case has run, in the describe's `afterAll`, so
+  the test order does not matter). A
   `no-engine` answer after setup chose the Rust engine fails. A command whose answer is neither `equal`, a
   typed refusal nor `no-engine` is `diverged` and fails: a different exit code or stdout, a different stderr when the
   command failed, or an untyped error the reference does not give. A command that fails the same way on both brains

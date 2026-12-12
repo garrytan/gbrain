@@ -21,6 +21,14 @@ function refusal(capability: string, member?: string, what?: string): Error {
 
 function tally(): RustTally { return { compared: 0, refused: 0, diverged: 0 }; }
 
+/** A case whose `member` call raises `error` through a recorded engine, the way a real member call does. */
+function raisedByMember<T>(member: string, error: Error | null, over: Partial<RustCase<T>> = {}): RustCase<T> {
+  const calls = new Set<string>();
+  const refusals: unknown[] = [];
+  const engine = recordingEngine({ [member]: async () => { if (error) throw error; return 'ok'; } } as never, calls, refusals) as unknown as Record<string, () => Promise<unknown>>;
+  return rustCase({ calls, refusals, run: () => engine[member]!() as Promise<T>, reference: { backend: 'pglite', value: 'ok' as T }, ...over });
+}
+
 function rustCase<T>(over: Partial<RustCase<T>> & { run: () => Promise<T> }): RustCase<T> {
   return {
     name: 'case', opts: { methods: [SERVED] as never }, calls: new Set([SERVED]), refusals: [],
@@ -50,10 +58,7 @@ describe('the Rust arm check', () => {
   test('ending on the typed refusal of a reached capability passes and is counted refused', async () => {
     const capability = rustMemberCapability(REFUSED)!;
     const t = tally();
-    await checkRustArm(rustCase({
-      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]),
-      run: async () => { throw refusal(capability); },
-    }), t);
+    await checkRustArm(raisedByMember(REFUSED, refusal(capability), { opts: { methods: [REFUSED] as never } }), t);
     expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
   });
 
@@ -79,9 +84,12 @@ describe('the Rust arm check', () => {
 
   describe('a served member that refuses its own capability', () => {
     const own = rustMemberCapability(SERVED)!;
-    const declined = (declines: unknown, error: Error | null, refusals: unknown[] = error ? [error] : []) => rustCase({
-      opts: { methods: [SERVED] as never, declines } as never, refusals,
-      run: async () => { if (error) throw error; return 'ok'; }, reference: { backend: 'pglite', value: 'ok' },
+    // The refusal is raised by a recorded call of the served member, as a real engine call raises it.
+    const declined = (declines: unknown, error: Error | null) => raisedByMember(SERVED, error, { opts: { methods: [SERVED] as never, declines } as never });
+    // The refusal is thrown by the case itself: no recorded call raised it.
+    const thrownByCase = (declines: unknown, error: Error) => rustCase({
+      opts: { methods: [SERVED] as never, declines } as never, refusals: [],
+      run: async () => { throw error; }, reference: { backend: 'pglite', value: 'ok' },
     });
 
     test('its own capability no longer excuses a refusal nobody listed (a served method that starts refusing must fail)', async () => {
@@ -105,10 +113,10 @@ describe('the Rust arm check', () => {
 
     test('a refusal from a member the store does not serve is excused by its own capability, as before', async () => {
       const t = tally();
-      await checkRustArm(rustCase({
-        opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED, REFUSED]),
-        run: async () => { throw refusal(rustMemberCapability(REFUSED)!, REFUSED); },
-      }), t);
+      const calls = new Set<string>([SERVED]);
+      const refusals: unknown[] = [];
+      const engine = recordingEngine({ [REFUSED]: async () => { throw refusal(rustMemberCapability(REFUSED)!, REFUSED); } } as never, calls, refusals) as unknown as Record<string, () => Promise<unknown>>;
+      await checkRustArm(rustCase({ opts: { methods: [SERVED, REFUSED] as never }, calls, refusals, run: () => engine[REFUSED]!() }), t);
       expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
     });
 
@@ -130,13 +138,20 @@ describe('the Rust arm check', () => {
     test('a refusal the case threw itself, or a member of a store the call handed out refused, must be listed too', async () => {
       const own_ = rustMemberCapability(SERVED)!;
       const thrown = Object.assign(refusal(own_), { detail: `member=a stop the case marks (why) capability=${own_} outcome=none written=nothing` });
-      await expect(checkRustArm(declined(undefined, thrown), tally())).rejects.toThrow('declines');
+      await expect(checkRustArm(thrownByCase(undefined, thrown), tally())).rejects.toThrow('declines');
       const t = tally();
-      await checkRustArm(declined([{ member: CASE_RAISED, option: 'a stop the case marks (why)' }], thrown), t);
+      await checkRustArm(thrownByCase([{ member: CASE_RAISED, option: 'a stop the case marks (why)' }], thrown), t);
       expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
-      const subStore = refusal(own_, 'nextScanSlug');
-      await expect(checkRustArm(declined(undefined, subStore), tally())).rejects.toThrow('declines');
-      await checkRustArm(declined([{ member: 'nextScanSlug', option: '(none)' }], subStore), t);
+      // A member of a store the call handed out: raised by a recorded handle call, it keeps the member it names.
+      const handed = () => {
+        const calls = new Set<string>(['persistenceUpkeepStore']);
+        const refusals: unknown[] = [];
+        const store = { nextScanSlug: async () => { throw refusal(rustMemberCapability('persistenceUpkeepStore')!, 'nextScanSlug'); } };
+        const engine = recordingEngine({ persistenceUpkeepStore: async () => store } as never, calls, refusals) as unknown as { persistenceUpkeepStore: () => Promise<typeof store> };
+        return (declines: unknown) => rustCase({ opts: { methods: [SERVED] as never, declines } as never, calls, refusals, run: async () => (await engine.persistenceUpkeepStore()).nextScanSlug() });
+      };
+      await expect(checkRustArm(handed()(undefined), tally())).rejects.toThrow('declines');
+      await checkRustArm(handed()([{ member: 'nextScanSlug', option: '(none)' }]), t);
       expect(t.refused).toBe(2);
     });
 

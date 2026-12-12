@@ -40,7 +40,7 @@ import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts'
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
-import { armHas, isCapabilityRefusal, missingCapability, refusalSource, type EngineCapability, type RefusalSource } from './arm-capabilities.ts';
+import { armHas, isAnyCapabilityRefusal, isCapabilityRefusal, missingCapability, refusalSource, type EngineCapability, type RefusalSource } from './arm-capabilities.ts';
 import { assertEveryServedMethodProven, proofSummary, skippedProofError, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
@@ -337,17 +337,57 @@ export const CASE_RAISED = 'the case itself';
 /** The member call that raised each typed refusal, for refusals whose own text names no member. */
 const raisedBy = new WeakMap<object, string>();
 
-/** The member and option a refusal is about: what it names, else the call that raised it with the refusal's description. */
+/**
+ * The member and option a refusal is about. A refusal no recorded call raised is the case's own (it threw it, or built it
+ * from an error it did not get from the engine): it is never credited to the member its text names, and must be listed
+ * under `CASE_RAISED`. A refusal a recorded call raised names what it names, else the call that raised it.
+ */
 function sourceOf(error: unknown, calls?: ReadonlySet<string>): RefusalSource | null {
   const named = refusalSource(error);
   const call = typeof error === 'object' && error !== null ? raisedBy.get(error) : undefined;
+  if (call === undefined) return isAnyCapabilityRefusal(error) ? { member: CASE_RAISED, option: named?.option ?? '(none)' } : null;
   // A refusal that names a member the case called itself, raised by another call, belongs to the call that raised it:
   // the member it names did not refuse, so it must not be credited as refused. (A member of a store the engine handed
   // out is not in `calls`, so a delegated store keeps the name its refusal carries.)
-  if (named !== null && named.member !== '' && !(call !== undefined && call !== named.member && calls?.has(named.member))) return named;
-  if (call !== undefined) return { member: call, option: named?.option ?? '(none)' };
-  // A refusal no engine call raised, which the case threw itself to mark a stop it cannot reach: it must be listed under this name.
-  return named === null ? null : { member: CASE_RAISED, option: named.option };
+  if (named !== null && named.member !== '' && !(call !== named.member && calls?.has(named.member))) return named;
+  return { member: call, option: named?.option ?? '(none)' };
+}
+
+/** Keep a typed refusal a recorded call raised: any form of it, thrown at once or later, whether or not the case catches it. */
+function noteRefusal(error: unknown, origin: string, refusals: unknown[]): void {
+  if (typeof error !== 'object' || error === null || !isAnyCapabilityRefusal(error)) return;
+  if (!refusals.includes(error)) refusals.push(error);
+  if (!raisedBy.has(error)) raisedBy.set(error, origin);
+}
+
+/** The members that hand out a store: what they return is recorded too, but its calls are not members of the engine. */
+const HANDLE_MEMBER = /Store$|^openStore$/;
+
+/**
+ * Wrap what an engine member handed out (a store handle, or `openStore`'s `{ brain }`) so a refusal raised by one of its
+ * methods is kept, thrown at once or later, with that method as its origin. Its calls are not added to the case's `calls`.
+ */
+function recordHandle<V>(value: V, refusals: unknown[], depth = 0): V {
+  if (typeof value !== 'object' || value === null) return value;
+  return new Proxy(value as object, {
+    get(target, prop, receiver) {
+      const member = Reflect.get(target, prop, receiver);
+      if (typeof prop !== 'string') return member;
+      if (typeof member === 'object' && member !== null && prop === 'brain' && depth < 1) return recordHandle(member, refusals, depth + 1);
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]) => {
+        let result: unknown;
+        try {
+          result = (member as (...a: unknown[]) => unknown).apply(target, args);
+        } catch (error) {
+          noteRefusal(error, prop, refusals);
+          throw error;
+        }
+        if (result instanceof Promise) return result.catch((error: unknown) => { noteRefusal(error, prop, refusals); throw error; });
+        return result;
+      };
+    },
+  }) as V;
 }
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
@@ -359,20 +399,25 @@ export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusal
       return (...args: unknown[]) => {
         calls.add(prop);
         // The transaction handle is an engine too: record the calls made on it.
+        let entered = false;
         if (prop === 'transaction' && typeof args[0] === 'function') {
           const fn = args[0] as (tx: BrainEngine) => unknown;
-          args = [(tx: BrainEngine) => fn(recordingEngine(tx, calls, refusals)), ...args.slice(1)];
+          args = [(tx: BrainEngine) => { entered = true; return fn(recordingEngine(tx, calls, refusals)); }, ...args.slice(1)];
         }
-        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
-        if (!(result instanceof Promise)) return result;
-        // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
-        return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
-            refusals.push(error);
-            if (typeof error === 'object' && !raisedBy.has(error as object)) raisedBy.set(error as object, prop);
-          }
+        // A refusal that comes out of a transaction callback was raised inside it (by a recorded call, or by the case); only
+        // a refusal of the transaction itself, before the callback ran, belongs to this call.
+        const keep = (error: unknown) => { if (!entered) noteRefusal(error, prop, refusals); };
+        let result: unknown;
+        try {
+          result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        } catch (error) {
+          keep(error);
           throw error;
-        });
+        }
+        const handed = (out: unknown) => (HANDLE_MEMBER.test(prop) ? recordHandle(out, refusals) : out);
+        if (!(result instanceof Promise)) return handed(result);
+        // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
+        return result.then(handed, (error: unknown) => { keep(error); throw error; });
       };
     },
   });
