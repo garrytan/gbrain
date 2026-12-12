@@ -201,9 +201,10 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   checkSettingSyntax(names);
   if (names.length === 0) return;
   const unsupported = unsupportedSetting('applyTransactionSettings', names);
-  const planner = names.map((name, index) => [name, (values[index] ?? '').toLowerCase()] as const).filter(([name]) => PLANNER_SETTINGS.has(name));
+  const planner = names.map((name, index) => [name, (values[index] ?? '').toLowerCase(), index] as const).filter(([name]) => PLANNER_SETTINGS.has(name));
   const refusedPlanner = planner.find(([name, value]) => !PLANNER_SETTINGS.get(name)!.values.has(value));
-  const plannerError = refusedPlanner && new Error(`invalid value for parameter "${refusedPlanner[0]}": "${values[names.indexOf(refusedPlanner[0])] ?? ''}"`);
+  // The refused pair's own value, not the first one given for the same name.
+  const plannerError = refusedPlanner && new Error(`invalid value for parameter "${refusedPlanner[0]}": "${values[refusedPlanner[2]] ?? ''}"`);
   const known = seen(this);
   const scope = this._txScope;
   // A refused planner value fails the statement, as the server's does: the transaction is aborted from this call on.
