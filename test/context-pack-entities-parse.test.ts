@@ -195,6 +195,18 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
     expect(wikiCsv.isError).toBe(false);
     expect(wikiCsv.body.entities).toEqual(['[[Alice Example]]', 'Acme Example']);
 
+    const numericWikiCsv = await callMcp('context_pack', {
+      entities: '[[2025]], Acme Example',
+    });
+    expect(numericWikiCsv.isError).toBe(false);
+    expect(numericWikiCsv.body.entities).toEqual(['[[2025]]', 'Acme Example']);
+
+    const quotedWikiCsv = await callMcp('context_pack', {
+      entities: "[['24 Budget]], Acme Example",
+    });
+    expect(quotedWikiCsv.isError).toBe(false);
+    expect(quotedWikiCsv.body.entities).toEqual(["[['24 Budget]]", 'Acme Example']);
+
     const quotedTag = await callMcp('context_pack', {
       entities: '["Q1"] Report',
     });
@@ -245,10 +257,14 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
       ' [ ',
       '[123]',
       '[123, null]',
+      `["[Draft] Q1",]`,
       `[123,"${sentinel}"`,
+      `[1e2,"${sentinel}",]`,
       `[null,"${sentinel}",]`,
       `[,"${sentinel}"]`,
       `[["${sentinel}"]`,
+      `[[["${sentinel}"]] `,
+      `[['${sentinel}', 'companies/acme-example']]`,
       '[[123]',
       '[[]',
       `["${sentinel}", null]`,
@@ -309,7 +325,13 @@ describe('context_pack entities: stringified JSON arrays vs native arrays and CS
     expect(parseOpArgs(op, ['--entities', "['24] Budget, Acme"])).toEqual({
       entities: "['24] Budget, Acme",
     });
-    for (const badCli of ['[{"slug":"people/alice-example"', '[null,"canary",]', '[123,"canary"', '[["canary"]', '[,"canary"]']) {
+    expect(parseOpArgs(op, ['--entities', '[[2025]], Acme Example'])).toEqual({
+      entities: '[[2025]], Acme Example',
+    });
+    expect(parseOpArgs(op, ['--entities', "[['24 Budget]], Acme Example"])).toEqual({
+      entities: "[['24 Budget]], Acme Example",
+    });
+    for (const badCli of ['[{"slug":"people/alice-example"', '["[Draft] Q1",]', '[null,"canary",]', '[123,"canary"', '[1e2,"canary",]', '[["canary"]', '[[["canary"]]', '[,"canary"]']) {
       expect(() => parseOpArgs(op, ['--entities', badCli]), badCli).toThrow(
         '--entities requires a comma-separated string or a JSON array of strings.',
       );

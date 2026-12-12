@@ -24,16 +24,41 @@ export type JsonStringArrayParse =
   | { kind: 'malformed' }
   | { kind: 'not_json_array' };
 
-const CLOSED_BRACKET_TAG_TITLE_RE = /^\[[^,\]]+\]\s+[^\s,\[\]]/;
-const MALFORMED_JSON_ARRAY_RE = /^\[\s*(?:["'{,]|(?:null|true|false|-?\d+(?:\.\d+)?)\s*,|\[\s*(?:["'{,]|(?:null|true|false|-?\d+(?:\.\d+)?)\s*[,\]])|\[\s*\])/;
+const WIKILINK_PREFIX_RE = /^\[\[[^\[\]"{},]+\]\](?:$|\s*,|\s+[^\s,\[\]])/;
+const MALFORMED_JSON_ARRAY_RE =
+  /^\[\s*(?:["'{,\[]|(?:null|true|false|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:[,\]\s]|$))/;
+
+/**
+ * True when `trimmed` starts with a single flat closed bracket tag followed by
+ * title text (e.g. `[Draft] Q1`, `["Q1"] Report`, `['24] Budget`, `[{TODO}] Fix`),
+ * skipping `]` characters inside balanced double-quoted strings so malformed
+ * JSON arrays like `["[Draft] Q1",]` are never misclassified as tag titles.
+ */
+function isClosedBracketTagTitle(trimmed: string): boolean {
+  let inDoubleQuote = false;
+  let escaped = false;
+  for (let i = 1; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inDoubleQuote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (ch === '"') inDoubleQuote = true;
+    else if (ch === ',' || ch === '[') return false;
+    else if (ch === ']') return i > 1 && /^\s+[^\s,\[\]]/.test(trimmed.slice(i + 1));
+  }
+  return false;
+}
 
 /**
  * Shared parser for parameters accepting `anyOf: [string[], string]` (CLI
  * `opStructuredValue` and MCP `parseEntityList`). Distinguishes valid JSON
  * string arrays (`'["a","b"]'`, `'[]'`), malformed or non-string JSON arrays
- * (`'["a"'`, `'[123]'`, `'[null,"a",]'`, `'[["a"]'`, `"['a']"`, `'['`), and
- * literal bracket-tag titles or wikilinks (`'[Draft] Q1, Acme'`,
- * `'["Q1"] Report'`, `"['24] Budget, Acme"`, `'[{TODO}] Fix'`, `'[[Wiki]]'`).
+ * (`'["a"'`, `'["[Draft] Q1",]'`, `'[1e2,"a",]'`, `'[[["a"]]'`, `"['a']"`, `'['`),
+ * and literal bracket-tag titles or wikilinks (`'[Draft] Q1, Acme'`,
+ * `'["Q1"] Report'`, `"['24] Budget, Acme"`, `'[[2025]], Acme'`).
  */
 export function parseJsonStringArray(text: string): JsonStringArrayParse {
   const trimmed = text.trim();
@@ -42,7 +67,9 @@ export function parseJsonStringArray(text: string): JsonStringArrayParse {
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    if (CLOSED_BRACKET_TAG_TITLE_RE.test(trimmed)) return { kind: 'not_json_array' };
+    if (WIKILINK_PREFIX_RE.test(trimmed) || isClosedBracketTagTitle(trimmed)) {
+      return { kind: 'not_json_array' };
+    }
     if (trimmed === '[' || MALFORMED_JSON_ARRAY_RE.test(trimmed)) return { kind: 'malformed' };
     return { kind: 'not_json_array' };
   }
