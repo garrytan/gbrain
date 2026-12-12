@@ -60,8 +60,9 @@ export const listFailedWriteRequests: Member<'listFailedWriteRequests'> = async 
 };
 
 /** The store keeps no `page_readers` column: it derives a page's readers from its frontmatter on every read (as deriveAccessReaders answers), so stored and named readers cannot differ: none. */
-export const listAccessReaderDrift: Member<'listAccessReaderDrift'> = async () => {
+export const listAccessReaderDrift: Member<'listAccessReaderDrift'> = async (brain, sourceIds) => {
   throwIfRequestAborted();
+  await storeCall({ member: 'listAccessReaderDrift' }, () => brain.pingStoreWith([...sourceIds], false));
   return [];
 };
 

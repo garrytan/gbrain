@@ -375,6 +375,19 @@ impl Brain {
         self.run(env, move |s| s.list_segmented_page_slugs(&source_id))
     }
 
+    /// `listSegmentedPageSlugs` over `[source, slug]` pairs: the pairs that name a live segmented page, in order.
+    #[napi]
+    pub fn list_segmented_page_pairs<'env>(
+        &self,
+        env: &'env Env,
+        pairs: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let pairs: Vec<(String, String)> = required(pairs, "listSegmentedPagePairs pairs")?;
+            s.list_segmented_page_pairs(&pairs)
+        })
+    }
+
     /// `listProvenAttributionTargets(table, sourceIds)`: resolves the ids of the `table` rows of
     /// the sources with no attribution that exactly one committed request proves, ascending.
     #[napi]

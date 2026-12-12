@@ -19,6 +19,11 @@
  * datastore path, never the datastore's own lock, so the holder's
  * orchestrators still open the datastore. The kernel releases it when the
  * holder dies, so a dead holder is taken over by the next runner.
+ *
+ * Rust: the same sibling-file kernel lock, keyed by the canonical store path.
+ * It never opens the engine: a runner that opened it would become the store's
+ * owner, and a `gbrain` child its orchestrator runs synchronously (v0.11.0's
+ * smoke) would then wait on an owner blocked in that spawn.
  */
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -198,6 +203,7 @@ export function migrationOrchestrationHeldHere(): boolean {
 export async function acquireMigrationOrchestrationLock(config: GBrainConfig): Promise<MigrationOrchestrationLock | null> {
   const lock = config.engine === 'pglite'
     ? config.database_path ? await acquirePglite(config.database_path) : { assertHeld: async () => {}, release: async () => {} }
+    : config.engine === 'rust' && config.database_path ? await acquirePglite(config.database_path)
     : await acquirePostgres(config);
   if (!lock) return null;
   heldHere++;
@@ -210,6 +216,9 @@ export async function readMigrationLockHolder(config: GBrainConfig): Promise<Mig
   try {
     if (config.engine === 'pglite') {
       return config.database_path ? readPgliteHolder(getPgliteMigrationLockPath(config.database_path)) : null;
+    }
+    if (config.engine === 'rust' && config.database_path) {
+      return readPgliteHolder(getPgliteMigrationLockPath(config.database_path));
     }
     const engine = await createEngine(toEngineConfig(config));
     await engine.connect(toEngineConfig(config));

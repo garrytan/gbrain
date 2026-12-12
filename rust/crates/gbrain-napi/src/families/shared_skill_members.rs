@@ -133,16 +133,16 @@ impl Brain {
         })
     }
 
-    /// `listSharedSkillFollowSources(allowed, sourceIds)`: `[{ id, incarnation }]`.
+    /// `listSharedSkillEnrollableSources(allowed, sourceIds)`: `[{ id, incarnation }]`.
     #[napi]
-    pub fn list_shared_skill_follow_sources<'env>(
+    pub fn list_shared_skill_enrollable_sources<'env>(
         &self,
         env: &'env Env,
         allowed: Option<Vec<String>>,
         source_ids: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.list_shared_skill_follow_sources(allowed.as_deref(), source_ids.as_deref())
+            s.list_shared_skill_enrollable_sources(allowed.as_deref(), source_ids.as_deref())
         })
     }
     /// `writeSharedSkillPolicy(write)`: resolves null.

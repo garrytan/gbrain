@@ -82,7 +82,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
   'readRetiredChunkVectors', 'readTextMentionPages',
   // part8-87
-  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
+  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillEnrollableSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
   'readSharedSkillMember', 'readSharedSkillRevision',
   // part8-84
@@ -303,6 +303,12 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readIdentitySiblingCandidates',
   'findExactSlug',
   'readRetirementHop',
+  'findExactBasenameCandidates',
+  'readLiveSlugs',
+  'readPrefixCandidates',
+  'readPrefixDirs',
+  'readPrefixTitleMatches',
+  'findFuzzyEntityCandidates',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',
@@ -430,6 +436,14 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
   'findTakeId', 'findLiveTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
+  // C1 carry reads: the trust, alias, fence, purge-probe, journal and topology reads a fresh brain's import, search,
+  // remember and recall reach. Each native call they make only reads the store (none reaches Store::write).
+  'ownerOnlyMarkTriggers', 'readCycleLocks', 'readPageAliasRows', 'readPageTitle', 'resolveCaseSensitiveAliases',
+  'getWorktreeBinding', 'hasExtractedEvents', 'listSharedSkillPackRoots', 'readWriteVisibilityProbe', 'listGuestSourceIds',
+  'hasUnsealedPages', 'readRowTrustRows', 'listStoredTimelineRowsOrdered', 'listHeldFenceCells', 'readFenceOverlayRows',
+  'listPurgeProbeItems', 'readSourcePurgeFlags', 'listLiveChunksByIds', 'readWriteRequestById', 'findTopologyChanges',
+  'hasNotifierCoverage', 'readCapacityForecastInputs', 'readSegmentedGateEvidence', 'hasBeliefEvents',
+  'listPageTrustTiersByKey', 'pageAwaitsRederive',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -681,6 +695,16 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
   'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
   'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
+  // C1 carry writes: purge tombstones, timeline row removal, the import seal and the persistence journal's claim,
+  // completion, counters, effects and publication store, which reach Store::write.
+  'removeTimelineRows', 'sealImportedPage', 'insertFactPurge', 'insertTakePurge', 'lockPersistenceCounters',
+  'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'completeEffectRow',
+  'publicationJournalStore',
+  // C1 carry members that change the engine's own transaction settings.
+  'declarePersistence', 'setWriteContext',
+  // C1 carry row-lock members: the store reads only, but a caller's FOR UPDATE / FOR SHARE expects to wait for an
+  // open writer, as lockAllSourceRows does, so they wait.
+  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

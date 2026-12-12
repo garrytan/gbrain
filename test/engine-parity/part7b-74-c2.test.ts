@@ -10,6 +10,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../../src/core/chunkers/recursive.ts';
 import { loadRepairBusySet, repairBusy } from '../../src/core/persistence/repair-busy.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -59,9 +60,14 @@ parityTest('readRepairBusyRows lists a source\'s open requests by admission and 
   expect(slugs(syncOnly)).toEqual(['notes/sync', 'notes/job', 'notes/rename', 'notes/kindless']); // 'managed_sync_%' treats each _ as any one character
   const excluded = await strict(backend, 'readRepairBusyRows', () => e.readRepairBusyRows('default', inc, { excludeIds: [plain['notes/plain']!.toUpperCase(), plain['notes/plain']!, id(99)], ignoreNonSyncQueued: false }));
   expect(slugs(excluded)).toEqual(['notes/sync', 'notes/job', 'notes/rename', 'notes/kindless']);
+  // `::uuid[]` reads the unhyphenated and braced spellings as the same id, and refuses text that is not a uuid with its 22P02 and message.
+  const spelled = await strict(backend, 'readRepairBusyRows', () => e.readRepairBusyRows('default', inc, { excludeIds: [plain['notes/plain']!.replaceAll('-', ''), `{${plain['notes/sync']!.toUpperCase()}}`] }));
+  expect(slugs(spelled)).toEqual(['notes/job', 'notes/rename', 'notes/kindless']);
+  const notUuid = await settleRejectionExact(() => e.readRepairBusyRows('default', inc, { excludeIds: [plain['notes/plain']!, 'nope'] }));
+  expect(notUuid).toEqual({ rejected: true, code: '22P02', message: 'invalid input syntax for type uuid: "nope"' });
   const other = await strict(backend, 'readRepairBusyRows', () => e.readRepairBusyRows('no-such-source', inc));
   expect(other).toEqual({ pending: [], cursors: [], held: [] }); // control: another source's busy set is empty
-  return { all, syncOnly: slugs(syncOnly), excluded: slugs(excluded), other };
+  return { all, syncOnly: slugs(syncOnly), excluded: slugs(excluded), spelled: slugs(spelled), notUuid, other };
 });
 
 parityTest('readRepairBusyRows reads the open sync cursors of one incarnation and the held paths only while a cursor is open', { methods: ['readRepairBusyRows'] }, async (e, backend) => {

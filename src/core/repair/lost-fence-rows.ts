@@ -107,7 +107,7 @@ export async function scanLostFenceRows(engine: BrainEngine, sourceIds: readonly
   const livePages = new Map<string, Promise<{ id: number } | undefined>>();
   const livePage = (sourceId: string, slug: string) => {
     const key = `${sourceId}\u0000${slug}`;
-    if (!livePages.has(key)) livePages.set(key, engine.readPageSnapshot(slug, { sourceId }).then(snap => snap && !snap.page.deleted_at ? { id: Number(snap.page.id) } : undefined));
+    if (!livePages.has(key)) livePages.set(key, engine.readLivePageIdText(sourceId, slug).then(id => id === null ? undefined : { id: Number(id) }));
     return livePages.get(key)!;
   };
   for (const r of retired) {

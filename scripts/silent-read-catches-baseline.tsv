@@ -728,7 +728,6 @@ src/core/brain-repo-durability.ts#resolveFilingRules	catch_empty	2
 src/core/brain-resolver.ts#brainRoutingArgs	catch_empty	1
 src/core/brain-resolver.ts#readDotfileWalk	catch_empty	1
 src/core/brain-score-recommendations.ts#computeRecommendations	catch_empty	1
-src/core/brain-writer.ts#listSources	capability_refusal_swallowed	1
 src/core/brainstorm/checkpoint.ts#gcStaleCheckpoints	catch_empty	1
 src/core/brainstorm/checkpoint.ts#listRuns	catch_empty	1
 src/core/brainstorm/orchestrator.ts#loadCalibrationContext	capability_refusal_swallowed	1
@@ -981,14 +980,9 @@ src/core/enrichment-service.ts#writeManagedEntities<anon@4>	capability_refusal_s
 src/core/entities/identity-decisions.ts#parseDecisionFile	catch_empty	1
 src/core/entities/resolve-on-save.ts#resolveExtractedEntitiesForSave	capability_refusal_swallowed	1
 src/core/entities/resolve.ts#entityReferenceCandidates	capability_refusal_swallowed	1
-src/core/entities/resolve.ts#findExactBasenameCandidates	capability_refusal_swallowed	1
 src/core/entities/resolve.ts#findExactBasenameCandidates	catch_empty	1
-src/core/entities/resolve.ts#findPrefixCandidates	capability_refusal_swallowed	1
 src/core/entities/resolve.ts#findPrefixCandidates	catch_empty	1
 src/core/entities/resolve.ts#resolveStrictEntityReference	capability_refusal_swallowed	1
-src/core/entities/resolve.ts#tryFuzzyMatch	capability_refusal_swallowed	1
-src/core/entities/resolve.ts#tryPrefixExpansion	capability_refusal_swallowed	1
-src/core/entities/resolve.ts#tryUnambiguousPrefixExpansion	capability_refusal_swallowed	1
 src/core/entities/resolve.ts#tryUnambiguousPrefixExpansion	catch_empty	1
 src/core/entity-identity.ts#identityIdsForPages	capability_refusal_swallowed	1
 src/core/entity-identity.ts#isIdentityUnionEnabled	catch_empty	1
@@ -1240,7 +1234,6 @@ src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
 src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1
-src/core/ops/get-page-projection.ts#pageTrustForRead	promise_catch_empty	1	audit contract-10, pages-13: a failed trust lookup becomes unknown/unrecorded, or "not found" under a trust floor
 src/core/ops/jobs.ts#emitNoWorkerNotice	capability_refusal_swallowed	1
 src/core/ops/jobs.ts#emitNoWorkerNotice	catch_empty	1
 src/core/ops/links.ts#hintScopedLinkMiss	capability_refusal_swallowed	1

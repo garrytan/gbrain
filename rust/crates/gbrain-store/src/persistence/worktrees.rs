@@ -1135,6 +1135,52 @@ impl Store {
         worktree_binding_in(&*self.read()?, source_id, host_id)
     }
 
+    /// `readContentReceiptBinding(sourceId)`: the six-table join of the content receipt read, from one snapshot:
+    /// the source and its incarnation, the brain id, the receipt's config row, the source's binding to that
+    /// incarnation, the worktree's owner host and manifest, and the owner host's binding path. Any missing
+    /// piece is no row.
+    pub fn read_content_receipt_binding(&self, source_id: &str) -> Result<Option<Value>> {
+        let read = self.read()?;
+        let Some(source) = read_source(&*read, source_id)? else {
+            return Ok(None);
+        };
+        let brain_id = self.brain_id();
+        if brain_id.is_empty() {
+            return Ok(None);
+        }
+        let incarnation = source.incarnation.to_lowercase();
+        let key = format!("shared_skills.content.v1.{source_id}.{incarnation}");
+        let Some(value) = read_config(&*read, &key)? else {
+            return Ok(None);
+        };
+        let Some(binding) = worktree_binding_in(&*read, source_id, None)? else {
+            return Ok(None);
+        };
+        let text = |field: &str| binding.get(field).and_then(Value::as_str);
+        let (Some(owner), Some(worktree)) = (text("owner_host_id"), text("worktree_id")) else {
+            return Ok(None);
+        };
+        if text("source_incarnation").map(str::to_lowercase).as_deref()
+            != Some(incarnation.as_str())
+        {
+            return Ok(None);
+        }
+        let Some(host) = host_binding_in(&*read, worktree, owner)? else {
+            return Ok(None);
+        };
+        let manifest = worktree_manifest_in(&*read, worktree)?.unwrap_or(Value::Null);
+        Ok(Some(json!({
+            "incarnation": incarnation,
+            "brain_id": brain_id,
+            "key": key,
+            "value": value,
+            "owner_host_id": owner,
+            "manifest": manifest,
+            "worktree_root": host.get("local_path").cloned().unwrap_or(Value::Null),
+            "relative_path": binding.get("relative_path").cloned().unwrap_or(Value::Null),
+        })))
+    }
+
     /// `isSourceClaimed(sourceId)`.
     pub fn is_source_claimed(&self, source_id: &str) -> Result<bool> {
         is_source_claimed_in(&*self.read()?, source_id)

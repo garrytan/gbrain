@@ -9,7 +9,7 @@
  *     reported instead of silent.
  *   - A failed page-cache mirror after a fence write is reported.
  *
- * Real PGLite; failures injected by wrapping executeRaw / refreshPageBody.
+ * Real PGLite; failures injected by wrapping the typed read members / refreshPageBody.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -43,16 +43,11 @@ beforeEach(async () => {
   await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [brainDir]);
 });
 
-/** An engine whose executeRaw throws for SQL matching `pattern`. */
-function failing(pattern: RegExp, error: Error): BrainEngine {
+/** The engine with one typed read member throwing `error` (the resolver's exact-slug and fuzzy lookups are typed members). */
+function failingMember(member: 'findExactSlug' | 'findFuzzyEntityCandidates', error: Error): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
-      if (prop === 'executeRaw') {
-        return async (sql: string, params?: unknown[]) => {
-          if (pattern.test(sql)) throw error;
-          return target.executeRaw(sql, params as never);
-        };
-      }
+      if (prop === member) return async () => { throw error; };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -66,14 +61,14 @@ const input = {
 
 describe('facts write-path failures (B-21)', () => {
   test('an exact-slug lookup error is not a fallback slug', async () => {
-    const broken = failing(/SELECT slug FROM pages WHERE source_id = \$1 AND slug = \$2/, new Error('connection reset'));
+    const broken = failingMember('findExactSlug', new Error('connection reset'));
     await expect(resolveEntitySlugWithSource(broken, 'default', 'people/alice-example')).rejects.toThrow('connection reset');
   });
 
   test('a fuzzy lookup error is not a fallback slug, but a missing pg_trgm still degrades', async () => {
-    const broken = failing(/similarity\(/, new Error('connection reset'));
+    const broken = failingMember('findFuzzyEntityCandidates', new Error('connection reset'));
     await expect(resolveEntitySlugWithSource(broken, 'default', 'Alice Example')).rejects.toThrow('connection reset');
-    const noTrgm = failing(/similarity\(/, Object.assign(new Error('function similarity(text, unknown) does not exist'), { code: '42883' }));
+    const noTrgm = failingMember('findFuzzyEntityCandidates', Object.assign(new Error('function similarity(text, unknown) does not exist'), { code: '42883' }));
     expect(await resolveEntitySlugWithSource(noTrgm, 'default', 'Alice Example'))
       .toEqual({ slug: 'alice-example', source: 'fallback_slugify' });
   });

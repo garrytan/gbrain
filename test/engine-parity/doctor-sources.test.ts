@@ -32,7 +32,9 @@ type Row = Record<string, unknown>;
 
 /**
  * Variants whose reference statement ends `ORDER BY id COLLATE "C"` (engine-sql/doctor-sources.ts): their rows are compared in the
- * order the engine answered, `LIMIT 2` included. Every other variant has no ORDER BY, so its rows are compared sorted by id.
+ * order the engine answered, `LIMIT 2` included. `brain_writer_live` ends `ORDER BY id` in the database's collation; this fixture's ids
+ * sort the same in C and en_US, so it is compared in order too (test/engine-parity/c1-carry-migrations.test.ts pins its en_US order).
+ * Every other variant has no ORDER BY, so its rows are compared sorted by id.
  */
 const ORDERED: ReadonlySet<DoctorSourceVariant> = new Set<DoctorSourceVariant>([
   'roots_live_ordered', 'relative_paths', 'pathless_live', 'paths_scoped', 'strict_git', 'google_connectors', 'guest_marked_ids',

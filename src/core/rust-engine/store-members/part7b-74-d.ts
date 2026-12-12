@@ -13,19 +13,16 @@
 import type { Part7b74DMembers } from '../../engine-members/part7b-74-d.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 
 type Member<K extends keyof Part7b74DMembers> = Part7b74DMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = async <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
 const whole = (member: string, id: number, what: string) => { if (!Number.isSafeInteger(id)) refuseMember(member, `${what} that is not an integer`); };
 
-/** The store lists a source's live segmented slugs; each pair that names one is answered, once per pair, as the join of the SQL answers it. */
+/** One native read answers every pair under one snapshot: the pairs that name a live segmented page, once per pair, in order. */
 export const listSegmentedPageSlugs: Member<'listSegmentedPageSlugs'> = (brain, pages) => guarded(async () => {
-  const segmented = new Map<string, Set<string>>();
-  for (const sourceId of new Set(pages.map(([sourceId]) => sourceId))) {
-    const slugs: string[] = await storeCall({ member: 'listSegmentedPageSlugs', sourceId }, () => brain.listSegmentedPageSlugs(sourceId));
-    segmented.set(sourceId, new Set(slugs));
-  }
-  return pages.filter(([sourceId, slug]) => segmented.get(sourceId)!.has(slug)).map(([sourceId, slug]) => ({ source_id: sourceId, slug }));
+  const rows: Array<[string, string]> = await storeCall({ member: 'listSegmentedPageSlugs' }, () => brain.listSegmentedPagePairs(pages.map(([sourceId, slug]) => [sourceId, slug])));
+  return rows.map(([sourceId, slug]) => ({ source_id: sourceId, slug }));
 });
 
 export const listLivePageIdsBySlugs: Member<'listLivePageIdsBySlugs'> = (brain, sourceIds, slugs) => guarded(async () => {
@@ -78,9 +75,10 @@ export const restoreUnwithdrawnFact: Member<'restoreUnwithdrawnFact'> = (brain, 
     superseded_by: bindText('a superseding fact id', p.superseded_by), consolidated_at: p.consolidated_at ?? null,
     consolidated_into: bindText('a consolidated-into fact id', p.consolidated_into),
   };
-  return storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
+  // A superseding id that names no fact is the foreign key's refusal (23503), as it is on the SQL engines.
+  return refusing('restoreUnwithdrawnFact', () => storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
     sourceId: restore.sourceId, slug: restore.slug, id, retiredAt: restore.retiredAt, preimage,
-  }));
+  })));
 });
 
 export const deleteOrphanedFenceHoldRow: Member<'deleteOrphanedFenceHoldRow'> = (brain, row) => guarded(async () => {

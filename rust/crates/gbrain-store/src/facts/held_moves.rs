@@ -15,10 +15,12 @@
 
 use super::privacy::holding_slug;
 use super::purge::fence_columns;
+use super::repair_home::{held_cutoff, seconds_of};
+use super::unwithdrawn_restore_write::pg_int;
 use super::{FactRecord, PrivacyPolicy, page_hidden, source_rows};
 use crate::Store;
 use crate::access_rules::{folder_rules, has_exact_prefix, pending_covers};
-use crate::env::{is_uuid, iso};
+use crate::env::is_uuid;
 use crate::error::{Result, StoreError};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
@@ -88,40 +90,6 @@ fn base_columns(r: &FactRecord) -> Map<String, Value> {
     row
 }
 
-/// The `days` text as the micros `($2 || ' days')::interval` is: an optionally signed decimal number. Another interval
-/// text is refused (the TypeScript member refuses it before it asks), and so is one too large for an interval.
-fn days_micros(days: &str) -> Result<i64> {
-    let bad = || {
-        StoreError::invalid(format!(
-            "listHeldFactRows: days {days:?} is not a plain number"
-        ))
-    };
-    let (negative, digits) = match days.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, days.strip_prefix('+').unwrap_or(days)),
-    };
-    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty()
-        || whole.len() > 6
-        || fraction.len() > 6
-        || !plain(whole)
-        || !plain(fraction)
-    {
-        return Err(bad());
-    }
-    let whole: i64 = whole.parse().map_err(|_| bad())?;
-    let fraction: i64 = if fraction.is_empty() {
-        0
-    } else {
-        // 86_400_000_000 micros a day, so each digit of the fraction is a whole number of micros at most six places deep.
-        let scale = 10_i64.pow(fraction.len() as u32);
-        fraction.parse::<i64>().map_err(|_| bad())? * (86_400_000_000 / scale)
-    };
-    let micros = whole * 86_400_000_000 + fraction;
-    Ok(if negative { -micros } else { micros })
-}
-
 /// `outcome->'held_versions_edited'->>'segmented_versions_not_edited'` as `::int`; 0 for none.
 fn edited_count(outcome: Option<&Value>) -> Result<i64> {
     let Some(Value::Object(held)) = outcome.and_then(|o| o.get("held_versions_edited")) else {
@@ -132,9 +100,7 @@ fn edited_count(outcome: Option<&Value>) -> Result<i64> {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     };
-    text.trim().parse::<i32>().map(i64::from).map_err(|_| {
-        StoreError::invalid(format!("invalid input syntax for type integer: \"{text}\""))
-    })
+    pg_int(&text, 32, "integer")
 }
 
 impl Store {
@@ -358,7 +324,7 @@ impl Store {
             "listHeldFactRows",
             &[("sourceId", &q.source_id), ("days", &q.days)],
         )?;
-        let cutoff = self.env.now_micros() - days_micros(&q.days)?;
+        let now = self.env.now_micros();
         let read = self.read()?;
         let mut rows = Vec::new();
         for r in source_rows(&*read, &q.source_id)? {
@@ -368,16 +334,23 @@ impl Store {
         }
         rows.sort_by(|a, b| (&a.entity_slug, a.id).cmp(&(&b.entity_slug, b.id)));
         let mut out = Vec::with_capacity(rows.len());
+        // The SQL casts `days` and subtracts it per row it produces, so a source with no held row answers an empty list
+        // whatever the text, and the first row is where a bad text fails.
+        let mut cutoff = None;
         for r in &rows {
+            let cutoff = match cutoff {
+                Some(cutoff) => cutoff,
+                None => *cutoff.insert(held_cutoff(now, &q.days)?),
+            };
             let mut row = base_columns(r);
             row.insert("page_exists".into(), json!(page_state(&*read, r)?.0));
             row.insert("from_slug".into(), json!(r.source_markdown_slug));
             // `to_char(... 'YYYY-MM-DD"T"HH24:MI:SS"Z"')` cuts the fraction of a second.
             row.insert(
                 "held_since".into(),
-                json!(format!("{}Z", &iso(r.created_at_us)[..19])),
+                json!(format!("{}Z", &seconds_of(r.created_at_us))),
             );
-            row.insert("old".into(), json!(r.created_at_us < cutoff));
+            row.insert("old".into(), json!(i128::from(r.created_at_us) < cutoff));
             out.push(Value::Object(row));
         }
         Ok(out)
@@ -411,19 +384,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{days_micros, edited_count};
+    use super::edited_count;
     use serde_json::json;
-
-    #[test]
-    fn days_are_the_interval_a_plain_number_names() {
-        assert_eq!(days_micros("30").unwrap(), 30 * 86_400_000_000);
-        assert_eq!(days_micros("1.5").unwrap(), 129_600_000_000);
-        assert_eq!(days_micros("-1").unwrap(), -86_400_000_000);
-        assert_eq!(days_micros("0").unwrap(), 0);
-        for bad in ["", "-", "1 hour", "1e2", "1.0000001", ".5", "1234567"] {
-            assert!(days_micros(bad).is_err(), "{bad}");
-        }
-    }
 
     #[test]
     fn the_edited_count_is_the_integer_the_outcome_names_and_zero_for_none() {
@@ -444,5 +406,37 @@ mod tests {
             n(json!({ "held_versions_edited": { "segmented_versions_not_edited": 3.5 } })).is_err()
         );
         assert!(n(json!({ "held_versions_edited": { "segmented_versions_not_edited": 3_000_000_000_i64 } })).is_err());
+    }
+
+    #[test]
+    fn the_edited_count_reads_the_spellings_and_refusals_of_int4in() {
+        let n = |text: &str| {
+            edited_count(Some(
+                &json!({ "held_versions_edited": { "segmented_versions_not_edited": text } }),
+            ))
+        };
+        for (text, want) in [
+            ("\u{b}1", 1),
+            ("1_000", 1000),
+            ("0x10", 16),
+            ("0o17", 15),
+            ("0b101", 5),
+            (" +7\t", 7),
+            ("-2147483648", -2147483648),
+        ] {
+            assert_eq!(n(text).unwrap(), want, "{text:?}");
+        }
+        let out = n("2147483648").unwrap_err();
+        assert_eq!(
+            out.message,
+            "value \"2147483648\" is out of range for type integer"
+        );
+        for bad in ["_1", "1__0", "0x", "1.5", "1 2"] {
+            let err = n(bad).unwrap_err();
+            assert_eq!(
+                err.message,
+                format!("invalid input syntax for type integer: \"{bad}\"")
+            );
+        }
     }
 }

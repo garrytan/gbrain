@@ -41,6 +41,7 @@ test/access-page-rule-fileless.test.ts
 test/access-qm-actor.test.ts
 test/access-raw-only-rules.test.ts
 test/access-read-log.test.ts
+test/access-restricted-fact-origin-binding-gst6589.test.ts
 test/access-room.test.ts
 test/access-rule-hints-owner-gst2128.test.ts
 test/access-rule-owner-gst2698.test.ts
@@ -185,9 +186,12 @@ test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-carry-journal.test.ts
+test/engine-parity/c1-carry-migrations.test.ts
 test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
+test/engine-parity/c1-carry-resolve.test.ts
+test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-journal-put-pages.test.ts
 test/engine-parity/c1-journal-remember.test.ts
@@ -377,6 +381,9 @@ test/engine-parity/part7b-74-c1.test.ts
 test/engine-parity/part7b-74-c2.test.ts
 test/engine-parity/part7b-74-d.test.ts
 test/engine-parity/part7b-76.test.ts
+test/engine-parity/part7b-integer-binds.test.ts
+test/engine-parity/part7b-review-a-pages.test.ts
+test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/part8-84-served.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
@@ -832,6 +839,7 @@ test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
+test/migrations-v0_14_0-engines.serial.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts

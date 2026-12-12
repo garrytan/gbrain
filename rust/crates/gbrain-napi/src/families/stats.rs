@@ -21,6 +21,18 @@ impl Brain {
         self.run(env, |s| s.ping_store())
     }
 
+    /// `pingStoreWith(texts, forUpdate)`: the liveness round trip of a member that reads nothing of its
+    /// own, refusing a NUL byte in `texts`, and with `forUpdate` a read-only transaction.
+    #[napi]
+    pub fn ping_store_with<'env>(
+        &self,
+        env: &'env Env,
+        texts: Vec<String>,
+        for_update: bool,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.ping_store_with(&texts, for_update))
+    }
+
     /// `getStats({ scope })`: resolves `BrainStats`.
     #[napi]
     pub fn get_stats<'env>(
