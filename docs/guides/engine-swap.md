@@ -217,7 +217,7 @@ The plan shows, before anything is written:
 - the two accepted losses with their counts: `page_version_collapse` (a page changed on Rust gets one new version on
   the old primary for all its Rust-side edits, saved before the copy overwrites the page) and `new_row_ids` (a page
   created on Rust gets a new row id; facts, takes and files keep theirs);
-- what a delete on Rust becomes: a page soft-deleted on Rust is soft-deleted on the old primary with the same `deleted_at` and the rest of its rows, so `restore_page` brings it
+- what a delete on Rust becomes: a page soft-deleted on Rust (including one that exists on Rust only as a soft delete) is soft-deleted on the old primary with the same `deleted_at` and the rest of its rows, so `restore_page` brings it
   back there; only a page that is absent on Rust, its soft-deleted form included (purged), is deleted from the old
   primary, and its versions go with it. No Rust read call returns the links of a soft-deleted page, so those links
   keep the state they had on the old primary;

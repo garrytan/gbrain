@@ -59,8 +59,14 @@ function keyed<K, V>(rust: Map<K, V>, primary: Map<K, V>, same: (a: V, b: V) => 
 const sameJson = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
 const sameFact = (a: FactImage, b: FactImage): boolean => canonical(a.row) === canonical(b.row) && embeddingsAgree(a.embedding, b.embedding);
 
+/** Every page of the brain, a soft-deleted one included: `listAllPageRefs` lists live pages only, `getAllSlugs` lists both. */
 async function pageRefs(engine: BrainEngine): Promise<PageRef[]> {
-  return (await engine.listAllPageRefs()).map(r => ({ slug: r.slug, source_id: r.source_id }));
+  const refs = new Map<string, PageRef>();
+  for (const r of await engine.listAllPageRefs()) refs.set(refKey(r), { slug: r.slug, source_id: r.source_id });
+  for (const source of await engine.listAllSources({ includeArchived: true })) {
+    for (const slug of await engine.getAllSlugs({ sourceId: source.id })) refs.set(refKey({ slug, source_id: source.id }), { slug, source_id: source.id });
+  }
+  return [...refs.values()];
 }
 
 /** Reads both engines and returns what differs. Read only. */
