@@ -90,12 +90,7 @@ fn check_key(op: &str, source_id: &str, client_id: &str, session_id: &str) -> Re
 
 /// `<text>::timestamptz` for the forms the callers pass (`Date#toISOString`, microsecond ISO).
 fn timestamp(op: &str, text: &str) -> Result<i64> {
-    parse_timestamptz(text, op).map_err(|_| {
-        StoreError::new(
-            INVALID_ARGUMENT,
-            format!("{op}: invalid input syntax for type timestamp with time zone: \"{text}\""),
-        )
-    })
+    parse_timestamptz(text, op)
 }
 
 /// A JavaScript number bound to a `bigint`: an integer in range, or refused.
