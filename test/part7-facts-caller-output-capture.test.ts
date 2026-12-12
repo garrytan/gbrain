@@ -44,9 +44,10 @@ function deletedFactsExpiryRecorder(typed?: unknown[]) {
   return {
     readLocalWriterRow: async () => ({ lane: 'cli', revoked_at: null, grant_ceiling: { sourceIds: ['*'], scopes: ['write'], operations: null, slugPrefixes: null } }),
     readPageSnapshot: async () => ({ revision: 'synthetic-deleted-revision', page: { id: 7, deleted_at: '2026-01-02T03:04:05.000Z' } }),
+    // The two reads master ran as raw SQL (the fence rows of the deleted page, then its stored body) are typed members now; same rows answer.
+    listExpirableFactIdsOfDeletedPage: async () => [{ id: 17 }],
+    readDeletedPageBody: async () => null,
     executeRaw: async (text: string) => {
-      if (text.startsWith('SELECT f.id FROM facts f')) return [{ id: 17 }];
-      if (text.startsWith('SELECT compiled_truth, timeline, body_storage')) return [];
       if (text.startsWith('SELECT ') && text.includes(' AS preimage FROM facts f')) return [{ preimage: { id: 17, row_num: 1, fact: 'synthetic retired fact', visibility: 'world' } }];
       if (text.startsWith('SELECT pg_advisory_xact_lock')) return [];
       if (text.startsWith('SELECT id, generation, input_pin')) return [{ id: 2, generation: 1, input_pin: null, input_size: null, locator: null }];
@@ -110,7 +111,7 @@ test('moveKeptRows freezes the immutable-master void result and reaches its type
 test('scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows', async () => {
   const row = { id: 71, entity_slug: 'people/example', dimension: null, page_exists: true, page_deleted: false };
   const typed: unknown[][] = [];
-  const engine = { scanUnfencedFactRows: async (...args: unknown[]) => { typed.push(args); return [row]; }, executeRaw: async () => [] } as never;
+  const engine = { scanUnfencedFactRows: async (...args: unknown[]) => { typed.push(args); return [row]; }, listHeldFactRows: async () => [], listFencedFactsOfMissingPages: async () => [], executeRaw: async () => [] } as never;
   const output = await factsHome.scanFactsHome(engine, 'synthetic-source');
   expect(output).toEqual({
     source_id: 'synthetic-source', strict: false, rows: [{ id: 71, entity_slug: 'people/example', group: 'entity_page_exists' }],
