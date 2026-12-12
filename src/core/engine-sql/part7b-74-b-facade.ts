@@ -4,6 +4,7 @@
  */
 import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
+import { deadlineRead } from './deadline-read.ts';
 import * as repair from './part7b-74-b.ts';
 import type { FactTextRestore, LabelFactArgs, LabelFactCountArgs } from '../engine-members/part7b-74-b.ts';
 
@@ -12,7 +13,7 @@ export class Part7b74BSqlMembers {
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
   protected get _part7b74bSql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
-  countLabelFacts(sourceIds: string[], cap: number, args: LabelFactCountArgs) { return repair.countLabelFacts(this._part7b74bSql, sourceIds, cap, args); }
+  countLabelFacts(sourceIds: string[], cap: number, args: LabelFactCountArgs) { return deadlineRead(this, () => this._part7b74bSql, exec => repair.countLabelFacts(exec, sourceIds, cap, args)); }
   listLabelFactCandidates(sourceIds: string[], slug: string | null, args: LabelFactArgs) { return repair.listLabelFactCandidates(this._part7b74bSql, sourceIds, slug, args); }
   listSegmentedLabelPages(sourceIds: string[], args: Omit<LabelFactArgs, 'labelLine'>) { return repair.listSegmentedLabelPages(this._part7b74bSql, sourceIds, args); }
   hasActiveAuditMarker(sourceId: string, slug: string, sources: readonly string[]) { return repair.hasActiveAuditMarker(this._part7b74bSql, sourceId, slug, sources); }
