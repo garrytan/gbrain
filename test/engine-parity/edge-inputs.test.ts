@@ -165,6 +165,20 @@ describe('engine parity: edge inputs', () => {
     );
   }
 
+  // An ordinary page-write refusal (an empty body over a stored one) is refused the same way on every arm, and the
+  // stored page is read back afterwards.
+  parityTest(
+    'page write refusal: an empty body over a stored page',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      await engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: 'kept body' }));
+      const written = await settle(() => engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: '' })));
+      if (typeof written === 'string') return written;
+      const read = await engine.getPage('notes/edge-refused');
+      return read && { title: units(read.title), body: units(read.compiled_truth) };
+    },
+  );
+
   // Known finding, pinned per arm: a text that STARTS with U+FEFF. PGLite (the reference arm) returns it without the
   // BOM, because its result decoder (a TextDecoder) drops a leading BOM when it reads text back; the stored bytes are
   // intact. Postgres and Rust return it unchanged, so Rust differs from the reference here. PGLite is not changed, so
