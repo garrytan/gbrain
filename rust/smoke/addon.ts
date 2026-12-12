@@ -118,6 +118,7 @@ export interface Brain {
   removeLink(from: string, to: string, options?: Record<string, any>): Promise<number>;
   getLinks(slug: string, options?: Record<string, any>): Promise<Array<Record<string, any>>>;
   getBacklinks(slug: string, options?: Record<string, any>): Promise<Array<Record<string, any>>>;
+  listPageLinksForFailback(slug: string, sourceId: string): Promise<Array<Record<string, any>>>;
   traverseGraph(slug: string, depth?: number, options?: Record<string, any>): Promise<Array<Record<string, any>>>;
   traversePaths(slug: string, options?: Record<string, any>): Promise<Array<Record<string, any>>>;
   traversePathsDetailed(

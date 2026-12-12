@@ -219,8 +219,8 @@ The plan shows, before anything is written:
   created on Rust gets a new row id; facts, takes and files keep theirs);
 - what a delete on Rust becomes: a page soft-deleted on Rust (including one that exists on Rust only as a soft delete) is soft-deleted on the old primary with the same `deleted_at` and the rest of its rows, so `restore_page` brings it
   back there; only a page that is absent on Rust, its soft-deleted form included (purged), is deleted from the old
-  primary, and its versions go with it. No Rust read call returns the links of a soft-deleted page, so those links
-  keep the state they had on the old primary;
+  primary, and its versions go with it. A soft-deleted page keeps the links it had on Rust, and a link to a page
+  soft-deleted on Rust is kept too, so restoring that page on the old primary brings the link back;
 - the closed list of what failback does not carry: every table of the old primary no Rust read call returns (its
   rows stay as they were at the swap) and every column of a carried table no read call returns;
 - the known limits: the shadow digests above; files with no page, which no Rust read call lists; and a fact's fence

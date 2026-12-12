@@ -312,6 +312,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readChatUsage',
   // Cut 9.1 carried member: get_write_attribution's row receipt read (parity: test/engine-parity/row-attribution.test.ts).
   'readRowAttribution',
+  // Cut 9 D1: engine-swap failback's link read of one page, soft-deleted endpoints included (parity: test/engine-parity/links.test.ts).
+  'listPageLinksForFailback',
   // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
   // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and
   // part7-repair33-master-sql; parity coverage is in part7-facts21 and part7-repair33.

@@ -70,6 +70,10 @@ export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]>
   return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
 };
 
+/** Local-only failback read: every link row of one page, soft-deleted page, far end and origin included. */
+export const listPageLinksForFailback: StoreMember<[slug: string, sourceId: string], Link[]> = (brain, slug, sourceId) =>
+  storeCall({ member: 'listPageLinksForFailback', slug }, () => brain.listPageLinksForFailback(slug, sourceId));
+
 export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
   const scope = await linkScope(brain, 'getBacklinks', opts);
   await refuseUnmodelledLineage(brain, 'getBacklinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });

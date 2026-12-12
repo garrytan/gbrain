@@ -72,6 +72,20 @@ impl Brain {
         })
     }
 
+    /// `listPageLinksForFailback(slug, sourceId)`: every `Link` of the page in link id order,
+    /// soft-deleted page, far end and origin included (engine-swap failback).
+    #[napi]
+    pub fn list_page_links_for_failback<'env>(
+        &self,
+        env: &'env Env,
+        slug: String,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_page_links_for_failback(&slug, &source_id)
+        })
+    }
+
     /// `getBacklinks(slug, { sourceId?, sourceIds? }?)`: `Link[]` in link id order.
     #[napi]
     pub fn get_backlinks<'env>(

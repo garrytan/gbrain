@@ -62,6 +62,7 @@ import * as embeddingCatalogImpl from '../engine-sql/embedding-catalog.ts';
 import * as contentSetupImpl from '../engine-sql/content-setup.ts';
 import * as aliasFanoutReadsImpl from '../engine-sql/alias-fanout-reads.ts';
 import * as writeAttributionImpl from '../engine-sql/write-attribution.ts';
+import * as linksFailbackImpl from '../engine-sql/links.ts';
 import type { RowAttributionTarget } from '../engine-sql/write-attribution.ts';
 import * as pageWindowChunks from '../engine-sql/page-window-chunks.ts';
 import * as slugSpellingsImpl from '../engine-sql/slug-spellings.ts';
@@ -203,6 +204,9 @@ export class PostgresFacadeMembers {
 
   findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }) {
     return this.engineRead(exec => aliasFanoutReadsImpl.findPagesByTitles(exec, titleNorms, sourceIds, types, opts));
+  }
+  listPageLinksForFailback(slug: string, sourceId: string) {
+    return this.engineRead(exec => linksFailbackImpl.listPageLinksForFailback(exec, slug, sourceId));
   }
   readRowAttribution(target: RowAttributionTarget) {
     return writeAttributionImpl.readRowAttribution(unscopedExecutor(this.engineSql, 'write attribution: get_write_attribution ran these unscoped through executeRaw'), target);

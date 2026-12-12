@@ -438,6 +438,27 @@ export async function getLinks(exec: ScopedRead, slug: string, opts?: LinkReadSc
       return finish(rows);
   }
 
+/**
+ * Every link row of one page for an engine-swap failback copy. Unlike getLinks
+ * it keeps rows whose from page, far end or origin is soft-deleted or marked,
+ * so the copy never drops a link the source engine still holds. Local only.
+ */
+export async function listPageLinksForFailback(exec: LegacyUnscopedRead, slug: string, sourceId: string): Promise<Link[]> {
+  return (await exec.run(sqlFragment`
+    SELECT f.slug as from_slug, f.source_id as from_source_id,
+           t.slug as to_slug, t.source_id as to_source_id,
+           l.link_type, l.context, l.link_source,
+           o.slug as origin_slug, o.source_id as origin_source_id,
+           l.origin_field
+    FROM links l
+    JOIN pages f ON f.id = l.from_page_id
+    JOIN pages t ON t.id = l.to_page_id
+    LEFT JOIN pages o ON o.id = l.origin_page_id
+    WHERE f.slug = ${slug} AND f.source_id = ${sourceId}
+    ORDER BY l.id
+  `)).rows as unknown as Link[];
+}
+
 
 export async function getBacklinks(exec: ScopedRead, slug: string, opts?: LinkReadScope): Promise<Link[]> {
     const privacy = opts?.excludePrivate ? `AND ${privatePagesFilterForCaller('f')} AND ${privatePagesFilterForCaller('t')} AND ${privateLinkOriginFilterForCaller('l')}` : '';

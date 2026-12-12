@@ -88,7 +88,7 @@ export const FAILBACK_CARRIED: Readonly<Record<string, { read: string; columns: 
       'chunker_version', 'embedding_signature', 'body_storage', 'body_bytes', 'truth_bytes', 'body_lines', 'body_generation', 'segment_count',
       'segmenter_version', 'body_flags', 'truth_lead', 'timeline_lead'] },
   tags: { read: 'getTags', columns: ['page_id', 'tag'], derived: ['id'] },
-  links: { read: 'getLinks', columns: ['from_page_id', 'to_page_id', 'link_type', 'context', 'link_source', 'origin_page_id', 'origin_field'], derived: ['id'] },
+  links: { read: 'listPageLinksForFailback', columns: ['from_page_id', 'to_page_id', 'link_type', 'context', 'link_source', 'origin_page_id', 'origin_field'], derived: ['id'] },
   timeline_entries: { read: 'getTimeline', columns: ['page_id', 'date', 'source', 'summary', 'detail'], derived: ['id'] },
   content_chunks: { read: 'getChunksWithEmbeddings', columns: ['page_id', ...CHUNK_FIELDS, 'embedding'],
     // The chunk projection's own bookkeeping, rebuilt when the old primary seals the page.
@@ -224,8 +224,9 @@ async function takesOf(engine: BrainEngine, pageId: number): Promise<Plain[]> {
 /**
  * One page and every dependent row, from read calls only. Null when the page is absent, its soft-deleted form included
  * (a purged page). A soft-deleted page is an image of its own: its page part carries `deleted_at` (only a deleted page has the
- * key, so a live page's image is the same as before), and the reads that hide a deleted page's rows are asked for them. No
- * read call returns the links of a soft-deleted page, so its `links` part is empty and never compared (`differingParts`).
+ * key, so a live page's image is the same as before), and the reads that hide a deleted page's rows are asked for them.
+ * Links come from `listPageLinksForFailback`, which keeps the links of a soft-deleted page and the links whose far end or
+ * origin is soft-deleted, so the copy never drops a link the Rust engine still holds.
  */
 export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<PageImage | null> {
   const scope = { sourceId: ref.source_id };
@@ -234,7 +235,7 @@ export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<
   const deleted = Boolean(page.deleted_at);
   const [tags, links, timeline, chunks, raw, files] = await Promise.all([
     engine.getTags(ref.slug, scope),
-    deleted ? Promise.resolve([]) : engine.getLinks(ref.slug, scope),
+    engine.listPageLinksForFailback(ref.slug, ref.source_id),
     engine.getTimeline(ref.slug, { ...scope, limit: 2_147_483_647 }),
     engine.getChunksWithEmbeddings(ref.slug, { ...scope, includeUnsealed: true }),
     engine.getRawData(ref.slug, undefined, { ...scope, includeDeleted: true }),
@@ -270,8 +271,7 @@ export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<
 export function differingParts(a: PageImage | null, b: PageImage | null): PagePart[] {
   if (!a || !b) return a || b ? [...PAGE_PARTS] : [];
   const segmented = isSegmented(a) || isSegmented(b);
-  const linksUnread = a.deleted || b.deleted;
-  const out = PAGE_PARTS.filter(p => !(p === 'links' && linksUnread) && (p === 'page' && segmented
+  const out = PAGE_PARTS.filter(p => (p === 'page' && segmented
     ? canonical(withoutBody(a.parts.page)) !== canonical(withoutBody(b.parts.page))
     : canonical(a.parts[p]) !== canonical(b.parts[p])));
   // Chunk projection freshness (sealed: the page's text projection is current) decides whether ordinary reads see its chunks, so

@@ -232,6 +232,7 @@ export const RUST_ENGINE_MEMBERS = {
   removeLinksByPagesAndSource: 'links',
   getLinks: 'links',
   getBacklinks: 'links',
+  listPageLinksForFailback: 'links',
   listLinkSources: 'links',
   rewriteLinks: 'links',
   getBacklinkCounts: 'links',

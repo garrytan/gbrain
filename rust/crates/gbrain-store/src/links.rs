@@ -844,6 +844,35 @@ impl Store {
         self.link_rows("getBacklinks", slug, scope, false)
     }
 
+    /// `listPageLinksForFailback(slug, sourceId)`: every link that leaves the page `(sourceId, slug)`,
+    /// in link id order and in `getLinks`' row shape. The page, the far end and the origin count
+    /// when soft-deleted or marked, so an engine-swap failback copy never drops a link the store
+    /// still holds. No page gives no rows.
+    pub fn list_page_links_for_failback(&self, slug: &str, source_id: &str) -> Result<Vec<Value>> {
+        no_nul(
+            "listPageLinksForFailback",
+            &[("slug", slug), ("sourceId", source_id)],
+        )?;
+        let read = self.read()?;
+        let Some(page) = read_page(&*read, source_id, slug)? else {
+            return Ok(Vec::new());
+        };
+        let mut heads = Heads::new(&*read).including_marked(true);
+        let Some(near) = heads.get(page.id)? else {
+            return Ok(Vec::new());
+        };
+        let mut links = out_links(&*read, page.id)?;
+        links.sort_by_key(|link| link.id);
+        let mut rows = Vec::with_capacity(links.len());
+        for link in links {
+            let Some(far) = heads.get(link.to_page_id)? else {
+                continue;
+            };
+            rows.push(link_row(&mut heads, &link, &near, &far)?);
+        }
+        Ok(rows)
+    }
+
     fn link_rows(
         &self,
         op: &str,

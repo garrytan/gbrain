@@ -210,8 +210,8 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
 }
 
 async function writeLinks(tx: BrainEngine, d: PageDiff): Promise<void> {
-  // No Rust read call returns the links of a soft-deleted page, so there is nothing to copy: its links stay as they were.
-  if (!d.rust || d.rust.deleted) return;
+  // The Rust image holds every link of the page, a soft-deleted page and soft-deleted far ends and origins included.
+  if (!d.rust) return;
   const pageId = await pageIdOn(tx, d.ref);
   await deleteLinksFromPage(tx, pageId);
   for (const l of d.rust.parts.links as Array<Record<string, string | null>>) {
@@ -251,7 +251,7 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
     await run(tx => writePage(tx, d));
     if (++done % 100 === 0) progress?.(`failback: ${done}/${diff.pages.length} pages written`);
   }
-  for (const d of diff.pages) if (d.rust && !d.rust.deleted && (!d.primary || d.parts.includes('links'))) await run(tx => writeLinks(tx, d));
+  for (const d of diff.pages) if (d.rust && (!d.primary || d.parts.includes('links'))) await run(tx => writeLinks(tx, d));
   for (const d of diff.pages) {
     if (!d.rust) continue;
     const p = d.rust.parts.page as Record<string, unknown>;

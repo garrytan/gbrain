@@ -4561,6 +4561,7 @@
         "listPageFenceFactCells": "none",
         "listPageGitEffectsForStrip": "none",
         "listPageLinkStreams": "none",
+        "listPageLinksForFailback": "none",
         "listPageMirrorFacts": "none",
         "listPageMirrorTakeHashes": "none",
         "listPageProseHits": "none",

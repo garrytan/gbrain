@@ -363,6 +363,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
   'listPageGitEffectsForStrip',
+  'listPageLinksForFailback',
   'readTopologyChangeDigest',
   'readBeliefTombstones',
   'readLatestVersionId', 'listPurgeVersionBodies',

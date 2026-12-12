@@ -36,6 +36,7 @@ import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
 import type { ExtractionLagCounts, ExtractionLagQuery } from '../engine-sql/entity-reads.ts';
 import type { ExtractionPendingRow } from '../engine-sql/cli-reads-ops.ts';
+import type { Link } from '../types.ts';
 
 export interface ReadStatementMembers {
   /** The text chunk a get_page window centers on, at the page's live generation. */
@@ -204,4 +205,10 @@ export interface ReadStatementMembers {
   readExtractionLagCounts(q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined>;
   /** The unverified auto-extracted pages waiting for review, newest first (`excludePrivate` adds the caller's page policy; SQL in engine-sql/cli-reads-ops.ts). */
   listExtractionPendingPages(opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }): Promise<ExtractionPendingRow[]>;
+  /**
+   * Every link row of the page `(sourceId, slug)` for an engine-swap failback copy, in getLinks' row shape and link
+   * order. Unlike getLinks it keeps rows whose page, far end or origin is soft-deleted or marked. Local only (SQL in
+   * engine-sql/links.ts).
+   */
+  listPageLinksForFailback(slug: string, sourceId: string): Promise<Link[]>;
 }
