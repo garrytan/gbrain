@@ -29,10 +29,13 @@ import { page, putPage } from './helpers/pinned-questions-fixture.ts';
 
 interface PlanNode {
   'Node Type': string;
+  'Join Type'?: string;
   'Relation Name'?: string;
+  Alias?: string;
   'Index Name'?: string;
   'Index Cond'?: string;
   'Total Cost'?: number;
+  'Actual Loops'?: number;
   Plans?: PlanNode[];
 }
 
@@ -172,7 +175,7 @@ for (const backend of testBackends()) describe(`namedEntity read-policy plan #11
 
   afterAll(async () => { await close?.(); }, 60_000);
 
-  test('0-match and <3-char queries skip the read-policy query completely', async () => {
+  test('<3-char queries skip SQL and 0-match queries execute 0 read-policy page probes in one statement', async () => {
     await withCallerAccess(REMOTE_OWNER_LINEAGE_ACCESS, async () => {
       const scope: PageReadScope = { sourceIds: SOURCES, excludePrivate: true };
 
@@ -183,31 +186,36 @@ for (const backend of testBackends()) describe(`namedEntity read-policy plan #11
       const missCap = captureEngine(engine);
       expect(await namedEntity(missCap.proxy, 'completely unmatched query xyzzy now', scope)).toBeNull();
       expect(missCap.statements).toHaveLength(1);
-      expect(missCap.statements[0]!.sql).not.toContain('gbrain_access_origin_hidden_for');
-      expect(missCap.statements[0]!.sql).not.toContain('read_source');
+
+      const missPlan = parseExplainJson(
+        await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${missCap.statements[0]!.sql}`, missCap.statements[0]!.params),
+      );
+      const outerPageScans = collectNodes(missPlan).filter(n => n['Relation Name'] === 'pages' && n.Alias === 'p');
+      expect(outerPageScans).toHaveLength(1);
+      expect(outerPageScans[0]!['Index Name']).toBe('pages_pkey');
+      expect(outerPageScans[0]!['Actual Loops']).toBe(0);
     });
   });
 
-  test('matched query probes pages strictly via pages_pkey inside LATERAL (never scans pages_source_slug_key or full pages)', async () => {
+  test('matched query probes pages p strictly via pages_pkey inside single-statement LATERAL (never scans pages_source_slug_key)', async () => {
     await withCallerAccess(REMOTE_OWNER_LINEAGE_ACCESS, async () => {
       const scope: PageReadScope = { sourceIds: SOURCES, excludePrivate: true };
       const cap = captureEngine(engine);
       const hit = await namedEntity(cap.proxy, 'What is acme-example building now?', scope);
       expect(hit?.slug).toBe('companies/acme-example');
+      expect(cap.statements).toHaveLength(1);
 
       const policyStmt = cap.statements.find(s => s.sql.includes('read_source') || s.sql.includes('gbrain_access_origin_hidden_for'));
       expect(policyStmt).toBeDefined();
 
       const assertKeyedPlan = (plan: PlanNode) => {
         const nodes = collectNodes(plan);
-        const pageScans = nodes.filter(n => n['Relation Name'] === 'pages');
-        expect(pageScans.length).toBeGreaterThan(0);
-        for (const scan of pageScans) {
-          expect(scan['Node Type']).not.toBe('Seq Scan');
-          expect(scan['Index Name']).not.toBe('pages_source_slug_key');
-          expect(scan['Index Name']).toBe('pages_pkey');
-        }
-        expect(nodes.some(n => n['Node Type'] === 'Merge Join')).toBe(false);
+        const outerPageScans = nodes.filter(n => n['Relation Name'] === 'pages' && n.Alias === 'p');
+        expect(outerPageScans).toHaveLength(1);
+        expect(outerPageScans[0]!['Node Type']).toBe('Index Scan');
+        expect(outerPageScans[0]!['Index Name']).toBe('pages_pkey');
+        expect(nodes.some(n => n['Index Name'] === 'pages_source_slug_key')).toBe(false);
+        expect(nodes.some(n => n['Node Type'] === 'Merge Join' || n['Join Type'] === 'Semi')).toBe(false);
       };
 
       const defaultPlan = parseExplainJson(

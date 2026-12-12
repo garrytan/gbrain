@@ -78,27 +78,25 @@ interface EntityCandidate { id: number; slug: string; title: string; type: strin
 export async function namedEntity(engine: BrainEngine, query: string, scope: PageReadScope): Promise<EntityCandidate | null> {
   const lowered = query.toLowerCase();
   if (lowered.length < 3) return null;
-  const scanParams: unknown[] = [lowered];
+  const params: unknown[] = [lowered];
+  const filter = pageReadFilter('p', scope, params, true);
   let sourceFilter = '';
   if (scope?.sourceIds?.length) {
-    scanParams.push(scope.sourceIds);
-    sourceFilter = ` AND source_id = ANY($${scanParams.length}::text[])`;
+    params.push(scope.sourceIds);
+    sourceFilter = ` AND source_id = ANY($${params.length}::text[])`;
   } else if (scope?.sourceId) {
-    scanParams.push(scope.sourceId);
-    sourceFilter = ` AND source_id = $${scanParams.length}`;
+    params.push(scope.sourceId);
+    sourceFilter = ` AND source_id = $${params.length}`;
   }
-  // Pre-scan candidate ids first so 0-match queries skip read-policy SQL and
-  // matched ids probe pages strictly via pages_pkey behind OFFSET 0.
-  const candidateIds = (await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0 AND deleted_at IS NULL${sourceFilter}`,
-    scanParams,
-  )).map(r => Number(r.id));
-  if (!candidateIds.length) return null;
-  const params: unknown[] = [candidateIds];
-  const filter = pageReadFilter('p', scope, params, true);
+  // Collect matching page IDs inside a single-statement ARRAY(...) InitPlan and
+  // probe pages strictly via pages_pkey behind OFFSET 0 so the planner never falls
+  // back to scanning pages_source_slug_key across all pages or triggers JIT.
   const rows = await engine.executeRaw<EntityCandidate>(
     `SELECT p.id, p.slug, p.title, p.type, p.source_id
-     FROM unnest($1::int[]) AS matched_ids(id)
+     FROM unnest(ARRAY(
+       SELECT id FROM pages
+       WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0 AND deleted_at IS NULL${sourceFilter}
+     )) AS matched_ids(id)
      CROSS JOIN LATERAL (
        SELECT p.id, p.slug, p.title, p.type, p.source_id
        FROM pages p

@@ -1119,7 +1119,7 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/embedding-column.ts	execute_raw	1
-src/core/search/entity-anchor.ts	execute_raw	6	GST-6514 (#11461): +1 candidate id pre-scan in namedEntity so 0-match queries skip read-policy SQL and matched ids probe pages_pkey inside LATERAL without tripping Postgres pages_source_slug_key scans or JIT
+src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	1
