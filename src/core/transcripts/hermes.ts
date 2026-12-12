@@ -153,14 +153,15 @@ function stripHermesCompactionWrapper(text: string): string | null {
   return out;
 }
 
-function normalizeHermesUserBody(out: string, sessionSource: string | null): string | null {
+function normalizeHermesUserBody(out: string, sessionSource: string | null, displayKind: unknown): string | null {
+  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
   if (
-    HERMES_ASYNC_DELEGATION_RE.test(out) ||
-    HERMES_BG_PROCESS_RE.test(out) ||
-    HERMES_MODEL_SWITCH_RE.test(out) ||
-    HERMES_INTERNAL_REASONING_RE.test(out) ||
-    HERMES_SESSION_HANDOFF_RE.test(out) ||
-    HERMES_HEARTBEAT_RE.test(out)
+    (typeof displayKind !== 'string' || displayKind.trim().length === 0) &&
+    (HERMES_BG_PROCESS_RE.test(out) ||
+      HERMES_MODEL_SWITCH_RE.test(out) ||
+      HERMES_INTERNAL_REASONING_RE.test(out) ||
+      HERMES_SESSION_HANDOFF_RE.test(out) ||
+      HERMES_HEARTBEAT_RE.test(out))
   ) {
     return null;
   }
@@ -193,7 +194,7 @@ interface SessionRow {
 
 interface MessageRow {
   role: string;
-  content: string | null;
+  content: unknown;
   timestamp: number | null;
   tool_call_id: string | null;
   display_kind: string | null;
@@ -341,6 +342,7 @@ export const hermesAdapter: TranscriptAdapter = {
             let clarified = 0;
             for (const m of msgQuery.all(row.id)) {
               if (m.role === 'tool') {
+                if (typeof m.content !== 'string') continue;
                 for (const answer of clarifyAnswers(m.content)) {
                   // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
                   if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: epochToIso(m.timestamp), text: answer.question });
@@ -363,13 +365,16 @@ export const hermesAdapter: TranscriptAdapter = {
                 continue;
               }
               if (!text) {
-                if (typeof m.content === 'string' && m.content.trim().length > 0) unexplainedEmptyRows++;
+                if (m.content == null) continue;
+                if (typeof m.content === 'string' && !m.content.trim()) continue;
+                if (m.content instanceof Uint8Array && m.content.byteLength === 0) continue;
+                unexplainedEmptyRows++;
                 continue;
               }
               let outText = text;
               if (role === 'user') {
                 const afterCompaction = stripHermesCompactionWrapper(text);
-                const normalized = afterCompaction ? normalizeHermesUserBody(afterCompaction, row.source) : null;
+                const normalized = afterCompaction ? normalizeHermesUserBody(afterCompaction, row.source, m.display_kind) : null;
                 if (!normalized) {
                   filteredSyntheticRows++;
                   recordFilteredHermesNotice(filteredMessageIds, ts, text, afterCompaction);

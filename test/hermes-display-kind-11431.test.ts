@@ -3,15 +3,19 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ingestCheckpointFingerprintInput, runTranscripts } from '../src/commands/transcripts.ts';
+import { fingerprint, loadOpCheckpoint, recordCompleted } from '../src/core/op-checkpoint.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { hermesAdapter } from '../src/core/transcripts/hermes.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
-import { renderSessionParts } from '../src/core/transcripts/render.ts';
+import { renderSessionParts, TRANSCRIPT_IMPORT_VERSION } from '../src/core/transcripts/render.ts';
 import type { FileDiagnostics, ParsedSession } from '../src/core/transcripts/types.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 let dir = '';
 let modernSessions: ParsedSession[] = [];
@@ -479,6 +483,21 @@ async function drainHermes(path: string): Promise<{ sessions: ParsedSession[]; d
   }
 }
 
+function writeStore(path: string, sessionId: string, start: number, rows: [string, string | number | Uint8Array | null, string | null][]) {
+  const db = new Database(path);
+  try {
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, display_name TEXT, model TEXT, started_at REAL, cwd TEXT, title TEXT);
+      CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content, timestamp REAL, display_kind TEXT);
+    `);
+    db.prepare("INSERT INTO sessions (id, source, started_at) VALUES (?, 'cli', ?)").run(sessionId, start);
+    const insert = db.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+    rows.forEach(([role, content, kind], i) => insert.run(sessionId, role, content, start + i, kind));
+  } finally {
+    db.close();
+  }
+}
+
 describe('Hermes #11431 archive reconciliation and expectedEmpty drift separation', () => {
   let engine: PGLiteEngine;
   let extraDir = '';
@@ -494,6 +513,115 @@ describe('Hermes #11431 archive reconciliation and expectedEmpty drift separatio
     await engine.disconnect();
     if (extraDir) rmSync(extraDir, { recursive: true, force: true });
   });
+
+  const start = Date.parse('2026-12-10T10:00:00Z') / 1000;
+  const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+  const question = '[System: The active model for this chat has changed to claude-opus.] Why did this happen?';
+  const notice = 'Background task proc_702 finished.';
+
+  test('explicit human display kinds preserve all five pasted legacy prefixes and exclude their IDs from filtering', async () => {
+    const path = join(extraDir, 'pasted.db');
+    const pasted = [
+      question,
+      '[IMPORTANT: Background process proc_703 exited (exit code 1)] What failed?',
+      '[System: Your previous response contained only internal reasoning.] What does that mean?',
+      '[Session was just handed off from CLI to this channel.] Where is the history?',
+      '[Heartbeat — recurring instruction, fires every 1d] How do I stop this?',
+    ];
+    writeStore(path, 's-pasted', start, [
+      ...pasted.map((text, i): [string, string, string] => ['user', text, i % 2 ? 'normal' : 'user']),
+      ['user', notice, 'process_complete'],
+      ['user', question, '  '],
+      ['assistant', 'Checking now.', null],
+    ]);
+    const { sessions } = await drainHermes(path);
+    expect(sessions[0]!.messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(pasted);
+    expect(sessions[0]!.filteredMessageIds).toEqual([
+      archiveMessageId({ role: 'user', timestamp: iso(start + pasted.length), text: notice }),
+      archiveMessageId({ role: 'user', timestamp: iso(start + pasted.length + 1), text: question }),
+    ]);
+  });
+
+  test('same-day archive refresh removes a process notice but retains the human model-switch question', async () => {
+    await resetPgliteState(engine);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+    const id = 's-mixed-day';
+    const before = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [staticReader('hermes', [conversation('hermes', id, [
+        ['user', iso(start), question],
+        ['user', iso(start + 1), notice],
+      ])])],
+      now: new Date('2026-12-10T11:00:00Z'),
+    });
+    expect(before.written).toBe(1);
+    const root = join(extraDir, 'mixed-day');
+    mkdirSync(root);
+    writeStore(join(root, 'state.db'), id, start, [
+      ['user', question, 'user'],
+      ['user', notice, 'process_complete'],
+      ['assistant', 'Checking the model change.', null],
+    ]);
+    const after = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [fileReader({ format: 'hermes', root, extension: '.db' })],
+      now: new Date('2026-12-10T12:00:00Z'),
+    });
+    expect(after.written).toBe(1);
+    const page = (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/hermes/2026-12-10/'));
+    expect(page!.body).toContain(question);
+    expect(page!.body).not.toContain(notice);
+    expect(page!.body).toContain('Checking the model change.');
+  }, 60_000);
+
+  const blob = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+  test('a heartbeat cannot explain a non-empty SQLite BLOB or numeric user payload', async () => {
+    for (const payload of [blob, 0]) {
+      const path = join(extraDir, `unsupported-${typeof payload}.db`);
+      writeStore(path, 's-unsupported', start, [['user', 'Ping.', 'heartbeat'], ['user', payload, null]]);
+      const { sessions, diag } = await drainHermes(path);
+      expect(sessions).toHaveLength(0);
+      expect(diag.sessions).toBe(0);
+      expect(diag.expectedEmpty).toBeUndefined();
+    }
+  });
+
+  test('null, blank, and zero-byte content do not cause drift alongside a heartbeat', async () => {
+    const path = join(extraDir, 'blank.db');
+    writeStore(path, 's-blank', start, [
+      ['user', 'Ping.', 'heartbeat'],
+      ['assistant', null, null],
+      ['user', '  ', null],
+      ['user', new Uint8Array(0), null],
+    ]);
+    expect((await drainHermes(path)).diag.expectedEmpty).toBe(true);
+  });
+
+  test('an unreadable Hermes BLOB holds the shared --since last checkpoint despite a newer readable store', async () => {
+    await resetPgliteState(engine);
+    const paths = [join(extraDir, 'mixed.db'), join(extraDir, 'newer.db')];
+    writeStore(paths[0]!, 's-mixed', start, [['user', 'Ping.', 'heartbeat'], ['user', blob, null]]);
+    writeStore(paths[1]!, 's-newer', start + 60, [['user', 'Review widget-co notes.', null]]);
+    const previous = iso(start - 60);
+    const key = {
+      op: 'transcripts-ingest',
+      fingerprint: fingerprint(ingestCheckpointFingerprintInput({
+        sourceId: 'default', pathspec: paths, format: 'auto', version: TRANSCRIPT_IMPORT_VERSION,
+      })),
+    };
+    expect(await recordCompleted(engine, key, [`since:${previous}`])).toBe(true);
+    const result = await runTranscriptsIngest(engine, { paths, sourceId: 'default', sinceIso: previous });
+    expect(result.sessionsImported).toBe(1);
+    expect(result.maxSessionTs).toBe(iso(start + 60));
+    await withEnv({ GBRAIN_HOME: extraDir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () =>
+      runTranscripts(engine, ['ingest', ...paths, '--source', 'default', '--since', 'last', '--quiet']));
+    expect({
+      driftFiles: result.driftFiles,
+      cleanScan: result.cleanScan,
+      checkpoint: await loadOpCheckpoint(engine, key),
+    }).toEqual({ driftFiles: 1, cleanScan: false, checkpoint: [`since:${previous}`] });
+  }, 60_000);
 
   test('filtering a previously archived synthetic notice lets later same-day turns archive and preserves the lost-history guard', async () => {
     await resetPgliteState(engine);
@@ -741,4 +869,3 @@ describe('Hermes #11431 archive reconciliation and expectedEmpty drift separatio
     expect(ingestDrift.files[0]?.drift).toBe(true);
   }, 60_000);
 });
-
