@@ -255,17 +255,15 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
 /** planUnfencedFacts: the fenceable rows (an entity with a live page, in `fenceableSourceIds`), by source, entity, id, with the tier and the activation flag the fence adoption reads. */
 export async function listUnfencedFactRows(raw: EngineRawRead, opts: { fenceableSourceIds: string[] }): Promise<UnfencedFactRow[]> {
   if (opts.fenceableSourceIds.length === 0) return [];
-  return raw<UnfencedFactRow>(
-    `SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
+  const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
             context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to,
-            trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
+            trust_tier, ${trustedSql(activationSuppressedSql('facts', 'f'))} AS flagged, TRUE AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${PAGE_LIVE}
-      ORDER BY source_id, entity_slug, id`,
-    [opts.fenceableSourceIds],
-  );
+        AND source_id = ANY(${opts.fenceableSourceIds}::text[]) AND entity_slug IS NOT NULL AND ${trustedSql(PAGE_LIVE)}
+      ORDER BY source_id, entity_slug, id`);
+  return raw<UnfencedFactRow>(text, params);
 }
 
 export type HeldFenceFactRow = FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null };
