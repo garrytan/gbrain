@@ -474,6 +474,9 @@ export function recipeSupportsStructuredOutputs(recipe: Recipe): boolean {
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
   processState.config = gatewayConfigOf(config);
+  _discoveryEngine = null;
+  _discovery = null;
+  clearGatewayModelSources();
   stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
@@ -580,7 +583,7 @@ let _discovery: Promise<void> | null = null;
  * plane), never DB-mergeable base_urls, so a shared brain cannot redirect the
  * key. Fail-open.
  */
-async function discoverBeforeOpenAICall(modelStr: string | undefined): Promise<void> {
+export async function discoverBeforeOpenAICall(modelStr: string | undefined): Promise<void> {
   if (!modelStr || gw().providers) return;
   try { if (resolveRecipe(modelStr).recipe.id !== 'openai') return; } catch { return; }
   _discovery ??= (async () => {
