@@ -23,6 +23,7 @@ import { fullPassDue, Reconciler } from '../../src/shadow/reconcile.ts';
 import { planAsWrittenSource } from '../../src/shadow/writer-coverage.ts';
 import { openFollowRig, type FollowRig } from './follow-rig.ts';
 import { snapshotPersistence, snapshotTree } from './primary-snapshot.ts';
+import { linkEntityIdentity } from '../../src/core/entity-identity.ts';
 import { fillSeedFixture } from './shadow-seed-fixture.ts';
 
 export interface FollowScenarioContext {
@@ -101,6 +102,34 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    test('a typed identity link alone reaches the follower as a change to entity_identities, and a pass for what was reported repairs it', async () => {
+      const dirty: string[] = [];
+      const r = await rig({ dirty: (relation) => dirty.push(relation) });
+      try {
+        await r.wrapped.putPage('people/bob-example', PERSON('Bob Example'));
+        await r.settle();
+        await tick();
+        expect((await r.reconciler.run('full')).error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const groupRows = async () => (await r.rpc<{ rows: number }>('relationDigest', { relation: 'entity_identities', lo: null, hi: null })).rows;
+        expect(await groupRows()).toBe(0);
+        dirty.length = 0;
+        // The application's own write, with nothing else in the step: the notification and the repair below come from it alone.
+        await linkEntityIdentity(r.wrapped, { entityId: 'person/bob', slug: 'people/bob-example', sourceId: 'default', canonical: true });
+        await r.settle();
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'relation_dirty' });
+        await tick();
+        const reported = [...new Set(dirty.splice(0))];
+        expect(reported).toContain('entity_identities');
+        expect((await r.reconciler.run('dirty', reported)).error).toBeUndefined();
+        expect(await groupRows()).toBe(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const pass = await r.reconciler.run('full');
+        expect(pass.repaired_rows).toBe(0);
+        expect(pass.follower_misses).toBe(0);
+      } finally { await r.close(); }
+    }, 90_000);
+
     test('link state follows link writes, and entity groups, purge tombstones and tokens follow raw writes after a pass for them', async () => {
       const r = await rig();
       try {
@@ -118,10 +147,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await r.reconciler.run('dirty', ['links', 'link_relationships'])).error).toBeUndefined();
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
         // A raw write reaches the follower as a relation-level change, which a pass for that relation repairs.
-        // On the Rust engine trunk linkEntityIdentity goes through the typed member linkEntityIdentityRow, which the write
-        // map does not cover yet (UNMAPPED_WRITE_MEMBERS, loss row 46), so this raw insert is the raw entity-group write.
-        await r.wrapped.executeRaw(`INSERT INTO entity_identities (entity_id, source_id, page_id, confidence, established_by, canonical)
-          SELECT 'person/bob', 'default', id, 1, 'manual', true FROM pages WHERE slug = 'people/bob-example' AND source_id = 'default'`);
+        await linkEntityIdentity(r.wrapped, { entityId: 'person/bob', slug: 'people/bob-example', sourceId: 'default', canonical: true });
         await r.wrapped.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, actor) VALUES ('default', 'world', '*', gbrain_fact_fingerprint('Bob owes Acme money'), 'owner')`);
         await r.wrapped.executeRaw(`INSERT INTO access_tokens (name, token_hash) VALUES ('bob-key', $1)`, [createHash('sha256').update('shadow-follow-token').digest('hex')]);
         await r.settle();
