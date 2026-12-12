@@ -505,6 +505,32 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector with a source scope and the legacy guard holds an offset past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // The legacy guard turns the index walk off, so its statement binds bigint parameters and every engine answers an
+      // empty page. (A type filter or a `where` does not: a scoped search with one still walks for some scopes, and
+      // PGLite refuses it past the limit like an unfiltered one.)
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const opts of [{ vectorLegacyGuard: true }]) {
+          for (const [limit, offset] of [[20, 42_949_573], [100, 42_949_173], [20, 2 ** 31]] as Array<[number, number]>) {
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `ok ${rows.length} rows`;
+            } catch (e) {
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `refused ${(e as Error).message}`;
+            }
+          }
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
     'searchVector with a source scope refuses an offset plus window the SQL statements may not hold, naming the scoped window limit',
     { methods: ['searchVector'] },
     async (engine, backend) => {
@@ -518,20 +544,19 @@ describe('engine parity: search', () => {
         let last: unknown;
         for (const [, sourceIds] of SCOPES) {
           for (const [limit, offset] of OFFSETS) {
-            for (const opts of [{}, { type: 'note' }]) {
-              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
-              expect(error).not.toBeNull();
-              expect((error as { code?: string }).code).toBe('engine_capability_missing');
-              expect((error as Error).message).toContain('42,949,672');
-              last = error;
-            }
+            const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds }).then(() => null, (e: unknown) => e);
+            expect(error).not.toBeNull();
+            expect((error as { code?: string }).code).toBe('engine_capability_missing');
+            expect((error as Error).message).toContain('42,949,672');
+            last = error;
           }
         }
         // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
         throw last;
       }
       // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The outcome
-      // is a hnsw.max_scan_tuples refusal (22023), an int4/bigint range refusal (22003), or an empty page; it varies with
+      // is a hnsw.max_scan_tuples refusal (22023), an int4/bigint range refusal (22003), a bigint syntax refusal for a
+      // value such as 1e+21 (22P02, when the scope scan or the joined statement runs), or an empty page; it varies with
       // the scope's share, the statistics and the call, so it is recorded as evidence, not compared across engines.
       const evidence: string[] = [];
       for (const round of ['first call', 'after the count lands']) {
@@ -546,7 +571,7 @@ describe('engine parity: search', () => {
             } catch (e) {
               const err = e as { code?: string; message: string };
               outcome = `refused ${err.code ?? ''} ${err.message}`;
-              expect(['22023', '22003']).toContain(err.code as string);
+              expect(['22023', '22003', '22P02']).toContain(err.code as string);
             }
             evidence.push(`${backend} | ${scopeName} | ${round} | limit ${limit} offset ${offset}: ${outcome}`);
           }

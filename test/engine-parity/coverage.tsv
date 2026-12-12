@@ -993,7 +993,7 @@ searchKeyword	search	yes	35	yes	yes	yes	serves
 countKeywordPages	search	yes	6	no	yes	yes	serves
 searchKeywordPages	search	yes	10	no	yes	yes	serves
 searchTitles	search	yes	14	yes	yes	yes	serves
-searchVector	search	yes	16	yes	yes	yes	serves
+searchVector	search	yes	18	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	7	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	1	no	yes	yes	serves

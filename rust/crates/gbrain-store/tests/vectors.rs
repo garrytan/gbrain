@@ -288,6 +288,14 @@ fn an_empty_where_takes_the_bigint_statement_like_any_other_where() {
 }
 
 #[test]
+fn a_column_with_no_hnsw_index_takes_the_bigint_statement() {
+    assert_eq!(
+        offset_refusal(json!({"limit": 20, "offset": 2147483648_u64, "unindexed_column": true})),
+        None
+    );
+}
+
+#[test]
 fn the_legacy_guard_takes_the_bigint_statement_and_a_source_scope_the_index_walk() {
     let text = "invalid input syntax for type bigint: \"1e+21\"";
     assert_eq!(

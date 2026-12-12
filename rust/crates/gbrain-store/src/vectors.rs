@@ -91,6 +91,9 @@ pub struct VectorSearchOptions {
     /// `opts.where` was given, even as an empty object: the SQL builder reads any `where` as a narrowing and takes the
     /// bigint statement (`offset_form`), though an empty one adds no predicate.
     pub where_given: bool,
+    /// The column holds more dimensions than an HNSW index takes (`hnswIndexExpected` is false): the SQL builder
+    /// has no index walk for it and takes the bigint statement.
+    pub unindexed_column: bool,
     /// `afterDate` / `beforeDate` with their `*Inclusive` flags, the bound in UTC microseconds
     /// (`search-filters.ts` `dateMicros`).
     pub after_date: Option<DateBound>,
@@ -470,7 +473,7 @@ enum OffsetForm {
     /// `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4, then binds the window as `::int` (and doubles it
     /// in int4) and the offset as bigint.
     Walk,
-    /// The joined statement (a type or date filter, a `where`, the legacy guard): the
+    /// The joined statement (a type or date filter, a `where`, the legacy guard, a column with no HNSW index): the
     /// window and the offset both bind as bigint.
     Joined,
 }
@@ -487,9 +490,9 @@ fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
         || !options.where_fields.is_empty()
         || options.after_date.is_some()
         || options.before_date.is_some();
-    // The statement follows the column descriptor (`hnswIndexExpected`), which for the one `embedding` column this store
-    // reads is the default `vector(1536)`, never the length of the query vector.
-    if options.vector_legacy_guard || narrowed {
+    // The statement follows the column descriptor (`hnswIndexExpected`, passed as `unindexed_column`), never the length of
+    // the query vector.
+    if options.vector_legacy_guard || options.unindexed_column || narrowed {
         OffsetForm::Joined
     } else {
         OffsetForm::Walk

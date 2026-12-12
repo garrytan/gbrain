@@ -12,6 +12,7 @@ import { clampSearchLimit } from '../../engine.ts';
 import type { TakeHit } from '../../engine.ts';
 import type { ReadEligibility } from '../../eligibility/policy.ts';
 import { normalizeEngineColumn } from '../../search/embedding-column.ts';
+import { hnswIndexExpected } from '../../vector-index.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
@@ -84,11 +85,14 @@ function sourceFactors(boosts: Record<string, number>, detail: unknown): Array<[
     .sort((a, b) => b[0].length - a[0].length);
 }
 
-/** The model the statement's guard binds: the column's embedding model, or none (`embeddingModel || null`). */
-function guardModel(column: SearchOpts['embeddingColumn']): string | null {
+/**
+ * The model the statement's guard binds (the column's embedding model, or none: `embeddingModel || null`), and whether
+ * the SQL builder expects an HNSW index on the column (`hnswIndexExpected`), which decides the offset statement.
+ */
+function guardColumn(column: SearchOpts['embeddingColumn']): { model: string | null; indexed: boolean } {
   const resolved = normalizeEngineColumn(column);
   if (resolved.name !== 'embedding') refuseMember('searchVector', `embedding column ${resolved.name}`);
-  return resolved.embeddingModel || null;
+  return { model: resolved.embeddingModel || null, indexed: hnswIndexExpected(resolved.type, resolved.dimensions) };
 }
 
 /** An empty `where` adds no clause; any other refuses (the store applies no frontmatter predicates). */
@@ -100,7 +104,7 @@ function refuseUnapplied(opts: SearchOpts): SearchOpts {
 
 export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOpts], SearchResult[]> = async (brain, embedding, opts = {}) => {
   const o = takeOptions('searchVector', refuseUnapplied(opts), VECTOR_FILTERS, VECTOR_IGNORED) as SearchOpts;
-  const model = guardModel(o.embeddingColumn);
+  const { model, indexed } = guardColumn(o.embeddingColumn);
   // The store keeps one vector column, `embedding`; a brain whose config routes vectors to another column is refused
   // as the embedding members refuse it, not answered from the wrong space.
   for (const key of ['search_embedding_column', 'embedding_columns']) {
@@ -127,6 +131,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     language: o.language || null,
     symbolKind: o.symbolKind || null,
     where_given: !!opts.where,
+    unindexed_column: !indexed,
     source_ids: sourceScope(o),
     model,
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
@@ -135,7 +140,11 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     vector_legacy_guard: o.vectorLegacyGuard === true,
   };
   // A scoped search past the limit is refused by name, never answered with an empty page the SQL engines may not give.
-  if (options.source_ids && Number(o.offset || 0) + Math.max(limit * 5, 100) > SCOPED_WINDOW_LIMIT) {
+  // Only the index walk sets the int4 scan limit. The legacy guard and a column with no HNSW index turn it off, so
+  // those statements bind bigint parameters and hold the offset on every engine. A type filter or a `where` does not: a
+  // scoped search with one still walks for some scopes.
+  const walkable = !(o.vectorLegacyGuard || !indexed);
+  if (walkable && options.source_ids && Number(o.offset || 0) + Math.max(limit * 5, 100) > SCOPED_WINDOW_LIMIT) {
     refuseMember('searchVector', `source-scoped offset plus candidate window above ${SCOPED_WINDOW_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
   }
   const query = Array.from(embedding);
