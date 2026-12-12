@@ -18,7 +18,7 @@
 use crate::dream::jsonb;
 use crate::dream::jsonb_check;
 use crate::env::iso;
-use crate::error::{INVALID_ARGUMENT, Result, StoreError, UNMODELED_INPUT};
+use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::kv::KvWrite;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
@@ -370,6 +370,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::env::Env;
+    use crate::error::UNMODELED_INPUT;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
