@@ -153,7 +153,7 @@ describe('check-remote-flag-reads.ts', () => {
     expect(run(shrink, ['--prune']).code).toBe(0);
     const text = readFileSync(join(shrink, BASELINE), 'utf8');
     expect(text).toContain('# ceiling: 3\n# ceiling-ops: 3\n');
-    expect(text).toContain('src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\n');
+    expect(text).toContain('src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\t1\n');
     expect(text).toContain('src/core/ops/things.ts\top:get_thing\t1\tTRANSPORT\treads the transport\n');
     expect(run(shrink).code).toBe(0);
 
@@ -866,10 +866,10 @@ describe('check-remote-flag-reads.ts', () => {
     expect(readFileSync(join(root, BASELINE), 'utf8')).toContain('src/core/x.ts\tmixed\t3\tTRANSPORT\tnote\t2\n');
     expect(run(root).code).toBe(0);
     // The slot cannot go back to code: a second code read in place of a comment now fails.
-    writeFileSync(join(root, 'src/core/x.ts'), '/** keyed on ctx.remote once */\nexport function mixed(ctx: { remote?: boolean }) { return ctx.remote ? ctx.remote : ctx.remote; }\n');
+    writeFileSync(join(root, 'src/core/x.ts'), '/** keyed on ctx.remote once */\nexport function mixed(ctx: { remote?: boolean }) { return ctx.remote ? ctx.remote : 2; }\n');
     const back = run(root);
     expect(back.code).toBe(1);
-    expect(back.out).toContain('src/core/x.ts mixed reads ctx.remote in code 3 time(s), the row allows 1');
+    expect(back.out).toContain('src/core/x.ts mixed reads ctx.remote in code 2 time(s), the row allows 1');
     // A row with the exact comment column passes, and a COMMENT row is not held to the allowance rule.
     const exact = tree({ 'src/core/x.ts': STALE_SRC, [BASELINE]: baseline(3, STALE_ROW('\t2'), 0) });
     expect(run(exact).code).toBe(0);

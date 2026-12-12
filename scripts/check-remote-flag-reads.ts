@@ -821,6 +821,8 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
         violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} ${row.path} ${row.unit} is classed ${row.cls} but reads ctx.remote only in comments: class it COMMENT\n      Fix:  a unit with no code read is COMMENT (a comment is prose, not a decision); change the class and keep the reason accurate`);
       } else if (hit.codeLines.length > allowed && hit.count <= row.count) {
         violations.push(`FAIL: ${hit.path}:${hit.codeLines[0]} ${row.path} ${row.unit} reads ctx.remote in code ${hit.codeLines.length} time(s), the row allows ${allowed} (count ${row.count}, ${row.comments} of them in comments)\n      Fix:  a comment read cannot stand in for a code read: convert the new code read, or restore the comment; ${FIX}`);
+      } else if (hit.codeLines.length < allowed && hit.count >= row.count) {
+        violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} ${row.path} ${row.unit} allows ${allowed} code read(s) but the unit reads ctx.remote in code ${hit.codeLines.length} time(s) (count ${row.count}, ${row.comments} of them in comments)\n      Fix:  raise the comments column to ${row.count - hit.codeLines.length} (or: bun scripts/check-remote-flag-reads.ts --prune); an unused code slot must not stay free for a later code read to take the place of a comment`);
       }
     }
     if (hit && row.cls === 'COMMENT' && hit.codeLines.length) {
@@ -879,7 +881,9 @@ export function shrunkBaseline(root: string, existing: string): string {
   for (const row of rows.values()) {
     const hit = hitsByKey.get(keyOf(row.path, row.unit));
     const count = Math.min(row.count, hit?.count ?? 0);
-    if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note, comments: Math.min(row.comments, hit ? hit.lines.length - hit.codeLines.length : 0) });
+    // A live row's comments column is the exact count of its reads that sit in comments (count minus the code reads), so a slot that went from code to a comment cannot go back to code; a COMMENT row keeps its column.
+    const comments = row.cls === 'COMMENT' || !hit ? Math.min(row.comments, hit ? hit.lines.length - hit.codeLines.length : 0) : count - Math.min(count, hit.codeLines.length);
+    if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note, comments });
   }
   const total = kept.reduce((s, r) => s + r.count, 0);
   const ops = kept.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
