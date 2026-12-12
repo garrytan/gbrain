@@ -92,8 +92,8 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
 
 ### Incremental sync + gap-heal
 
-Each provider keeps a watermark in the **config table**
-(`connectors.<provider>.watermark_iso`) — the newest conversation update-time
+Each provider and source keeps a watermark in the **config table**
+(`connectors.<provider>.source.<id>.watermark_iso`) — the newest conversation update-time
 imported. Later runs list newest-first and stop at `watermark − windowDays`
 (default 7), so:
 
@@ -127,8 +127,9 @@ ledger until it imports, even after the watermark passes it and the provider
 stops listing it. Each sync retries up to 10 due failures by id, oldest first,
 and keeps slots for them under `--limit`. A quarantined conversation waits 1
 hour, then 6 hours, then a day between attempts; an edit at the
-provider or an uncapped `--full` retries it at once. Under `--limit`, a repair
-skips quarantined items still on backoff so other conversations get a turn. While any conversation is
+provider or an uncapped `--full` retries it at once. Under a bound (`--limit`,
+`--max-requests` or `--deadline`), a repair skips quarantined items still on
+backoff so other conversations get a turn. While any conversation is
 unresolved, the sync status is `partial` and the result counts `unresolved`;
 `gbrain connectors status <provider> --json` lists each one with its next
 retry time, and `gbrain doctor` warns that the archive is incomplete. Aborting
