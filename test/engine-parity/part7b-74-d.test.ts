@@ -504,3 +504,32 @@ parityTest('deleteOrphanedFenceHoldRow deletes exactly the named orphaned hold a
     expect(after).toEqual({ fact: ['h-kept', 'h-live-facts', 'h-not-page', 'h-second', 'h-soft'], take: [] });
     return after;
   }));
+
+parityTest('restoreUnwithdrawnFact does not look at the page a fact now sits on: after a rename and a reused slug it answers as the SQL statement does', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'updateSlug', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const original = 'notes/d-renamed-away', moved = 'notes/d-renamed-to';
+    await page(e, original);
+    const [first, second] = (await e.insertFacts([
+      fact('Retired before the rename', { row_num: 1, source_markdown_slug: original }), fact('Kept on the renamed page', { row_num: 2, source_markdown_slug: original }),
+    ] as never, { source_id: 'default' })).ids.map(Number) as [number, number];
+    const preimage = { id: first, row_num: 1, fact: 'Retired before the rename', visibility: 'world', expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null,
+      consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' };
+    await seedRetirement(e, b, original, [preimage]);
+    await e.expireAndDetachFact('default', first);
+    const beforeRename = await e.listUnwithdrawnFacts(['default'], original, 'fact_fence');
+    expect(beforeRename.map(r => Number(r.id))).toEqual([first]);
+    // The page is renamed and an unrelated page takes the original slug.
+    expect(await e.updateSlug(original, moved, { sourceId: 'default' })).toBe(1);
+    await page(e, original, 'a different page under the reused slug');
+    const slugOf = async (id: number) => ((await e.listFactRowsByIds(['default'], [id]))[0] as unknown as { source_markdown_slug: string | null }).source_markdown_slug;
+    const afterRename = { first: await slugOf(first), second: await slugOf(second) };
+    const listedUnderOriginal = (await e.listUnwithdrawnFacts(['default'], original, 'fact_fence')).map(r => Number(r.id) === first ? 'first' : `unexpected:${r.id}`);
+    const listedUnderMoved = (await e.listUnwithdrawnFacts(['default'], moved, 'fact_fence')).map(r => Number(r.id) === first ? 'first' : `unexpected:${r.id}`);
+    const restored = await e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug: original, id: first, retiredAt: beforeRename[0]!.expired_at, preimage: beforeRename[0]!.preimage } as never));
+    const row = (await e.listFactRowsByIds(['default'], [first]))[0] as unknown as { row_num: number | null; expired_at: unknown; source_markdown_slug: string | null };
+    const out = { afterRename: { first: afterRename.first, second: afterRename.second }, listedUnderOriginal, listedUnderMoved, restored, restoredRow: { row_num: row.row_num, expired: row.expired_at !== null, slug: row.source_markdown_slug } };
+    // Master's statement and its candidate listing never look at the page a fact now sits on: the fact moved with the rename, is still listed under the
+    // fence's slug and is restored there, on every engine.
+    expect(out).toEqual({ afterRename: { first: moved, second: moved }, listedUnderOriginal: ['first'], listedUnderMoved: [], restored: true, restoredRow: { row_num: 1, expired: false, slug: moved } });
+    return out;
+  }));
