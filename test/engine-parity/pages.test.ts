@@ -1227,6 +1227,29 @@ describe('engine parity: pages', () => {
     },
   );
 
+  // Astra mu-118: find_pages matches a title with ILIKE, which lowers each character on its own (one character out for
+  // one in: U+0130 becomes `i`). The Rust store lowered with full Unicode case mapping, which turns U+0130 into `i` plus a
+  // combining dot, so a title with a dotted capital I never matched its plain-letter pattern.
+  parityTest(
+    'findPages folds case one character at a time as ILIKE does (U+0130 lowers to i)',
+    { methods: ['putPage', 'findPages'] },
+    async (engine) => {
+      await seed(engine, [
+        ['notes/city', { ...NOTE, title: '\u0130stanbul' }],
+        ['notes/plain-city', { ...NOTE, title: 'Istanbul guide' }],
+        ['notes/other', { ...NOTE, title: 'Ankara' }],
+      ]);
+      const run = async (raw: string) => {
+        const found = await engine.findPages({ pattern: parseFindPattern(raw), limit: 10, excludeSlugPrefixes: [] });
+        return { total: found.total, rows: sorted(found.rows.map((r) => r.slug)) };
+      };
+      const both = { total: 2, rows: ['notes/city', 'notes/plain-city'] };
+      const view = { lower: await run('istanbul'), upper: await run('ISTANBUL'), dotted: await run('\u0130stanbul'), none: await run('izmir') };
+      expect(view).toEqual({ lower: both, upper: both, dotted: both, none: { total: 0, rows: [] } });
+      return view;
+    },
+  );
+
   parityTest(
     'the sync hook links a pending member once its page exists and fills the fingerprints of a bare different decision',
     { methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions', 'listEntityKeyRows', 'listEntityIdentityRows'] },
