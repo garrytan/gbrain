@@ -19,12 +19,14 @@ use super::pg_text::{
 use crate::alias_fanout_reads::reject_nul;
 use crate::aliases::alias_row_slugs;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
-use crate::chunks::{read_chunks, read_segment_view};
+use crate::chunks::{read_chunks, read_segment_view, segmented};
+use crate::entity_identities::all_records;
 use crate::error::{INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::generations::page_marked;
 use crate::kv::KvRead;
 use crate::links::out_links;
+use crate::page_body::segmented_body_bytes;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::sources::read_source;
 use crate::{Store, keys};
@@ -604,7 +606,12 @@ impl Store {
                     });
                 }
             }
-            let has_body = !page.compiled_truth.is_empty() || !page.timeline.is_empty();
+            // Sizes only, as the SQL `hasBody`: a segmented page keeps NULL in both text columns, so its
+            // `body_bytes` says whether it has text to index.
+            let has_body = !page.compiled_truth.is_empty()
+                || !page.timeline.is_empty()
+                || (segmented(&page)
+                    && segmented_body_bytes(&*read, page.id)?.is_some_and(|bytes| bytes > 0));
             let gap = if count > 0 {
                 None
             } else if input.remote && !sealed {
@@ -814,7 +821,33 @@ impl Store {
                 hop += 1;
             }
         }
-        // edges: distinct (folded from, folded to, link_type) over readable endpoints.
+        // ident: each member of a confirmed or automatic identity group to the group's canonical page,
+        // both readable (`graph-rank.ts` `ident`). A manual membership, or a group with no canonical
+        // member, maps nothing.
+        let mut canonical: HashMap<String, u64> = HashMap::new();
+        let records = all_records(&*read)?;
+        for (page_id, rec) in &records {
+            if rec.canonical && pages.contains_key(page_id) {
+                canonical.insert(rec.entity_id.clone(), *page_id);
+            }
+        }
+        let ident: HashMap<u64, u64> = records
+            .iter()
+            .filter(|(page_id, rec)| {
+                matches!(
+                    rec.established_by.as_str(),
+                    "dedupe:confirm" | "dedupe:auto"
+                ) && pages.contains_key(page_id)
+            })
+            .filter_map(|(page_id, rec)| {
+                canonical
+                    .get(&rec.entity_id)
+                    .filter(|target| *target != page_id)
+                    .map(|target| (*page_id, *target))
+            })
+            .collect();
+        // edges: distinct (folded from, folded to, link_type) over readable endpoints, each endpoint
+        // folded along the retirement chain first, then onto its identity group's canonical page.
         let mut edges: BTreeSet<(u64, u64, String)> = BTreeSet::new();
         let mut from_ids: Vec<u64> = pages.keys().copied().collect();
         from_ids.sort_unstable();
@@ -847,6 +880,8 @@ impl Store {
                     .get(&link.to_page_id)
                     .copied()
                     .unwrap_or(link.to_page_id);
+                let src = ident.get(&src).copied().unwrap_or(src);
+                let dst = ident.get(&dst).copied().unwrap_or(dst);
                 edges.insert((src, dst, link.link_type));
             }
         }
