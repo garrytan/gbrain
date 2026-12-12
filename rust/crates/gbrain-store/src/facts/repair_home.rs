@@ -34,9 +34,9 @@ use serde_json::{Map, Value, json};
 
 const DAY_US: i128 = 86_400_000_000;
 /// Postgres' first valid timestamp (4714-11-24 BC), inclusive, in Unix microseconds.
-const MIN_TIMESTAMP_US: i128 = -211_813_488_000_000_000 + 946_684_800_000_000;
+pub(crate) const MIN_TIMESTAMP_US: i128 = -211_813_488_000_000_000 + 946_684_800_000_000;
 /// Postgres' first timestamp past the valid range (294277 AD), exclusive, in Unix microseconds (beyond `i64`).
-const END_TIMESTAMP_US: i128 = 9_223_371_331_200_000_000 + 946_684_800_000_000;
+pub(crate) const END_TIMESTAMP_US: i128 = 9_223_371_331_200_000_000 + 946_684_800_000_000;
 
 /// `to_char(..., 'YYYY-MM-DD"T"HH24:MI:SS')`: the instant to the second, whatever the digits of its year.
 pub(crate) fn seconds_of(micros: i64) -> String {
