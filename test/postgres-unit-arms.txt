@@ -348,6 +348,9 @@ test/engine-parity/part7b-74-c2.test.ts
 test/engine-parity/part7b-74-d.test.ts
 test/engine-parity/part7b-76.test.ts
 test/engine-parity/part7b-integer-binds.test.ts
+test/engine-parity/part7b-review-a-nul-belief-facts.test.ts
+test/engine-parity/part7b-review-a-nul-holds.test.ts
+test/engine-parity/part7b-review-a-nul-reads.test.ts
 test/engine-parity/part7b-review-a-pages.test.ts
 test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
@@ -1091,6 +1094,7 @@ test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
+test/rust-engine-live-relation-names.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
