@@ -35,11 +35,13 @@
  * argument and lazy-imports the resolver.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import type { IpcPathConfig } from './resolve-ipc.ts';
 import { pruneDir } from '../sync.ts';
 import {
+  CORPUS_PROGRESS_SUFFIX,
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
@@ -48,7 +50,9 @@ import {
   corpusSpoolDir,
   ensureCorpusSpoolDir,
   isCorpusSourceStamp,
+  parseCorpusProgress,
   parseWbFileName,
+  sessionCorpusFileName,
   sessionSourceFileName,
 } from './corpus-segments.ts';
 import { hookSessionCwd } from '../session-cwd.ts';
@@ -87,16 +91,42 @@ function parseRecord(raw: string): SessionSourceRecord | null {
   try { r = JSON.parse(raw) as SessionSourceRecord; } catch { return null; }
   if (!r || typeof r !== 'object' || r.version !== 1 || typeof r.session_id !== 'string') return null;
   if (r.source_id !== null && !isValidRealSource(r.source_id)) return null;
+  if (r.source_incarnation !== null && r.source_incarnation !== undefined && typeof r.source_incarnation !== 'string') return null;
+  if (typeof r.cwd !== 'string' || r.cwd.includes('\0')) r.cwd = null;
+  if (r.source_incarnation === undefined) r.source_incarnation = null;
   return r;
+}
+
+type ProgressSource = { status: 'absent' | 'unbound' | 'invalid' }
+  | { status: 'bound'; id: string; incarnation: string };
+
+function readProgressSourceSync(full: string): ProgressSource {
+  try {
+    const progress = parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+    if (!progress) return { status: 'invalid' };
+    if (progress.source == null) return { status: 'unbound' };
+    const { id, incarnation } = progress.source;
+    return id && incarnation ? { status: 'bound', id, incarnation } : { status: 'invalid' };
+  } catch (e) {
+    return { status: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'invalid' };
+  }
+}
+
+type SessionSourceStatus = { status: 'absent' | 'invalid' } | { status: 'ok'; record: SessionSourceRecord };
+
+function readSessionSourceStatus(spoolDir: string, sessionId: string): SessionSourceStatus {
+  try {
+    const record = parseRecord(readFileSync(recordPath(spoolDir, sessionId), 'utf8'));
+    return record ? { status: 'ok', record } : { status: 'invalid' };
+  } catch (e) {
+    return { status: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'invalid' };
+  }
 }
 
 /** The session's record; null when absent or not a valid v1 record (an invalid record is never guessed). */
 export function readSessionSource(spoolDir: string, sessionId: string): SessionSourceRecord | null {
-  try {
-    return parseRecord(readFileSync(recordPath(spoolDir, sessionId), 'utf8'));
-  } catch {
-    return null;
-  }
+  const result = readSessionSourceStatus(spoolDir, sessionId);
+  return result.status === 'ok' ? result.record : null;
 }
 
 function sleepSync(ms: number): void {
@@ -203,6 +233,24 @@ export async function openSessionCorpus(
 }
 
 /**
+ * Target spool file path for SessionEnd capture. If an earlier turn of the same
+ * session already wrote `<sid>.src-_unresolved.txt` before the session record
+ * froze, reuse that basename so resumed sessions overwrite in place and keep
+ * their `.progress` sidecar ([A6]) instead of splitting across two corpus files.
+ */
+export function resolveSessionCorpusFilePath(spoolDir: string, sessionId: string, stamp: string): string {
+  const stamped = join(spoolDir, sessionCorpusFileName(sessionId, stamp));
+  if (stamp !== CORPUS_UNRESOLVED_STAMP && !existsSync(stamped)) {
+    const unresolved = join(spoolDir, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP));
+    if (existsSync(unresolved)) {
+      const progressSource = readProgressSourceSync(unresolved);
+      if (progressSource.status !== 'bound' || progressSource.id === stamp) return unresolved;
+    }
+  }
+  return stamped;
+}
+
+/**
  * Freeze an UNRESOLVED (or missing) record to `sourceId`. A record that
  * already names a source keeps it. Returns the record that stands.
  */
@@ -211,7 +259,7 @@ export function freezeSessionSource(
   sessionId: string,
   sourceId: string,
   tier: SessionSourceTier,
-  defaults: { cwd?: string | null; harness?: string; onlyExisting?: boolean } = {},
+  defaults: { cwd?: string | null; harness?: string; onlyExisting?: boolean; sourceIncarnation?: string | null } = {},
 ): SessionSourceRecord | null {
   const spool = corpusSpoolDir(corpusDir);
   if (!isValidRealSource(sourceId)) return readSessionSource(spool, sessionId);
@@ -219,9 +267,16 @@ export function freezeSessionSource(
     const existing = readSessionSource(spool, sessionId);
     if (!existing || existing.source_id) return existing;
   }
+  const incarnation = typeof defaults.sourceIncarnation === 'string' && defaults.sourceIncarnation.length > 0 ? defaults.sourceIncarnation : null;
   return updateSessionSource(spool, sessionId, (cur) => {
     if (cur?.source_id || (defaults.onlyExisting && !cur)) return null;
-    return { ...(cur ?? freshRecord(sessionId, defaults.cwd ?? null, defaults.harness ?? 'unknown')), source_id: sourceId, tier, resolved_at: new Date().toISOString() };
+    return {
+      ...(cur ?? freshRecord(sessionId, defaults.cwd ?? null, defaults.harness ?? 'unknown')),
+      source_id: sourceId,
+      tier,
+      resolved_at: new Date().toISOString(),
+      ...(incarnation ? { source_incarnation: incarnation } : {}),
+    };
   });
 }
 
@@ -246,9 +301,248 @@ export type CorpusFileSource =
   | { ok: true; sourceId: string; incarnation: string; via: 'stamp' | 'session_record' | 'sole_source' }
   | { ok: false; reason: CorpusSourceHold };
 
-async function soleSourceId(engine: BrainEngine): Promise<string | null> {
-  const ids = await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id LIMIT 2');
-  return ids.length === 1 ? ids[0].id : null;
+interface CorpusSourceRow {
+  id: string;
+  local_path: string | null;
+  archived: boolean;
+  incarnation: string;
+}
+
+interface CorpusSourceSnapshot {
+  byId: Map<string, CorpusSourceRow>;
+  soleSourceId: string | null;
+  registered: Array<{ id: string; local_path: string; archived: boolean }>;
+  resolvedPathsPromise: Promise<string[]> | null;
+  sessionCache: Map<string, SessionSourceStatus>;
+  cwdMatchCache: Map<string, { id: string; archived: boolean } | null>;
+}
+
+async function loadCorpusSourceSnapshot(engine: BrainEngine): Promise<CorpusSourceSnapshot> {
+  const rows = await engine.executeRaw<CorpusSourceRow>(
+    'SELECT id, local_path, archived, incarnation::text AS incarnation FROM sources ORDER BY id',
+  );
+  const byId = new Map<string, CorpusSourceRow>();
+  const registered: Array<{ id: string; local_path: string; archived: boolean }> = [];
+  for (const row of rows) {
+    byId.set(row.id, row);
+    if (typeof row.local_path === 'string' && isAbsolute(row.local_path)) {
+      registered.push({ id: row.id, local_path: row.local_path, archived: row.archived === true });
+    }
+  }
+  return {
+    byId,
+    soleSourceId: rows.length === 1 ? rows[0].id : null,
+    registered,
+    resolvedPathsPromise: null,
+    sessionCache: new Map(),
+    cwdMatchCache: new Map(),
+  };
+}
+
+async function matchCwdInSnapshot(
+  snapshot: CorpusSourceSnapshot,
+  cwd: string,
+  cache: boolean,
+): Promise<{ id: string; archived: boolean } | null> {
+  if (snapshot.registered.length === 0 || typeof cwd !== 'string' || !cwd || cwd.includes('\0')) return null;
+  if (cache && snapshot.cwdMatchCache.has(cwd)) return snapshot.cwdMatchCache.get(cwd) ?? null;
+  const [{ realpathOrResolveAsync }, { matchResolvedLocalPaths }] = await Promise.all([
+    import('../path-confine.ts'),
+    import('../source-resolver.ts'),
+  ]);
+  if (!snapshot.resolvedPathsPromise) {
+    snapshot.resolvedPathsPromise = Promise.all(snapshot.registered.map(r => realpathOrResolveAsync(r.local_path)));
+  }
+  let cwdResolved: string;
+  let resolvedPaths: string[];
+  try {
+    [cwdResolved, resolvedPaths] = await Promise.all([
+      realpathOrResolveAsync(cwd),
+      snapshot.resolvedPathsPromise,
+    ]);
+  } catch { // silent-read-ok: invalid or unresolvable cwd treated as no registered local_path match
+    if (cache) snapshot.cwdMatchCache.set(cwd, null);
+    return null;
+  }
+  const best = matchResolvedLocalPaths(snapshot.registered, resolvedPaths, cwdResolved);
+  const match = best ? { id: best.id, archived: best.archived } : null;
+  if (cache) snapshot.cwdMatchCache.set(cwd, match);
+  return match;
+}
+
+async function resolveCorpusFileSourceWithSnapshot(
+  snapshot: CorpusSourceSnapshot,
+  corpusDir: string,
+  name: string,
+  location: CorpusFileLocation,
+  opts: { readOnly?: boolean; cache?: boolean } = {},
+): Promise<CorpusFileSource> {
+  const spool = corpusSpoolDir(corpusDir);
+  const sessionId = corpusFileSessionId(name);
+  const stamp = corpusFileStamp(name);
+  const cache = opts.cache === true && opts.readOnly === true;
+  let status = cache ? snapshot.sessionCache.get(sessionId) : undefined;
+  if (!status) {
+    status = readSessionSourceStatus(spool, sessionId);
+    if (cache) snapshot.sessionCache.set(sessionId, status);
+  }
+  if (status.status === 'invalid') return { ok: false, reason: 'corpus_source_unresolved' };
+  let record = status.status === 'ok' ? status.record : null;
+  let candidate: string | null = null;
+  let via: 'stamp' | 'session_record' | 'sole_source' = 'stamp';
+
+  if (location === 'spool') {
+    if (!stamp) return { ok: false, reason: 'corpus_stamp_missing' };
+    if (stamp !== CORPUS_UNRESOLVED_STAMP) candidate = stamp;
+    else {
+      via = 'session_record';
+      candidate = record?.source_id ?? null;
+      if (!candidate && record?.cwd) {
+        const match = await matchCwdInSnapshot(snapshot, record.cwd, cache);
+        const deferred = match && !match.archived ? match.id : null;
+        if (deferred && opts.readOnly) candidate = deferred;
+        else if (deferred) {
+          const deferredInc = snapshot.byId.get(deferred)?.incarnation ?? null;
+          candidate = (record = freezeSessionSource(corpusDir, sessionId, deferred, 'engine', { sourceIncarnation: deferredInc }))?.source_id ?? null;
+        }
+        else if ((candidate = snapshot.soleSourceId)) via = 'sole_source';
+      }
+      if (!candidate) return { ok: false, reason: 'corpus_source_unresolved' };
+    }
+  } else {
+    const wbStamp = parseWbFileName(name)?.sourceId;
+    if (wbStamp && isValidRealSource(wbStamp)) candidate = wbStamp;
+    else if (record?.source_id) {
+      candidate = record.source_id;
+      via = 'session_record';
+    } else {
+      candidate = snapshot.soleSourceId;
+      if (!candidate) return { ok: false, reason: 'corpus_legacy_unstamped' };
+      via = 'sole_source';
+    }
+  }
+
+  const row = snapshot.byId.get(candidate);
+  if (!row) return { ok: false, reason: 'corpus_source_missing' };
+  if (row.archived) return { ok: false, reason: 'corpus_source_archived' };
+  const incarnation = row.incarnation;
+  if (record?.source_id === candidate) {
+    const bound = record.source_incarnation ?? (opts.readOnly ? null : bindIncarnation(spool, sessionId, candidate, incarnation)?.source_incarnation) ?? incarnation;
+    if (bound !== incarnation) return { ok: false, reason: 'corpus_source_incarnation_changed' };
+  }
+  return { ok: true, sourceId: candidate, incarnation, via };
+}
+
+/**
+ * Serve-side freeze of an existing UNRESOLVED session record (#6268, #11486).
+ * Preserves Tier-4 local_path source selection (active match freezes to its
+ * source with tier 'engine'; archived-only match stays held per #7868) and
+ * refuses to guess on Postgres when `refuseAmbiguousServe` is set and another
+ * non-default source-keyed serve is simultaneously live. Never falls through
+ * to `serveSource` on a failed DB lookup.
+ */
+export async function freezeSessionSourceFromServe(
+  engine: BrainEngine,
+  corpusDir: string,
+  sessionId: string,
+  serveSource: string,
+  opts: { ipcConfig?: IpcPathConfig | null; refuseAmbiguousServe?: boolean; tier4?: boolean } = {},
+): Promise<SessionSourceRecord | null> {
+  if (!sessionId || sessionId === 'unknown' || !isValidRealSource(serveSource)) return null;
+  const spool = corpusSpoolDir(corpusDir);
+  const existing = readSessionSource(spool, sessionId);
+  if (!existing || existing.source_id) return existing;
+
+  let progressSource: { id: string; incarnation: string } | undefined;
+  let files: string[];
+  try { files = readdirSync(spool); } catch { return existing; }
+  for (const file of files) {
+    if (!file.endsWith('.txt' + CORPUS_PROGRESS_SUFFIX)) continue;
+    const name = file.slice(0, -CORPUS_PROGRESS_SUFFIX.length);
+    if (corpusFileSessionId(name) !== sessionId) continue;
+    const prior = readProgressSourceSync(join(spool, name));
+    if (prior.status === 'invalid') return existing;
+    if (prior.status !== 'bound') continue;
+    if (progressSource && (progressSource.id !== prior.id || progressSource.incarnation !== prior.incarnation)) return existing;
+    progressSource = prior;
+  }
+  const snapshot = await loadCorpusSourceSnapshot(engine);
+  if (progressSource) {
+    if (opts.tier4 === false && progressSource.id !== serveSource) return existing;
+    const prevRow = snapshot.byId.get(progressSource.id);
+    if (prevRow && !prevRow.archived && prevRow.incarnation === progressSource.incarnation) {
+      return freezeSessionSource(corpusDir, sessionId, prevRow.id, opts.tier4 === false ? 'serve' : 'engine', {
+        onlyExisting: true,
+        sourceIncarnation: prevRow.incarnation,
+      });
+    }
+    return existing;
+  }
+
+  if (opts.tier4 !== false && existing.cwd) {
+    const match = await matchCwdInSnapshot(snapshot, existing.cwd, false);
+    if (match) {
+      if (match.archived) return existing;
+      const matchedRow = snapshot.byId.get(match.id);
+      if (!matchedRow || matchedRow.archived) return existing;
+      return freezeSessionSource(corpusDir, sessionId, matchedRow.id, 'engine', {
+        onlyExisting: true,
+        sourceIncarnation: matchedRow.incarnation,
+      });
+    }
+  }
+  const serveRow = snapshot.byId.get(serveSource);
+  if (!serveRow || serveRow.archived) return existing;
+
+  if (opts.refuseAmbiguousServe && serveSource !== 'default' && opts.ipcConfig) {
+    const { resolveSocketPathForConfig, socketHasLiveListener } = await import('./resolve-ipc.ts');
+    const legacy = resolveSocketPathForConfig(opts.ipcConfig);
+    if (legacy) {
+      for (const row of snapshot.byId.values()) {
+        if (row.id === serveSource || row.archived) continue;
+        const keyed = resolveSocketPathForConfig(opts.ipcConfig, 'resolve', row.id);
+        if (keyed && keyed !== legacy && (await socketHasLiveListener(keyed))) return existing;
+        const read = resolveSocketPathForConfig(opts.ipcConfig, 'read', row.id);
+        if (read && read !== legacy && (await socketHasLiveListener(read))) return existing;
+      }
+    }
+  }
+
+  return freezeSessionSource(corpusDir, sessionId, serveSource, 'serve', {
+    onlyExisting: true,
+    sourceIncarnation: serveRow.incarnation,
+  });
+}
+
+export type CorpusPassHoldReason = CorpusSourceHold | 'corpus_source_changed' | 'writer_coordinator_required';
+
+/**
+ * Read-only, per-pass classifier sharing the exact decision logic of
+ * `resolveCorpusFileSource(..., { readOnly: true })`. Loads the `sources`
+ * snapshot once and memoizes session records and cwd realpath matches so the
+ * sweep can skip held files before consuming `batchLimit` slots (#11486).
+ */
+export async function createCorpusSourceClassifier(
+  engine: BrainEngine,
+  corpusDir: string,
+  isWriterRefused?: (sourceId: string) => Promise<boolean>,
+): Promise<(name: string, location: CorpusFileLocation) => Promise<CorpusPassHoldReason | null>> {
+  const snapshot = await loadCorpusSourceSnapshot(engine);
+  const spool = corpusSpoolDir(corpusDir);
+  return async (name, location) => {
+    try {
+      const res = await resolveCorpusFileSourceWithSnapshot(snapshot, corpusDir, name, location, { readOnly: true, cache: true });
+      if (!res.ok) return res.reason;
+      const progressSource = readProgressSourceSync(join(location === 'spool' ? spool : corpusDir, name));
+      if (progressSource.status === 'bound' && (progressSource.id !== res.sourceId || progressSource.incarnation !== res.incarnation)) {
+        return 'corpus_source_changed';
+      }
+      if (await isWriterRefused?.(res.sourceId)) return 'writer_coordinator_required';
+      return null;
+    } catch { // silent-read-ok: isolate per-file classification errors so one malformed record never aborts the corpus pass
+      return 'corpus_source_unresolved';
+    }
+  };
 }
 
 /**
@@ -264,51 +558,8 @@ export async function resolveCorpusFileSource(
   location: CorpusFileLocation,
   opts: { readOnly?: boolean } = {},
 ): Promise<CorpusFileSource> {
-  const spool = corpusSpoolDir(corpusDir);
-  const sessionId = corpusFileSessionId(name);
-  const stamp = corpusFileStamp(name);
-  let record = readSessionSource(spool, sessionId);
-  let candidate: string | null = null;
-  let via: 'stamp' | 'session_record' | 'sole_source' = 'stamp';
-
-  if (location === 'spool') {
-    if (!stamp) return { ok: false, reason: 'corpus_stamp_missing' };
-    if (stamp !== CORPUS_UNRESOLVED_STAMP) candidate = stamp;
-    else {
-      via = 'session_record';
-      candidate = record?.source_id ?? null;
-      if (!candidate && record?.cwd) {
-        const { resolveRegisteredLocalPathSource } = await import('../source-resolver.ts');
-        const deferred = await resolveRegisteredLocalPathSource(engine, record.cwd).catch(() => null);
-        if (deferred && opts.readOnly) candidate = deferred;
-        else if (deferred) candidate = (record = freezeSessionSource(corpusDir, sessionId, deferred, 'engine'))?.source_id ?? null;
-        else if ((candidate = await soleSourceId(engine))) via = 'sole_source';
-      }
-      if (!candidate) return { ok: false, reason: 'corpus_source_unresolved' };
-    }
-  } else {
-    const wbStamp = parseWbFileName(name)?.sourceId;
-    if (wbStamp && isValidRealSource(wbStamp)) candidate = wbStamp;
-    else if (record?.source_id) {
-      candidate = record.source_id;
-      via = 'session_record';
-    } else {
-      candidate = await soleSourceId(engine);
-      if (!candidate) return { ok: false, reason: 'corpus_legacy_unstamped' };
-      via = 'sole_source';
-    }
-  }
-
-  const rows = await engine.executeRaw<{ incarnation: string; archived: boolean }>(
-    'SELECT incarnation::text AS incarnation, archived FROM sources WHERE id = $1', [candidate]);
-  if (!rows.length) return { ok: false, reason: 'corpus_source_missing' };
-  if (rows[0].archived) return { ok: false, reason: 'corpus_source_archived' };
-  const incarnation = rows[0].incarnation;
-  if (record?.source_id === candidate) {
-    const bound = record.source_incarnation ?? (opts.readOnly ? null : bindIncarnation(spool, sessionId, candidate, incarnation)?.source_incarnation) ?? incarnation;
-    if (bound !== incarnation) return { ok: false, reason: 'corpus_source_incarnation_changed' };
-  }
-  return { ok: true, sourceId: candidate, incarnation, via };
+  const snapshot = await loadCorpusSourceSnapshot(engine);
+  return resolveCorpusFileSourceWithSnapshot(snapshot, corpusDir, name, location, opts);
 }
 
 export interface CorpusSourceHolds {

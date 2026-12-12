@@ -828,8 +828,6 @@ src/core/context/corpus-segments.ts#readOpenclawBoundaryTail	catch_empty	1
 src/core/context/corpus-segments.ts#readSegmentLedger	catch_empty	1
 src/core/context/corpus-source.ts#engineFreeSessionSource	catch_empty	1
 src/core/context/corpus-source.ts#listCorpusSourceHolds>scan	catch_empty	1
-src/core/context/corpus-source.ts#readSessionSource	catch_empty	1
-src/core/context/corpus-source.ts#resolveCorpusFileSource	promise_catch_empty	1
 src/core/context/corpus-windows.ts#corpusFrontierKey	catch_empty	1
 src/core/context/corpus-windows.ts#runCorpusWindows	promise_catch_empty	1
 src/core/context/hook-heartbeat.ts#appendSessionReceipt	catch_empty	1
