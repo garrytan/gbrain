@@ -37,7 +37,8 @@ export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts],
 };
 
 export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string; limit?: number }], ChronicleTimelineRow[]> = async (brain, opts) => {
-  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions', 'sourceMentionFloor'], UNREAD_SCOPE);
+  // PGLite's getOnThisDay reads neither `week` nor `kind`; the store ignores them the same way.
+  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions', 'sourceMentionFloor'], [...UNREAD_SCOPE, 'week', 'kind']);
   if (opts?.hideSourceMentions) options.hideSourceMentions = await storeSourceMentionPolicy(brain, 'getOnThisDay', opts.hideSourceMentions);
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };

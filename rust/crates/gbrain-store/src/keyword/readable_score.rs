@@ -46,7 +46,13 @@ impl Store {
                 "readable chunk ids and texts differ in length".to_string(),
             ));
         }
-        if query.trim().is_empty() || readable.chunk_ids.is_empty() {
+        // JavaScript's trim, as the SQL statement's emptiness check: U+0085 is not trimmed (it builds a statement that
+        // matches nothing and scores 0), U+FEFF is.
+        if query
+            .trim_matches(crate::facts::privacy::EDGE_SPACE)
+            .is_empty()
+            || readable.chunk_ids.is_empty()
+        {
             return Ok(Vec::new());
         }
         let tsq = websearch_to_tsquery(query)?;

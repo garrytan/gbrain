@@ -235,9 +235,10 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
-    if (page?.readable) return readableScores(brain, query, opts, page.readable);
+    // The SQL engines' order (engine-sql/keyword-pages.ts) when a window names more than one read.
     if (page?.witness) return witnessRows(brain, query, opts, page.witness);
     if (page?.matchTexts) return matchTextScores(brain, query, page.matchTexts);
+    if (page?.readable) return readableScores(brain, query, opts, page.readable);
     const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
     if (query.trim() === '') {
       // An empty query answers [] on a native store, exactly as SQL does — including under a closed owner-only

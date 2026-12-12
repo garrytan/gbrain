@@ -214,3 +214,61 @@ describe('engine parity: searchKeywordPages with readable', () => {
       return value;
     }));
 });
+
+describe('engine parity: searchKeywordPages edge cases', () => {
+  // JavaScript's trim (the SQL statement's emptiness check) keeps U+0085 and drops U+FEFF; a query of only U+0085
+  // therefore builds a statement that matches nothing and scores every given chunk 0, on every arm.
+  parityTest('a whitespace-only readable query answers as SQL trims it: every arm equals PGLite', { methods: ['searchKeywordPages', 'getChunks'], timeout: 120_000 },
+    served(async (engine) => {
+      const parent = (await engine.getChunks('people/parent'))[0]!.id as number;
+      const other = (await engine.getChunks('notes/other'))[0]!.id as number;
+      const readable = { chunkIds: [parent, other], texts: ['quokka xy', 'quokka other thing'] };
+      const score = async (query: string) => (await engine.searchKeywordPages(query, undefined, { limit: 2, readable }))
+        .map(r => ({ id: Number(r.chunk_id) === parent ? 'parent' : 'other', score: r.score })).sort((a, b) => a.id.localeCompare(b.id));
+      const value = {
+        nel: await score('\u0085'),
+        nelPadded: await score(' \u0085\t'),
+        bom: await score('\uFEFF'),
+        spaces: await score('   '),
+        mixed: await score(' \t\u3000\u00A0\n'),
+      };
+      expect(value).toEqual({ nel: [{ id: 'other', score: 0 }, { id: 'parent', score: 0 }], nelPadded: [{ id: 'other', score: 0 }, { id: 'parent', score: 0 }], bom: [], spaces: [], mixed: [] });
+      return value;
+    }));
+
+  // The window names one read; when a caller sets more than one, the SQL engines pick witness, then matchTexts,
+  // then readable, empty lists included. Every pair and all three pick as SQL does.
+  parityTest('a window with several reads picks witness, then matchTexts, then readable: every arm equals PGLite', { methods: ['searchKeywordPages', 'getChunks', 'getPage'], timeout: 120_000 },
+    served(async (engine) => {
+      const page = await engine.getPage('people/parent');
+      const parent = (await engine.getChunks('people/parent'))[0]!.id as number;
+      const witness = { pageId: page!.id as number, arm: 'text' as const };
+      const matchTexts = ['quokka here', 'nothing'];
+      const readable = { chunkIds: [parent], texts: ['quokka xy'] };
+      const empty = { chunkIds: [] as number[], texts: [] as string[] };
+      const read = async (window: Record<string, unknown>) =>
+        (await engine.searchKeywordPages('quokka', undefined, { limit: 5, ...window })).map(r => ({ chunk: r.chunk_id === undefined ? undefined : Number(r.chunk_id) === parent ? 'parent' : 'other', chunk_text: r.chunk_text, score: r.score }));
+      const single = { witness: await read({ witness }), matchTexts: await read({ matchTexts }), readable: await read({ readable }) };
+      const value = {
+        single,
+        witnessMatch: await read({ witness, matchTexts }),
+        witnessReadable: await read({ witness, readable }),
+        matchReadable: await read({ matchTexts, readable }),
+        all: await read({ witness, matchTexts, readable }),
+        emptyMatchReadable: await read({ matchTexts: [], readable }),
+        matchEmptyReadable: await read({ matchTexts, readable: empty }),
+        witnessEmptyBoth: await read({ witness, matchTexts: [], readable: empty }),
+      };
+      expect(single.witness).toHaveLength(1);
+      expect(single.matchTexts.map(r => r.score)).toEqual([1, 0]);
+      expect(single.readable).toHaveLength(1);
+      expect(value.witnessMatch).toEqual(single.witness);
+      expect(value.witnessReadable).toEqual(single.witness);
+      expect(value.matchReadable).toEqual(single.matchTexts);
+      expect(value.all).toEqual(single.witness);
+      expect(value.emptyMatchReadable).toEqual([]);
+      expect(value.matchEmptyReadable).toEqual(single.matchTexts);
+      expect(value.witnessEmptyBoth).toEqual(single.witness);
+      return value;
+    }));
+});
