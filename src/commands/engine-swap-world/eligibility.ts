@@ -20,6 +20,11 @@ export function remoteMcpConfiguredNow(): boolean {
   return !!loadConfigFileOnly()?.remote_mcp;
 }
 
+/** The refusal for a remote MCP server found in the config file the switch is about to publish over. */
+export function remoteMcpRefusal(): OperationError {
+  return blockerRefusal({ reason: 'remote_access_unserved', detail: 'remote MCP configured in the config file' });
+}
+
 /** Throws the refusal for the first gate `engine` trips now. */
 export async function assertStillEligible(engine: BrainEngine, inputs: EligibilityInputs): Promise<void> {
   const blockers = await swapBlockers(engine, inputs);

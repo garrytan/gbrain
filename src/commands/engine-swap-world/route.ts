@@ -18,6 +18,7 @@ import type { ServiceDefinition } from '../../core/engine-swap/plan.ts';
 import { SWAP_RECOVERY, swapRefusal } from '../../core/engine-swap/refusals.ts';
 import { swapSourceKind, type SwapSourceKind } from '../../core/engine-swap/source.ts';
 import { brainIdentity } from '../../shadow/state.ts';
+import { remoteMcpRefusal } from './eligibility.ts';
 import type { OperationError } from '../../core/ops/contract.ts';
 
 export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean }
@@ -105,6 +106,9 @@ export function switchAuthority(store: string, saved?: SavedRoute, beforePublish
   if (!file) throw new Error('no config file to switch');
   const moved = approved ? configuredSourceRefusal(approved, file) : null;
   if (moved) throw moved;
+  // The remote callers the Rust engine cannot serve are read from the file this publishes over, so one configured since the
+  // last eligibility check is refused here.
+  if (approved && file.remote_mcp) throw remoteMcpRefusal();
   // A config with a database_url and no engine is a Postgres brain (swapSourceKind), so record it as one: a resume and
   // a restore reopen what the brain was, never an empty PGLite.
   const previous: PreviousAuthority = { engine: swapSourceKind(file), database_path: String(file.database_path ?? '') };

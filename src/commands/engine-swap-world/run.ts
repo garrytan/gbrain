@@ -197,6 +197,18 @@ async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: Ma
   }
 }
 
+/** Access eligibility once more after the under-fence destination comparison, the last awaited step before the publish: a remote
+ * caller or token added while the store was compared must not be switched over. Recorded like `fencedManagedStep` does. */
+async function lateEligibilityStep(record: SwapRecord, deps: SwapRunDeps): Promise<void> {
+  try {
+    await assertStillEligible(deps.primary, eligibility(deps));
+  } catch (error) {
+    if (eligibilityRefusal(error)) fail(record, deps, record.state, error.reason, error.reason);
+    else if (isStorageRefusal(error)) fail(record, deps, record.state, 'storage_error', null);
+    throw error;
+  }
+}
+
 function isManagedRefusal(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'engine_swap_refused' && error.reason === 'managed_storage';
 }
@@ -266,7 +278,10 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
       'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
   }
   deps.onStep?.('store_fenced');
-  if (!published) await destinationStep(record, deps, true);
+  if (!published) {
+    await destinationStep(record, deps, true);
+    await lateEligibilityStep(record, deps);
+  }
   const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
   const at = (deps.now?.() ?? new Date()).toISOString();
   if (published) {
@@ -282,6 +297,7 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
       }, deps.config);
     } catch (error) {
       if (error instanceof OperationError && error.reason === 'brain_in_use') fail(record, deps, state, 'configured_source_changed', 'brain_in_use');
+      else if (eligibilityRefusal(error)) fail(record, deps, state, error.reason, error.reason);
       throw error;
     }
     deps.onStep?.('config_published');
