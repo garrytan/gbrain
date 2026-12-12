@@ -362,6 +362,46 @@ describe('engine parity: the take proposal members called directly', () => {
     return got;
   });
 
+  // Astra 6.3 P8-G5-1: an empty `sourceIds` names no federated scope, so the scalar `sourceId` still limits the read
+  // (the SQL falls back to `source_id = sourceId`); the Rust adapter used to send `sourceIds: []` and drop `sourceId`.
+  parityTest('an empty sourceIds list falls back to the scalar sourceId when listing candidate pages', {
+    methods: ['putPage', 'listProposeTakesCandidatePages'],
+    timeout: 120_000,
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    await putPages(engine, [
+      { slug: 'notes/in-default', body: 'In the default source.' },
+      { slug: 'notes/in-other', body: 'In the other source.', sourceId: 'other' },
+    ]);
+    const slugs = async (scope: { sourceIds?: string[]; sourceId?: string }) =>
+      (await engine.listProposeTakesCandidatePages({ ...scope, types: null, limit: 10 })).map(p => `${p.source_id}:${p.slug}`).sort();
+    const got = {
+      emptyListWithScalar: await slugs({ sourceIds: [], sourceId: 'default' }),
+      listBeatsScalar: await slugs({ sourceIds: ['other'], sourceId: 'default' }),
+      scalarOnly: await slugs({ sourceId: 'other' }),
+    };
+    expect(got).toEqual({ emptyListWithScalar: ['default:notes/in-default'], listBeatsScalar: ['other:notes/in-other'], scalarOnly: ['other:notes/in-other'] });
+    return got;
+  });
+
+  // Astra 6.3 P8-G5-2: the released slugs come back in the SQL adapter's JS `.sort()` (UTF-16 code unit) order, not the
+  // store's UTF-8 byte order. U+E000 and U+10000 differ between the two: the surrogate pair (0xD800) sorts before U+E000 in UTF-16.
+  parityTest('released failure tombstone slugs come back in UTF-16 order', {
+    methods: ['insertTakeProposal', 'deleteTakeProposalTombstones'],
+    timeout: 120_000,
+  }, async (engine) => {
+    const slugs = ['notes/\uE000', 'notes/\u{10000}', 'notes/a', 'notes/\uE000'];
+    for (const [i, pageSlug] of slugs.entries()) {
+      await engine.insertTakeProposal({
+        sourceId: 'default', pageSlug, contentHash: `h${i}`, promptVersion: 'parity-v1', proposalRunId: 'run-order',
+        claimText: `(extraction failed: order ${i})`, kind: 'take', holder: 'brain', weight: 0.5, domain: null, dedupAgainst: null, modelId: 'parity-model', status: 'rejected',
+      });
+    }
+    const released = await engine.deleteTakeProposalTombstones('default', '(extraction failed: ');
+    expect(released).toEqual(['notes/a', 'notes/\u{10000}', 'notes/\uE000']);
+    return released;
+  });
+
   parityTest('listPendingTakeProposals clamps an infinite or fractional limit like the SQL and fails a NaN one with the bigint error', {
     methods: ['putPage', 'insertTakeProposal', 'listPendingTakeProposals'],
   }, async (engine) => {
@@ -525,9 +565,9 @@ describe('engine parity: a nudge at a take proposal', () => {
 
 // Part 8.6 pin (after part 8.1 is merged): the cycle and command cases that still stop do so in the extract receipt writer's
 // page indexing read (readPageIndexingState) or the journal's topology probe (assertPageRequestIdentity), never in a take
-// proposal member; four cases compare. A case that starts refusing, or stops refusing, fails here.
-test('the Rust arm compares 4 cases and stops on a typed refusal in 6', () => {
+// proposal member; six cases compare. A case that starts refusing, or stops refusing, fails here.
+test('the Rust arm compares 6 cases and stops on a typed refusal in 6', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-proposals.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 6, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 6, diverged: 0 });
 });
