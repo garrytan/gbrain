@@ -299,3 +299,25 @@ describe('two served engines with nested callbacks inside each other (carbon rou
     expect({ opened: txnSeq, writes: committedBy.filter(w => w.slug === 'notes/two-engines') }).toEqual({ opened: 4, writes: [{ slug: 'notes/two-engines', txn: 2 }] });
   });
 });
+
+describe('a callback that wraps the error of a doomed call (round 23, mu-157)', () => {
+  test('a confirmed lost commit still runs the client callback again, as in process, whatever error the callback ended with', async () => {
+    const engine = await servedEngine();
+    doomed = 1;
+    rollbackLostCommit = true;
+    let runs = 0;
+    const value = await engine.transaction(async tx => {
+      runs++;
+      try { await tx.putPage(`notes/wrapped-${runs}`, {} as never); } catch (cause) { throw new Error('save failed', { cause }); }
+      return runs;
+    });
+    expect({ runs, value, committed }).toEqual({ runs: 2, value: 2, committed: ['notes/wrapped-2'] });
+  });
+
+  test('a callback error with no lost commit behind it is still its own answer and runs once', async () => {
+    const engine = await servedEngine();
+    let runs = 0;
+    const error = await engine.transaction(async () => { runs++; throw new Error('save failed'); }).then(() => null, (e: Error) => e);
+    expect({ message: error?.message, runs }).toEqual({ message: 'save failed', runs: 1 });
+  });
+});
