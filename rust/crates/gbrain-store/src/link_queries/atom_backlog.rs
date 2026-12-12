@@ -93,8 +93,7 @@ impl Store {
             .into_iter()
             .filter(|s| {
                 let extract_atoms_off =
-                    matches!(s.config.get("extract_atoms"), Some(Value::Bool(false)))
-                        || s.config.get("extract_atoms").and_then(Value::as_str) == Some("false");
+                    fm_text(&s.config, "extract_atoms").as_deref() == Some("false");
                 let bg_permitted = matches!(
                     s.config.get("background_chat"),
                     None | Some(Value::Bool(true))
