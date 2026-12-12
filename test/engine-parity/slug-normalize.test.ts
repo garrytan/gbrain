@@ -396,4 +396,15 @@ describe('engine parity: slug normal form', () => {
     expect(answer).toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', named: true });
     return answer;
   });
+
+  // The takes case above stops the Rust arm on its ontology refusal before `addTakesBatch` runs. This one adds a take
+  // with typed members only, so the member is compared on every arm.
+  parityTest('addTakesBatch stores a take on a page, and listTakes reads it back', { methods: ['putPage', 'getPage', 'addTakesBatch', 'listTakes'] }, async (engine) => {
+    await engine.putPage('notes/takes-holder', { type: 'note', title: 'Takes holder', compiled_truth: 'A page that holds a take.', timeline: '' });
+    const page = (await engine.getPage('notes/takes-holder', { sourceId: 'default' }))!;
+    await engine.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'the claim', kind: 'take', holder: 'world', weight: 0.6, since_date: '2023-01', source: 'fixture' }]);
+    const takes = (await engine.listTakes({ page_id: page.id })).map((take) => ({ claim: take.claim, kind: take.kind, holder: take.holder, weight: take.weight }));
+    expect(takes).toEqual([{ claim: 'the claim', kind: 'take', holder: 'world', weight: 0.6 }]);
+    return takes;
+  });
 });
