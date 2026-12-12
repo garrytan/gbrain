@@ -109,9 +109,10 @@ the shape `searchTakes` returns, with the cosine as `score`.
   value, then the candidate limit (`offset + max(limit * 5, 100)`: a fraction gives
   `invalid input syntax for type integer: "101.5"`, a negative one `LIMIT must not be negative`; a fraction whose
   whole part is past the type, such as `-2147484000.125`, gives `value "-2147484000.125" is out of range for type
-  integer`, as Postgres refuses a digit that would overflow before it looks at what follows; a whole part one or two
-  past the type, such as `-2147483649.5`, is still `invalid input syntax for type integer`, because Postgres compares the
-  value with the type's own bound only after the text that follows), then a negative offset. PGLite throws SQLSTATE `22000`, `22P02` and `2201X`; the store has no SQLSTATE codes.
+  integer`, as Postgres refuses a digit that would overflow before it looks at what follows; a whole part of
+  -2147483649 (one below the minimum) with a fraction, `-2147483649.5`, is still `invalid input syntax for type
+  integer`, because Postgres 16 and later compare the value with the type's own bound only after the text that follows;
+  `-2147483650.5` is out of range), then a negative offset. PGLite throws SQLSTATE `22000`, `22P02` and `2201X`; the store has no SQLSTATE codes.
 - **Infinite and huge offsets.** JSON has no infinity, so the member sends a non-finite offset as text
   (`"Infinity"`). An offset the SQL statement cannot hold is refused, with the number JavaScript prints, never
   saturated into an empty page. Which refusal an offset gets depends on the statement the SQL builder takes, and the

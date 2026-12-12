@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { SearchResult } from '../../src/core/types.ts';
-import { basisEmbedding, createSource, parityArms, pgvectorAtLeast, sorted } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, pgvectorAtLeast, postgresMajorAtLeast, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks, seedPage } from './chunk-fixtures.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -443,7 +443,7 @@ describe('engine parity: search', () => {
 
   parityTest(
     'searchVector refuses a fractional offset whose whole part is past the int4 range as out of range',
-    { methods: ['searchVector'], skipArm: pgvectorAtLeast('0.8') },
+    { methods: ['searchVector'], skipArm: async (arm) => (await pgvectorAtLeast('0.8')(arm)) ?? (await postgresMajorAtLeast(16)(arm)) },
     async (engine) => {
       // Postgres reads an integer's digits until the value overflows and only then looks for trailing text, so a number with a
       // fraction is `out of range` when its whole part does not fit the type and `invalid input syntax` when it does.
@@ -463,8 +463,9 @@ describe('engine parity: search', () => {
       }
       expect(out['walk -2147484100.125']).toBe('refused value "-2147484000.125" is out of range for type integer');
       expect(out['walk -2147483748.5']).toBe('refused invalid input syntax for type integer: "-2147483648.5"');
-      // The overflow check runs before each digit is added and the type's minimum only after the trailing text, so a whole part
-      // one past the minimum with a fraction is a syntax error, and the same whole part alone is out of range.
+      // Postgres 16 and later check overflow before each digit is added and the type's minimum only after the trailing text, so a
+      // whole part one past the minimum with a fraction is a syntax error, and the same whole part alone is out of range (a 15 says
+      // out of range for both, which is why the case skips a Postgres older than 16).
       expect(out['walk -2147483749.5']).toBe('refused invalid input syntax for type integer: "-2147483649.5"');
       expect(out['walk -2147483749']).toBe('refused value "-2147483649" is out of range for type integer');
       expect(out['walk -2147483750.5']).toBe('refused value "-2147483650.5" is out of range for type integer');

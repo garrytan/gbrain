@@ -117,6 +117,21 @@ export function pgvectorAtLeast(minimum: string): (arm: ParityArm) => Promise<st
   };
 }
 
+/**
+ * A `skipArm` for a case whose text needs Postgres `major` or newer, as the integer text of Postgres 16 and later does (a
+ * 15 refuses a whole part one past the type's minimum before it reads what follows). Only the Postgres arm is asked: PGLite
+ * bundles its own server. An arm that reports no version is not skipped, so the case fails there instead of passing without running.
+ */
+export function postgresMajorAtLeast(major: number): (arm: ParityArm) => Promise<string | null> {
+  return async (arm) => {
+    if (arm.backend !== 'postgres') return null;
+    const rows = await arm.engine.executeRaw<{ server_version_num: string }>('SHOW server_version_num');
+    const num = Number.parseInt(rows[0]?.server_version_num ?? '', 10);
+    if (Number.isNaN(num) || Math.floor(num / 10000) >= major) return null;
+    return `Postgres ${Math.floor(num / 10000)} is older than ${major}, which this case's integer text needs`;
+  };
+}
+
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
 function assertNever(value: never): never {

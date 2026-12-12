@@ -505,8 +505,9 @@ fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
 /// the value, else the refusal it raises. Postgres adds the digits one at a time and refuses `out of range` as soon as
 /// the next digit would overflow the type's 10-based accumulator (the value so far is past `-min / 10`); it then looks at
 /// what follows the digits, so text that is not digits (`1e+21`, `Infinity`) or has a fraction is `invalid input syntax`
-/// even when the whole part is one or two past the type; only after that does it compare the whole value with the
-/// type's own bound, which is the `out of range` of a whole part such as `-2147483649` with nothing after it.
+/// even when the whole part is the one just past the minimum (`-2147483649.5`); only after that does it compare the
+/// whole value with the type's own bound, which is the `out of range` of a whole part such as `-2147483649` with
+/// nothing after it. This is Postgres 16 and later; a 15 holds a signed value and refuses at the last digit.
 fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
     let text = js_number(value);
     let (negative, unsigned) = match text.strip_prefix('-') {
