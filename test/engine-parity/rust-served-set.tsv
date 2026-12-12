@@ -226,6 +226,7 @@ test/engine-parity/resident-projection.test.ts	served
 test/engine-parity/retrieval-coverage.test.ts	served
 test/engine-parity/saved-facts-as-preview-entity-reads.test.ts	served
 test/engine-parity/search-caller-refusals.test.ts	served
+test/engine-parity/search-vector-backfill.test.ts	served
 test/engine-parity/segment-pending-stamp.test.ts	served
 test/engine-parity/segmented-body.test.ts	served
 test/engine-parity/segmented-callers.test.ts	served
@@ -239,6 +240,7 @@ test/engine-parity/served-arg-reads-entity.test.ts	served
 test/engine-parity/served-arg-reads-facts.test.ts	served
 test/engine-parity/served-arg-reads-relaxed.test.ts	served
 test/engine-parity/served-arg-reads-search.test.ts	served
+test/engine-parity/served-as-preview-page-id-guards.test.ts	served
 test/engine-parity/served-remote-access-control.test.ts	served
 test/engine-parity/served-remote-chunks.test.ts	served
 test/engine-parity/served-remote-code-edges.test.ts	served
@@ -322,6 +324,9 @@ test/engine-parity/timeline-add.test.ts	served
 test/engine-parity/timeline-held-rows.test.ts	served
 test/engine-parity/timeline.test.ts	served
 test/engine-parity/topology-named-stop.test.ts	served
+test/engine-parity/transaction-failed-setting.test.ts	served
+test/engine-parity/transaction-page-lock-scope.test.ts	served
+test/engine-parity/transaction-settings-order.test.ts	served
 test/engine-parity/transaction-settings.test.ts	served
 test/engine-parity/trust-fence.test.ts	served
 test/engine-parity/trust-reads.test.ts	served
