@@ -191,25 +191,45 @@ function isRetryErrorWrapper(layer: Record<string, unknown>): layer is Record<st
   return 'lastError' in layer && layer.lastError !== undefined && errs.includes(layer.lastError);
 }
 
+function hasAuthoritativeUsage(u: ChatCallUsage | null): boolean {
+  if (!u) return false;
+  if (reportedInputTokens(u) > 0 || reportedOutputTokens(u) > 0) return true;
+  if (isFiniteNonNeg(u.cache_read_tokens) && u.cache_read_tokens > 0) return true;
+  if (isFiniteNonNeg(u.cache_creation_tokens) && u.cache_creation_tokens > 0) return true;
+  if (isFiniteNonNeg(u.cache_write_5m_tokens) && u.cache_write_5m_tokens > 0) return true;
+  if (isFiniteNonNeg(u.cache_write_1h_tokens) && u.cache_write_1h_tokens > 0) return true;
+  return knownChatUsage(u);
+}
+
 function collectErrorAttempts(err: unknown, seen = new Set<unknown>()): unknown[] {
   if (!err || typeof err !== 'object' || seen.has(err)) return [err];
   seen.add(err);
-  for (const layer of wrappedErrorLayers(err)) {
-    if (extractLayerUsage(layer)) return [err];
-    const rec = layer as Record<string, unknown>;
-    if (isRetryErrorWrapper(rec)) {
-      return rec.errors.flatMap(e => collectErrorAttempts(e, seen));
+  try {
+    for (const layer of wrappedErrorLayers(err)) {
+      if (isRetryErrorWrapper(layer)) {
+        const children = layer.errors.flatMap(e => collectErrorAttempts(e, seen));
+        if (!hasAuthoritativeUsage(extractLayerUsage(layer)) || children.some(c => hasAuthoritativeUsage(extractSingleErrorUsage(c)))) {
+          return children;
+        }
+        return [err];
+      }
+      if (hasAuthoritativeUsage(extractLayerUsage(layer))) return [err];
     }
+    return [err];
+  } finally {
+    seen.delete(err);
   }
-  return [err];
 }
 
 function extractSingleErrorUsage(err: unknown): ChatCallUsage | null {
+  let placeholder: ChatCallUsage | null = null;
   for (const layer of wrappedErrorLayers(err)) {
     const u = extractLayerUsage(layer);
-    if (u) return u;
+    if (!u) continue;
+    if (hasAuthoritativeUsage(u)) return u;
+    placeholder ??= u;
   }
-  return null;
+  return placeholder;
 }
 
 function isSingleErrorDefinitivelyUnbilled(err: unknown): boolean {
@@ -236,7 +256,9 @@ function addUsageTotals(total: ChatCallUsage | null, next: ChatCallUsage): ChatC
   }
   const ttl = next.cache_write_ttl ?? total?.cache_write_ttl;
   if (ttl) merged.cache_write_ttl = ttl;
-  if (total?.unknown_usage || next.unknown_usage) merged.unknown_usage = true;
+  if (total?.unknown_usage || next.unknown_usage || !knownChatUsage(next) || (total !== null && !knownChatUsage(total))) {
+    merged.unknown_usage = true;
+  }
   return merged;
 }
 

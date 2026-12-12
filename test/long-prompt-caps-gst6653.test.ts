@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   __setChatTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway, type ChatResult,
 } from '../src/core/ai/gateway.ts';
+import { extractChatUsageFromError, knownChatUsage, summarizeFailedCall } from '../src/core/budget/chat-usage.ts';
 import { chatCallUsd, dailyLedger, FENCE_REPAIR_LEDGER, settleChatCallUsd } from '../src/core/budget/daily-ledger.ts';
 import { callJudgment } from '../src/core/content-repair/llm.ts';
 import { judgmentParticipant } from '../src/core/content-repair/judgment.ts';
@@ -716,6 +717,63 @@ test('partial error usage omitting output_tokens keeps finite totals without NaN
   expect(Number.isFinite(out.usage.output_tokens)).toBe(true);
   expect(out.usage.output_tokens).toBe(0);
   expect(out.usage.unknown_usage).toBe(true);
+});
+
+test('retry wrapper carrying placeholder unknown usage still unwraps child attempts without double-counting lastError', async () => {
+  const childA = Object.assign(new Error('timeout 503 a'), {
+    status: 503, usage: { input_tokens: 150_000, output_tokens: 0, cache_read_tokens: 0 },
+  });
+  const childB = Object.assign(new Error('timeout 503 b'), {
+    status: 503, usage: { input_tokens: 150_000, output_tokens: 0, cache_read_tokens: 0 },
+  });
+  const retryErr = Object.assign(new Error('Failed after 2 attempts: timeout'), {
+    name: 'AI_RetryError', lastError: childB, errors: [childA, childB], usage: { unknown_usage: true },
+  });
+
+  // Direct helper check through wrappedErrorLayers iterator: exact 2x $1.20 = $2.40 (never 3x double-counted lastError, never $0 placeholder)
+  const summary = summarizeFailedCall(retryErr, astra, 100_000, 16);
+  expect(summary.knownCostUsd).toBeCloseTo(2.4, 10);
+  expect(summary.unknownHoldUsd).toBe(0);
+  expect(summary.maxReportedInputTokens).toBe(150_000);
+  expect(summary.usage?.input_tokens).toBe(300_000);
+
+  // Outer gateway wrapper carrying placeholder unknown usage around RetryError also unwraps cleanly
+  const wrapped = Object.assign(new Error('gateway failed'), { cause: retryErr, usage: { unknown_usage: true } });
+  const wrappedSummary = summarizeFailedCall(wrapped, astra, 100_000, 16);
+  expect(wrappedSummary.knownCostUsd).toBeCloseTo(2.4, 10);
+  expect(wrappedSummary.unknownHoldUsd).toBe(0);
+
+  // Enforcement via judgeRow: cap $3.00 allows 1 call ($2.40 actual), must NOT dispatch a 2nd call ($4.80 > $3.00)
+  let count = 0;
+  const ledger = new BudgetLedger(3.0, null);
+  await judgeRow({ ...row, hypothesis: 'short' }, {
+    model: astra, ledger, configHashFor: () => 'retry-placeholder', retries: 2, backoffMs: 0, sleep: async () => {},
+    client: async () => { count++; throw retryErr; },
+  });
+  expect(count).toBe(1);
+  expect(ledger.actualUsd).toBeCloseTo(2.4, 10);
+  expect(ledger.unknownHoldUsd).toBe(0);
+});
+
+test('extractChatUsageFromError preserves unknown_usage when reported error usage omits output_tokens', () => {
+  const incompleteErr = Object.assign(new Error('503 partial'), {
+    status: 503, usage: { input_tokens: 300_000, cache_read_tokens: 0 },
+  });
+  const extracted = extractChatUsageFromError(incompleteErr);
+  expect(extracted).not.toBeNull();
+  expect(extracted?.input_tokens).toBe(300_000);
+  expect(Number.isFinite(extracted?.output_tokens)).toBe(true);
+  expect(extracted?.output_tokens).toBe(0);
+  expect(extracted?.unknown_usage).toBe(true);
+  expect(knownChatUsage(extracted)).toBe(false);
+
+  // Complete usage remains known (no spurious unknown_usage)
+  const completeErr = Object.assign(new Error('503 complete'), {
+    status: 503, usage: { input_tokens: 300_000, output_tokens: 0, cache_read_tokens: 0 },
+  });
+  const complete = extractChatUsageFromError(completeErr);
+  expect(knownChatUsage(complete)).toBe(true);
+  expect(complete?.unknown_usage).toBeUndefined();
 });
 
 test('cross-modal cycle 2 unknown usage retains cycle 1 measured floor plus correction suffix and blocks above cap', async () => {
