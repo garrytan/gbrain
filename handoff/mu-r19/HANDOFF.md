@@ -74,6 +74,18 @@ covers the trusted local caller. Both paths are pinned. Row #283 (facts.ts:821) 
   855f306f6a: served-remote-g1-core-block 2/0 x5, hidden-citation-as-preview-entity-reads 3/0 x5, access-member-reads
   3/0 x5, as-preview-pack-core-sources 5/0 (pglite, pg). Review note: this is one read that leaves the remote mark
   inside an operation (precedent: `rules/correct.ts:587`, `access/open-pages.ts:173`).
+- **Stale test expectations the round's own changes broke** (found by the base vs head pglite rerun; no product
+  change, each a separate test-only commit with the reason):
+  - `guest-notes-stamp-access` case (d) (base 7/0, 855f306f6a 6/1). Bisect: first bad 43a9b09cc6 (A1 source-scope
+    ladder). The case expected `--as bob-example` to show bob's guest marks, but bob's guest grant lives on his key
+    and a preview has no key, so since A1 the preview reads bob's floor, which does not hold the guest source. This is
+    the intended A1 behaviour, not a leak or a loss: 839b10b463 + 9feab09a97 change the expectation to no marks and add
+    a check that a key bound to bob with no source grant reads the page the same way (both succeed, neither has
+    marks). Pglite only (not a Postgres-lane file): 6/1 -> 7/0. Behaviour change for a user: a `--as` preview of a
+    member shows what that member's no-grant key shows, not what a granted key shows.
+  - `remote-admit-dispatchers` case (d) (base 35/0, 855f306f6a 34/1). The served engine `connection.request` pin found
+    one new call site, the transaction-settings call that M19 (688fe9bc58) sends to the innermost nested transaction.
+    It is a txn call like the others and adds no member and no forwarding path; e8df07b1e2 lists it. 34/1 -> 35/0.
 - Flake, not a regression: fact-purge-members timed out once under load (94.8 s > 60 s); alone 15/0 on both routes.
 
 ## Inventory

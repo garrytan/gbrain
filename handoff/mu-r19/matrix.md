@@ -66,3 +66,5 @@
 | Astra M18 | 71a80b3a35 -> 46be66e8f3 | rust-multiuser-selfcheck-triggers | 2/3 | 5/0 | 2/3 (by hand, .github) | script |
 | Astra M19 | 2b9c01a6de -> 688fe9bc58 | engine-parity/transaction-page-lock-scope | 2/1 | 3/0 | 2/1 | embedded, served, config (pglite, pg 3/0) |
 | Regression: member context_pack on served | served-arg-reads-entity (present at base, green there) -> 855f306f6a | engine-parity/served-arg-reads-entity | 1/1 served, config at b2b0697c5e (pglite, pg, embedded 2/0) | 2/0 x5 | 1/1 served, config (pglite, pg, embedded 2/0) | pglite, pg, embedded, served, config |
+| Stale expectation: guest marks in a --as preview | guest-notes-stamp-access (d), broken by A1 43a9b09cc6 (intended) -> 839b10b463, 9feab09a97 | guest-notes-stamp-access | 6/1 pglite at 855f306f6a | 7/0 pglite | n/a (test-only) | pglite |
+| Stale pin: served engine request sites | remote-admit-dispatchers (d), broken by M19 688fe9bc58 -> e8df07b1e2 | remote-admit-dispatchers | 34/1 pglite at 855f306f6a | 35/0 pglite | n/a (test-only) | pglite |

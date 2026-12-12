@@ -17,5 +17,7 @@ one() {
 case $mode in
   pgrev) for f in $(grep -xFf $list test/postgres-unit-arms.txt | tac); do one pg $f; done;;
   embedded) for f in $(grep engine-parity/ $list); do one embedded $f; done;;
+  embrev) for f in $(grep engine-parity/ $list | tac); do one embedded $f; done;;
+  pgshuf) for f in $(grep -xFf $list test/postgres-unit-arms.txt | shuf --random-source=<(yes)); do one pg $f; done;;
 esac
 echo "HELPER-DONE $mode" >> /var/tmp/r19/s/$tag.helper
