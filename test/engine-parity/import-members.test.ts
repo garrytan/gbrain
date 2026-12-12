@@ -19,8 +19,9 @@
  *    a refusal is compared by the Postgres message text it carries, not by its code. Not covered, as the arms differ by
  *    design (rust/docs/store/import-members.md): a call that ends with a chunk at a negative index.
  */
-import { describe, expect } from 'bun:test';
-import { basisEmbedding, parityArms } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { basisEmbedding, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -258,4 +259,11 @@ describe('engine parity: import members', () => {
     });
     return answers;
   });
+});
+
+// The import members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
+test('the Rust arm compares every import member case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/import-members.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });
