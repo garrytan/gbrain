@@ -124,10 +124,8 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
       return new Map<string, Array<{ slug: string; source_id: string }>>();
     }),
     titleRead,
-    engine.resolveCaseSensitiveAliases(norms, sources).catch(error => {
-      rethrowCapabilityRefusal(error);
-      return [];
-    }),
+    // The Rust engine does not serve resolveCaseSensitiveAliases yet (cuts 5.1h and 5.1i): a refusal reads as no case rows.
+    engine.resolveCaseSensitiveAliases(norms, sources).catch(() => []),
   ]);
   const covered = new Set<number>();
   for (const g of grams) {
@@ -154,10 +152,8 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
 }
 
 async function titleOf(engine: BrainEngine, ref: { slug: string; source_id: string }): Promise<string | null> {
-  return engine.readPageTitle(ref.source_id, ref.slug).catch(error => {
-    rethrowCapabilityRefusal(error);
-    return null;
-  });
+  // The Rust engine does not serve readPageTitle yet (cuts 5.1h and 5.1i): a refusal reads as no title.
+  return engine.readPageTitle(ref.source_id, ref.slug).catch(() => null);
 }
 
 /** The names to fan out over: every alias of `pages` and their identity siblings, ordered by origin then length. */
@@ -170,10 +166,8 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
     for (const s of sib.pages) all.set(`${p.source_id}\0${s.slug}`, { slug: s.slug, source_id: p.source_id, title: s.title });
   }
   const refs = [...all.values()];
-  const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch(error => {
-    rethrowCapabilityRefusal(error);
-    return [];
-  });
+  // The Rust engine does not serve readPageAliasRows yet (cuts 5.1h and 5.1i): a refusal reads as no alias rows.
+  const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch(() => []);
   const names = new Map<string, { alias: string; page: string; origin: string; rank: number }>();
   const add = (alias: string, page: string, origin: string) => {
     const norm = normalizeAlias(alias);
