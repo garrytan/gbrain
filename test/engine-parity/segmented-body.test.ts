@@ -205,11 +205,12 @@ describe('engine parity: segmented page bodies', () => {
       expect(JSON.stringify(sealed)).toBe(shell);
       return { shell, sealed: JSON.stringify(sealed) };
     });
-  parityTest('a nested reserved key beside a serde-spelled float reads back byte-identical after a tag change',
+  parityTest('a nested reserved key beside a serde-spelled float reads back byte-identical after sealing and a tag change',
     { methods: ['createSegmentedPageShell', 'getPage', 'sealSegmentedPage', 'addTag'] }, async (engine) => {
       const slug = 'notes/r2-reserved-serde-tag';
-      await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved serde tag'), frontmatter: SERDE_SPELLED }, { sourceId: 'default' });
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved serde tag'), frontmatter: SERDE_SPELLED }, { sourceId: 'default' });
       const before = JSON.stringify((await engine.getPage(slug))!.frontmatter);
+      await engine.sealSegmentedPage(pageId);
       await engine.addTag(slug, 'r2-probe');
       const tagged = (await engine.getPage(slug))!.frontmatter;
       expect(tagged).toEqual(SERDE_SPELLED);
