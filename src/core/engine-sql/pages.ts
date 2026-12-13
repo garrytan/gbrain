@@ -105,7 +105,18 @@ export async function findDuplicatePages(
   return found;
 }
 
-export async function putPage(
+/** The page write and its event-projection refresh commit or roll back together (a savepoint inside the engines' page transaction). */
+export function putPage(
+  exec: SqlExecutor,
+  slug: string,
+  page: PageInput,
+  opts?: PageWriteOptions,
+  rereadOnEmptyReturning?: RereadPage,
+): Promise<Page> {
+  return exec.transaction(tx => putPageAndProjection(tx, slug, page, opts, rereadOnEmptyReturning));
+}
+
+async function putPageAndProjection(
   exec: SqlExecutor,
   slug: string,
   page: PageInput,
@@ -207,14 +218,39 @@ export async function putPage(
       ), ${HOLD_BIND_CTE}
       SELECT * FROM ins
     `);
+    let written: Page;
     if (rows.length === 0 && rereadOnEmptyReturning) {
       // The row WAS written; re-read instead of crashing in rowToPage(undefined).
       const reread = await rereadOnEmptyReturning(slug, sourceId);
-      if (reread) return reread;
-      throw new Error(`putPage: RETURNING produced no row for ${sourceId}/${slug}`);
+      if (!reread) throw new Error(`putPage: RETURNING produced no row for ${sourceId}/${slug}`);
+      written = reread;
+    } else {
+      written = rowToPage(rows[0]);
     }
-    return rowToPage(rows[0]);
+    await refreshEventProjection(exec, Number(written.id), page);
+    return written;
   }
+
+function isRealDate(d: string): boolean {
+  const t = new Date(`${d}T00:00:00Z`);
+  // PostgreSQL has no year 0000, though JavaScript accepts it.
+  return !Number.isNaN(t.getTime()) && d >= '0001-01-01' && t.toISOString().slice(0, 10) === d;
+}
+
+/** An edited event page's date-index row follows its `event.what` (and a plain-date `event.when`): the row is keyed by the event page, so an operator edit no longer leaves the old summary and day behind. */
+async function refreshEventProjection(exec: SqlExecutor, eventPageId: number, page: PageInput): Promise<void> {
+  if (page.type !== 'event') return;
+  const event = page.frontmatter?.event;
+  if (!event || typeof event !== 'object') return;
+  const { what, when } = event as { what?: unknown; when?: unknown };
+  if (typeof what !== 'string' || !what) return;
+  const day = typeof when === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(when) && isRealDate(when) ? when : null;
+  // The date moves only for a single row: (event_page_id, date) is unique, so several rows cannot all take one day.
+  await exec.run(sqlFragment`
+    UPDATE timeline_entries SET summary = ${what},
+      date = CASE WHEN ${day}::date IS NOT NULL AND (SELECT count(*) FROM timeline_entries WHERE event_page_id = ${eventPageId}) = 1 THEN ${day}::date ELSE date END
+    WHERE event_page_id = ${eventPageId}`);
+}
 
 export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
