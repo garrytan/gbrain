@@ -79,7 +79,8 @@ async function phaseASchema(
       if (!kinds.has('take') || !kinds.has('take_evidence')) {
         return { name: 'schema', status: 'failed', detail: `expected the takes keyspace with take + take_evidence records; found ${[...kinds].join(', ') || 'none'}` };
       }
-      return { name: 'schema', status: 'complete', detail: 'schema v38 applied; the takes keyspace holds takes + synthesis evidence' };
+      // The SQL arm's exact detail, so every engine reports one result.
+      return { name: 'schema', status: 'complete', detail: 'schema v38 applied; takes + synthesis_evidence present' };
     }
     // Quick post-condition: takes + synthesis_evidence tables exist
     const rows = await engine.executeRaw<{ tablename: string }>(

@@ -94,7 +94,8 @@ export function alertRunArgs(args: readonly string[]): string[] {
  * check missing from such a run did not apply. Under `--priority`, a page-class check of the other priority did not run.
  */
 export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status'>[], tier: DoctorTier, only?: ReadonlySet<string> | null, priority: DoctorPriority = 'all'): Set<string> {
-  if (!checks.some((c) => c.name === 'connection' && c.status === 'ok')) return new Set();
+  // No database check ran: the connection did not pass, or the engine refused them (engine_db_checks).
+  if (!checks.some((c) => c.name === 'connection' && c.status === 'ok') || checks.some((c) => c.name === 'engine_db_checks')) return new Set();
   return new Set([...PAGE_CHECK_NAMES].filter((name) => (!only || only.has(name)) && (priority === 'all' || checkPriority(name) === priority)
     && DOCTOR_CHECK_REGISTRY.some((e) => e.emits.includes(name) && entryRunsAt(e.tier, tier))));
 }

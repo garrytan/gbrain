@@ -4,7 +4,7 @@
  * one is refused.
  */
 import type { Chunk, ChunkInput } from '../../types.ts';
-import { prepareChunks } from '../chunk-input.ts';
+import { prepareChunks, servedEmbeddingColumn } from '../chunk-input.ts';
 import { toChunk } from '../store-codec.ts';
 import { sanitizeRemoteBody } from '../../remote-body.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
@@ -13,7 +13,7 @@ import { namedSourceIds, refuseMember, storeCall, takeOptions, throwIfAborted, t
 
 type UpsertOpts = {
   sourceId?: string; expectedRevision?: string; sealChunkerVersion?: number; pageId?: number; deferSeal?: true;
-  signal?: AbortSignal; auditSite?: unknown;
+  embeddingColumn?: unknown; signal?: AbortSignal; auditSite?: unknown;
 };
 
 /** Sends the chunks to the store and maps a revision rejection. `seal` is PGLite's `sealChunks` (replace and seal). */
@@ -36,7 +36,11 @@ export const upsertChunks: StoreMember<[slug: string, chunks: ChunkInput[], opts
   // `sealChunkerVersion` (an import's complete replacement: the caller deleted the page's chunks earlier in its
   // transaction) stamps the page's chunker version, with `pageId` checked against the written page and `deferSeal`
   // leaving the stamp to the caller, as PGLite does. The store takes the version as the text PGLite binds.
-  const options = takeOptions('upsertChunks', opts, ['sourceId', 'expectedRevision', 'sealChunkerVersion', 'pageId', 'deferSeal'], ['signal', 'auditSite']);
+  // `embeddingColumn` (import's resolved write column) is dropped when it names the store's one column with the model
+  // the store records, so the write is PGLite's; any other column stays and takeOptions refuses it as before.
+  const served = opts?.embeddingColumn !== undefined && await servedEmbeddingColumn(brain, opts.embeddingColumn);
+  const options = takeOptions('upsertChunks', served ? { ...opts, embeddingColumn: undefined } : opts,
+    ['sourceId', 'expectedRevision', 'sealChunkerVersion', 'pageId', 'deferSeal'], ['signal', 'auditSite']);
   if (options.sealChunkerVersion !== undefined) options.sealChunkerVersion = String(options.sealChunkerVersion);
   throwIfAborted(opts?.signal);
   await writeChunks(brain, slug, chunks, options, 'upsertChunks');

@@ -30,7 +30,10 @@ import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
-import { isTerminal, type WriteRequest } from './model.ts';
+import { isTerminal, type Principal, type WriteRequest } from './model.ts';
+import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
@@ -123,12 +126,22 @@ function markerOf(row: WriteRequest): BatchMarker | null {
   return marker && typeof marker.index === 'number' && typeof marker.size === 'number' ? marker as BatchMarker : null;
 }
 
-async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
-  const principal = await requestPrincipalForContext(ctx);
+/** The journal rows `principal` wrote under `ids`, through the typed read: the readBatch statement's rows on any engine. */
+export async function typedBatchRequestRows(engine: Pick<BrainEngine, 'listWriteRequestsByRequestIds'>, principal: Principal, ids: readonly string[]): Promise<WriteRequest[]> {
+  const rows = await engine.listWriteRequestsByRequestIds(ids);
+  return rows.filter(row => row.principal_kind === principal.kind && row.principal_id === principal.id);
+}
+
+/** `principal`'s rows of batch `batchId`, in index order. An engine without raw SQL (Rust) reads them through the typed member. */
+export async function readBatchRows(engine: BrainEngine, principal: Principal, batchId: string): Promise<WriteRequest[]> {
   const ids = pageBatchChildRequestIds(batchId, PAGE_BATCH_MAX_PAGES);
-  const rows = await ctx.engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
+  const rows = lacksRawSql(engine) ? await typedBatchRequestRows(engine, principal, ids) : await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
     WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])`, [principal.kind, principal.id, ids]);
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
+}
+
+async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
+  return readBatchRows(ctx.engine, await requestPrincipalForContext(ctx), batchId);
 }
 
 function pageEntry(result: PageResult): Record<string, unknown> {
@@ -271,7 +284,8 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
       prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
-      if (!(error instanceof OperationError)) throw error;
+      // A capability the engine lacks refuses every page alike: the call answers with that one error, not a batch receipt.
+      if (!(error instanceof OperationError) || isEngineCapabilityRefusal(error)) throw error;
       prepared[index] = error;
     }
   };

@@ -15,7 +15,7 @@ import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../engine-sql/persistence-j
 import { GIT_HOLD_RETRY_OP, type GitHoldRecordsQuery, type GitHoldReportInputs, type GitHoldSummaryRow } from '../../engine-sql/sync-hold-reads.ts';
 import {
   GIT_HOLD_SUMMARY_COUNTERS, MANAGED_SYNC_PASS_OP, SYNC_CONVERSION_KEEP, SYNC_CONVERSION_OP, gitHoldFingerprint, summaryFingerprint,
-  type GitHoldSummaryWeights, type SyncConversion, type SyncPassRowRead, type SyncPassRowWrite,
+  type GitHoldSummaryWeights, type HeldCoverageRow, type SyncConversion, type SyncPassRowRead, type SyncPassRowWrite,
 } from '../../engine-sql/sync-hold-store.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceRow } from '../../engine.ts';
@@ -260,6 +260,26 @@ export const readGitImageHoldCountRows: StoreMember<[sourceIds: readonly string[
     if (!source) continue;
     const images = counter(first(await readRow(brain, member, GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, source.incarnation))), 'images');
     if (images > 0) out.push({ source_id: id, images });
+  }
+  return out;
+};
+
+/**
+ * The held-file summary counters of each unarchived source (the listed ones, or all when `sourceIds` is null) whose
+ * current-incarnation summary counts above 0, by source in byte order (the SQL orders by the database collation; a
+ * named limit in rust/README.md).
+ */
+export const readHeldCoverageRows: StoreMember<[sourceIds: readonly string[] | null], HeldCoverageRow[]> = async (brain, sourceIds) => {
+  const member = 'readHeldCoverageRows';
+  const sources = await liveSources(brain, member);
+  const out: HeldCoverageRow[] = [];
+  for (const id of [...new Set(sourceIds ?? sources.keys())].sort(byText)) {
+    const source = sources.get(id);
+    if (!source || source.archived) continue;
+    const summary = first(await readRow(brain, member, GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, source.incarnation)));
+    const count = counter(summary, 'count');
+    if (count > 0) out.push({ source_id: id, count, stale: counter(summary, 'stale'), fences: counter(summary, 'fences'), concurrent: counter(summary, 'concurrent'),
+      stalled: counter(summary, 'stalled'), dirty: counter(summary, 'dirty'), drift: counter(summary, 'drift') });
   }
   return out;
 };

@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1433 of 1668 members (85.9%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 1372 served by the store. 234 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1485 of 1711 members (86.8%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1423 served by the store. 225 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -23,31 +23,31 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | config | 14 | 14 | yes |
 | contradictions | 5 | 5 | yes |
 | dream_verdicts | 3 | 3 | yes |
-| embeddings | 14 | 14 | yes |
+| embeddings | 29 | 29 | yes |
 | entity_identities | 1 | 1 | yes |
-| eval_capture | 42 | 42 | yes |
-| facts | 230 | 233 | no |
+| eval_capture | 43 | 43 | yes |
+| facts | 240 | 243 | no |
 | files | 20 | 20 | yes |
 | graph | 9 | 9 | yes |
-| health | 18 | 19 | no |
+| health | 20 | 21 | no |
 | ingest_log | 3 | 3 | yes |
-| keyword_search | 12 | 12 | yes |
-| links | 32 | 37 | no |
-| managed_persistence | 33 | 35 | no |
+| keyword_search | 13 | 13 | yes |
+| links | 35 | 38 | no |
+| managed_persistence | 34 | 36 | no |
 | minion_queue | 100 | 109 | no |
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 16 | 16 | yes |
-| pages | 211 | 315 | no |
-| persistence_journal | 219 | 267 | no |
+| pages | 221 | 320 | no |
+| persistence_journal | 221 | 269 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 43 | no |
+| raw_sql | 1 | 41 | no |
 | salience | 5 | 5 | yes |
-| schema | 5 | 5 | yes |
+| schema | 9 | 9 | yes |
 | sources | 78 | 78 | yes |
 | tags | 5 | 5 | yes |
 | takes | 83 | 84 | no |
-| telemetry | 19 | 19 | yes |
+| telemetry | 21 | 21 | yes |
 | timeline | 18 | 20 | no |
 | transactions | 11 | 13 | no |
 | vector_search | 2 | 2 | yes |
@@ -96,3 +96,5 @@ Capabilities with no member in the table, so never reported: `postgres_admin`, `
 |---|---:|---|
 | PR 10877 (merged) | 5 | Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore |
 | PR 10934 (open) | 116 | Pre-landing review: 126 issues, 116 need a fix the PR does not hold yet, 10 below the blocking bar; fixes are to arrive through one refresh |
+| C1 carry (named Rust loss) | 1 | Held rows on a Rust brain are read by page: a timeline row stored under an earlier id of a republished page is not held; a held-rows call with no page refuses |
+| C1 carry (named, every engine) | 1 | A reimport after a failed timeline retraction leaves the page stale on PGLite, Postgres and Rust, as on master: the rows are kept, a second import does not retract them, and `gbrain extract --stale` does |

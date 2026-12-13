@@ -269,3 +269,50 @@ can reach.
 - To go back to the normal gbrain path, `unset GBRAIN_RUST_ENGINE_ADDON`.
 - `GBRAIN_TEST_BACKEND=rust bun test <file>` arrives with the Rust test arm in a later change. It
   does not exist yet.
+
+## Named limits
+
+- Semantic query cache: not stored on Rust; `cache_stats` refuses. Result caching stays disabled on every engine.
+
+Places where a Rust brain prints other bytes than a SQL brain with the same rows. Each is named, not fixed.
+
+- `gbrain embed --stale --yes --json` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`), even when
+  all chunks have vectors. Its archived-work preflight calls `executeRaw` before the zero-stale shortcut. Projection
+  recovery and the content-drift cursor also retain SQL-only callers; their native methods lack TypeScript engine
+  routing. Inline-page import can write vectors but does not replace stale-drain recovery or accounting.
+
+- A Rust brain prints the fresh-brain timeline key order, so `timeline --json` can differ in key order from an upgraded
+  source brain's SQL output after a swap. (A SQL brain created before v121 lists `event_page_id` where its table puts
+  it; `src/core/timeline-columns.ts` holds the fresh order.)
+- `listPoolUnbackedKeys` (the unbacked name keys that `gbrain query` and `gbrain recall` read) sorts its keys in byte
+  order on a Rust brain. A SQL brain sorts them by the database collation, so on a Postgres brain whose collation is
+  not C the order, and with the read's LIMIT which keys come back, can differ (the same class as `listPagesTitledIn`).
+- `readHeldCoverageRows` (the held-file counts per source behind search's `held_files` and `gbrain doctor`) lists
+  sources in byte order on a Rust brain; a SQL brain lists them by the database collation. The rows are the same.
+- After `gbrain access owner set` binds a caller, MCP search, query and recall for that caller refuse on a Rust brain
+  (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
+  (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its
+  callers never read with lineage.
+- `get_backlinks` with `type` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): type validation and
+  source-pack alias discovery still use SQL reads. A SQL brain filters the referring pages by type.
+- `get_backlinks` with `group: "page"` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): grouped
+  referrer reads and their record metadata (`readRecordMetadata`) still use SQL reads. Omit `group` for link rows.
+- `add_link` with `valid_from` or `valid_until` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`):
+  manual relationship transitions still use SQL writes. Undated manual links and temporal link reads remain available.
+- An import whose embedding column names a model other than the one the store records refuses on a Rust brain
+  (`engine_capability_missing`, `upsertChunks (option embeddingColumn)`) and writes nothing; a SQL brain writes that
+  column and labels each chunk with that model.
+- An import of a page over 1 MiB (stored as segments) stops on a Rust brain at the source incarnation read
+  (`src/core/page-body/ingest.ts`, raw SQL) before any segment is staged. A SQL brain imports it with no vectors
+  (an embedded import defers vectors for a large page), so the segment chunk member never receives a vector or an
+  embedding column.
+- A fresh `gbrain init --rust` brain is database-only, like `init --pglite --db-only`; its capabilities show no backup
+  entry, sync not_applicable and no write scopes until managed content runs on Rust.
+- A Rust brain runs no automatic facts drain and no job worker yet (a worker's claim reads with raw SQL). Its
+  `facts_drain` readiness entry is not_applicable where PGLite reports the drain, and with waiting jobs its `worker`
+  entry says they wait and offers no fix.
+- `gbrain doctor` on a Rust brain runs only the checks that need no database (28 of the 315 a fresh db-only PGLite
+  brain reports): the Rust engine refuses the raw SQL reads behind the database checks. Doctor reports the connection
+  as passed, warns `engine_db_checks` (health unknown), marks the brain score and the alert level unknown and exits 1.
+  The backup check is one of the checks that do not run, so doctor gives no backup advice; elsewhere the backup
+  status reads its page and fact count (`brainMaturity`) with raw SQL, so on a Rust brain that verdict is degraded.

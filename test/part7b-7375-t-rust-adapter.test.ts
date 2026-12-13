@@ -35,7 +35,7 @@ test('an id or row number past 32 bits, or not an integer, is refused before the
 
 test('valid arguments reach the store with the payload its napi method takes', async () => {
   const { brain, calls } = fakeBrain({ listAcceptedTakeRemovals: [], listTakePointers: [], listTakeSupersedeReceipts: [], listTakeSupersessionCandidates: [],
-    readTakeRowTier: null, readArchivedVersionBody: null, readVersionContent: null, getConfig: 'locked' });
+    readTakeRowTier: null, readArchivedVersionBody: null, readVersionContent: null, pingStoreWith: null, getConfig: 'locked' });
   await adapters.listAcceptedTakeRemovals(brain, ['a', 'b'], null);
   await adapters.listTakePointers(brain, 3);
   await adapters.listTakeSupersedeReceipts(brain, 'default', 3, 'notes/a');
@@ -52,6 +52,8 @@ test('valid arguments reach the store with the payload its napi method takes', a
     { method: 'readTakeRowTier', args: [3, 2] },
     { method: 'readArchivedVersionBody', args: [{ pageId: 3, receiptId: 'receipt' }] },
     { method: 'readVersionContent', args: [{ versionId: 5, pageId: 3 }] },
+    // readConfigForUpdate first takes the write path once, so a read-only transaction refuses it as SELECT FOR UPDATE.
+    { method: 'pingStoreWith', args: [['key'], true] },
     { method: 'getConfig', args: ['key'] },
   ]);
 });

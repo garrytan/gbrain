@@ -58,9 +58,10 @@ async function remoteWithPolicy(brain: StoreBrain, member: string, remote: { exc
 /**
  * whois: the live pages whose title, slug basename, page alias, email or phone digits equal a probe, by `(source_id, slug)`.
  * `includeMarked` (the contact write path, which reads pages marked for re-derivation) is not served and refuses by name.
+ * `includeCopyMeta` (the owner identity) adds each page's `canonical_page` and `redirect_to` values and its identity link.
  */
 export const listExactIdentityCandidates: StoreMember<[opts: ExactIdentityStatementOpts], ExactIdentityRow[]> = async (brain, opts) => {
-  const taken = takeOptions('listExactIdentityCandidates', opts, ['probes', 'sourceIds', 'types', 'remote', 'emailsOnly', 'limit']);
+  const taken = takeOptions('listExactIdentityCandidates', opts, ['probes', 'sourceIds', 'types', 'remote', 'emailsOnly', 'includeCopyMeta', 'limit']);
   const remote = await remoteWithPolicy(brain, 'listExactIdentityCandidates', taken.remote as { excludePrivate: boolean } | undefined);
   return storeCall({ member: 'listExactIdentityCandidates' }, () =>
     brain.listExactIdentityCandidates({ ...taken, ...(remote ? { remote } : {}) })) as Promise<ExactIdentityRow[]>;

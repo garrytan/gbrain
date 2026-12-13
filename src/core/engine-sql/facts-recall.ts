@@ -23,7 +23,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 import type { FactCandidate } from '../search/fact-relevance.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { FACT_POOL_COLUMNS, poolWhere, type EngineRawRead, type FactPoolScope } from './facts-trust.ts';
+import { FACT_POOL_COLUMNS, endedFactSql, poolWhere, type EngineRawRead, type FactPoolScope } from './facts-trust.ts';
 
 // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
 function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }
@@ -148,10 +148,21 @@ export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ ty
   return row ?? null;
 }
 
-export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
+/**
+ * The distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under its read policy
+ * and filters and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug in the
+ * database collation, as the old fact-relevance.ts caller sorted them (a Rust brain sorts in byte order, a named limit
+ * in rust/README.md). With `history` (and not `includeExpired`) a key held only by ended facts (endedFactSql) counts too.
+ */
+export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number,
+  filters?: FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>> {
+  const includeEnded = history === true && !filters?.includeExpired;
+  const ended = includeEnded
+    ? sqlFragment` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${endedFactSql()}))`
+    : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${poolWhere(scope, includeEnded ? { ...filters, includeExpired: true } : filters)}${ended} AND f.entity_slug = ANY(${[...keys]}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
+     ORDER BY f.source_id, f.entity_slug LIMIT ${limit}`);
   return raw<{ source_id: string; entity_slug: string }>(text, params);
 }
 

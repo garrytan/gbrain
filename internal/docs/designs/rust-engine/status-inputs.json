@@ -91,6 +91,16 @@
       "source": "PR 10934 (open)",
       "summary": "Pre-landing review: 126 issues, 116 need a fix the PR does not hold yet, 10 below the blocking bar; fixes are to arrive through one refresh",
       "count": 116
+    },
+    {
+      "source": "C1 carry (named Rust loss)",
+      "summary": "Held rows on a Rust brain are read by page: a timeline row stored under an earlier id of a republished page is not held; a held-rows call with no page refuses",
+      "count": 1
+    },
+    {
+      "source": "C1 carry (named, every engine)",
+      "summary": "A reimport after a failed timeline retraction leaves the page stale on PGLite, Postgres and Rust, as on master: the rows are kept, a second import does not retract them, and `gbrain extract --stale` does",
+      "count": 1
     }
   ]
 }

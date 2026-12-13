@@ -89,6 +89,6 @@ describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
     await expectRefusal(() => writerVersionCheck(rust.engine), 'recentWriterVersions');
     await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, { apply: false }), 'recentWriterVersions');
     await expectRefusal(() => readHeldConcepts(rust.engine, true), 'readHeldConceptRows');
-    await expectRefusal(() => probedReadiness(rust.engine, { cache: createReadinessCache() }), 'countWaitingJobs');
+    expect((await probedReadiness(rust.engine, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain')).toEqual((await probedReadiness(pglite, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain'));
   }, 60_000);
 });

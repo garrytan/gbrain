@@ -133,6 +133,30 @@ fn the_entity_arm_reads_one_entity_newest_first() {
 }
 
 #[test]
+fn the_relevance_arms_return_the_slot_value_with_the_pool_columns() {
+    let b = brain("facts-trust-slot-value");
+    b.insert_facts(&args::<InsertFactsArgs>(json!({ "rows": [
+        json!({ "fact": "shop hours nine to six", "source": "s", "entity_slug": "shop", "dimension": "hours",
+            "value": "nine to six", "visibility": "world", "valid_from": "2026-02-01T00:00:00.000Z" }),
+        json!({ "fact": "shop sells bells", "source": "s", "entity_slug": "shop", "visibility": "world",
+            "valid_from": "2026-01-01T00:00:00.000Z" }),
+    ], "sourceId": "default" })))
+    .unwrap();
+    let keyword = relevance(&b, "keyword", json!({ "terms": "shop" }));
+    let entity = relevance(
+        &b,
+        "entity",
+        json!({ "entity": { "sourceId": "default", "slug": "shop" } }),
+    );
+    for rows in [&keyword, &entity] {
+        assert_eq!(texts(rows), ["shop hours nine to six", "shop sells bells"]);
+        assert_eq!(rows[0]["value"], json!("nine to six"));
+        assert_eq!(rows[1]["value"], Value::Null);
+        assert_eq!(rows[0]["dimension"], json!("hours"));
+    }
+}
+
+#[test]
 fn the_pool_hides_ended_audit_quarantined_deleted_and_private_rows() {
     let b = brain("facts-trust-pool");
     page(&b, "notes/open", json!({}));

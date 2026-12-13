@@ -14,7 +14,8 @@
  *    The Rust arm needs the addon `bun run rust:build` writes; it skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1
  *    makes a missing addon an error). Two Rust cases change only the answer of the real engine's listCatalogRelations
  *    (`C1_CATALOG` in the child): a keyspace catalog without the jobs keyspace must fail the phase with its own detail,
- *    never skip it; a catalog that answers `sql` on an engine without raw_sql reaches the information_schema read, so
+ *    never skip it (the fixture drops only the keyspace whose records are jobs; the jobs family's dream synthesis
+ *    completions keyspace stays, so a check by family alone would skip); a catalog that answers `sql` on an engine without raw_sql reaches the information_schema read, so
  *    the phase fails with the typed raw_sql refusal, never skips. No engine answers the second shape today (only the
  *    Rust engine lacks raw_sql, and its listCatalogRelations always answers `keyspaces`); the case pins that the
  *    phase stays fail-closed if one ever does.
@@ -25,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const TARGET = detectAddonTarget();
@@ -54,7 +56,15 @@ if (mode) {
   const real = RustEngine.prototype.listCatalogRelations;
   RustEngine.prototype.listCatalogRelations = async function (...args) {
     const catalog = await real.apply(this, args);
-    if (mode === 'no-jobs') return { ...catalog, keyspaces: catalog.keyspaces.filter(k => k.family !== 'jobs') };
+    if (mode === 'no-jobs') {
+      // Drop only the jobs records. The jobs family keeps its other keyspace (dream synthesis completions), so a phase
+      // that checks the family alone would still find a "jobs keyspace" and skip.
+      const keyspaces = catalog.keyspaces.filter(k => k.records !== 'jobs');
+      if (catalog.keyspaces.length - keyspaces.length !== 1 || !keyspaces.some(k => k.family === 'jobs')) {
+        throw new Error('C1_CATALOG no-jobs: expected one jobs record keyspace and another keyspace of the jobs family');
+      }
+      return { ...catalog, keyspaces };
+    }
     if (mode === 'sql') return { store: 'sql', relations: [] };
     throw new Error('unknown C1_CATALOG ' + mode);
   };
@@ -67,9 +77,13 @@ process.exit(0);
 
 async function runArm(arm: Arm, catalog?: 'no-jobs' | 'sql'): Promise<{ status?: string; schema?: unknown; failure?: string }> {
   const home = mkdtempSync(join(tmpdir(), `gbrain-v0_14_0-${arm}-`));
+  // The Postgres arm runs on a database of its own: the migration's schema phase writes to the brain it opens, and the
+  // shared test database belongs to every other file.
+  const pg = arm === 'postgres' ? await isolatedPersistencePostgres(process.env.DATABASE_URL!) : null;
   try {
+    if (pg) await pg.engine.disconnect();
     mkdirSync(join(home, '.gbrain'), { recursive: true });
-    const config = arm === 'postgres' ? { engine: 'postgres', database_url: process.env.DATABASE_URL }
+    const config = pg ? { engine: 'postgres', database_url: pg.databaseUrl }
       : { engine: arm, database_path: join(home, arm === 'rust' ? 'brain.rust' : 'brain.pglite') };
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(config));
     const env: Record<string, string> = {
@@ -85,23 +99,24 @@ async function runArm(arm: Arm, catalog?: 'no-jobs' | 'sql'): Promise<{ status?:
     return line ? JSON.parse(line.slice('RESULT '.length)) : { failure: `exit ${code}: ${(stderr + stdout).slice(0, 2000)}` };
   } finally {
     rmSync(home, { recursive: true, force: true });
+    await pg?.close();
   }
 }
 
+/** One result on every engine: the Rust phase reports the SQL phase's exact detail. */
+const SKIPPED = { status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } };
+
 describe('v0.14.0 schema phase on each engine', () => {
   test('a fresh PGLite brain skips: the default is already 5', async () => {
-    expect(await runArm('pglite')).toEqual({ status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } });
+    expect(await runArm('pglite')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!BACKENDS.includes('postgres'))('a Postgres brain skips: the default is already 5', async () => {
-    expect(await runArm('postgres')).toEqual({ status: 'complete', schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' } });
+    expect(await runArm('postgres')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!HAVE_ADDON)('a Rust brain skips by its typed catalog: the jobs keyspace defaults to 5, with no raw_sql refusal', async () => {
-    expect(await runArm('rust')).toEqual({
-      status: 'complete',
-      schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' },
-    });
+    expect(await runArm('rust')).toEqual(SKIPPED);
   }, 120_000);
 
   test.skipIf(!HAVE_ADDON)('a Rust brain whose catalog lists no jobs keyspace fails the phase, never skips it', async () => {

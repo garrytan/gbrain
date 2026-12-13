@@ -411,6 +411,10 @@ describe('doctor, connected, reads which sources are in conflict now', () => {
       if (sql.startsWith('SELECT config FROM sources WHERE id=$1')) throw new Error('Connection terminated unexpectedly');
       return executeRaw(sql, params as any);
     }) as typeof live.executeRaw;
+    // The shared-skill source policy reads its source through the readSourceState member now, not that SELECT; on this
+    // path it is the member's only caller, so the member fails the way the statement did.
+    const readSourceState = live.readSourceState;
+    live.readSourceState = (async () => { throw new Error('Connection terminated unexpectedly'); }) as typeof live.readSourceState;
     try {
       const [row] = await owedChecks();
       expect(row?.status).toBe('warn');
@@ -420,6 +424,7 @@ describe('doctor, connected, reads which sources are in conflict now', () => {
       expectInspectFix(row!.fix);
     } finally {
       live.executeRaw = executeRaw;
+      live.readSourceState = readSourceState;
       await live.executeRaw("DELETE FROM sources WHERE id = 'source-b'");
     }
   }, 120_000);

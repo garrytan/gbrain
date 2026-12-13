@@ -81,6 +81,7 @@ writeSourceUpstreamObservation: 'sources',
   listVectorlessChunkIndexes: 'page_body',
   listTimelineHistoryPages: 'timeline',
   wordLexemes: 'links',
+  listPagesTitledIn: 'links',
   listWantedPages: 'links',
   scanExactBatch: 'keyword_search',
   readExactSnippetChunks: 'keyword_search',
@@ -113,10 +114,10 @@ writeSourceUpstreamObservation: 'sources',
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   reservePageEmbedding: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   settlePageEmbeddingReservation: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  readEmbeddingCompletion: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  lockEffectClaimRow: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  lockEmbeddingSwitch: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  installChunkEmbeddings: 'pages', // held: no Rust store member yet; served later as 'embeddings'
+  readEmbeddingCompletion: 'embeddings',
+  lockEffectClaimRow: 'embeddings',
+  lockEmbeddingSwitch: 'embeddings',
+  installChunkEmbeddings: 'embeddings',
   readLinkContextMatches: 'links',
   readLinkContextOriginPages: 'links',
   // reindex-search-vector's steps (engine-sql/search-vector.ts): no-ops under the store's one language

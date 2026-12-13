@@ -86,8 +86,8 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,900 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
+**8,938 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -100,11 +100,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
 | facts | 46 | 33 | 16 | 9 | · | **1** | **20** |
 | sync | 23 | 14 | 6 | 8 | 8 | · | **11** |
-| ops | 50 | 16 | 19 | 11 | 27 | 1 | · |
+| ops | 49 | 16 | 19 | 11 | 27 | 1 | · |
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,419 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 384 | 6,457 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -1061,12 +1061,11 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `seed` | `persistence` | 4 | `persistence::JobRecord`, `persistence::SeedJob`, `persistence::read_page_job`, `persistence::seed_job` | facade (call moves up) |
 | `seed` | `telemetry` | 5 | `telemetry::RollupRecord`, `telemetry::remove_rollup`, `telemetry::seed_rollup`, `telemetry::self` | facade (call moves up) |
 
-### ops → pages (50 module pairs, allowed direction)
+### ops → pages (49 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `chat_usage` | `pages` | 1 | `pages::next_id` | dep ops → pages |
-| `cli_reads` | `alias_fanout_reads` | 3 | `alias_fanout_reads::reject_nul` | dep ops → pages |
 | `cli_reads` | `aliases` | 18 | `aliases::alias_row_slugs`, `aliases::alias_row_targets` | dep ops → pages |
 | `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us` | dep ops → pages |
 | `cli_reads` | `generations` | 26 | `generations::fact_hidden_by_rederive`, `generations::page_marked`, `generations::timeline_hidden_by_rederive` | dep ops → pages |
@@ -1189,7 +1188,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `eval_harness_catalog` | `facts` | 1 (test) | `facts::FactRecord::default` | dev-dep ops → facts |
 | `eval_harness_reads` | `facts` | 4 | `facts::for_each_source_fact`, `facts::read_fact` | dep ops → facts |
 | `jobs` | `dream` | 10 | `dream::jsonb`, `dream::jsonb_check` | dep ops → facts |
-| `jobs` | `facts` | 66 |  | dep ops → facts |
+| `jobs` | `facts` | 106 |  | dep ops → facts |
 | `jobs` | `timeline_queries` | 94 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text`, `timeline_queries::timestamptz_text` | dep ops → facts |
 | `persistence` | `facts` | 29 |  | dep ops → facts |
 | `persistence` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |

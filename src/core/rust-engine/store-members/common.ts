@@ -68,6 +68,18 @@ export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>
 }
 
 /**
+ * The read-only check of a SQL locking read (SELECT ... FOR SHARE / FOR UPDATE): one round trip on the write path, so a
+ * read-only transaction refuses it with Postgres' 25006 and statement name, present row or not. Writes nothing; `texts`
+ * are the read's bound text parameters, refused on a NUL byte first as Postgres binds them before it runs the statement.
+ */
+export async function lockingReadCheck(brain: StoreBrain, member: string, texts: string[], statement: 'SELECT FOR SHARE' | 'SELECT FOR UPDATE'): Promise<void> {
+  await storeCall({ member }, () => brain.pingStoreWith(texts, true)).catch((error: unknown) => {
+    if ((error as { code?: unknown } | null)?.code === '25006') throw Object.assign(new Error(`cannot execute ${statement} in a read-only transaction`), { code: '25006' });
+    throw error;
+  });
+}
+
+/**
  * A batch write that was cancelled before it started does nothing and throws `RetryAbortError`, as PGLite's retry
  * wrapper does (it checks the signal before every attempt). A call already inside the store is not interrupted:
  * PGLite does not interrupt one either, and the store commits or rolls back as a whole.

@@ -136,6 +136,28 @@ export async function readGitImageHoldCountRows(exec: HoldStoreExec, sourceIds: 
   return rows.map(row => ({ source_id: row.source_id, images: Number(row.images) }));
 }
 
+/** One live source's raw held-file summary counters, as `readHeldCoverageRows` reads them. */
+export interface HeldCoverageRow { source_id: string; count: number; stale: number; fences: number; concurrent: number; stalled: number; dirty: number; drift: number }
+
+/**
+ * The hold summary counters of each unarchived source (only the listed ones, unless `sourceIds` is null) whose
+ * current-incarnation summary counts above 0, by source in the database collation. The statement is master's
+ * held-reads.ts `readHeldCoverage` text, unchanged (test/held-coverage-master-sql-pin.test.ts).
+ */
+export async function readHeldCoverageRows(exec: HoldStoreExec, sourceIds: readonly string[] | null): Promise<HeldCoverageRow[]> {
+  const rows = await exec.executeRaw<{ source_id: string; count: number | string; stale: number | string; fences: number | string; concurrent: number | string; stalled: number | string; dirty: number | string; drift: number | string }>(`SELECT s.id AS source_id,
+        COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
+        COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
+        COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,
+        COALESCE((h.completed_keys->0->>'drift')::int,0) AS drift
+      FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
+      WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
+        AND COALESCE((h.completed_keys->0->>'count')::int,0)>0
+      ORDER BY s.id`, [GIT_HOLD_SUMMARY_OP, sourceIds]);
+  return rows.map(row => ({ source_id: row.source_id, count: Number(row.count), stale: Number(row.stale), fences: Number(row.fences), concurrent: Number(row.concurrent),
+    stalled: Number(row.stalled), dirty: Number(row.dirty), drift: Number(row.drift) }));
+}
+
 /** The stored conversion log of each listed source's current incarnation (sources without a log row are absent), in no set order. */
 export function readSyncConversionRows<C = Record<string, unknown>>(exec: HoldStoreExec, sourceIds: readonly string[]): Promise<Array<{ source_id: string; conversions: C[] | null }>> {
   if (!sourceIds.length) return Promise.resolve([]);

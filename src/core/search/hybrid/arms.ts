@@ -346,6 +346,10 @@ export function startVectorSide(
     const modality = preResolvedModality ?? await resolveModalityAndQueries(side);
     return { ...modality, ...await runVectorArms(side, { ...modality, multimodalProviderProbe }) };
   });
+  // The keyword arms run before anything awaits `work`, so a fast refusal would reject it with no handler attached and
+  // be reported unhandled (a serve process exits on that). joinVectorSide, or the keyword error path, still awaits
+  // `work` and rethrows the same error.
+  work.catch(() => {}); // silent-read-ok: marks the rejection handled only; joinVectorSide awaits `work` and rethrows it
   return { work, timer, req: side };
 }
 

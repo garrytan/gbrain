@@ -646,7 +646,6 @@ seed	telemetry
 
 # ops -> pages
 chat_usage	pages
-cli_reads	alias_fanout_reads
 cli_reads	aliases
 cli_reads	extraction
 cli_reads	generations

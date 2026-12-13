@@ -423,6 +423,17 @@ impl Brain {
         self.run(env, move |s| s.delete_purged_facts(&fact_ids, &source_id))
     }
 
+    /// `deleteProbePageFacts(sourceId, slugs)`: resolves how many fact rows were deleted.
+    #[napi]
+    pub fn delete_probe_page_facts<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.delete_probe_page_facts(&source_id, &slugs))
+    }
+
     /// `deletePurgedChunks(pageIds)`: resolves how many chunk rows were deleted.
     #[napi]
     pub fn delete_purged_chunks<'env>(

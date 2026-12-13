@@ -5,7 +5,8 @@
  * reads back with the same fields. This is a helper, not a member: `store-members/` modules export only members.
  */
 import { sanitizeText } from '../batch-rows.ts';
-import type { ChunkInput } from '../types.ts';
+import { normalizeEngineColumn } from '../search/embedding-column.ts';
+import type { ChunkInput, ResolvedColumn } from '../types.ts';
 import { capabilityMissing } from './errors.ts';
 import type { StoreBrain } from './store.ts';
 
@@ -17,6 +18,18 @@ async function defaultModel(brain: StoreBrain): Promise<string> {
     if (model) return model;
   } catch { /* the config row decides */ }
   return (await brain.getConfig('embedding_model')) || 'unconfigured';
+}
+
+/**
+ * Whether a chunk write's `embeddingColumn` is the store's own: the `embedding` vector column, with no model or the
+ * model a chunk that names none is labelled with here (PGLite's `writeCol.embeddingModel || ...` then labels it the
+ * same). The descriptor's `dimensions` is not read, as PGLite's `::vector` cast never reads it; the store's width check
+ * refuses a vector of another width.
+ */
+export async function servedEmbeddingColumn(brain: StoreBrain, embeddingColumn: unknown): Promise<boolean> {
+  const column = normalizeEngineColumn(embeddingColumn as ResolvedColumn);
+  if (column.name !== 'embedding' || column.type !== 'vector') return false;
+  return !column.embeddingModel || column.embeddingModel === await defaultModel(brain);
 }
 
 /**

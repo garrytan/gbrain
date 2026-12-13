@@ -14,6 +14,8 @@ import {
   deriveBrainId,
 } from '../src/core/skillpack/brain-resident-locate.ts';
 import { OperationError, type OperationContext } from '../src/core/operations.ts';
+import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
+import type { RawQuery } from '../src/core/engine-sql/executor.ts';
 
 let root: string;
 let packDir: string;
@@ -45,6 +47,8 @@ function fakeEngine(sources: Array<{ id: string; local_path: string | null; conf
         created_at: new Date(),
         archived: false,
       })),
+    // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+    listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
     getConfig: async (k: string) => cfg[k] ?? null,
   } as unknown as OperationContext['engine'];
 }
@@ -144,6 +148,8 @@ function countingEngine() {
       calls.executeRaw += 1;
       return [];
     },
+    // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+    listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
     getConfig: async () => {
       calls.getConfig += 1;
       return null;

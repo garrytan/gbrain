@@ -34,6 +34,7 @@
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
+import { capabilityMissing } from '../rust-engine/errors.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
@@ -217,9 +218,10 @@ const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposal
 export async function heldRows(tx: BrainEngine, table: HeldTable, pageId: number | null, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
   // PGLite and Postgres keep the hand-written lock over `ids` whatever their page (test/fence-guard-held-rows-sql-pin.test.ts).
-  // A brain with no raw SQL (the Rust store) reads the typed member, which is keyed by the page; with no page row it has none to read.
+  // A brain with no raw SQL (the Rust store) reads the typed member, which is keyed by the page. With no page row it
+  // refuses (fail closed): holding nothing would let the write remove a held row.
   if (!hasCapability(tx, 'raw_sql')) {
-    if (pageId === null) return new Map();
+    if (pageId === null) throw capabilityMissing('timeline', 'listHeldRows (held rows need a page)');
     const rows = await tx.listHeldRows({ table, pageId, ids, ...(opts.writer ? { writer: opts.writer } : {}), ...(opts.pending ? { pending: true } : {}) });
     return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
   }

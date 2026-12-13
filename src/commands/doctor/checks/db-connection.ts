@@ -22,6 +22,7 @@ import { BACKUP_ARCHIVE_MAX_BYTES } from '../../../core/backup/archive.ts';
 import { BACKUP_SIZE_WARN_RATIO, PHYSICAL_COPY_RUNBOOK, estimatedTarBytes, formatGiB, physicalCopyFix } from '../../../core/backup/preflight.ts';
 import type { Check } from '../../doctor.ts';
 import { classifyPgAccessError } from '../../../core/pg-access-classify.ts';
+import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { dbRepairRecurrenceCheck } from './engine-fit.ts';
 import { STOP_DOCTOR, connectedEngine, cheapTier, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { DoctorBudgetError, budgetUnknownCheck } from '../budget.ts';
@@ -215,6 +216,22 @@ export function describeUrlSource(source: DbUrlSource | undefined): string | nul
   return null;
 }
 
+/**
+ * The Rust engine opened the brain but refused a read doctor's database checks need: the connection works, and the
+ * database checks did not run. Neither a failed connection nor a db-repair fix: db-repair cannot add a capability.
+ */
+function engineDbChecksNotRun(e: unknown): Check[] {
+  const refused = e instanceof Error ? e.message : String(e);
+  return [
+    { name: 'connection', status: 'ok', message: 'Connected (Rust engine); the database checks did not run (see engine_db_checks).' },
+    {
+      name: 'engine_db_checks', status: 'warn', readiness_state: 'unknown',
+      message: `Doctor's database checks do not run on a Rust brain yet, so their health is unknown, not clear. ${refused}`,
+      details: { reason: 'engine_capability_missing', capability: (e as { reason?: unknown }).reason ?? null, docs: 'rust/README.md#named-limits' },
+    },
+  ];
+}
+
 function dbRepairFix(why: string): Action {
   return agentFix(['gbrain', 'db-repair'], `${why} \`gbrain db-repair\` diagnoses the database URL and access without changing anything (it prints the --yes command for a safe fix).`, 'connection',
     { docs: 'docs/ENGINES.md#engine-detection-and-access-repair' });
@@ -233,6 +250,9 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
     if (connectError instanceof DoctorBudgetError) {
       // #6696 B1: the connect was still pending at the run's deadline: unknown, not an outage.
       checks.push(budgetUnknownCheck('connection', connectError.elapsedMs, ctx.deadline?.budgetMs ?? connectError.elapsedMs));
+    } else if (!fastMode && dbSource && isEngineCapabilityRefusal(connectError)) {
+      // The engine opened the brain but refuses a read doctor's database checks need (only the Rust engine raises this).
+      checks.push(...engineDbChecksNotRun(connectError));
     } else if (!fastMode && dbSource && connectError !== undefined) {
       // 2c-bis: a REAL connect failure — synthesize the classified check so
       // `checks[name=="connection"]` exists in every failure shape.
@@ -269,7 +289,7 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
 
 export const offlineConnectionEntry: DoctorEntry = {
   name: 'connection',
-  emits: ['connection', 'pgbouncer_prepare', 'db_repair_recurrence'],
+  emits: ['connection', 'engine_db_checks', 'pgbouncer_prepare', 'db_repair_recurrence'],
   run: runOfflineConnection,
 };
 

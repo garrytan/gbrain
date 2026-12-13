@@ -71,7 +71,7 @@ import { suffixedFrontmatterSlugHold } from '../persistence/suffixed-slug.ts';
 import { logSlugFallback } from '../audit-slug-fallback.ts';
 import { extractCodeRefs } from '../link-extraction.ts';
 import { hasMalformedPathSegment, slugifyCodePath, slugifyPath } from '../sync.ts';
-import { addCodeReferenceLinks } from '../engine-sql/links.ts';
+import { writeCodeReferenceLinks } from '../code-reference-links.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
@@ -481,7 +481,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     await writePageAliases(tx, slug, sourceId, { ...parsed, compiled_truth: '', timeline: '' }, opts.activePack, mentionPolicy);
     if (result.complete) await sealSegmentedPage(tx, result.pageId);
     if (refs.length) {
-      await tx.transaction(savepoint => addCodeReferenceLinks(savepoint, slug, sourceId,
+      await tx.transaction(savepoint => writeCodeReferenceLinks(savepoint, slug, sourceId,
         refs.map(ref => ({ codeSlug: slugifyCodePath(ref.path), path: ref.path, line: ref.line })))).catch(() => undefined);
     }
     const { verifyPageReadable } = await import('../import-file.ts');

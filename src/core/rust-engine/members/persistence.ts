@@ -98,6 +98,7 @@ export const PERSISTENCE_MEMBERS = {
   readGitHoldListingRows: 'managed_persistence',
   readGitHoldCodeCountRows: 'managed_persistence',
   readGitImageHoldCountRows: 'managed_persistence',
+  readHeldCoverageRows: 'managed_persistence',
   readSyncConversionRows: 'managed_persistence',
   recordSyncConversion: 'managed_persistence',
   readGitHoldRetryRequest: 'managed_persistence',

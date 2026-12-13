@@ -16,8 +16,9 @@
  *    receipt (body_bytes, appended_bytes) and the mention range of its added bytes.
  *  - Seam: none. Typed members only (no executeRaw: D18).
  */
-import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { pageMeta, publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
@@ -77,4 +78,11 @@ describe('engine parity: large-page write guard', () => {
     expect(sizes.missing).toBeNull();
     return sizes;
   });
+});
+
+// Both members are served by the Rust store: a typed refusal on either fails here instead of passing as a refusal.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/large-page.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
