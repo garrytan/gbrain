@@ -47,7 +47,9 @@ export function refusedNestedCall(handle: unknown, own?: NestedScope): Error | u
   for (const entry of [...(insideNested.getStore() ?? [])].reverse()) {
     if (entry.parent !== cur) continue;
     if (entry.scope?.rolledBack) return rolledBackError();
-    if (entry.child !== undefined) cur = entry.child;
+    // A callback that ended and was kept is no longer the route: a call from its continuation belongs to the enclosing handle's own
+    // chain, where a nested callback opened from that continuation (and rolled back) still refuses it (routeOf: `owner` steps past ended scopes).
+    if (entry.child !== undefined && !entry.scope?.ended) cur = entry.child;
   }
   return undefined;
 }
