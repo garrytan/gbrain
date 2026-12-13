@@ -45,3 +45,7 @@ export const readRequestEffects: StoreMember<[requestId: string, kind?: 'git' | 
 /** Lane-only preparation endpoint read over the existing native endpoint query. */
 export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]], import('../../engine-sql/link-endpoints.ts').LinkEndpointPage[]> = (brain, sourceId, slugs, crossSourceSlugs) =>
   storeCall({ member: 'listLinkEndpointPages' }, () => brain.listLinkEndpointPages({ sourceId, slugs: [...slugs], crossSourceSlugs: [...crossSourceSlugs] }));
+
+/** Live alias rows from the existing native source read. */
+export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], import('../../engine-sql/link-endpoints.ts').LiveSlugAlias[]> = (brain, sourceId, targets) =>
+  storeCall({ member: 'readLiveSlugAliases' }, () => brain.readLiveSlugAliases(sourceId, [...targets]));

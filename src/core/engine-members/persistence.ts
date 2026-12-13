@@ -44,6 +44,7 @@ import type { GenerationRepairFilter, HeldGenerationListRow, SourceIncarnationLi
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readLiveSlugAliases(sourceId: string, targets: readonly string[]): Promise<import('../engine-sql/link-endpoints.ts').LiveSlugAlias[]>;
   /** Live origin endpoints plus missing or explicitly foreign targets; only origin rows carry the UTC update fence. */
   listLinkEndpointPages(sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]): Promise<import('../engine-sql/link-endpoints.ts').LinkEndpointPage[]>;
 

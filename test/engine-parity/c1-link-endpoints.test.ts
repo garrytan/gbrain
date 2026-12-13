@@ -59,7 +59,7 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
 }
 
 for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) {
-  test(`automatic link preparation ${backend}: SQL stale fence; Rust names the earlier alias blocker`, () => withEnv({ GBRAIN_LINK_RESOLUTION_CROSS_SOURCE: '1' }, async () => {
+  test(`automatic link preparation ${backend}: stale endpoint fence on every engine`, () => withEnv({ GBRAIN_LINK_RESOLUTION_CROSS_SOURCE: '1' }, async () => {
     const arm = arms().find(a => a.backend === backend)!; await resetArm(arm); const engine = arm.engine;
     await createSource(engine, arm.backend, 'other');
     await engine.setConfig('schema_pack', 'company-brain');
@@ -67,14 +67,6 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
     await engine.putPage('notes/target', { type: 'note', title: 'Target', compiled_truth: 'Target.', timeline: '' }, { sourceId: 'other' });
     await engine.putPage('notes/origin', { type: 'note', title: 'Origin', compiled_truth: 'See [[other:notes/target]].', timeline: '', frontmatter: {} });
     const snapshot = (await engine.readPageSnapshot('notes/origin', { sourceId: 'default' }))!;
-    if (backend === 'rust') {
-      // Named unfinished path: authored links hit the older alias SELECT before this endpoint read.
-      const error = await prepareAutomaticLinks(engine, 'notes/origin', snapshot.page, 'default').then(() => null, error => error);
-      expect(error?.code).toBe('engine_capability_missing');
-      expect(error?.message).toContain('raw_sql');
-      expect(error?.stack).toContain('liveSlugAliases');
-      return;
-    }
     const prepared = await prepareAutomaticLinks(engine, 'notes/origin', snapshot.page, 'default');
     expect(prepared.pageKeys).toContainEqual({ sourceId: 'other', slug: 'notes/target' });
     await engine.putPage('notes/target', { type: 'note', title: 'Target', compiled_truth: 'Changed after preparation.', timeline: '' }, { sourceId: 'other' });

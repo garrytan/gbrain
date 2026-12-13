@@ -24,3 +24,13 @@ export const LINK_ENDPOINTS_SQL = `WITH own AS (
 export function listLinkEndpointPages(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]): Promise<LinkEndpointPage[]> {
   return exec.executeRaw<LinkEndpointPage>(LINK_ENDPOINTS_SQL, [sourceId, [...slugs], [...crossSourceSlugs]]);
 }
+
+export interface LiveSlugAlias { alias_slug: string; canonical_slug: string }
+/** Original preparation SELECT; the caller retains deduplication and missing-table handling. */
+export const LIVE_SLUG_ALIASES_SQL = `SELECT a.alias_slug, a.canonical_slug FROM slug_aliases a
+      WHERE a.source_id=$1 AND a.alias_slug IN (SELECT unnest($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id AND p.slug=a.alias_slug AND p.deleted_at IS NULL)
+        AND EXISTS (SELECT 1 FROM pages c WHERE c.source_id=a.source_id AND c.slug=a.canonical_slug AND c.deleted_at IS NULL)`;
+export function readLiveSlugAliases(exec: LegacyUnscopedRead, sourceId: string, targets: readonly string[]): Promise<LiveSlugAlias[]> {
+  return exec.executeRaw<LiveSlugAlias>(LIVE_SLUG_ALIASES_SQL, [sourceId, [...targets]]);
+}

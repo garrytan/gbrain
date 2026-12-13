@@ -5,3 +5,5 @@ Write-receipt access checks now read OAuth clients, access tokens and local writ
 Write receipts now read Git and public effect states through typed engine reads, including Rust, without changing the SQL engines' statements or public receipt fields.
 
 Automatic link preparation now reads endpoint source, revision and update-time fields through the same typed read on every engine.
+
+Automatic link preparation now reads live renamed-page aliases through typed engine reads. Missing-table fallback and store failures keep their existing behavior.

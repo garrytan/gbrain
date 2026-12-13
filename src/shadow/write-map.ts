@@ -286,6 +286,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'localWriterReceiptGrant',
   // Lane-only endpoint SELECT: red-first follower coverage proves master's raw read publishes nothing.
   'listLinkEndpointPages',
+  // Lane-only live alias SELECT; the raw SELECT publishes no follower invalidation.
+  'readLiveSlugAliases',
   // part7b-71a
   // part7b-71b
   // part7b-72

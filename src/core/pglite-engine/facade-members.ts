@@ -287,6 +287,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
     requireSynchronousCommit() { return persistenceDeclarationImpl.requireSynchronousCommit(this); }
     readLocalWriterRow(id: string, opts?: { lock?: boolean }) { return persistenceStateImpl.readLocalWriterRow(unscopedExecutor(this.engineSql, 'persistence: local writer read ran unscoped through executeRaw'), id, opts); }
+    readLiveSlugAliases(sourceId: string, targets: readonly string[]) { return linkEndpointsImpl.readLiveSlugAliases(unscopedExecutor(this.engineSql, 'links: live alias preparation inherited an unscoped read'), sourceId, targets); }
     listLinkEndpointPages(sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]) { return linkEndpointsImpl.listLinkEndpointPages(unscopedExecutor(this.engineSql, 'links: endpoint preparation inherited an unscoped read'), sourceId, slugs, crossSourceSlugs); }
     localWriterReceiptGrant(id: string, opts?: { lock?: boolean }) { return persistenceStateImpl.localWriterReceiptGrant(unscopedExecutor(this.engineSql, 'persistence: receipt writer read ran unscoped through executeRaw'), id, opts); }
     insertLocalWriterRow(row: persistenceStateImpl.LocalWriterInsert) { return persistenceStateImpl.insertLocalWriterRow(this.engineSql, row); }

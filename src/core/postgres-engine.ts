@@ -682,6 +682,7 @@ export class PostgresEngine implements BrainEngine {
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
   requireSynchronousCommit() { return persistenceDeclarationImpl.requireSynchronousCommit(this); }
   readLocalWriterRow(id: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => persistenceStateImpl.readLocalWriterRow(unscopedExecutor(exec, 'persistence: local writer read ran unscoped through executeRaw'), id, opts), opts?.lock); }
+  readLiveSlugAliases(sourceId: string, targets: readonly string[]) { return this.preparationRead(exec => linkEndpointsImpl.readLiveSlugAliases(unscopedExecutor(exec, 'links: live alias preparation inherited an unscoped read'), sourceId, targets)); }
   listLinkEndpointPages(sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]) { return this.preparationRead(exec => linkEndpointsImpl.listLinkEndpointPages(unscopedExecutor(exec, 'links: endpoint preparation inherited an unscoped read'), sourceId, slugs, crossSourceSlugs)); }
   localWriterReceiptGrant(id: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => persistenceStateImpl.localWriterReceiptGrant(unscopedExecutor(exec, 'persistence: receipt writer read ran unscoped through executeRaw'), id, opts), opts?.lock); }
   insertLocalWriterRow(row: persistenceStateImpl.LocalWriterInsert) { return persistenceStateImpl.insertLocalWriterRow(this.autocommitSql, row); }

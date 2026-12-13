@@ -94,6 +94,7 @@ export const PERSISTENCE_MEMBERS = {
   listLocalWriters: 'persistence_journal',
   localWriterReceiptGrant: 'persistence_journal',
   listLinkEndpointPages: 'links',
+  readLiveSlugAliases: 'links',
   revokeLocalWriterRow: 'persistence_journal',
   readWriteRequestProgress: 'persistence_journal',
   countOutstandingBySource: 'persistence_journal',
