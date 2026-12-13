@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "run": "c1-056-autoplan-owyder-20261213140614",
+  "gate_rev": 1,
+  "items": [
+    {
+      "id": "d1",
+      "title": "High: A late source lookup can still turn unknown coverage into a clean token census [c1-056-autoplan-owyder-20261213140614-eng-native-1]",
+      "kind": "auto",
+      "recommended": "a",
+      "phase": "eng",
+      "item_class": "finding",
+      "finding": [
+        "c1-056-autoplan-owyder-20261213140614-eng-native-1"
+      ],
+      "why": "an open High finding (native); rec applies its fix to the plan",
+      "cost": "a reopens eng once the plan is revised",
+      "options": [
+        {
+          "key": "a",
+          "text": "apply the fix to the plan: Observe typed refusals at the default and stdio source fallbacks only for doctor. Preserve default callers and known findings. Test each fallback after successful earlier reads.",
+          "changes_plan": true
+        },
+        {
+          "key": "b",
+          "text": "carry it into the build as a blocking task (no plan change)",
+          "changes_plan": false
+        }
+      ],
+      "origin": "eng|c1-056-autoplan-owyder-20261213140614-eng-native-1|2026-12-13T14:08:19.332Z|484f9ba961d3f6893cf79272fc7499056ee096846fad61996e152891bc4a4e71|393394f097e1539c|finding"
+    },
+    {
+      "id": "p1",
+      "title": "Plan approval",
+      "kind": "approval",
+      "recommended": "b",
+      "item_class": "p1",
+      "options": [
+        {
+          "key": "a",
+          "text": "approve as-is"
+        },
+        {
+          "key": "b",
+          "text": "approve with the recommended changes: d1a"
+        },
+        {
+          "key": "c",
+          "text": "interrogate (ask questions; stays pending)"
+        },
+        {
+          "key": "d",
+          "text": "rerun every phase on the current plan, Eng last (to review an edited plan instead: gstack-autoplan revise --out /code/.plans/c1-056-autoplan --plan <file>)"
+        },
+        {
+          "key": "e",
+          "text": "reject"
+        }
+      ]
+    }
+  ],
+  "title": "/autoplan final approval gate",
+  "rec_rev": 0,
+  "rec_hash_v": 2,
+  "eli5": {
+    "summary": "Doctor currently stops after maintenance counters, or says a refused diagnostic is healthy. The owner approved 17 routes in EMBER-c1-056. Two diagnostics will use existing reads. The other 15 will report that evidence is unknown, not zero. Checks that use files or successful configuration reads will keep their results. SQL engines will keep their exact statements and results. This does not add native storage or promise full diagnostic parity.",
+    "before_after": "Before: an unsupported SQL read aborts the registry, or a catch hides missing evidence behind ok/empty results. After: all registry entries run; the 17 named entries preserve known evidence and explicitly warn on capability refusal only. Checkout/rules use already-classified reads with exact output parity.",
+    "why": "A fresh Rust brain must run doctor without falling back to filesystem-only checks. An unavailable diagnostic must not pretend that the brain has no problems.",
+    "cause": "The baseline inventory found 11 remaining propagated entries and six false-ok entries after the approved checkpoint counter repair. Owner explicitly accepted head14e042b9be and approved all 17 routes.",
+    "decisions": "No new engine member, native code, member-access change, PR, merge, Slack, or branch integration. rust/README.md documentation is the explicit exception to no rust/ edits. Preserve the other99 caught entries. Preserve ordinary-error behavior, SQL text, independent findings, source isolation, and score/exit rules. About303–554 production lines; stop for DECISION above1000. One review round, at most two if necessary. Clean aggregate verify111/0/1 required; no retry around a repeated runner timeout.",
+    "plan_file_sha256": "23ca486e831470b7c1c329e57ae732d67153e92f5fe39fa23eb8f52a4703aee8"
+  }
+}

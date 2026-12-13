@@ -1,0 +1,262 @@
+[
+  {
+    "label": "overlay-v3",
+    "engine": "rust",
+    "semantic_cache_available": [
+      false
+    ],
+    "native_wrapped": [
+      2468
+    ],
+    "external_fetch_count": 0,
+    "requests": [
+      {
+        "request": "search:2",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "query:3",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:965:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "search:4",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "cache_stats:5",
+        "query_cache_raw_calls": [
+          {
+            "n": 273,
+            "active": "cache_stats:5",
+            "kind": "engine",
+            "method": "executeRaw",
+            "args": [
+              "SELECT\n           COUNT(*)::int AS total_rows,\n           COALESCE(SUM(hit_count), 0)::int AS total_hits,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval > now())::int AS fresh_rows,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval <= now())::int AS stale_rows\n         FROM query_cache"
+            ]
+          }
+        ],
+        "relationExists_calls": [],
+        "guard_checks": [],
+        "native_cache_named_calls": []
+      }
+    ]
+  },
+  {
+    "label": "overlay-v3",
+    "engine": "pglite",
+    "semantic_cache_available": [
+      false
+    ],
+    "native_wrapped": [],
+    "external_fetch_count": 0,
+    "requests": [
+      {
+        "request": "search:2",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "query:3",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:965:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "search:4",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/var/tmp/c1/051/overlay/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/var/tmp/c1/051/overlay/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/var/tmp/c1/051/overlay/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "cache_stats:5",
+        "query_cache_raw_calls": [
+          {
+            "n": 327,
+            "active": "cache_stats:5",
+            "kind": "engine",
+            "method": "executeRaw",
+            "args": [
+              "SELECT\n           COUNT(*)::int AS total_rows,\n           COALESCE(SUM(hit_count), 0)::int AS total_hits,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval > now())::int AS fresh_rows,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval <= now())::int AS stale_rows\n         FROM query_cache"
+            ]
+          }
+        ],
+        "relationExists_calls": [],
+        "guard_checks": [],
+        "native_cache_named_calls": []
+      }
+    ]
+  },
+  {
+    "label": "baseline-ab14",
+    "engine": "rust",
+    "semantic_cache_available": [
+      false
+    ],
+    "native_wrapped": [
+      2468
+    ],
+    "external_fetch_count": 0,
+    "requests": [
+      {
+        "request": "search:2",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "query:3",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:965:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "search:4",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": false,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "cache_stats:5",
+        "query_cache_raw_calls": [
+          {
+            "n": 277,
+            "active": "cache_stats:5",
+            "kind": "engine",
+            "method": "executeRaw",
+            "args": [
+              "SELECT\n           COUNT(*)::int AS total_rows,\n           COALESCE(SUM(hit_count), 0)::int AS total_hits,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval > now())::int AS fresh_rows,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval <= now())::int AS stale_rows\n         FROM query_cache"
+            ]
+          }
+        ],
+        "relationExists_calls": [],
+        "guard_checks": [],
+        "native_cache_named_calls": []
+      }
+    ]
+  },
+  {
+    "label": "baseline-ab14",
+    "engine": "pglite",
+    "semantic_cache_available": [
+      false
+    ],
+    "native_wrapped": [],
+    "external_fetch_count": 0,
+    "requests": [
+      {
+        "request": "search:2",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "query:3",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:965:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "search:4",
+        "query_cache_raw_calls": [],
+        "relationExists_calls": [],
+        "guard_checks": [
+          {
+            "result": true,
+            "stack": "Error: capability-check\n    at <anonymous> (/var/tmp/c1/051/preload.ts:39:29)\n    at lacksRawSql (/code/c1-053-stacktop-probe/src/core/engine-capabilities.ts:143:95)\n    at requireLegacyPart5Sql (/code/c1-053-stacktop-probe/src/core/legacy-part5-surface.ts:7:7)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/ops/search.ts:741:5)\n    at run (node:async_hooks:144:29)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/guests/marker.ts:144:26)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/core/search/output-redaction.ts:165:26)\n    at run (node:async_hooks:144:29)\n    at <anonymous> (/code/c1-053-stacktop-probe/src/mcp/dispatch.ts:1421:18)"
+          }
+        ],
+        "native_cache_named_calls": []
+      },
+      {
+        "request": "cache_stats:5",
+        "query_cache_raw_calls": [
+          {
+            "n": 327,
+            "active": "cache_stats:5",
+            "kind": "engine",
+            "method": "executeRaw",
+            "args": [
+              "SELECT\n           COUNT(*)::int AS total_rows,\n           COALESCE(SUM(hit_count), 0)::int AS total_hits,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval > now())::int AS fresh_rows,\n           COUNT(*) FILTER (WHERE created_at + (ttl_seconds || ' seconds')::interval <= now())::int AS stale_rows\n         FROM query_cache"
+            ]
+          }
+        ],
+        "relationExists_calls": [],
+        "guard_checks": [],
+        "native_cache_named_calls": []
+      }
+    ]
+  }
+]

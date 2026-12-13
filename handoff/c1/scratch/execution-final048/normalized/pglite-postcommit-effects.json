@@ -1,0 +1,91 @@
+{
+  "engine": "pglite",
+  "mcp_put_page": {
+    "requested_verb": "put_page",
+    "actual_tool": "put_page",
+    "semantics": "Post-commit positive-control write for effect inspection; arguments derive from tools/list.",
+    "arguments": {
+      "slug": "notes/c1-effect-source",
+      "content": "---\ntitle: C1 effect source\ntype: note\n---\nA real post-commit link points to [[notes/rivers]].\n",
+      "source_id": "default"
+    },
+    "outcome": "ok",
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"noop\":false,\"slug\":\"notes/c1-effect-source\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"<uuid>\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/c1-effect-source\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"<uuid>\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"},\"request_id\":\"<uuid>\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"<time>\",\"updated_at\":\"<time>\",\"write_request\":{\"noop\":false,\"slug\":\"notes/c1-effect-source\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"<uuid>\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/c1-effect-source\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"<uuid>\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"},\"request_id\":\"<uuid>\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"<time>\",\"updated_at\":\"<time>\"}}"
+        }
+      ]
+    }
+  },
+  "before": [
+    {
+      "effect_id": "1",
+      "kind": "embedding",
+      "state": "committed",
+      "error_code": null,
+      "outcome": {},
+      "recovering": false,
+      "internal_request_id": "<uuid>",
+      "request_id": "<uuid>",
+      "operation": "put_page",
+      "slug": "notes/c1-effect-source"
+    },
+    {
+      "effect_id": "2",
+      "kind": "links",
+      "state": "committed",
+      "error_code": null,
+      "outcome": {
+        "added": 1,
+        "links": "committed",
+        "removed": 0,
+        "skipped_targets": []
+      },
+      "recovering": false,
+      "internal_request_id": "<uuid>",
+      "request_id": "<uuid>",
+      "operation": "put_page",
+      "slug": "notes/c1-effect-source"
+    }
+  ],
+  "drain": {
+    "outcome": "ok",
+    "value": 0
+  },
+  "after": [
+    {
+      "effect_id": "1",
+      "kind": "embedding",
+      "state": "committed",
+      "error_code": null,
+      "outcome": {},
+      "recovering": false,
+      "internal_request_id": "<uuid>",
+      "request_id": "<uuid>",
+      "operation": "put_page",
+      "slug": "notes/c1-effect-source"
+    },
+    {
+      "effect_id": "2",
+      "kind": "links",
+      "state": "committed",
+      "error_code": null,
+      "outcome": {
+        "added": 1,
+        "links": "committed",
+        "removed": 0,
+        "skipped_targets": []
+      },
+      "recovering": false,
+      "internal_request_id": "<uuid>",
+      "request_id": "<uuid>",
+      "operation": "put_page",
+      "slug": "notes/c1-effect-source"
+    }
+  ],
+  "assertion": {
+    "positive_control": "PGLite must have at least one captured effect after actual MCP put_page; report queued links before/after and drain result."
+  }
+}

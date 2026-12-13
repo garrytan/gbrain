@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-doctor-soak.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor counters preserve nonzero multi-day totals and operation/window isolation [125.81ms]
+(pass) doctor counters distinguish absent days from malformed stored counter values [76.32ms]
+(pass) doctor counters preserve null first-record errors instead of reporting zero [74.84ms]
+(pass) doctor counters preserve empty checkpoint-array errors instead of reporting zero [75.95ms]
+(pass) doctor counter Rust cases complete comparisons without refused or diverged cases [0.17ms]
+[pglite arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 43 expect() calls
+Ran 5 tests across 1 file. [2.62s]

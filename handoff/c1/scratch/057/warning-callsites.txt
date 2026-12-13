@@ -1,0 +1,62 @@
+src/core/facts/writeback-config.ts:215:  opts?: { gate?: boolean; onReadError?: (error: unknown) => void },
+src/core/facts/writeback-config.ts:248:    try { opts?.onReadError?.(error); } catch { /* observation cannot affect resolution */ }
+src/commands/doctor/skill-checks.ts:38:import { doctorCapabilityWarning } from './capability-evidence.ts';
+src/commands/doctor/skill-checks.ts:348:    if (requiredReadRefused) return doctorCapabilityWarning(name)!;
+src/commands/doctor/skill-checks.ts:352:  if (requiredReadRefused) return doctorCapabilityWarning(name)!;
+src/commands/doctor/checks/unscoped-multi-user-token.ts:33:import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
+src/commands/doctor/checks/unscoped-multi-user-token.ts:63:    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
+src/commands/doctor/checks/unscoped-multi-user-token.ts:72:      if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
+src/commands/doctor/checks/unscoped-multi-user-token.ts:80:    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
+src/commands/doctor/checks/unscoped-multi-user-token.ts:94:      catch (error) { if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error; }
+src/commands/doctor/checks/unscoped-multi-user-token.ts:132:  const observed = observeDoctorCapabilities(connectedEngine(ctx));
+src/commands/doctor/checks/unscoped-multi-user-token.ts:137:      if (checks.every(check => check.status === 'ok')) return [doctorCapabilityWarning('unscoped_multi_user_token')!];
+src/commands/doctor/checks/unscoped-multi-user-token.ts:144:    const warning = doctorCapabilityWarning('unscoped_multi_user_token', error);
+src/commands/doctor/checks/memory-writeback.ts:47:import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
+src/commands/doctor/checks/memory-writeback.ts:330:  const warning = refused ? doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME) : null;
+src/commands/doctor/checks/memory-writeback.ts:348:  const evidence = engine ? observeDoctorCapabilities(engine) : null;
+src/commands/doctor/checks/memory-writeback.ts:368:    const wb = await resolveWritebackConfig(engine, fileCfg, { onReadError: observedEvidence.observe });
+src/commands/doctor/checks/memory-writeback.ts:388:      capture_lanes: captureLaneStates(await resolveWritebackConfig(engine, fileCfg, { gate: true, onReadError: observedEvidence.observe })),
+src/commands/doctor/checks/memory-writeback.ts:630:    const warning = doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME, e);
+src/commands/doctor/checks/auto-chronicle.ts:21:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/auto-chronicle.ts:77:      const warning = doctorCapabilityWarning('auto_chronicle', error);
+src/commands/doctor/checks/auto-chronicle.ts:136:    const warning = doctorCapabilityWarning('chronicle_duplicate_events', error);
+src/commands/doctor/checks/unattended-maintenance.ts:14:import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
+src/commands/doctor/checks/unattended-maintenance.ts:31:    const evidence = observeDoctorCapabilities(engine);
+src/commands/doctor/checks/unattended-maintenance.ts:33:    const warning = evidence.refused() ? doctorCapabilityWarning(name) : null;
+src/commands/doctor/checks/unattended-maintenance.ts:51:    return doctorCapabilityWarning(name, error) ?? checkError(name, 'read the unattended upkeep record', error);
+src/commands/doctor/checks/write-gate-hold-ambiguous.ts:13:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/write-gate-hold-ambiguous.ts:35:    const warning = doctorCapabilityWarning('write_gate_hold_ambiguous', error);
+src/commands/doctor/capability-evidence.ts:5:export function observeDoctorCapabilities<T extends object>(engine: T): { engine: T; refused: () => boolean; observe: (error: unknown) => void } {
+src/commands/doctor/capability-evidence.ts:43:export function doctorCapabilityWarning(name: string, error?: unknown): Check | null {
+src/commands/doctor/checks/data-integrity.ts:23:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/data-integrity.ts:216:    const capabilityWarning = doctorCapabilityWarning('cross_modal_modality_backfill', error);
+src/commands/doctor/checks/data-integrity.ts:299:    const capabilityWarning = doctorCapabilityWarning('unified_multimodal_coverage', error);
+src/commands/doctor/checks/legacy-token-grants.ts:25:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/legacy-token-grants.ts:37:    const warning = doctorCapabilityWarning('legacy_token_grant_shape', error);
+src/commands/doctor/checks/legacy-token-grants.ts:40:      .map(name => doctorCapabilityWarning(name)!);
+src/commands/doctor/checks/wakeshift.ts:24:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/wakeshift.ts:63:        const warning = doctorCapabilityWarning('wakeshift', error);
+src/commands/doctor/checks/wakeshift.ts:84:        const warning = doctorCapabilityWarning('wakeshift', error);
+src/commands/doctor/checks/wakeshift.ts:124:    const warning = doctorCapabilityWarning('wakeshift', e);
+src/commands/doctor/checks/git-convergence.ts:55:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/git-convergence.ts:526:    const warning = doctorCapabilityWarning('git_convergence', error);
+src/commands/doctor/checks/git-convergence.ts:534:    const warning = doctorCapabilityWarning('tracked_ownership_marker', error);
+src/commands/doctor/checks/git-writer.ts:35:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/git-writer.ts:158:      const warning = doctorCapabilityWarning(name, error);
+src/commands/doctor/checks/legacy-job-authority.ts:17:import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
+src/commands/doctor/checks/legacy-job-authority.ts:52:    if (!doctorCapabilityWarning('legacy_job_authority', error)) throw error;
+src/commands/doctor/checks/legacy-job-authority.ts:124:  const observed = observeDoctorCapabilities(connectedEngine(ctx));
+src/commands/doctor/checks/legacy-job-authority.ts:130:    const warning = doctorCapabilityWarning('legacy_job_authority', error);
+src/commands/doctor/checks/legacy-job-authority.ts:137:    if (status === 'ok') return [doctorCapabilityWarning('legacy_job_authority')!];
+src/commands/doctor/checks/local-edit-adoptions.ts:12:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/local-edit-adoptions.ts:37:    const capabilityWarning = doctorCapabilityWarning('local_edit_adoptions', error);
+src/commands/doctor/checks/queue-assets.ts:15:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/queue-assets.ts:277:      const capabilityWarning = doctorCapabilityWarning('image_assets', error);
+src/commands/doctor/checks/queue-assets.ts:319:      const capabilityWarning = doctorCapabilityWarning('ocr_health', error);
+src/commands/doctor/checks/foreign-writers.ts:40:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/foreign-writers.ts:335:    const warning = doctorCapabilityWarning('foreign_writers', error);
+src/commands/doctor/checks/foreign-writers.ts:347:    const warning = doctorCapabilityWarning('foreign_writers', error);
+src/commands/doctor/checks/rules-regression.ts:13:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/rules-regression.ts:46:    const warning = doctorCapabilityWarning('rules_regression', error);
+src/commands/doctor/checks/memory-proposals.ts:9:import { doctorCapabilityWarning } from '../capability-evidence.ts';
+src/commands/doctor/checks/memory-proposals.ts:19:    const warning = doctorCapabilityWarning('memory_proposals_pending', error);

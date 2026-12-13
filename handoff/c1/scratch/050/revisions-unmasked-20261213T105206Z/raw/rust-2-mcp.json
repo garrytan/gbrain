@@ -1,0 +1,87 @@
+{
+  "transport": "actual-mcp-stdio",
+  "repo": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/source",
+  "home": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/homes/rust-2",
+  "rows": [
+    {
+      "attempt": 1,
+      "tool": "get_page",
+      "arguments": {
+        "slug": "notes/rivers"
+      },
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"contextual_retrieval_mode\":\"title\",\"emotional_weight\":0,\"salience_touched_at\":null,\"withheld_source_path\":null,\"id\":1,\"slug\":\"notes/rivers\",\"source_id\":\"default\",\"type\":\"note\",\"title\":\"Rivers\",\"compiled_truth\":\"Rivers carry water and silt to the sea. The delta grows where the river slows.\",\"timeline\":\"\",\"frontmatter\":{},\"content_hash\":\"62be9e3f782743dbbb03731ba4bc7d20efe6949e5d25cb183d5781f4ba97933a\",\"source_path\":\"notes/rivers.md\",\"knowledge_revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"text_projection_revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"created_at\":\"2026-12-13T10:53:58.339Z\",\"updated_at\":\"2026-12-13T10:53:58.339Z\",\"deleted_at\":null,\"effective_date\":\"2026-12-13T10:52:07.199Z\",\"effective_date_source\":\"fallback\",\"import_filename\":\"rivers\",\"source_kind\":null,\"source_uri\":null,\"ingested_via\":null,\"ingested_at\":\"2026-12-13T10:53:58.339Z\",\"revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"tags\":[],\"chars\":78,\"trust_tier\":\"operator_curated\",\"origin\":\"import\",\"precedence\":\"curated\"}"
+          }
+        ]
+      },
+      "page_fields": {
+        "knowledge_revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        },
+        "text_projection_revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        },
+        "revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        }
+      },
+      "relationships": {
+        "knowledge_equals_projection": true,
+        "revision_equals_knowledge": true
+      }
+    },
+    {
+      "attempt": 2,
+      "tool": "get_page",
+      "arguments": {
+        "slug": "notes/rivers"
+      },
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"contextual_retrieval_mode\":\"title\",\"emotional_weight\":0,\"salience_touched_at\":null,\"withheld_source_path\":null,\"id\":1,\"slug\":\"notes/rivers\",\"source_id\":\"default\",\"type\":\"note\",\"title\":\"Rivers\",\"compiled_truth\":\"Rivers carry water and silt to the sea. The delta grows where the river slows.\",\"timeline\":\"\",\"frontmatter\":{},\"content_hash\":\"62be9e3f782743dbbb03731ba4bc7d20efe6949e5d25cb183d5781f4ba97933a\",\"source_path\":\"notes/rivers.md\",\"knowledge_revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"text_projection_revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"created_at\":\"2026-12-13T10:53:58.339Z\",\"updated_at\":\"2026-12-13T10:53:58.339Z\",\"deleted_at\":null,\"effective_date\":\"2026-12-13T10:52:07.199Z\",\"effective_date_source\":\"fallback\",\"import_filename\":\"rivers\",\"source_kind\":null,\"source_uri\":null,\"ingested_via\":null,\"ingested_at\":\"2026-12-13T10:53:58.339Z\",\"revision\":\"4b880bbe-a104-4904-86cf-96410518557d\",\"tags\":[],\"chars\":78,\"trust_tier\":\"operator_curated\",\"origin\":\"import\",\"precedence\":\"curated\"}"
+          }
+        ]
+      },
+      "page_fields": {
+        "knowledge_revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        },
+        "text_projection_revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        },
+        "revision": {
+          "value": "4b880bbe-a104-4904-86cf-96410518557d",
+          "js_type": "string",
+          "json_type": "string",
+          "uuid_v4": true
+        }
+      },
+      "relationships": {
+        "knowledge_equals_projection": true,
+        "revision_equals_knowledge": true
+      }
+    }
+  ],
+  "error": null,
+  "stderr": "[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve, fence 1)\n[serve-sync] on-commit: default: not watched here: no local checkout path\n[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\n[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\nGBrain MCP server: graceful exit (stdin-end)\n"
+}

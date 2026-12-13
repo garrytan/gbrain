@@ -1,0 +1,6 @@
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+[models] configured expansion_model "openai:gpt-6-luna" has no usable provider key — set the provider's API key, update the pin, or remove it from ~/.gbrain/config.json. Falling back to the key-aware default.

@@ -1,0 +1,6 @@
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.53.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log

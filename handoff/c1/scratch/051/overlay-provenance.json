@@ -1,0 +1,802 @@
+{
+  "base": "ab14d259d36cbb63b50f82ce08f4450f888024b5",
+  "overlay": "3c90bcfc366214c08aac1b5d9df9164089322063",
+  "changes": [
+    {
+      "path": ".github/workflows/rust-addon-required.yml",
+      "action": "M"
+    },
+    {
+      "path": "changelog.d/fix-rust-keyword-caller-tiers.md",
+      "action": "D"
+    },
+    {
+      "path": "docs/guides/engine-swap.md",
+      "action": "M"
+    },
+    {
+      "path": "docs/reference/engines-internals.md",
+      "action": "M"
+    },
+    {
+      "path": "internal/docs/designs/rust-engine/status.md",
+      "action": "M"
+    },
+    {
+      "path": "plugins/gbrain-context-engine/index.js",
+      "action": "M"
+    },
+    {
+      "path": "rust/README.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-napi/src/families/journal.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-napi/src/families/write_misc.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/config.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/page_body.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/persistence.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/persistence/housekeeping.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/write_misc.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/cli_capabilities.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/persistence.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/write_misc.rs",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/cli-reads-import.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/facts.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/journal.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/keyword.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/persistence.md",
+      "action": "M"
+    },
+    {
+      "path": "rust/docs/store/write_misc.md",
+      "action": "M"
+    },
+    {
+      "path": "scripts/check-orphan-modules.mjs",
+      "action": "M"
+    },
+    {
+      "path": "scripts/engine-raw-sql-baseline.tsv",
+      "action": "M"
+    },
+    {
+      "path": "scripts/module-size-limits.tsv",
+      "action": "M"
+    },
+    {
+      "path": "scripts/persistence/lock-order.ts",
+      "action": "M"
+    },
+    {
+      "path": "scripts/silent-read-catches-baseline.tsv",
+      "action": "M"
+    },
+    {
+      "path": "src/commands/jobs/stats.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-members/doctor.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-members/facts-statements.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-members/jobs.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-members/part5-facade-members.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-members/persistence.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/applied-watermark-reads.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/config.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-persistence.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/facts-purge.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/facts-trust.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/fragment.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/jobs-queue.ts",
+      "action": "D"
+    },
+    {
+      "path": "src/core/engine-sql/jobs.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/notifier.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-effect-worker.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-housekeeping.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-idle-probe.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-owner-scans.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-upkeep.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/publication-journal.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine-sql/sync-hold-reads.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/engine.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/facts/single-prepare.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/facts/withdrawal.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/minions/job-insight.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/minions/queue-families.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/minions/queue.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/minions/spend-authorization.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/minions/submission-authority.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/notifier/resident.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/notifier/store.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/ops/search.ts",
+      "action": "PROTECTED: retain ab14 guard (only diff is guard deletion)"
+    },
+    {
+      "path": "src/core/persistence/bounded-reads.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/compaction-pass.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/consumer-heartbeat.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/consumer.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/coordinator.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/effect-journal.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/graduation-custody.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/graduation-schema.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/group-publish.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/housekeeping-turn.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/journal.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/limits.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/memory-mutations.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/memory-prepare.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/page-batch.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/page-mutations.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/pool-capacity.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/preadmit-cache.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/protocol.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/receipt-true-up.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/refresh-barrier.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/schema-admission.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/service.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/sync-drain.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/sync-movement.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/sync-pass-readers.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/persistence/sync-pass-row.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/pglite-engine.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/pglite-engine/facade-members.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/postgres-engine.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/postgres-engine/facade-members.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members/content.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members/doctor.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members/facts.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members/jobs.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/members/persistence.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-codec.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/c1-carry-journal.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/c1-journal.ts",
+      "action": "D"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-import.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/config.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-checkpoints.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-persistence.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/effect-worker.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-purge.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-remember.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-trust-reads.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/housekeeping.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/index.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/jobs-queue.ts",
+      "action": "D"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/jobs.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/notifier.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/owner-scans.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/persistence-upkeep.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/pool-pairs.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/write-misc.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/search/transcript-quote.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/shared-skills/knowledge-guard.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/core/statement-deadline.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/shadow/adapter-digests.generated.ts",
+      "action": "M"
+    },
+    {
+      "path": "src/shadow/write-map.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/apply-migrations-rust-smoke-stop.serial.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/dangling-link-advisories.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/doctor-managed-sync-backlog-6763.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/e2e/consumer-scan-route-postgres.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/e2e/single-write-fast-path-postgres.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/c1-carry-world-slot-rows.test.ts",
+      "action": "A"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-claim.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-consumer.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-effects.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-held.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-housekeeping.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-movement.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-notifier.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-publication-locks.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-put-pages.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-receipts.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-release.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-remember.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/c1-journal-tick.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/coverage.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/coverage.tsv",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/first-day-fact-bindings.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/jobs-queue.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/jobs-stats-cli.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/owner-scans-direct.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/page-trust-rows.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/page-twin.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/persistence-fixtures.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/persistence-upkeep-direct.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-parity/remote-stdio-keyword.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-parity/shadow-follower-effect.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/engine-sql-executor.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/engine-surface-coverage.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/eval-contradictions/no-valid-until-write.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/fixtures/goldens/exports/runtime.json",
+      "action": "M"
+    },
+    {
+      "path": "test/fixtures/goldens/exports/types.json",
+      "action": "M"
+    },
+    {
+      "path": "test/fixtures/goldens/rls-scope-inventory.json",
+      "action": "M"
+    },
+    {
+      "path": "test/fixtures/goldens/sql-text/_classification.json",
+      "action": "M"
+    },
+    {
+      "path": "test/get-job-stats-op.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/helpers/jobs-queue-main-branch-sql.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/helpers/postgres-engine-sql-cases.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/helpers/queue-engine-members.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/jobs-queue-master-sql-pin.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/migration-persistence-foreground-committed-index.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/minion-queue-renewlock-signal.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/minions-spend-authorization.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/part5-refusal-jobs.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/part5-rule409-surface-absence.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/part7-exact21-caller-output-capture.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-capacity.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-consumer-idle.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-consumer-scheduling.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-import-batch.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-maintenance-yield.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-publication-deadline.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-receipt-true-up.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-sync-options.serial.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/persistence-write-interrupted.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/postgres-unit-arms.txt",
+      "action": "M"
+    },
+    {
+      "path": "test/put-pages-capability-refusal.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/queue-lock-retry.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/refresh-barrier-state-audit.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/rust-engine-page-trust-seeded.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/rust-remember-settles-e2e.slow.test.ts",
+      "action": "D"
+    },
+    {
+      "path": "test/supervisor.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/sync-drain.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/sync-movement.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/worker-configuration-release.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/worker-conn-resilience-1720.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/worker-postgres-refusing-9540.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/worker-promote-reconnect.test.ts",
+      "action": "M"
+    },
+    {
+      "path": "test/worker-vanished-socket-9540.test.ts",
+      "action": "M"
+    }
+  ]
+}

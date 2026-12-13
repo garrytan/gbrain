@@ -1,0 +1,39 @@
+**Decision needed:** approve the plan "Honest doctor evidence on Rust". Reply **c1-056-autoplan-69bf: do it** to take every recommendation (recommended), or name an option from the lettered list.
+2 lettered choices below; do it takes the recommendation for each. Nothing is built until you answer.
+
+### ELI5
+
+Doctor currently stops after maintenance counters, or says a refused diagnostic is healthy. The owner approved 17 routes in EMBER-c1-056. Two diagnostics will use existing reads. The other 15 will report that evidence is unknown, not zero. Checks that use files or successful configuration reads will keep their results. SQL engines will keep their exact statements and results. This does not add native storage or promise full diagnostic parity.
+
+### Before → after
+
+Before: an unsupported SQL read aborts the registry, or a catch hides missing evidence behind ok/empty results. After: all registry entries run; the 17 named entries preserve known evidence and explicitly warn on capability refusal only. Checkout/rules use already-classified reads with exact output parity.
+
+### Why it matters
+
+A fresh Rust brain must run doctor without falling back to filesystem-only checks. An unavailable diagnostic must not pretend that the brain has no problems.
+
+### What caused this work
+
+The baseline inventory found 11 remaining propagated entries and six false-ok entries after the approved checkpoint counter repair. Owner explicitly accepted head14e042b9be and approved all 17 routes.
+
+### Big decisions
+
+No new engine member, native code, member-access change, PR, merge, Slack, or branch integration. rust/README.md documentation is the explicit exception to no rust/ edits. Preserve the other99 caught entries. Preserve ordinary-error behavior, SQL text, independent findings, source isolation, and score/exit rules. About303–554 production lines; stop for DECISION above1000. One review round, at most two if necessary. Clean aggregate verify111/0/1 required; no retry around a repeated runner timeout.
+
+### What we need from you
+
+- A: High: A late source lookup can still turn unknown coverage into a clean token census. We could: 1) apply the fix to the plan: Observe typed refusals at the default and stdio source fallbacks only for doctor. Preserve default callers and known findings. Test each fallback after successful earlier reads.; 2) carry it into the build as a blocking task (no plan change). Recommendation: apply the fix to the plan: Observe typed refusals at the default and stdio source fallbacks only for doctor. Preserve default callers and known findings. Test each fallback after successful earlier reads. (changes the plan). A1 to take recommendation.
+- B: Approve the plan "Honest doctor evidence on Rust". We could: 1) approve, with the plan changes marked above; 2) approve the plan as reviewed; 3) interrogate (ask questions; stays pending); 4) rerun every phase on the current plan, Eng last; 5) reject. Recommendation: approve, with the plan changes marked above. B1 to take recommendation.
+
+**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option (for example "A2") takes that option instead. Anything else, say it in words: a change that alters the plan reopens its review before anything is built.
+
+Reply: **c1-056-autoplan-69bf: do it**, or name options such as **c1-056-autoplan-69bf: A2**. The choice id c1-056-autoplan-69bf ties your reply to this ask, so it cannot answer a different one.
+
+### Cost
+
+Cost so far: spent 0.00, worst case 5.00 (no cap set, 1 host attempt(s) unknown and counted at reservation; 1 reviewer attempt(s)). Taking every recommendation reopens nothing: no further spend.
+
+---
+
+_For the relaying agent, not the person:_ run c1-056-autoplan-owyder-20261213140614, gate_rev=1, rec_hash=583f4e34f4a3; rec resolves to d1a p1b; "do it" answers as rec; letters: A1=d1a A2=d1b B1=p1b B2=p1a B3=p1c B4=p1d B5=p1e; a named option answers as `--reply "rec except <token>"` (A2 = rec except d1b); plan /code/.plans/c1-056-autoplan/plan-active.md (sha256 484f9ba961d3); choice_id=c1-056-autoplan-69bf: pass the person's pasted line (`c1-056-autoplan-69bf: do it`, `c1-056-autoplan-69bf: A2`) to --reply as written, and answer refuses a line for another ask (CHOICE_ID_MISMATCH). Answer with `gstack-autoplan answer --out /code/.plans/c1-056-autoplan --gate-rev 1 --reply rec --rec-hash 583f4e34f4a3 --by agent:<id> --owner-reply "<their exact words>"`, then `gstack-approvals import --autoplan /code/.plans/c1-056-autoplan --by <name>`.

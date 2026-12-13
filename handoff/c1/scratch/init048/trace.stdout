@@ -1,0 +1,8 @@
+{
+  "name": "OperationError",
+  "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  "code": "engine_capability_missing",
+  "reason": "raw_sql",
+  "detail": "member=executeRaw capability=raw_sql outcome=none written=nothing",
+  "stack": "OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\n    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)\n    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)\n    at <anonymous> (/var/tmp/c1/init048/trace-migration.ts:13:17)\n    at runSharedSkillsMigration (/code/garrytan/gbrain/src/core/shared-skills/migration.ts:110:34)"
+}

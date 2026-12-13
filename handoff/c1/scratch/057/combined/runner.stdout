@@ -1,0 +1,1 @@
+[{"step": "init", "command": ["init", "--rust", "--no-embedding", "--non-interactive", "--json"], "rc": 1, "timeout": false, "stdout_bytes": 925, "stderr_bytes": 175}]

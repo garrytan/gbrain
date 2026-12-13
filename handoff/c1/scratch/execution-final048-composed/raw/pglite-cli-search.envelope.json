@@ -1,0 +1,1 @@
+{"argv": "search rivers\\ sea --json ", "engine": "pglite", "exit_code": "0", "stderr": "/var/tmp/c1/execution-final048-composed/raw/pglite-cli-search.stderr", "stdout": "/var/tmp/c1/execution-final048-composed/raw/pglite-cli-search.stdout", "transport": "actual-cli-process", "verb": "search"}

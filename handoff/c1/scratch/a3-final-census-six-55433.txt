@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [635.53ms]
+(pass) doctor check registry golden (AST, master order) > doctorReportRemote: ordered names + categories match the golden [15.83ms]
+(pass) doctor check registry golden (AST, master order) > buildChecks: connection precedes every DB check and both early returns are pinned [22.34ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [23.64ms]
+
+test/c1-carry-doctor-check-vocabulary.test.ts:
+(pass) C1 carry: engine_db_checks is not a doctor check name > the registry lists the note where the run reports it, but the --only and ops vocabularies do not [0.80ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > MCP run_doctor: an unknown name refuses without listing the note, and the note itself is unknown [1.33ms]

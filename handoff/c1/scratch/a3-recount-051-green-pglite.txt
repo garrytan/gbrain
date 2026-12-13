@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-revision-tokens.test.ts:
+  Setting up brain schema (v350)...
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [197.09ms]
+[pglite arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+(pass) mention coverage reads typed source status without losing pending pages [129.64ms]
+(pass) buffered access reads persist and retention pruning uses typed members [76.94ms]
+(pass) mention recount is conditional and covers current and outdated status rows [101.70ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [74.81ms]
+[pglite arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 87 expect() calls
+Ran 5 tests across 2 files. [4.28s]

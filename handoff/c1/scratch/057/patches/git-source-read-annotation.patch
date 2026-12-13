@@ -1,0 +1,9 @@
+diff --git a/test/c1-doctor-git-evidence.test.ts b/test/c1-doctor-git-evidence.test.ts
+--- a/test/c1-doctor-git-evidence.test.ts
++++ b/test/c1-doctor-git-evidence.test.ts
+@@ -84,6 +84,7 @@ test('ordinary served-source failures still throw instead of becoming capability
+ });
+ 
+ test('SQL engine source-root statement remains literal and unchanged', () => {
++  // test-reads-source-ok[raw-bytes]: the source-root SQL is deliberately pinned as a literal contract.
+   const source = readFileSync(join(import.meta.dir, '../src/commands/doctor/checks/git-convergence.ts'), 'utf8');

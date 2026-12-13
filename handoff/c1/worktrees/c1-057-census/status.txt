@@ -1,0 +1,5 @@
+ M src/commands/doctor/checks/unscoped-multi-user-token.ts
+ M test/c1-carry-doctor-check-vocabulary.test.ts
+ M test/c1-carry-fresh-rust-doctor.test.ts
+ M test/c1-doctor-crasher-evidence.test.ts
+ M test/c1-doctor-falseok-evidence.test.ts

@@ -1,0 +1,51 @@
+{
+  "engine": "pglite",
+  "transport": "real-mcp-stdio",
+  "unique_fact": "C1 MCP distinct pglite 181f1418-b4e2-4b91-814f-a37d676b6370",
+  "remember": {
+    "name": "mcp_remember_distinct",
+    "outcome": "ok",
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write is accepted and awaiting completion; it is not committed.\",\n  \"suggestion\": \"Use the same operation with the same arguments and request_id 330292c4-2059-4566-b6f1-ec339226725d. Do not submit a new request_id for this write. Poll get_write_request after 1000 ms (with applied: true, or gbrain write-request 330292c4-2059-4566-b6f1-ec339226725d --applied --json, it also says whether search can find the write yet), or retry the same verb with identical arguments if receipt helpers are unavailable. Next: get_write_request {\\\"request_id\\\":\\\"330292c4-2059-4566-b6f1-ec339226725d\\\"}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable\",\n  \"protocol_version\": 1,\n  \"write_request\": {\n    \"request_id\": \"330292c4-2059-4566-b6f1-ec339226725d\",\n    \"state\": \"queued\",\n    \"retry_after_ms\": 1000,\n    \"created_at\": \"2026-12-13T09:49:26.452Z\",\n    \"updated_at\": \"2026-12-13T09:49:26.452Z\",\n    \"target\": {\n      \"slug\": null,\n      \"entity_slug\": \"people/c1-mcp-distinct\"\n    },\n    \"diagnostic\": {\n      \"age_ms\": 5010,\n      \"assessment\": \"pending\",\n      \"reason\": \"pending\",\n      \"next_action\": \"poll\"\n    }\n  },\n  \"write_error\": \"write_pending\",\n  \"fix\": {\n    \"mcp\": {\n      \"tool\": \"get_write_request\",\n      \"arguments\": {\n        \"request_id\": \"330292c4-2059-4566-b6f1-ec339226725d\"\n      }\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"The write may still commit; its receipt says whether it did. Do not resubmit until the receipt is terminal.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"unavailable\"\n  ],\n  \"class\": \"unavailable\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "server_stderr": "[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve)\n[serve-sync] on-commit: default: not watched here: no local checkout path\nGBrain MCP server: graceful exit (stdin-end)\n",
+  "transport_errors": [],
+  "direct": {
+    "drain": {
+      "name": "runPersistenceEffects_before_observe",
+      "outcome": "ok",
+      "response": 0
+    },
+    "request_id": "330292c4-2059-4566-b6f1-ec339226725d",
+    "typed_effects": {
+      "name": "readRequestEffects_typed",
+      "outcome": "ok",
+      "response": []
+    },
+    "vectors": {
+      "name": "getChunks_includeEmbedding",
+      "outcome": "ok",
+      "response": [
+        {
+          "chunk_id": 1,
+          "chunk_index": 0,
+          "embedding_is_array": false,
+          "embedding_length": null,
+          "embedding_null": false
+        }
+      ]
+    },
+    "stale": {
+      "name": "countStaleChunks_typed",
+      "outcome": "ok",
+      "response": 0
+    }
+  }
+}

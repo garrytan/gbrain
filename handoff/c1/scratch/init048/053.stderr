@@ -1,0 +1,6 @@
+
+=== Applying migration v0.53.0: Knowledge and shared skills belong to the same source-scoped content repository. ===
+Migration v0.53.0 has failed phases (reported status=partial); recording as partial.
+  phase content-checkpoints: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Error [migration_failed]: Migration v0.53.0 failed (content-checkpoints: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); the chain stopped there.
+Fix: gbrain apply-migrations --migration 0.53.0 --no-autopilot-install --json

@@ -1,0 +1,1 @@
+{"argv": "recall --entity people/alice-example --json ", "engine": "rust", "exit_code": "0", "stderr": "<run-root>/raw/rust-cli-recall.stderr", "stdout": "<run-root>/raw/rust-cli-recall.stdout", "transport": "actual-cli-process", "verb": "recall"}

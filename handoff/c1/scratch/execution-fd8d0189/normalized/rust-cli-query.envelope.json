@@ -1,0 +1,1 @@
+{"argv": "query where\\ do\\ rivers\\ meet\\ the\\ sea --json ", "engine": "rust", "exit_code": "1", "stderr": "<run-root>/raw/rust-cli-query.stderr", "stdout": "<run-root>/raw/rust-cli-query.stdout", "transport": "actual-cli-process", "verb": "query"}

@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-doctor.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module '@ai-sdk/provider-utils' from '/code/c1-057-census/src/core/ai/gateway.ts'
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [25.00ms]

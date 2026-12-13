@@ -1,0 +1,149 @@
+diff --git a/src/commands/doctor/checks/git-writer.ts b/src/commands/doctor/checks/git-writer.ts
+index 48907e40c8..37c59fb9c8 100644
+--- a/src/commands/doctor/checks/git-writer.ts
++++ b/src/commands/doctor/checks/git-writer.ts
+@@ -154,10 +154,14 @@ async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
+   ctx.progress.heartbeat('checkout_lagging');
+   let found: Checkout[];
+   try { found = await checkouts(ctx); } catch (error) {
+-    for (const name of gitWriterEntry.emits) {
+-      const warning = doctorCapabilityWarning(name, error);
+-      if (warning) checks.push(warning); else throw error;
+-    }
++    const warning = doctorCapabilityWarning('checkout_lagging', error);
++    if (!warning) throw error;
++    checks.push(
++      { ...warning, name: 'checkout_lagging' },
++      { ...warning, name: 'dirty_age' },
++      { ...warning, name: 'commits_outside_source_root' },
++      { ...warning, name: 'quarantined_changes' },
++    );
+     return checks;
+   }
+   if (!found.length) return checks;
+diff --git a/src/commands/doctor/checks/unscoped-multi-user-token.ts b/src/commands/doctor/checks/unscoped-multi-user-token.ts
+index 76ab6ffe3a..a12fdf3556 100644
+--- a/src/commands/doctor/checks/unscoped-multi-user-token.ts
++++ b/src/commands/doctor/checks/unscoped-multi-user-token.ts
+@@ -30,13 +30,20 @@ import { infoCheck } from '../check-fix.ts';
+ import { brainServes } from '../../../core/access/serves.ts';
+ import { STDIO_MAY_ACT_FOR_KEY } from '../../../core/access/audience.ts';
+ import { normalizePrincipal } from '../../../core/access/principals.ts';
+-import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
++import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
++import { observeDoctorCapabilities } from '../capability-evidence.ts';
+ 
+ interface Finding { subject: ExposureSubject; label: string; reasons: string[]; census: ChatCensus }
+ 
+-async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[]> {
++async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
+   const checks: Check[] = [];
+-  const engine = connectedEngine(ctx);
++  const observed = observeDoctorCapabilities(connectedEngine(ctx));
++  const engine = observed.engine;
++  const capabilityRefusal = (error: unknown): boolean => {
++    if (!isEngineCapabilityRefusal(error)) return false;
++    observed.observe(error);
++    return true;
++  };
+   const serves = await brainServes(engine).catch(() => null);
+   if (serves?.serves === 'one') {
+     return [infoCheck(NOTICE_CODE, `Not applicable: this brain serves one person (${serves.from === 'config' ? 'config access.serves is one' : `${serves.enabled_members.length} enabled member(s)`}), so every credential reads that person's own pages.`, 'not_applicable')];
+@@ -60,7 +67,7 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+       credentials.push({ subject: { kind: 'oauth_client', id: grant.clientId, name: grant.clientName || undefined }, grant: grantFromClient(grant), member: typeof row.member_id === 'string' ? row.member_id : null });
+     }
+   } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+-    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
++    if (!capabilityRefusal(error)) throw error;
+   }
+   const findings: Finding[] = [];
+   for (const { subject, grant, member } of credentials) {
+@@ -69,7 +76,7 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+       const reasons = exposureReasons({ census: c });
+       if (reasons.length) findings.push({ subject, label: subjectLabel(subject), reasons, census: c });
+     } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+-      if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
++      if (!capabilityRefusal(error)) throw error;
+     }
+   }
+   const local: Finding[] = [];
+@@ -77,7 +84,7 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+   let audienceRead = true;
+   try { mayActFor = await engine.getConfig(STDIO_MAY_ACT_FOR_KEY); }
+   catch (error) {
+-    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
++    if (!capabilityRefusal(error)) throw error;
+     audienceRead = false;
+   }
+   const entries = mayActFor?.trim() === 'none' ? [] : (mayActFor ?? '').split(',').map(s => s.trim()).filter(Boolean);
+@@ -91,7 +98,7 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+     let stdio: ChatCensus | null = null;
+     if (harnesses.length) {
+       try { stdio = await census(await stdioReadSources(engine)); }
+-      catch (error) { if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error; }
++      catch (error) { if (!capabilityRefusal(error)) throw error; }
+     }
+     for (const harness of harnesses) {
+       if (!stdio) continue;
+@@ -113,38 +120,33 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+     } else {
+       checks.push({ name: 'unscoped_multi_user_token', status: 'ok', message: 'No credential or local agent that reads the same pages for everyone can read chat from several channels.' });
+     }
+-    return checks;
++  } else {
++    const first = flagged[0]!;
++    checks.push({
++      name: 'unscoped_multi_user_token', status: 'warn',
++      message: ctx.remote
++        ? `${flagged.length} credential(s) can read chat from several channels and read the same pages whoever talks to their agent, so an agent several people use may answer one person with another person's messages. Ask the brain host's operator to run gbrain doctor --only ${NOTICE_CODE}.`
++        : `${flagged.length} credential(s) or local agent(s) can read chat from several channels and read the same pages whoever talks to their agent: ${first.label} reaches ${first.census.channels} channels in ${first.census.chat_sources.join(', ')}`
++          + `${flagged.length > 1 ? `, and ${flagged.length - 1} more in details.flagged` : ''}. An agent several people use may answer one person with another person's messages.`,
++      details: ctx.remote ? { flagged_count: flagged.length } : { flagged: details(flagged) },
++      ...(ctx.remote ? {} : { fix: exposureFix(first.subject, first.census) }),
++    });
+   }
+-  const first = flagged[0]!;
+-  checks.push({
+-    name: 'unscoped_multi_user_token', status: 'warn',
+-    message: ctx.remote
+-      ? `${flagged.length} credential(s) can read chat from several channels and read the same pages whoever talks to their agent, so an agent several people use may answer one person with another person's messages. Ask the brain host's operator to run gbrain doctor --only ${NOTICE_CODE}.`
+-      : `${flagged.length} credential(s) or local agent(s) can read chat from several channels and read the same pages whoever talks to their agent: ${first.label} reaches ${first.census.channels} channels in ${first.census.chat_sources.join(', ')}`
+-        + `${flagged.length > 1 ? `, and ${flagged.length - 1} more in details.flagged` : ''}. An agent several people use may answer one person with another person's messages.`,
+-    details: ctx.remote ? { flagged_count: flagged.length } : { flagged: details(flagged) },
+-    ...(ctx.remote ? {} : { fix: exposureFix(first.subject, first.census) }),
+-  });
+-  return checks;
+-}
+-
+-async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
+-  const observed = observeDoctorCapabilities(connectedEngine(ctx));
+-  try {
+-    const checks = await runUnscopedMultiUserTokenCore({ ...ctx, engine: observed.engine });
+-    // A later optional read may have refused after a real finding was emitted.
+-    if (observed.refused()) {
+-      if (checks.every(check => check.status === 'ok')) return [doctorCapabilityWarning('unscoped_multi_user_token')!];
+-      return checks.map(check => ({ ...check,
++  if (observed.refused()) {
++    if (checks.every(check => check.status === 'ok')) {
++      checks.length = 0;
++      checks.push({ name: 'unscoped_multi_user_token', status: 'warn',
++        message: 'unscoped_multi_user_token could not be checked (engine_capability_missing); the result is unknown, not zero.',
++        details: { reason: 'engine_capability_missing', health: 'unknown', count: 'unknown', docs: 'rust/README.md#named-limits' },
++        fix_unavailable_reason: 'check_errored' });
++    } else {
++      const check = checks[0]!;
++      checks[0] = { ...check,
+         message: `${check.message} Supporting exposure evidence could not be checked (engine_capability_missing); the result is unknown, not zero.`,
+-        details: { ...check.details, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } }));
++        details: { ...check.details, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } };
+     }
+-    return checks;
+-  } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+-    const warning = doctorCapabilityWarning('unscoped_multi_user_token', error);
+-    if (!warning) throw error;
+-    return [warning];
+   }
++  return checks;
+ }
+ 
+ export const unscopedMultiUserTokenEntry: DoctorEntry = {

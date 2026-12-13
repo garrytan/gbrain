@@ -1,0 +1,2 @@
+Error [internal_error]: Cannot find package '@gskills/core' imported from /code/c1-057-combined/src/core/skills/resolver/frontmatter.ts
+Fix: gbrain doctor --json --brain host

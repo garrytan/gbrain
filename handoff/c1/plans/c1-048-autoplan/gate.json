@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "run": "c1-048-autoplan-agtpob-20261213100425",
+  "gate_rev": 1,
+  "items": [
+    {
+      "id": "d1",
+      "title": "High: Separate source reads can bind a stale checkout to a new incarnation [c1-048-autoplan-agtpob-20261213100425-eng-native-1]",
+      "kind": "auto",
+      "recommended": "a",
+      "phase": "eng",
+      "item_class": "finding",
+      "finding": [
+        "c1-048-autoplan-agtpob-20261213100425-eng-native-1"
+      ],
+      "why": "an open High finding (native); rec applies its fix to the plan",
+      "cost": "a reopens eng once the plan is revised",
+      "options": [
+        {
+          "key": "a",
+          "text": "apply the fix to the plan: Use list IDs only. Take path, incarnation and archive state together from readSourceState. Test recreation, disappearance and failed reads before any success checkpoint.",
+          "changes_plan": true
+        },
+        {
+          "key": "b",
+          "text": "carry it into the build as a blocking task (no plan change)",
+          "changes_plan": false
+        }
+      ],
+      "origin": "eng|c1-048-autoplan-agtpob-20261213100425-eng-native-1|2026-12-13T10:06:29.353Z|6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1|f62c4889e9961702|finding"
+    },
+    {
+      "id": "d2",
+      "title": "High: Removing the shared world-only refusal would enable untested pool reads [c1-048-autoplan-agtpob-20261213100425-eng-native-2]",
+      "kind": "auto",
+      "recommended": "a",
+      "phase": "eng",
+      "item_class": "finding",
+      "finding": [
+        "c1-048-autoplan-agtpob-20261213100425-eng-native-2"
+      ],
+      "why": "an open High finding (native); rec applies its fix to the plan",
+      "cost": "a reopens eng once the plan is revised",
+      "options": [
+        {
+          "key": "a",
+          "text": "apply the fix to the plan: Limit support to listSlotRows and representable caller visibility. Test a sibling refusal, explicit empty scope, grant widening and lineage refusal alongside positive MCP results.",
+          "changes_plan": true
+        },
+        {
+          "key": "b",
+          "text": "carry it into the build as a blocking task (no plan change)",
+          "changes_plan": false
+        }
+      ],
+      "origin": "eng|c1-048-autoplan-agtpob-20261213100425-eng-native-2|2026-12-13T10:06:29.353Z|6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1|99d4c55ee48f4564|finding"
+    },
+    {
+      "id": "p1",
+      "title": "Plan approval",
+      "kind": "approval",
+      "recommended": "b",
+      "item_class": "p1",
+      "options": [
+        {
+          "key": "a",
+          "text": "approve as-is"
+        },
+        {
+          "key": "b",
+          "text": "approve with the recommended changes: d1a, d2a"
+        },
+        {
+          "key": "c",
+          "text": "interrogate (ask questions; stays pending)"
+        },
+        {
+          "key": "d",
+          "text": "rerun every phase on the current plan, Eng last (to review an edited plan instead: gstack-autoplan revise --out /code/.plans/c1-048-autoplan --plan <file>)"
+        },
+        {
+          "key": "e",
+          "text": "reject"
+        }
+      ]
+    }
+  ],
+  "title": "/autoplan final approval gate",
+  "rec_rev": 0,
+  "rec_hash_v": 2,
+  "owner_words": {
+    "status": "ok",
+    "quotes": [
+      {
+        "n": 1,
+        "who": "EMBER-c1-048",
+        "text": "Carry order (this replaces your A): 1. Fresh-init 0.53.0 first. First compare: run fresh init --pglite --db-only on carry and on master.",
+        "verified": false
+      },
+      {
+        "n": 2,
+        "who": "EMBER-c1-048",
+        "text": "The fix is to make 0.53.0 succeed on Rust: test first (a fresh init --rust records 0.53.0 complete), then the typed fix. Also file a test-first master issue for the silent exit 0. Reference it only.",
+        "verified": false
+      },
+      {
+        "n": 3,
+        "who": "EMBER-c1-048",
+        "text": "MCP recall: the listSlotRows facts read, test-first. MCP recall must match CLI recall, which already passes on Rust.",
+        "verified": false
+      },
+      {
+        "n": 4,
+        "who": "EMBER-c1-048",
+        "text": "Mask only generated ids and timestamps. Any other difference is a finding with a test.",
+        "verified": false
+      },
+      {
+        "n": 5,
+        "who": "EMBER-c1-048",
+        "text": "Port those typed members on carry, test-first, with no guard lift.",
+        "verified": false
+      },
+      {
+        "n": 6,
+        "who": "EMBER-c1-048",
+        "text": "Embed sweep (executeRaw): it is not a C1 verb, because import embeds. Make it a README named-limit row unless the fix is about 30 lines or fewer.",
+        "verified": false
+      }
+    ]
+  },
+  "eli5": {
+    "summary": "A new Rust brain can store notes and embeddings, but some setup and read operations still ask for SQL. We will replace only those reads that the existing typed engine can answer exactly. PGLite and Postgres will keep their original SQL text. A fresh empty database-only brain needs no shared-skill repository work. Its setup migration must record its real source incarnation and finish. MCP recall must return the same readable facts as CLI recall without exposing private facts. Output comparison will mask only generated IDs and timestamps. Search guards stay in place until the separate search PR lands. Journal and queue keep their assigned work. Every fix gets a failing test first, followed by named tests on all three arms.",
+    "before_after": "Fresh Rust migration 0.53.0 currently refuses executeRaw/raw_sql at shared-skills/migration.ts:110. An empty database-only brain will complete its inventory using typed source reads with the real incarnation. MCP recall's listSlotRows world-floor refusal will gain an equivalent typed facts policy only where tested. Comparisons will identify exact JSON paths instead of broad regex masks.",
+    "why": "The approved C1 goal requires real fresh init, import with embeddings, search, query, get, remember and recall across CLI and MCP. This work removes the carry-owned stops without lifting safety guards or absorbing another lane.",
+    "cause": "The accepted evidence-only stack fd8d01899e exposed remaining SQL reads. EMBER-c1-048 sets the implementation order and explicitly authorizes test-first typed fixes. Fresh PGLite init succeeds on carry bbda503ef3 and master 1e32a91166. Both also return exit 0 on a deliberately failed setup migration, so issue 11697 owns exit semantics; carry does not change them. Carry alone additionally stops at queue-owned migration 0.11.0 jobs smoke; do not copy or merge queue work.",
+    "decisions": "No unresolved product choice. Preserve raw SQL statement bytes and all source/privacy boundaries. Do not modify Rust source. Stop for a decision before about 5K source lines or if migration 0.53.0 requires shared-skills host work a database-only brain cannot do. No PR, merge, rebase, reset, amend, stash or force push. The evidence-only stack remains unchanged.",
+    "plan_file_sha256": "9c3436962c031d297682b7dc11d5fc4561cb7ef9e54cfe27b721de4599cb27a6"
+  }
+}

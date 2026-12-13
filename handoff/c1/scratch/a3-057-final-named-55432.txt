@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [716.33ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [33.05ms]
+
+test/c1-carry-doctor-check-vocabulary.test.ts:
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: no full-report entry manufactures engine_db_checks [3313.81ms]
+
+test/test-reads-source-smell.test.ts:
+(pass) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.11ms]
+
+test/doctor-registry.test.ts:
+(pass) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.82ms]
+
+test/c1-carry-fresh-rust-doctor.test.ts:
+(pass) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a pass [2501.47ms]
+
+ 6 pass
+ 22 filtered out
+ 0 fail
+ 1558 expect() calls
+Ran 6 tests across 5 files. [9.85s]

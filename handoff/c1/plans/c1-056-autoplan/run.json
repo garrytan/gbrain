@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "run": "c1-056-autoplan-owyder-20261213140614",
+  "status": "complete",
+  "required_phases": [
+    "eng"
+  ],
+  "phases": {
+    "ceo": {
+      "skipped": "lean run: merged into the one eng reviewer (R65)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "design": {
+      "skipped": "no UI scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "dx": {
+      "skipped": "no developer-facing scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "eng": {
+      "draft": {
+        "base": "14e042b9becc2805645b8d56735c2d6373374c23",
+        "none": "no code changes against 14e042b9becc2805645b8d56735c2d6373374c23"
+      },
+      "snapshot": "d4868893398efdfcb713bb1698e190c9812de32996b0930e6c82ed75d370a88b",
+      "snapshot_dir": "/code/.plans/c1-056-autoplan/autoplan-eng-ek18RG",
+      "snapshot_path": "/code/.plans/c1-056-autoplan/autoplan-eng-ek18RG/eng-implementation.md",
+      "methodology": "/code/.plans/c1-056-autoplan/autoplan-eng-methodology-MpZbpC/methodology.md",
+      "opened_at": "2026-12-13T14:06:14.544Z",
+      "sections": {
+        "loaded": [
+          "review-sections"
+        ],
+        "skipped": [],
+        "checklist": true
+      },
+      "native": {
+        "status": "completed",
+        "attempts": [
+          {
+            "attempt": "c1-056-autoplan-owyder-20261213140614-a1",
+            "state": "submitted",
+            "prompt": "/code/.plans/c1-056-autoplan/eng-native-prompt.md",
+            "result": "/code/.plans/c1-056-autoplan/eng-native.a1.md",
+            "estimate_usd": 5,
+            "dispatched_at": "2026-12-13T14:06:14.546Z",
+            "terminal_at": "2026-12-13T14:08:19.329Z"
+          }
+        ],
+        "attempt": "c1-056-autoplan-owyder-20261213140614-a1",
+        "model": "gpt-unknown",
+        "provider": "host-subagent",
+        "output": "eng-native.a1.bound.md",
+        "result_sha256": "faa140554e6551206324a60ae65f06f8197486ab2f2b9d53174866f88b622211",
+        "findings": 4,
+        "usage": {
+          "usd": "unknown"
+        },
+        "receipt": "verified",
+        "findings_source": "fence",
+        "reviewed_sha256": "484f9ba961d3f6893cf79272fc7499056ee096846fad61996e152891bc4a4e71"
+      },
+      "outside": {
+        "status": "disabled",
+        "outcome": "not_run",
+        "reason": "lean",
+        "detail": "lean run (R65): one native reviewer; --full adds the outside voice"
+      },
+      "prompts": {
+        "native": "/code/.plans/c1-056-autoplan/eng-native-prompt.md",
+        "outside": "/code/.plans/c1-056-autoplan/eng-outside-prompt.md",
+        "nativeResult": "/code/.plans/c1-056-autoplan/eng-native.md",
+        "outsideResult": "/code/.plans/c1-056-autoplan/eng-outside.md"
+      },
+      "consensus": {
+        "confirmed": 0,
+        "unverified": 0,
+        "disagree": 0,
+        "new": 0,
+        "native_only": 4,
+        "coverage": "native_only"
+      },
+      "closed_at": "2026-12-13T14:08:19.332Z",
+      "rebound": [
+        {
+          "k": 1,
+          "from": "484f9ba961d3f6893cf79272fc7499056ee096846fad61996e152891bc4a4e71",
+          "to": "d4868893398efdfcb713bb1698e190c9812de32996b0930e6c82ed75d370a88b",
+          "decisions": [
+            "c1-056-autoplan-owyder-20261213140614-d1"
+          ],
+          "at": "2026-12-13T14:08:46.837Z"
+        }
+      ]
+    }
+  },
+  "artifacts": {
+    "eng-native.a1.bound.md": {
+      "path": "eng-native.a1.bound.md",
+      "sha256": "faa140554e6551206324a60ae65f06f8197486ab2f2b9d53174866f88b622211"
+    },
+    "plan.md": {
+      "path": "plan.md",
+      "sha256": "1382dcf72a1ff38552cf8eff7625fa163f90097ba36b71c241a730c686ddae51"
+    },
+    "review-record.md": {
+      "path": "review-record.md",
+      "sha256": "b8308040be591c3e0970dadfe83ae34c7e8632c89593cbe7086a085b581d5e9f"
+    },
+    "findings.jsonl": {
+      "path": "findings.jsonl",
+      "sha256": "16a7f3b486a4385ed3b6b9d2f855e4f8593c48ab0302255dd327e3c6a4f4b3e3"
+    },
+    "tasks.jsonl": {
+      "path": "tasks.jsonl",
+      "sha256": "b55f127a572f009edb75276530310a690f91cb295432c007c40a63c2d38790ee"
+    },
+    "decisions.jsonl": {
+      "path": "decisions.jsonl",
+      "sha256": "cdc3972283ab6a41c9fcd15668af4b3cef8f613756b7f2fd6f3fe8f5f698ed1a"
+    },
+    "timing.json": {
+      "path": "timing.json",
+      "sha256": "f2203ca22d9202db807965185e6da0c9aed8a3eaa68dd56e66c9c83cf7585472"
+    },
+    "gate.json": {
+      "path": "gate.json",
+      "sha256": "2b26b97e6c6b86c52f7bc886154ffaad31d6d0ee1f530d504cabdcaba4f54027"
+    },
+    "eng-consensus.md": {
+      "path": "eng-consensus.md",
+      "sha256": "7099071486ff17094ffcb8e4711bc22d0dce481eeaf735cb61fdd5bf07fe6f65"
+    },
+    "eng-consensus.json": {
+      "path": "eng-consensus.json",
+      "sha256": "84d2998c6818700f779234e20ac4273fa947b80d5a0136611d3a33013123c09e"
+    }
+  },
+  "revision": 8,
+  "out": "/code/.plans/c1-056-autoplan",
+  "plan_source": "/code/.plans/c1-056-autoplan/plan-source.v1.md",
+  "active_plan": "/code/.plans/c1-056-autoplan/plan-active.md",
+  "restore": "/code/.plans/c1-056-autoplan/restore.md",
+  "scope": {
+    "ui": false,
+    "dx": false,
+    "ui_matches": 3,
+    "dx_matches": 0,
+    "developer_tool": false,
+    "agent_primary": false,
+    "sources": {
+      "ui": "flag",
+      "dx": "flag"
+    },
+    "ui_evidence": {
+      "terms": [
+        {
+          "term": "modal",
+          "count": 1
+        },
+        {
+          "term": "row",
+          "count": 1
+        },
+        {
+          "term": "list",
+          "count": 1
+        }
+      ],
+      "visual": [],
+      "files": []
+    },
+    "dx_terms": [],
+    "cli_flags": [
+      "--no-ui",
+      "--no-dx"
+    ],
+    "marker": null,
+    "pin": {
+      "marker": "<!-- gstack-autoplan-scope: --no-ui --no-dx -->",
+      "file": "/code/.plans/c1-056.md"
+    },
+    "docs_only": false,
+    "docs_only_source": "detected"
+  },
+  "phase_order": [
+    "eng"
+  ],
+  "outside_enabled": false,
+  "attempt_counter": 1,
+  "spend_cap_usd": null,
+  "session_kind": "unattended",
+  "host": "gstack-autoplan",
+  "max_rounds": 1,
+  "history": [],
+  "created_at": "2026-12-13T14:06:14.466Z",
+  "updated_at": "2026-12-13T14:08:46.932Z",
+  "deviations": [
+    "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
+  ],
+  "shadow": {
+    "enabled": false,
+    "reason": "off by default",
+    "source": "default"
+  },
+  "gstack_version": "1.111.0.0",
+  "plan_input": "/code/.plans/c1-056.md",
+  "scope_flags": {
+    "ui": false,
+    "developerTool": false,
+    "agentPrimary": false,
+    "dx": false
+  },
+  "carry_forward": false,
+  "lean": {
+    "kind": "feature",
+    "source": "flag",
+    "base": "14e042b9becc2805645b8d56735c2d6373374c23"
+  },
+  "native_model": "gpt-unknown",
+  "gate_rev": 1,
+  "gate": {
+    "rev": 1,
+    "items": 2,
+    "written_at": "2026-12-13T14:08:19.336Z",
+    "answered_at": "2026-12-13T14:08:35.541Z",
+    "reply": "rec",
+    "gate_rev": 1,
+    "plan": "b",
+    "overrides": [],
+    "answered_by": "agent:b636d471-ad92-4d17-9250-f5deb25c3cdd",
+    "owner_reply": "RULING EMBER-c1-056 (head 14e042b9be).\nA: APPROVED. The scope is the 17 routes as listed:\n- (a) for checkout_lagging and rules_regression;\n- (b) for the other 9 propagated crashers and the 6 false-ok entries (skill_conformance, memorable_relay_health, cross_modal_modality_backfill, unattended_maintenance, image_assets, local_edit_adoptions).\nThis matches the EMBER-c1-055 bar. 11 crashers + 6 false-ok = 17, and soak counters is done. Nothing is dropped.\nConditions:\n1. Write each route's test first: red, then green, then revert to red. Each (b) test must check four things:\n- the result is a warn with reason engine_capability_missing and \"unknown, not zero\" wording;\n- an ordinary non-capability error still fails as before;\n- independent results in the same entry (for example, the filesystem parts) stay unchanged;\n- the PGLite/Postgres SQL text is unchanged.\n2. Each (a) route must give output that is byte-identical to PGLite on the same seeded state, with no new masks. It must also include one case with real evidence (a real behind-upstream result, a real failed rule).\n3. Use no new engine member, no rust/ change and no member-access.ts edit. If any route needs one, stop and send a DECISION. Keep the shared routing and warning helpers doctor-only.\n4. Name these Rust-only output differences in the rust/README.md named-limit rows and in the PR-body inventory:\n- each capability warning lowers the doctor health score by 5;\n- report completeness is false;\n- the full doctor check count differs from PGLite.\nAlso add one README row per (b) entry, and list the 99 unchanged caught entries.\n5. The final doctor proof is a fresh gbrain init --rust brain where gbrain doctor --json runs the full registry with no file-only fallback. Report its exit code and its check count compared with fresh PGLite (314), plus the list of Rust warn lines. If any entry still throws, it is a finding.\n6. Size: about 300-550 production lines (if it goes over 1K, send a DECISION). The review cap is 1 round (light change); if the change grows, 2 at most.\nThe next CHECKPOINT must show a clean aggregate verify (111/0/1). If the cap trips again, report it and do not retry around it.\nNo PR. No Slack. Never merge.\n",
+    "owner_reply_parsed": false
+  },
+  "dispatches": {
+    "total": 1,
+    "by_phase": {
+      "eng": {
+        "native": 1
+      }
+    }
+  },
+  "est_input_tokens": 3779,
+  "counts": {
+    "decisions": 2,
+    "decisions_pending": 0,
+    "findings": 4,
+    "tasks": 1
+  },
+  "amendments": [
+    {
+      "decision": "c1-056-autoplan-owyder-20261213140614-d1",
+      "title": "High: A late source lookup can still turn unknown coverage into a clean token census [c1-056-autoplan-owyder-20261213140614-eng-native-1]",
+      "chosen": "a",
+      "text": "apply the fix to the plan: Observe typed refusals at the default and stdio source fallbacks only for doctor. Preserve default callers and known findings. Test each fallback after successful earlier reads.",
+      "gate_rev": 1,
+      "status": "incorporated",
+      "at": "2026-12-13T14:08:35.541Z",
+      "item": "d1",
+      "phase": "eng",
+      "plan_sha256": "484f9ba961d3f6893cf79272fc7499056ee096846fad61996e152891bc4a4e71",
+      "settled_at": "2026-12-13T14:08:46.837Z",
+      "old_plan_sha256": "484f9ba961d3f6893cf79272fc7499056ee096846fad61996e152891bc4a4e71",
+      "new_plan_sha256": "d4868893398efdfcb713bb1698e190c9812de32996b0930e6c82ed75d370a88b"
+    }
+  ],
+  "plan_revision": 1
+}

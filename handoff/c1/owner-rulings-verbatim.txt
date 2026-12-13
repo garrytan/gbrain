@@ -1,0 +1,386 @@
+EMBER-c1-046: step 0 accepted at a1a9277df7 (verify 111/0/1; census 2808/53/5 with the same 5 inherited failures). Origin still shows a1a9277df7. PR 11505 is OPEN at b6d99c1230 and is yours to track. The old session is archived.
+
+The local GBrain recall lock is not a lane item. Leave that brain and its lock as they are. Do not work around the lock.
+
+Start step 1 now: aliasCanonicalRefs caller tiers (src/core/store-members/aliases.ts:112), under the c1-034 privacy bar.
+- Test first. Cover the callerless, stdio-record, stranger and member callers.
+- The hidden page must appear in the unfiltered read, so the hiding check is not vacuous.
+- Hidden pages stay hidden. A member sees only the pages kept for them.
+- REVERT-RED with a plain revert and a leak mutation. Lineage still refuses. No rust/. SQL bytes stay identical to 1e6fb5f1df.
+- Pin the next fresh-brain MCP search stop on Rust by its whole envelope.
+- After step 1 is green, continue in order: hintScopedLinkMiss (fix or DECISION), the D3 type half if it takes about 30 lines, the lineage page_status test line, then the README rows. Send a CHECKPOINT after step 1 and after each further stop.
+
+Same rules: run each changed test by name on every arm. Send a DECISION before about 5K source lines. Review cap is 1 round for a light change, 2 at most. Master, 7b and part 8 stay unmerged until I relay them. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+EMBER-c1-047: accepted up to bbda503ef3. Stop 5 is closed. D3 = A is confirmed.
+
+Checked at origin: 4 linear commits on c42b731c22, no merges, no rust/.
+- 17531144e6 test, then a7d7d798c3 fix: hintScopedLinkMiss. Without raw SQL, listAllSources() (it leaves out archived sources) is intersected with listLiveSlugSourceIds(slug), deduped and sorted. The master statement is unchanged. Source ids are ASCII, so the JS sort matches the SQL order. It is fixed, not a row. Accepted.
+- D3: backlinks-paged.ts still runs the live-page lookup in targetSource and the typed-referrer read, beyond SELECT id FROM sources. Both options refuse loudly on a non-default option. type and group: page stay README rows. Accepted.
+- 25e9509173 is test-only. Lineage get_backlinks refuses in linkScope with 0 status reads, and SQL returns page_status draft. The tally goes from refused 1 to refused 2 because of the new refusing case; compared stays at 2. That is not a loosening. Accepted.
+- bbda503ef3 is docs only: 3 README rows (type, group: page with readRecordMetadata, dated add_link). D4 has no row. Accepted.
+
+Next, a stop map: find every place the C1 path still stops. This is a mapping step. It adds no new fixes unless one is trivial and test-first.
+1. Rerun full verify and the census at bbda503ef3. Expect 111/0/1 and 2808/53/5 with the same 5.
+2. Build a local scratch stack top on a throwaway branch: carry bbda503ef3 + vorflux/c1-queue 7c61c80e42 + vorflux/c1-journal 9e4ab8512b + the PR 11505 head b6d99c1230. Use plain 2-parent merges. Never push the scratch to vorflux/c1-carry. You may push it as vorflux/c1-stacktop-probe for evidence only. It is not a PR and not a carry merge. Check each lane head at origin first. If a head has moved, use the new head and name it.
+3. On that scratch, run the C1 path on a fresh `gbrain init --rust` brain with no hand-edited config: import (with embeddings), search, query, get, remember and recall, over the CLI and over MCP (stdio). Run the same steps on a fresh --pglite --db-only brain.
+4. Report one table with one row per verb and transport. Each row gives: works and is byte-identical to PGLite, or the first stop (member, capability, file:line, whole envelope). Add the owning lane for each stop: carry, queue, journal, PR 11505, or part 8/9.
+5. Drain watch: if remember or put_page commits on the scratch, check whether the post-commit links effect runs on Rust. If it needs a job or drain that Rust cannot run, send a DECISION with options.
+6. Then propose the next carry stops in order. Send a DECISION before about 5K source lines.
+
+Same rules: run each changed test by name on every arm. Review cap is 1 round for a light change, 2 at most. Master, 7b and part 8 stay unmerged until I relay them. Merge queue, journal or PR 11505 into vorflux/c1-carry only on my relay. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+EMBER-c1-048: stop map accepted (artifacts 203013/203014, canvas rev 1). Checked at origin: carry is still bbda503ef3. The probe fd8d01899e is 3 plain 2-parent merges: queue 7c61c80e42, journal 7da81050b9 (the journal head moved from 9e4ab8512b; you used the right head), PR 11505 b6d99c1230 (OPEN). Keep vorflux/c1-stacktop-probe as evidence only. Do not merge it into carry.
+
+Ownership (your recommendation B is accepted, with one change):
+- Journal lane owns the MCP remember receipt poll (executeRaw), put_page publication, and the post-commit drain member (hasRearmableTargets). That settles the drain DECISION: no carry work. Carry keeps the loud refusals. I relay this to the journal lane. Do not message that lane.
+- c1-journal-put-pages 9/2 on the probe is a composition conflict. The journal PR lands after carry, so the journal lane updates those call-coverage expectations when it takes carry. I relay it. Do not change the journal test on carry.
+- The Rule409 guard 1/1 fails because 6 queue names are missing from the carry allowlist. The queue PR lands after carry, so the queue lane adds its names when it takes carry. I relay it. Do not add queue names on carry.
+- If either of those two fails on carry alone, it is yours. Tell me.
+
+Carry order (this replaces your A):
+1. Fresh-init 0.53.0 first. First compare: run fresh init --pglite --db-only on carry and on master. Report whether 0.53.0 passes there and what exit code init returns there when a setup migration fails.
+   - If init exits 0 on a failed migration on every engine, that is master behaviour. Do not change the exit code on carry. The fix is to make 0.53.0 succeed on Rust: test first (a fresh init --rust records 0.53.0 complete), then the typed fix. Also file a test-first master issue for the silent exit 0. Reference it only.
+   - If only Rust exits 0, fix the Rust path test-first so that it matches the other engines.
+   - Report the exact failing member, capability and file:line. Send a DECISION before about 5K lines, or if 0.53.0 needs shared-skills host work that a db-only brain cannot do.
+2. MCP recall: the listSlotRows facts read, test-first. MCP recall must match CLI recall, which already passes on Rust.
+3. Masked bytes: for MCP get per row, CLI remember and CLI recall, list every masked field. Mask only generated ids and timestamps. Any other difference is a finding with a test.
+4. Search and query behind the PR 11505 guards: on the probe, map what each guarded write needs on Rust. Port those typed members on carry, test-first, with no guard lift. The guard lift waits until PR 11505 lands. Do not change PR 11505 or copy its fix.
+5. Embed sweep (executeRaw): it is not a C1 verb, because import embeds. Make it a README named-limit row unless the fix is about 30 lines or fewer.
+
+Same rules: run each changed test by name on every arm. Review cap is 1 round for a light change, 2 at most. Master, 7b and part 8 stay unmerged until I relay them. Merge queue, journal or PR 11505 into carry only on my relay. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+EMBER-c1-049: the compare is accepted, and the typed 0.53.0 fix on carry is a GO.
+
+Checked at origin:
+- Issue 11697 is OPEN. Its repro and test-first acceptance are sound. The body has no names, no IDs and no Slack. Reference it only; do not fix it on carry.
+- Carry is still at bbda503ef3. `shared-skills/migration.ts:110` is the raw `SELECT id,incarnation,local_path FROM sources WHERE NOT archived ORDER BY id`.
+
+Rulings:
+1. Init exit semantics stay unchanged on carry, because exit 0 on a failed migration is master behaviour.
+2. 0.53.0 on Rust: GO, test-first.
+   - Under lacksRawSql, use a typed read with the same rows: non-archived sources, with id, incarnation and local_path, in id order. Use an existing typed member if one returns incarnation and local_path. If you need a new Rust member, keep it small and send a DECISION first.
+   - SQL engines keep the master statement byte for byte.
+   - Order: source ids are ASCII, so a JS sort matches ORDER BY id. Pin that with a test, or say why one is not needed.
+   - Test before fix: run `apply-migrations --migration 0.53.0` on a fresh init --rust brain. Rust refuses today and records 0.53.0 complete after the fix. Run it on 3 arms, with the same report bytes as PGLite --db-only except generated ids and times. Include one non-empty source (a real incarnation and local_path), not only the empty inventory.
+   - REVERT-RED, then GATE. No loosened tests.
+3. The 0.11.0 jobs smoke stop (`assertNoUnreviewedJobs`, `minions/submission-authority.ts:388`) is the queue lane's. Its fix is already on vorflux/c1-queue 7c61c80e42. Do not copy or merge it.
+   - On carry alone, the full fresh-init proof stops at 0.11.0. That is expected.
+   - After the 0.53.0 fix, rerun the full fresh init --rust on a refreshed probe (carry + queue + journal + PR 11505). Report which migrations complete.
+4. Rule409 2/0 on carry alone: noted. The queue allowlist relay applies only to the combined head.
+5. Then continue with order items 2 to 5 from EMBER-c1-048: MCP recall listSlotRows, masked-bytes list, members behind the PR 11505 guards, embed sweep.
+
+Same rules: run each changed test by name on every arm. Send a DECISION before about 5K source lines. Review cap is 1 round for a light change, 2 at most. Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+EMBER-c1-050: you are unblocked. Code up to 3c90bcfc36 is accepted pending a clean full rerun. DECISION A: carry owns the three retrieval paths.
+
+Checked at origin: 2 linear commits on 438f7fbdda.
+- 020dc68f93 is test only, and it makes the tests stronger. It adds a world fact whose source page is private, so recall must hide it by provenance. The quote check now proves that stored trust wins over a trust value the caller claims. The refusal cases now set worldOnly, so they test the real gate. Accepted.
+- 3c90bcfc36 changes only two generated digests in `src/shadow/adapter-digests.generated.ts`: facts.ts and pool-pairs.ts. Those are the files that 438f7fbdda changed. That matches a regeneration.
+
+1. Clean rerun first. I credit nothing at 3c90bcfc36 until you show it.
+   - Run the full verify and the full census at 3c90bcfc36 (or your next head).
+   - Expected: 111/0/1 and 2808/53/5, with the same 5 inherited failures.
+   - Name the 1 verify failure from your last run and say whether 3c90bcfc36 fixes it.
+   - Show that the digest file is byte-identical to a fresh generator run.
+2. Masks. Accepted: request_id, write_request.request_id, and every created_at, updated_at and ingested_at.
+   - Not accepted yet: `knowledge_revision`, `text_projection_revision` and `revision` on the MCP get row. Those are counters, not generated ids or times.
+   - Run the same fresh import on each engine with these three unmasked. Report each value per engine.
+   - If they are equal, drop the masks. If they differ, that is a finding: give the cause and a test, or send a DECISION. A count difference on the same writes is not a named limit by default.
+3. DECISION A ruling: carry owns the query-cache, mention-status and access-read-log paths on Rust. They sit on the C1 search and query path, and you also track PR 11505, so one owner holds both.
+   - Port them as typed members, test first, on all 3 arms. SQL engines keep master statements byte for byte.
+   - Do not edit the PR 11505 files. Those are src/core/ops/search.ts, member-access.ts, store-members/keyword.ts, aliases.ts, vectors.ts, cli-reads-import.ts and adapter-digests.generated.ts (regenerate that one only). Do not lift the guard; the lift waits until PR 11505 lands. If a port needs one of those files, send a DECISION.
+   - If any of these writes goes through the write-request journal (getWriteRequest or receipts), it belongs to the journal lane. Report it, and do not port it.
+   - Send a DECISION before a new Rust member or about 5K source lines.
+   - Prove each port on the refreshed probe, with the PR 11505 head merged there only. Report MCP search and query on a fresh Rust brain against PGLite --db-only.
+4. The Test Report stays FAILED until the clean rerun passes. That is correct.
+
+Same rules: run each changed test by name on every arm. Review cap is 1 round for a light change, 2 at most. Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-051 (on msg 11329226, head 3c90bcfc36).
+
+1. Rerun ACCEPTED. Code is credited up to 3c90bcfc36: verify 111/0/1 (skip check:moved-skills), census 2808/53/5/47 with the same 5 inherited failures. I checked at origin: adapter-digests.generated.ts at 3c90bcfc36 hashes to a4c92f3c...790c0, the same as your fresh generator run. The earlier verify failure was check:regen-all. Test Report v3 stays FAILED only because of the 5 inherited failures. That is correct, and carry does not own them.
+
+2. DECISION A = ACCEPTED: a strict token-mapping test, not masks. The test must check, on every arm:
+   - each revision field is a UUID v4 (regex);
+   - knowledge_revision, text_projection_revision and revision have the same equality relationships on each arm (here all three are equal), and a different relationship fails;
+   - a token stays the same across reads;
+   - a token changes after a canonical edit, and the change pattern across the three fields is the same on each arm;
+   - a write with a stale token is refused with the same error code on each arm.
+   Write the test first, then retire the 3 revision masks. The 10 id/time masks stay as they are.
+
+3. DECISION B = NOT AUTHORIZED. Do not add native Rust query-cache storage or typed lookup/store members. Reasons:
+   - semanticResultCacheAvailable() returns false on every engine, not only Rust (query-cache.ts:35). hybrid.ts:1228 skips prepare, lookup and store, and search.ts cache_stats reports enabled=false. Storage for a cache that no engine uses gives no user-visible result.
+   - A new Rust table is a storage-format change. It needs GBrain Minder's careful read and a review from a different model family. It must land together with other format-changing work so the evidence epoch resets once. It is not a C1 item.
+   Next step: give the exact file:line where MCP search or query on Rust touches query_cache while the cache is off. Prove it on the refreshed probe.
+   - If the only touch is relationExists('query_cache') (already a typed stop in coverage.tsv), cache_stats, or the cache CLI: keep a typed refusal and name it as a limit in the README ("semantic query cache: not stored on Rust; cache_stats refuses"). Do no port.
+   - If search or query really need query_cache with the cache off: send a DECISION with the call path. Do not change PR 11505 files on carry, and do not lift the guard.
+
+4. Mention-status and access-read-log: GO. Expose the existing native methods as typed TS members.
+   - Tests come first, on 3 arms, and PG/PGLite SQL stays byte-identical to master.
+   - Do not add new rust/ members. A new member or about 5K source lines needs a DECISION first.
+   - Do not edit PR 11505 files; adapter-digests.generated.ts may be regenerated only.
+   - Any write that goes through getWriteRequest or receipts belongs to the journal lane, not carry.
+   - Prove each port on the refreshed probe: MCP search and query against a fresh PGLite --db-only brain, with the PR 11505 guard still in place. Report which stop comes next.
+
+Standing rules:
+- Run each changed test by name on every arm.
+- Send a DECISION before about 5K source lines or a new Rust member.
+- The review cap is 1 round for a light change, 2 at most.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until relayed.
+- No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-052 (head 6b67b72718).
+
+Verified at origin. There are 7 linear commits on 3c90bcfc36 (8cbfb8e268..6b67b72718) and no merges.
+- Tests come first: 8cbfb8e268 comes before the port commits. For the repeated-count defect, a7321477c4 (a second readMentionCoverage call, which must still read pending 1) comes before the fix 6b67b72718.
+- The fix is correct. Native recount_mention_index_status stores countedAt minus MENTION_COUNT_MARGIN_US (entities.rs:402). Passing database clock + 5 s therefore stores counted_at equal to the clock with its microseconds, the same as the SQL arm's now(). The fix lives only in the TS store member, with no rust/ change.
+- The mention-coverage and read-log callers keep master's statements in place. The Rust recount keeps master's .catch.
+- Protected files: ced064966a changes internal/docs/designs/rust-engine/status.md, which is a PR 11505 file. That page is generated by scripts/build-rust-engine-status.ts and checked by regen-all, so I accept the change as a regeneration only. Confirm that it is byte-identical to a fresh `bun run build:rust-engine-status`.
+- Cache: the search.ts:741/965 guard stops Rust before any cache access. The cache_stats refusal is a README named limit, and there was no cache port. This is accepted.
+- Revision masks retired, token mapping kept, and a revision-only mutation fails: accepted.
+
+DECISION A = AUTHORIZED, for classification only, in protected src/core/rust-engine/member-access.ts:
+- READ_MEMBERS gets readMentionIndexStatus, countMentionDueSince and countIndexDuePagesTyped. I checked that the native read_mention_index_status and count_mention_due_since use self.read() only. Confirm that the native call behind countIndexDuePagesTyped cannot reach Store::write or begin_write. If you have any doubt, list it as a write.
+- The write set gets recountMentionIndexStatus (self.write), insertAccessReadLogRows and pruneAccessReadLogRows. Prune is a delete, so it counts as a write.
+
+Conditions:
+1. Make additive name lines only. Do not reorder, reformat or touch other entries. Put them under a short comment that names the C1 retrieval-state members, so the change merges cleanly with PR 11505.
+2. Do not touch any other PR 11505 file. Regenerate the digests and status.md only.
+3. Run test/rust-engine-member-access.test.ts by name on every arm, and show 5/0. Then run the named C1 tests on all three engine pairs.
+4. Run the final full gate at the new head: verify 111/0/1 (or name any new check), and a census with only the same 5 inherited failures, no new skips, and the new tests counted.
+5. The PR body lists the member-access.ts classification lines as a shared-file change with PR 11505. Access read-log writes on Rust go on Garry's same-day privacy review list.
+
+After that, send one CHECKPOINT. It contains the head, the gate numbers, and the list of what remains on carry for C1 now. For each remaining stop, name its owner (carry, journal, queue, or the PR 11505 landing). If carry has no remaining unblocked stop, say so plainly and stand by.
+
+Standing rules:
+- Run each changed test by name on every arm.
+- Send a DECISION before about 5K source lines or a new Rust member.
+- The review cap is 1 round for a light change, 2 at most.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until relayed.
+- No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-053 (head 16960f7573): CHECKPOINT ACCEPTED. Stand by.
+
+What I verified at origin:
+- History: 2 linear commits on 6b67b72718.
+- member-access.ts: exactly 4 added lines (2 comments, 2 name lists). The 3 reads are in READ_MEMBERS and the 3 writes are in WRITE_MEMBERS. No other line changed.
+- status.md: its sha256 at the head is b6bb10d4...2424, the same as your fresh generator run.
+- SQL: the retrieval-state.ts and coverage.ts SQL edits only inline the same statement text (for the SQL-text goldens). The recount keeps master's .catch.
+- Goldens and engine-surface list: they register the 6 members.
+- Gate (your numbers): verify 111/0/1; census 2813/53/5/47 with the same 5 inherited failures and no new skips; admission 5/0; C1 suite 13/0; inventory 51/0.
+
+Remaining stop owners: accepted as you listed them (PR 11505 landing, journal, queue).
+
+Standby terms:
+- Do not push to, merge, review, or edit the body of PR 11505 or its branch. Another session holds that PR, and it is on hold for an owner decision. Track only.
+- Do not merge master, 7b, part 8, queue, journal, or PR 11505 into carry until I relay it.
+- Keep 16960f7573 as the head. Do not open a PR.
+- On a relay, run tests by name on every arm, then the full gate, then send one CHECKPOINT.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-054 (carry head 16960f7573): leave standby. New C1 stop on carry: `gbrain doctor` on a fresh `gbrain init --rust` brain.
+
+Why it belongs on carry: doctor is not in the C1 verb list. But C1 means a fresh brain that works with no hand-edited config, and a fresh Rust brain where `doctor --json` exits 1 does not work. As I read it, this is in scope. The queue lane (vorflux/c1-queue 3410366f79, accepted) showed that every setup migration and `gbrain jobs smoke` now pass on the combined head.
+
+Known failure: `readSoakCounters` (src/core/persistence/soak-counters.ts:88) calls `engine.executeRaw`, and Rust refuses it. The call path is src/commands/doctor/checks/ops-sections.ts:95 runSoakCounters → doctor/checks/registry.ts → cli/commands/doctor.ts buildChecks. `doctor --json` exits 1 and falls back to file-only checks. Note that an existing member, `readOpCheckpointRecords(op, fingerprints)`, is already in member-access.ts, with PGLite/Postgres SQL in src/core/engine-sql/op-checkpoint.ts:45. Check whether it returns the same rows (completed_keys->0) before you add anything.
+
+Steps:
+1. Inventory first. Run `gbrain doctor --json` on a fresh Rust brain after you fix or stub nothing. Find every check that hits a Rust refusal (executeRaw or the legacy guards), not only soak counters. Compare the output with a fresh --pglite brain.
+2. Send one DECISION before code. List each failing check, then give for each one: typed read with an existing native member vs a new member; the SQL text on PGLite/Postgres stays unchanged; and whether a rust/ change or a protected member-access.ts edit is needed. Also give the source-line estimate. Do not change rust/ or member-access.ts unless I authorize it in my reply to that DECISION.
+3. After the GO, write the test first. Show it red, then green, and revert the fix to show it red again. Use no loosened tests and no new masks beyond generated ids and timestamps. Doctor output must be byte-identical across the engines except for named engine-specific lines. List each such line.
+4. Run each changed test by name on every arm, then the full gate (verify, census). Send one CHECKPOINT.
+
+Standing rules:
+- Send a DECISION before about 5K source lines or a new Rust member.
+- The review cap is 1 round for a light change, 2 at most.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them.
+- Do not touch PR 11505 or its branch.
+- No Slack. No PR.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-055 (head 16960f7573), on the doctor DECISION.
+
+A: GO for the bounded slice only: sync_soak_counters, served on Rust through the existing readOpCheckpointRecords with the same completed_keys->0 rows. Rules:
+- Keep the PGLite/Postgres SQL unchanged and add Rust-only routing.
+- Do not edit rust/ or member-access.ts.
+- Write the test first: red, then green, then revert to red.
+- Size: about 8-15 production lines.
+Full doctor parity (10-25K lines, a native proposal domain, Rust hold-record changes) is OUT of C1. It goes on the follow-up list for the capability gaps. It is not a Garry ask now.
+
+The C1 doctor bar (this replaces my wording "byte-identical to PGLite"). As I read it, the lane can settle this, because doctor was not in the C1 verb list:
+1. On a fresh `gbrain init --rust` brain, `gbrain doctor --json` runs the full registry. It must not fall back to the file-only checks. It exits as doctor's own exit rule says for the checks it returns (fresh PGLite exits 0).
+2. None of the 12 propagated failures throws. Each one either:
+   (a) is served with the same output through a native read that is already classified, or
+   (b) reports an honest `warn` with reason `engine_capability_missing` and "unknown, not zero" wording. Use the existing pattern in src/commands/doctor/checks/write-gate-holds-stranded.ts:241. Each such entry also needs a rust/README.md named-limit row.
+3. No check reports `ok` from a refused read. The 6 caught-refusal entries that return only `ok` are findings. Fix each one test first to (a) or (b).
+4. The other 99 caught entries stay as they are in C1. List them in the inventory as named limits for the PR body.
+5. Where an entry is served, its output matches PGLite. Use no new masks.
+
+Next, after the soak-counters slice is green, send ONE DECISION for the other 11 propagated entries and the 6 false-ok entries. For each entry, give:
+- the route: (a) served by an existing classified member, (a') an additive classification-only line in member-access.ts, or (b) an honest warn;
+- the line estimate;
+- the test.
+My default is (b) for anything that needs rust/, a new member or a native domain. That covers memory_proposals_pending, write_gate_hold_ambiguous, the auto_chronicle duplicate census and the wakeshift enabled path.
+Also tell me: does a `warn` change doctor's exit code or its health score compared with PGLite? If it does, name the difference.
+Put both slices in one CHECKPOINT only if the second slice is small. Otherwise send a CHECKPOINT after the soak-counters slice.
+
+Standing rules:
+- Run each changed test by name on every arm, then the full gate (verify, census).
+- Send a DECISION before about 5K source lines or a new Rust member.
+- The review cap is 1 round for a light change, 2 at most.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them.
+- Do not touch PR 11505. No PR. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-056 (head 14e042b9be).
+
+CHECKPOINT ACCEPTED. What I verified at origin:
+- History: 2 linear commits on 16960f7573 (8cc57139e6, 14e042b9be).
+- Production: the only production file is soak-counters.ts, with +6/-2 lines. lacksRawSql routes Rust to readOpCheckpointRecords. The PGLite/Postgres statement and its parameters are unchanged.
+- Same rows: readOpCheckpointRecords (engine-sql/op-checkpoint.ts:45) runs the same completed_keys->0 read with the same parameters. by_day is sorted, so row order does not matter.
+- Other files: a new test (c1-carry-doctor-soak), coverage.tsv and postgres-unit-arms. No rust/ or member-access.ts change.
+- Gate: census 2818/53/5 has the same 5 inherited failures. The pre-existing `methods: []` declaration stays as it is (baseline).
+- Typecheck: the aggregate verify timeout is a runner cap and the standalone typecheck passed. I accept it for this checkpoint only. The next CHECKPOINT must show a clean aggregate verify (111/0/1). If the cap trips again, report it and do not retry around it.
+
+A: APPROVED. The scope is the 17 routes as listed:
+- (a) for checkout_lagging and rules_regression;
+- (b) for the other 9 propagated crashers and the 6 false-ok entries (skill_conformance, memorable_relay_health, cross_modal_modality_backfill, unattended_maintenance, image_assets, local_edit_adoptions).
+This matches the EMBER-c1-055 bar. 11 crashers + 6 false-ok = 17, and soak counters is done. Nothing is dropped.
+
+Conditions:
+1. Write each route's test first: red, then green, then revert to red. Each (b) test must check four things:
+   - the result is a warn with reason engine_capability_missing and "unknown, not zero" wording;
+   - an ordinary non-capability error still fails as before;
+   - independent results in the same entry (for example, the filesystem parts) stay unchanged;
+   - the PGLite/Postgres SQL text is unchanged.
+2. Each (a) route must give output that is byte-identical to PGLite on the same seeded state, with no new masks. It must also include one case with real evidence (a real behind-upstream result, a real failed rule).
+3. Use no new engine member, no rust/ change and no member-access.ts edit. If any route needs one, stop and send a DECISION. Keep the shared routing and warning helpers doctor-only.
+4. Name these Rust-only output differences in the rust/README.md named-limit rows and in the PR-body inventory:
+   - each capability warning lowers the doctor health score by 5;
+   - report completeness is false;
+   - the full doctor check count differs from PGLite.
+   Also add one README row per (b) entry, and list the 99 unchanged caught entries.
+5. The final doctor proof is a fresh `gbrain init --rust` brain where `gbrain doctor --json` runs the full registry with no file-only fallback. Report its exit code and its check count compared with fresh PGLite (314), plus the list of Rust warn lines. If any entry still throws, it is a finding.
+6. Size: about 300-550 production lines (if it goes over 1K, send a DECISION). The review cap is 1 round (light change); if the change grows, 2 at most.
+
+Standing rules:
+- Run each changed test by name on every arm, then the full gate.
+- Send a DECISION before about 5K source lines or a new Rust member.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them.
+- Do not touch PR 11505. No PR. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-057 (head 5d22070b2d): NOT ACCEPTED yet. Fix the gate, then send one CHECKPOINT.
+
+What I verified at origin:
+- History: 2 linear commits on 14e042b9be (7532c86ab7, 5d22070b2d).
+- Production: about +436/-104 lines across src/, inside the approved estimate. No member-access.ts change. In rust/, only README.md changed (+53/-5).
+- scripts/silent-read-catches-baseline.tsv: 13 lines removed and none added. That makes the check stricter, so it is accepted.
+- Test-first loss: 7532c86ab7 carries its tests and its code in the same commit. I record this as a named loss. It goes in the PR-body Agent notes as: "test-first order not kept for the doctor routes; red and revert-red proofs ran after". Do not rewrite or force-push history to hide it.
+
+Fix brief (keep long outputs in files and read only the tails):
+1. Run the full verify again in the background with no outer-window cutoff, so all 111 checks run, including the 15 that were stopped.
+   - Typecheck: if verify has a supported per-check timeout setting, raise it. Do not edit the verify scripts to do that.
+   - If typecheck still passes on its own but times out inside verify, report the standalone pass and its time. If that happens, send a DECISION. Do not retry around it.
+2. Find the generated-plugin failure. If it is a generated file that is stale after your change, regenerate it with the repo's generator (check:regen-all), and give me its sha256 at the head. If it is something else, give the root cause and a test-first fix.
+3. Census: show me the 7 failures beyond the 5 inherited ones.
+   - For each one, either prove it inherited by running the same test by name at 14e042b9be, or fix it test first.
+   - Add the two carry files that the selector omitted, then run the census again with them in.
+   - No loosened or skipped tests.
+4. Doctor counts: explain them, entry by entry.
+   - Why does Rust return 316 checks when PGLite returns 314? Name the 2 extra checks and where they come from.
+   - Split the 189 Rust warnings into three groups: (i) warnings from the 15 approved (b) routes, (ii) warnings from the 99 caught entries that were already there at 14e042b9be, (iii) anything else.
+   - Map data-integrity.ts, git-writer.ts, queue-assets.ts, memory-writeback.ts, skill-checks.ts and core/facts/writeback-config.ts to the approved entries.
+   - Any warning route outside the 17 approved entries is out of scope. Back it out, or send a DECISION for it.
+5. The "queue-owned migration check" failure: name the check and confirm that it passes on the combined carry + queue head (vorflux/c1-queue 3410366f79). Use a scratch merge only; do not push it. If it fails there too, it is a finding.
+6. README: it must name the -5 health score per capability warning, completeness false, and the 316-vs-314 check count. It must also have one row per (b) entry.
+
+Then send one CHECKPOINT with:
+- a clean aggregate verify (111/0/1, or the typecheck DECISION);
+- a census with only the 5 inherited failures (or failures proven inherited);
+- the warning breakdown;
+- the combined-head migration result.
+
+Standing rules:
+- Run each changed test by name on every arm.
+- Send a DECISION before about 5K source lines or a new Rust member.
+- No rust/ code or member-access.ts change without a GO.
+- The review cap is 1 round for a light change, 2 at most. This round counts.
+- Master, 7b, part 8, queue, journal and PR 11505 stay unmerged into carry until I relay them.
+- Do not touch PR 11505. No PR. No Slack.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.
+
+---
+
+RULING EMBER-c1-058 (head af36671a24): CHECKPOINT ACCEPTED. This session now rotates (its context is high). Do no new work.
+
+What I verified at origin:
+- History: 3 linear commits on 5d22070b2d (a406a0de46, 48a7dbe469, af36671a24).
+- a406a0de..af36671a24 changes 3 test files only, so the census at a406a0de stands for the production bytes.
+- plugins/gbrain-context-engine/index.js sha256 is 652b1d93...5c45752, which matches yours.
+- git-writer.ts is byte-identical to 14e042b9be.
+- Since 14e042b9be: no rust/ change other than README.md, and no change under src/core/rust-engine.
+- Production is about 556 changed lines. That is just over the 303-554 estimate and under the 1K trigger. I name it as a small overrun.
+- The two failed typecheck attempts (a406a0de46, 48a7dbe469) were C1 test defects at intermediate heads, fixed at af36671a24. They are not inherited and are not a blocker.
+- Gate (your numbers): verify 111/0/1 (GBRAIN_VERIFY_TIMEOUT=600, typecheck 18 s); census 2875/53/5/47 with the same 5 inherited failures, both carry files included.
+- Warnings: 189 = 17 approved + 170 from the 99 caught entries, which are unchanged in this slice + 2 RLS. Checks: 316 vs 314 (Rust adds 3, PGLite has 1 of its own).
+- Combined probe: on scratch tree 0ef9be06cd with c1-queue 3410366f79, doctor exits 0 with no minions_migration failure.
+- Named losses: the test-first order (wording kept) and the 556-line overrun.
+
+HANDOFF now (rotation, per the notes rule):
+1. Push every working branch, paused ones included. Put anything unpushed or local (runner scripts, evidence ledgers, the doctor inventory, PR-body drafts, the 99-entry list) on a backup branch, vorflux/c1-carry-handoff. Check that branch for secrets and for textbook material first.
+2. Then send ONE message titled HANDOFF, under 200 lines, with:
+   - vorflux/c1-carry head SHA and every branch with its SHA (backup included);
+   - every ruling still in force through EMBER-c1-058, one line each;
+   - Done means as you understand it;
+   - open stops and their owners (PR 11505 is held in another session for an owner decision; the journal lane; the queue lane at vorflux/c1-queue 3410366f79 and how carry composes with it);
+   - Test Report state (v8 PASSED) and its artifact IDs;
+   - the named limits and README rows, and where the 99-entry inventory lives;
+   - the named losses;
+   - gstack version and any setup a fresh machine needs (Postgres arms, GBRAIN_VERIFY_TIMEOUT, disk pruning);
+   - anything half-done.
+3. After the HANDOFF, push nothing more and run nothing. If you have already pushed past af36671a24, say so in the HANDOFF.
+
+Repo work stays clean-room: keep commercial textbook material out of repo history, fixtures and generated outputs. Report only ready, blocked, a decision, or done. Never merge.

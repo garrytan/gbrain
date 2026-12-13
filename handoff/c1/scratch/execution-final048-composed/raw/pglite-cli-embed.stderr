@@ -1,0 +1,3 @@
+[consent] embed: cost cap $0.25 (the $0.00 estimate x1.5). Set your own with --max-usd <usd>.
+  [embed] content-drift sweep (all) completed a pass: 3 chunk(s) checked in 2 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)

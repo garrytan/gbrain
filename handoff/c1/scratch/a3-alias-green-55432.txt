@@ -1,0 +1,316 @@
+bun test v1.4.5 (a7733435c)
+
+test/mcp-sources-not-readable.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) sources_not_readable refusal (postgres) > a brain where no source holds a page answers empty, as before [125.56ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > pages held only by an archived source do not trigger the refusal [122.14ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [45.53ms]
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger","match":"keyword"}: a no-grant token whose sources hold no page is refused with the host fix [30.26ms]
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > query {"query":"quillmarsh ledger","expand":false}: a no-grant token whose sources hold no page is refused with the host fix [55.02ms]
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > list_pages {}: a no-grant token whose sources hold no page is refused with the host fix [11.74ms]
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > recall {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [32.43ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > stdio: an unbound connection is refused, and a connection bound to a source is not [11.10ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=serve)
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > recall and query read world facts in a readable source and are not refused; a private fact does not count [139.69ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > an auth context with hasSourceGrant undefined does not read the no-grant floor, so it is not refused [2.29ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > an OAuth client always carries a grant (at least its bound source), so it is not refused [41.72ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a token the operator granted a source is not refused (its scope is deliberate) [38.19ms]
+[gbrain-serve] dispatch op=search args_sha256=46ec1332e4cc0582
+[gbrain-serve] dispatch op=search args_sha256=a2d61d04267e0f37
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > naming a source explicitly is not refused [72.61ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=e695728c3856e3b1
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > once the source is federated the same token reads the page, and a real miss is not refused [109.80ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a refusal check that fails never fails the read [2.84ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a refused typed refusal check propagates instead of becoming an empty successful read [2.39ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a soft-deleted floor page does not count, so the read is still refused [68.04ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > private pages count on neither side of the refusal [88.82ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > quarantined pages count on neither side of the refusal, nor in the sources add step [305.50ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a forgotten world fact does not keep recall or query from the refusal [54.91ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a lapsed world fact does not keep recall or query from the refusal [60.21ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a default source that holds a page but matches nothing answers empty, not refused [50.93ms]
+
+test/access-qm-actor.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call reads as the linked member, reports it in _meta.access, and never echoes the id [110.72ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > two linked members: each reads only their own readers pages through the same attest client [118.20ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call never reads a visibility: private page, even with granted_sources on the client and the operator hatch [113.13ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > acting_user equal to the header is accepted and stripped before the handler [8.56ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > refusals: no right, op not attested, argument mismatch, argument without attestation, invalid id [11.17ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: on a member-bound credential, acting_user naming its own member runs exactly as the token; anyone else is argument_mismatch [531.36ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: acting_user never widens a credential bound to no member: a may_act_for credential, a bare credential and stdio are refused [4.27ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the right follows the token's grant: an authorization-code token of an attest client is not attested [13.54ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the header beside an on_behalf_of audience is refused as an invalid audience [1.61ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > links compare exactly: case, 256 characters and colons; unlink and disable apply on the next call [29.25ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > link commands refuse duplicates, invalid ids and members that are not enabled; previews write nothing [7.24ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > GST-1158: link by declared email links exactly as link by member id; it never creates a member or picks among several [14.99ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the attest right is granted only to a member-less client-credentials client or legacy token, for attestable ops [6.80ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > a pending attested write publishes as the member and is refused after unlink, relink to another member, or disable [231.33ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an agent job submitted for an attested actor reads as the member until the link is gone [49.79ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > operations not keyed to the person yet are never attested: refused at rescope, at bind and at every call [47.17ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) attested actor x-qm-actor (postgres, repo-less) > the legacy bearer transport reads x-qm-actor over a real socket and serves the description on initialize [44.87ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > each actor assertion is appended to the audit trail with outcome and reason, never page content [6.23ms]
+(pass) serverInfo.description (GST-359 item 6) > fits 120 characters, carries the brain-first rule, and leaves instructions byte-identical [0.13ms]
+
+test/engine-parity/c1-carry-import-embeddings.test.ts:
+  Setting up brain schema (v350)...
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  345 migration(s) applied
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-4v9jer strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-6jq6vv strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) an embedded import stores the same chunks, vectors, model labels and signature; vector and hybrid search answer the same order and scores [435.16ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-2dYxPh strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+No page contains these words (literal match). The rows below matched only by meaning.
+No page contains these words (literal match). The rows below matched only by meaning.
+Keyword matches: 2 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+Keyword matches: 2 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-dMComm strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) query and search operations: the same envelopes on the SQL arms; the Rust arm stops on named refusals [470.50ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-1J2jBV strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-8gsJzJ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) a chunk is labelled with the gateway model, not the config embedding_model, when the two differ [141.73ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-4ajlm9 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-dBmgxu strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+  Warning: skipped notes/rivers.md: page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree.
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=1
+[import.files] 1/1 (100%) done
+{"status":"partial","duration_s":0,"imported":0,"skipped":1,"errors":1,"chunks":0,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[{"path":"notes/rivers.md","error":"page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree."}],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-Lo2QT3 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-kfSEJF strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+  Warning: skipped notes/rivers.md: page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree.
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=1
+[import.files] 1/1 (100%) done
+{"status":"partial","duration_s":0,"imported":0,"skipped":1,"errors":1,"chunks":0,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[{"path":"notes/rivers.md","error":"page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree."}],"source_id":"default"}
+(pass) a chunk vector the store refuses stops that page inside the import transaction; the rows end the same [174.06ms]
+(pass) rust: upsertChunks serves embeddingColumn only for embedding with the recorded model; any other column refuses with the same detail [36.76ms]
+(pass) rust arm tally [0.09ms]
+[postgres arm] test/engine-parity/c1-carry-import-embeddings.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-import-embeddings.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [206.52ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [174.12ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [214.25ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [194.01ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [206.73ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [195.82ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [206.80ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [236.53ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [197.07ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [122.10ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [66.06ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [315.94ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [69.56ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.10ms]
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/facts.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: facts > insertFact stores defaults and every supplied field; listFactsByEntity reads it back [105.28ms]
+(pass) engine parity: facts > listFactsByEntity orders newest valid_from first and pages with limit/offset [66.37ms]
+(pass) engine parity: facts > listFactsByEntity filters by kind, visibility, session, grep (wildcards literal) and consolidation [120.20ms]
+(pass) engine parity: facts > expireFact (forget) hides a fact from active reads, keeps history, and is idempotent [63.90ms]
+(pass) engine parity: facts > expireFact with supersededBy/successorFrom records the successor and ends validity [56.28ms]
+(pass) engine parity: facts > insertFact with supersedeId inserts the successor and closes the old fact atomically [62.79ms]
+(pass) engine parity: facts > listSupersessions filters by since, visibility and limit, newest supersession first [71.47ms]
+(pass) engine parity: facts > activeOnly reads drop validity-lapsed rows; activeOnly:false keeps them [59.36ms]
+(pass) engine parity: facts > listFactsSince windows on creation time, or on event time with eventTime [54.55ms]
+(pass) engine parity: facts > listFactsSince narrows by entity, session, kind, visibility, grep and audit rows before the limit [66.70ms]
+(pass) engine parity: facts > listFactsBySession returns a session newest first and honors filters and paging [72.52ms]
+(pass) engine parity: facts > listFactsKeyset pages oldest-first by (created_at, id) with no gaps or repeats, across two rows that share a timestamp [87.09ms]
+(pass) engine parity: facts > listFactsKeyset applies visibility, entity, session, grep and audit narrowing before the limit [65.37ms]
+(pass) engine parity: facts > insertFacts stores fence rows in order, resolves superseded-by row refs, and skips duplicate row numbers [68.33ms]
+(pass) engine parity: facts > insertFacts deleteForPageFirst replaces a page atomically; deleteFactsForPage spares excluded source prefixes and other pages [72.89ms]
+(pass) engine parity: facts > countUnconsolidatedFacts counts active entity-bound facts and ignores audit rows [90.31ms]
+(pass) engine parity: facts > findCandidateDuplicates (recency arm) returns active same-entity facts newest first, capped by k [79.51ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) ranks by cosine and only compares same-model current vectors [72.92ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) ranks the entity bucket by shared terms [53.56ms]
+(pass) engine parity: facts > findTrajectory returns the typed-claim history chronologically, world-only unless local [85.60ms]
+(pass) engine parity: facts > findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [52.67ms]
+(pass) engine parity: facts > trajectory regressions and scorecard red flags read the metric direction: churn down is fine, burn up and arr down regress [85.11ms]
+(pass) engine parity: facts > getFactsHealth partitions active/expired/consolidated and ranks top entities [96.80ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) orders by ts_rank_cd then newest, stems and drops audit, inactive, speaker and member rows [122.84ms]
+(pass) engine parity: facts > insertFact and insertFacts store a vector rounded to halfvec, with the model and text hash only when a model is named [84.26ms]
+(pass) engine parity: facts > insertFact refuses a vector of the wrong width, a NaN, an empty vector and a value past the halfvec range [52.90ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) orders by halfvec cosine distance and skips rows with no model, another model, another width or an audit source [112.36ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) with an embedding keeps only rows whose vector is comparable, in keyword order [73.67ms]
+(pass) engine parity: facts > findTrajectory returns a point's vector only when it comes from the brain's embedding model and the text is current [66.79ms]
+(pass) engine parity: facts > excludePrivate hides facts whose provenance, entity or holding page the private-provenance policy hides [618.26ms]
+(pass) engine parity: facts > listSupersessions and findTrajectory apply the private-provenance policy under excludePrivate [345.06ms]
+(pass) engine parity: facts > excludePrivate follows the rename history to a private origin after a later rename drops the alias (#8920) [118.09ms]
+(pass) engine parity: facts > excludePrivate follows a slug alias from a renamed page to its restricted page [122.41ms]
+(pass) engine parity: facts > deletePages drops the aliases and rename history of a purged page, so excludePrivate stops following them [133.24ms]
+(pass) engine parity: facts > purgeDeletedPages drops the aliases and rename history of a purged page, so excludePrivate stops following them [141.04ms]
+[postgres arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/facts.test.ts: 34 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) aliasCanonicalRefs hides every page the caller may not read, with non-vacuous unfiltered rows [194.56ms]
+(pass) aliasCanonicalRefs lineage keeps its exact refusal and SQL visibility [133.79ms]
+(pass) the Rust arm compares the caller case and refuses only lineage [0.11ms]
+[postgres arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/snapshot-record-privacy.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does [106.72ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > readPageSnapshot under excludePrivate erases a page hit by a star global purge [63.33ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a private-pages grant reads the private page of an unrestricted brain, the default single-user shape [87.54ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a captured caller record judges by its own coverage, not by pending prefixes applied after it [82.78ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a caller record with a private-readable grant reads the private page of its granted source [56.30ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a caller record that names a covered prefix hides the page under it, whatever the store holds live [81.22ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families [237.29ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a folder-ruled page the restamp stamps hides from a reader-only caller in every family [194.89ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seed-id read that fails once is retried on the next call, never pinned on the handle [0.41ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded Rust copy refuses the SQL primary reader record, through every reader-only family [0.49ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy refuses every callerless guard by name, whatever the primary it was cut from [45.29ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy of a restricted primary refuses the callerless access guards, which the real rulebook answers [0.41ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > empty inputs answer 0 and [] on a native store, as SQL does, on every arm [50.40ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy of a restricted primary refuses every rule-judging callerless read, which the real rulebook answers [0.39ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seeded copy refuses the access-only evaluators a restricted record reaches [0.23ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a native handle that a seed claims afterwards stops serving the restricted record [0.12ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a widened fact policy refuses by name, never skipping the canonical check [34.57ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an in-flight seed-id read that resolves after a seed claim does not unseed the handle [43.14ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an unrestricted native brain serves every reader-only and access-only call the SQL engines serve [135.59ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a captured record answers by its own coverage, not the pending prefixes applied after it [109.90ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > an unrestricted record that names a reader still hides the page that names them, in every family [93.81ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > the world read answers under both privacy relax settings, and the live pending prefix narrows it, on every arm [98.71ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > each seed transition wrapper alone flips a cached-native handle to seeded [123.88ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a seed transition while a transaction is live flips the transaction with the root store [34.02ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > a restricted:false caller inside a transaction of a seeded copy refuses by the seed signal, and reads on a native one [0.25ms]
+(pass) engine parity: snapshot overlay and caller records under excludePrivate > the Rust arm compares and refuses the same number of cases as it does today [0.05ms]
+[postgres arm] test/engine-parity/snapshot-record-privacy.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/snapshot-record-privacy.test.ts: 11 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 125 pass
+ 0 fail
+ 2666 expect() calls
+Ran 125 tests across 7 files. [25.97s]

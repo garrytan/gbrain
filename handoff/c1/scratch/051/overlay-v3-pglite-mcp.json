@@ -1,0 +1,134 @@
+{
+  "transport": "actual SDK stdio",
+  "repo": "/var/tmp/c1/051/overlay",
+  "kind": "pglite",
+  "home": "/var/tmp/c1/051/overlay-v3-pglite-home",
+  "rows": [
+    {
+      "name": "search",
+      "args": {
+        "query": "rivers sea",
+        "limit": 5
+      },
+      "response": {
+        "_meta": {
+          "gbrain_notices": [
+            {
+              "code": "empty_retrieval",
+              "kind": "info",
+              "why": "0 results. retrieved 0 before trimming. Search was keyword-only because embeddings are off on this brain on purpose, and no page this caller can read holds these words within this search's filters (source, type, where): a true negative for these words in that scope only, not a degraded search (a synonym or the display name may still match).",
+              "contract_version": 1
+            }
+          ]
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "[]"
+          },
+          {
+            "type": "text",
+            "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with match: \"keyword\"."
+          },
+          {
+            "type": "text",
+            "text": "[gbrain notice empty_retrieval kind=info]\nwhy: 0 results. retrieved 0 before trimming. Search was keyword-only because embeddings are off on this brain on purpose, and no page this caller can read holds these words within this search's filters (source, type, where): a true negative for these words in that scope only, not a degraded search (a synonym or the display name may still match)."
+          }
+        ]
+      }
+    },
+    {
+      "name": "query",
+      "args": {
+        "query": "where do rivers meet the sea",
+        "limit": 5
+      },
+      "response": {
+        "_meta": {
+          "gbrain_notices": [
+            {
+              "code": "empty_retrieval",
+              "kind": "info",
+              "why": "0 results. retrieved 0 before trimming. Search was keyword-only because embeddings are off on this brain on purpose, and no page this caller can read holds these words within this search's filters (source, type, where): a true negative for these words in that scope only, not a degraded search (a synonym or the display name may still match).",
+              "contract_version": 1
+            }
+          ],
+          "retrieval": {
+            "crag": {
+              "confidence": "weak",
+              "reason": "zero_results",
+              "query_shape": "factual",
+              "escalate_to_think": true
+            }
+          }
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "[]"
+          },
+          {
+            "type": "text",
+            "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with the search tool and match: \"keyword\"."
+          },
+          {
+            "type": "text",
+            "text": "[gbrain notice empty_retrieval kind=info]\nwhy: 0 results. retrieved 0 before trimming. Search was keyword-only because embeddings are off on this brain on purpose, and no page this caller can read holds these words within this search's filters (source, type, where): a true negative for these words in that scope only, not a degraded search (a synonym or the display name may still match)."
+          }
+        ]
+      }
+    },
+    {
+      "name": "search",
+      "args": {
+        "query": "rivers sea",
+        "limit": 5,
+        "match": "keyword"
+      },
+      "response": {
+        "_meta": {
+          "gbrain_notices": [
+            {
+              "code": "empty_retrieval",
+              "kind": "info",
+              "why": "0 results. retrieved 0 before trimming. retrieval healthy (no recall-impairing stage). Try the display name, a synonym or hybrid match (the default) before concluding the brain has nothing.",
+              "contract_version": 1
+            }
+          ],
+          "retrieval": {
+            "match": "keyword",
+            "total": 0,
+            "truncated": false
+          }
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "[]"
+          },
+          {
+            "type": "text",
+            "text": "[gbrain search] Keyword matches: 0 pages; none on this page. No more keyword matches."
+          },
+          {
+            "type": "text",
+            "text": "[gbrain notice empty_retrieval kind=info]\nwhy: 0 results. retrieved 0 before trimming. retrieval healthy (no recall-impairing stage). Try the display name, a synonym or hybrid match (the default) before concluding the brain has nothing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "cache_stats",
+      "args": {},
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"schema_version\":1,\"enabled\":false,\"similarity_threshold\":0.92,\"ttl_seconds\":3600,\"total_rows\":0,\"total_hits\":0,\"fresh_rows\":0,\"stale_rows\":0}"
+          }
+        ]
+      }
+    }
+  ],
+  "stderr": "[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve)\n[serve-sync] on-commit: default: not watched here: no local checkout path\n[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.\n[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)\nGBrain MCP server: graceful exit (stdin-end)\n"
+}

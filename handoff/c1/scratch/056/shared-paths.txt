@@ -1,0 +1,5 @@
+src/core/facts/writeback-config.ts
+src/commands/doctor/capability-evidence.ts
+src/commands/doctor/checks/memory-writeback.ts
+src/commands/doctor/checks/unattended-maintenance.ts
+test/c1-doctor-shared-evidence.test.ts

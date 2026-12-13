@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+1249 |   function ErrorResponse(x) {
+1250 |     if (query) {
+1251 |       (query.cursorFn || query.describeFirst) && write(Sync)
+1252 |       errorResponse = Errors.postgres(parseError(x))
+1253 |     } else {
+1254 |       errored(Errors.postgres(parseError(x)))
+                            ^
+PostgresError: password authentication failed for user "postgres"
+ severity_local: "FATAL",
+   severity: "FATAL",
+       file: "auth.c",
+    routine: "auth_failed",
+       code: "28P01"
+
+      at ErrorResponse (/code/garrytan/gbrain/vendor/postgres/src/connection.js:1254:22)
+      at handle (/code/garrytan/gbrain/vendor/postgres/src/connection.js:786:7)
+      at data (/code/garrytan/gbrain/vendor/postgres/src/connection.js:546:9)
+      at emit (node:events:100:22)
+      at addChunk (internal:streams/readable:267:47)
+      at readableAddChunkPushByteMode (internal:streams/readable:245:18)
+      at pushDataToSocket (node:net:360:21)
+      at data (node:net:863:74)
+(fail) (unnamed) [9.89ms]
+81 |     await fixture.initSchema();
+82 |     engine = fixture;
+83 |     close = () => engine.disconnect();
+84 |   }
+85 | }, 120_000);
+86 | afterAll(async () => { await close(); if (rustDir) removeBrainDir(rustDir); if (home) rmSync(home, { recursive: true, force: true }); });
+                                  ^
+TypeError: close is not a function. (In 'close()', 'close' is undefined)
+      at <anonymous> (/code/garrytan/gbrain/test/c1-doctor-shared-evidence.test.ts:86:30)
+(fail) (unnamed) [0.12ms]
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [1.59ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.04ms]
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+1249 |   function ErrorResponse(x) {
+1250 |     if (query) {
+1251 |       (query.cursorFn || query.describeFirst) && write(Sync)
+1252 |       errorResponse = Errors.postgres(parseError(x))
+1253 |     } else {
+1254 |       errored(Errors.postgres(parseError(x)))
+                            ^
+PostgresError: password authentication failed for user "postgres"
+ severity_local: "FATAL",
+   severity: "FATAL",
+       file: "auth.c",
+    routine: "auth_failed",
+       code: "28P01"
+
+      at ErrorResponse (/code/garrytan/gbrain/vendor/postgres/src/connection.js:1254:22)
+      at handle (/code/garrytan/gbrain/vendor/postgres/src/connection.js:786:7)
+      at data (/code/garrytan/gbrain/vendor/postgres/src/connection.js:546:9)
+      at emit (node:events:100:22)
+      at addChunk (internal:streams/readable:267:47)
+      at readableAddChunkPushByteMode (internal:streams/readable:245:18)
+      at pushDataToSocket (node:net:360:21)
+      at data (node:net:863:74)
+(fail) (unnamed) [4.35ms]
+
+ 2 pass
+ 31 filtered out
+ 3 fail
+ 5 expect() calls
+Ran 5 tests across 3 files. [732.00ms]

@@ -1,0 +1,8 @@
+src/commands/doctor/checks/auto-chronicle.ts
+src/commands/doctor/checks/legacy-job-authority.ts
+src/commands/doctor/checks/legacy-token-grants.ts
+src/commands/doctor/checks/memory-proposals.ts
+src/commands/doctor/checks/unscoped-multi-user-token.ts
+src/commands/doctor/checks/wakeshift.ts
+src/commands/doctor/checks/write-gate-hold-ambiguous.ts
+test/c1-doctor-crasher-evidence.test.ts

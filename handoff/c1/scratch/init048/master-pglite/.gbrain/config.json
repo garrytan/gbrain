@@ -1,0 +1,19 @@
+{
+  "engine": "pglite",
+  "database_path": "/var/tmp/c1/init048/master-pglite/.gbrain/brain.pglite",
+  "embedding_disabled": true,
+  "schema_pack": "gbrain-base-v2",
+  "mcp": {
+    "publish_skills": true
+  },
+  "self_upgrade": {
+    "mode": "notify",
+    "mode_prompted": true,
+    "channel": "stable"
+  },
+  "protocol_installed_at": "2026-12-13T09:59:40.677Z",
+  "brain": {
+    "audience": "personal",
+    "audience_auto": true
+  }
+}

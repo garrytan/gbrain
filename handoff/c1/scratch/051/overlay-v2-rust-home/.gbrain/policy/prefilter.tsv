@@ -1,0 +1,15 @@
+#silent-until	1797246378
+Bash	gbrain
+exec	gbrain
+shell	gbrain
+local_shell	gbrain
+mcp__*__send_email	
+mcp__*__send_message	
+mcp__*__gmail_send*	
+mcp__*__*post_message	
+mcp__*__create_payment*	
+mcp__*__purchase*	
+mcp__*__checkout*	
+mcp__*__publish_post	
+mcp__*__create_tweet	
+mcp__*__post_tweet	

@@ -1,0 +1,1 @@
+{"engine": "rust", "exit_code": "0", "launch_stderr": "/var/tmp/c1/execution-final048/raw/rust-mcp-launch.stderr", "result": "/var/tmp/c1/execution-final048/raw/rust-mcp-stdio.json", "transport": "actual-mcp-stdio"}

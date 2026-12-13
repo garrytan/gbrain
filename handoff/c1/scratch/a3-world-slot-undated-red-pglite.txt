@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [170.23ms]
+65 |   const result = await strict(() => withCallerAccess(record, () => op.handler({
+66 |     engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default',
+67 |     logger: { info() {}, warn() {}, error() {} },
+68 |   } as never, {})));
+69 |   const facts = (value: unknown) => (value as { facts: Array<{ fact: string }> }).facts.map(row => /```text\n([^\n]*)\n```/.exec(row.fact)?.[1] ?? row.fact);
+70 |   expect(facts(result)).toEqual([claim]);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+- [
+-   "Alice Example prefers green tea.",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-world-slot-rows.test.ts:70:25)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) anonymous remote recall returns the same readable claim as CLI recall [202.38ms]
+(pass) world slot boundary retains named refusal for member widening [94.37ms]
+(pass) world slot boundary retains named refusal for private grants [105.19ms]
+(pass) world slot boundary retains named refusal for lineage [102.50ms]
+(pass) world slot change does not enable sibling world pools [83.99ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 1 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 1 fail
+ 31 expect() calls
+Ran 6 tests across 1 file. [2.99s]

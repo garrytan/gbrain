@@ -1,0 +1,240 @@
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:2: * A fresh brain on each engine: `gbrain remember` over the CLI settles (the write commits inside the command), and
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:3: * `gbrain recall --entity` then returns the fact. PGLite is the reference; Postgres and Rust must print the same.
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:6: * 1. Protects: the first thing a user does with a new brain. `remember --json` exits 0 with the committed receipt, and
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:7: *    `recall --entity <slug> --json` lists the fact, with the same output on every engine once request ids, fact ids
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:10: *    recalled fact differs from PGLite's, or recall does not find the fact.
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:38:const scratch = mkdtempSync(join(tmpdir(), 'gbrain-remember-settles-'));
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:56:  const database = `gbrain_test_remember_settles_${randomUUID().replace(/-/g, '')}`;
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:70:interface Run { remember: { code: number; stdout: unknown; stderr: string }; recall: { code: number; stdout: unknown } }
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:72:/** remember, then recall --entity, on the brain in `home`. A non-JSON stdout is kept as text so the diff shows it. */
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:73:function rememberThenRecall(home: string): Run {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:75:  const remember = gbrain(home, ['remember', FACT, '--entity', ENTITY, '--content-origin', 'user_said', '--provenance', 'remember settles e2e', '--json']);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:76:  const recall = gbrain(home, ['recall', '--entity', ENTITY, '--json']);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:77:  return { remember: { code: remember.code, stdout: parse(remember.stdout), stderr: remember.code === 0 ? '' : remember.stderr.slice(-2000) },
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:78:    recall: { code: recall.code, stdout: parse(recall.stdout) } };
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:81:describe('a fresh brain: CLI remember settles and recall returns the fact', () => {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:84:  test('pglite (the reference): the receipt is committed and recall lists the fact', () => {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:88:    const run = reference = rememberThenRecall(home);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:89:    expect(run.remember).toMatchObject({ code: 0, stderr: '', stdout: { status: 'inserted', state: 'committed', entity_slug: ENTITY } });
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:90:    expect(run.recall).toMatchObject({ code: 0, stdout: { total: 1, facts: [{ fact: FACT, entity_slug: ENTITY, source: 'remember settles e2e' }] } });
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:99:    expect(rememberThenRecall(home)).toEqual(reference!);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:114:    expect(rememberThenRecall(rustHome!)).toEqual(reference!);
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:3: * and recall never reach the lineage refusal of the Rust page reads (resolveAliases, searchKeyword, searchTitles).
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:50:const RECORDED = ['resolveAliases', 'searchKeyword', 'searchTitles', 'searchKeywordChunks', 'searchKeywordPages'] as const;
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:51:const LINEAGE_REFUSING = new Set<string>(['resolveAliases', 'searchKeyword', 'searchTitles']);
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:57:  ['recall', { query: 'zephyr' }],
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:138:    withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:144:          error: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:145:          code: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:146:          message: "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:149:          detail: 'member=readPageTrustRows capability=pages outcome=none written=nothing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:151:          docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:179:      expect(byTool.search!.text).toContain(`searchKeyword (${POLICY_REFUSAL})`);
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:13: *    engine_capability_missing "upsertChunks (option embeddingColumn)". The member now serves the option when it names
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:21: * Strict: a typed `engine_capability_missing` in a parity case is a failure, not an accepted Rust refusal.
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:79:    if (e?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${e.message}`);
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:174: *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:177: *    readPageTrustRows refusal. Its whole envelope is pinned below.
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:210:    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:216:    const what = 'readPageTrustRows';
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:220:        error: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:221:        code: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:227:        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:238:  expect(first![1]).not.toContain('engine_capability_missing');
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:281:    const refused = { code: 'engine_capability_missing', message: REFUSED };
+/code/c1-stacktop-probe/src/core/ops/known-names.ts:193:    // First engine call: an engine without raw SQL (Rust) refuses engine_capability_missing here, before anything else reads.
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:5: * engine implements it, a call rejects with `engine_capability_missing` naming that capability, before any work, so
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:68:  aliasCanonicalRefs: 'pages',
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:214:  searchKeyword: 'keyword_search',
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:216:  searchKeywordPages: 'keyword_search',
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:217:  searchTitles: 'keyword_search',
+/code/c1-stacktop-probe/src/core/rust-engine/members.ts:218:  searchKeywordChunks: 'keyword_search',
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:450: * batch id of a `put_pages` child or of an `add_timeline_entry` admitted in
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:476:  if (row.operation === 'put_page' && kind === 'managed_file_import') return typeof row.intent!.import_batch === 'string' ? `import:${row.intent!.import_batch}` : null;
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:477:  if (row.operation !== 'put_page' && row.operation !== 'add_timeline_entry') return null;
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:494:  WHEN operation='put_page' AND intent->>'kind'='managed_file_import' AND jsonb_typeof(intent->'import_batch')='string' THEN 'import:'||(intent->>'import_batch')
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:495:  WHEN operation IN ('put_page','add_timeline_entry') AND NOT (intent ? 'kind') AND jsonb_typeof(intent->'page_batch'->'id')='string' THEN 'batch:'||(intent->'page_batch'->>'id') END`;
+/code/c1-stacktop-probe/src/core/persistence/journal.ts:976:/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while bounding fresh transaction acquisition and execution. */
+/code/c1-stacktop-probe/src/core/persistence/sync-movement.ts:49:import { readManagedSyncBacklog, type ManagedSyncBacklog } from './sync-drain.ts';
+/code/c1-stacktop-probe/src/core/ops/backlinks-paged.ts:2: * get_backlinks' entity-recall parameters (`type`, `group`). Without
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:3: * put_page, capture, remember or add_timeline_entry whose page file holds a committed change managed sync has not imported yet is not refused
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:6: * prepared again from scratch, as if it had queued behind the import: a remember or add_timeline_entry applies on top, a put_page
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:7: * with expected_revision ends revision_conflict when the import moved the page, and a blind put_page or a capture lands. A blind
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:8: * put_page or a capture that replaces content the import brought in names what it replaced (`supersedes`) on its receipt, in a
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:23:const IMPORT_HELD_OPERATIONS = ['put_page', 'capture', 'remember', 'add_timeline_entry', 'append_page'];
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:25:const REPLACING_OPERATIONS = ['put_page', 'capture'];
+/code/c1-stacktop-probe/src/core/persistence/import-deferral.ts:65: * A put_page or capture that was held for an import and replaces the page the import wrote: its outcome carries `supersedes`
+/code/c1-stacktop-probe/src/core/ops/attribution.ts:231:    return { kind: 'fact', label: `fact #${ids.fact}`, list: { tool: 'recall', arguments: { entity: slug } },
+/code/c1-stacktop-probe/src/core/persistence/page-input.ts:10:const PAGE_TEXT_PARAMS: Record<string, string[]> = { put_page: ['content'], add_timeline_entry: ['summary', 'detail', 'source'] };
+/code/c1-stacktop-probe/src/core/persistence/page-input.ts:78: * #5880: put_page stores an explicit type the write source's active pack
+/code/c1-stacktop-probe/src/core/persistence/page-input.ts:95:    cause: `${undeclaredPageTypeMessage(type, pack, 'put_page')} The page was stored with this type as-is.`,
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:6: * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:19:import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:28:export const getChunkPage: StoreMember<[slug: string, opts: PageReadScope & { fromIndex: number; limit: number }], ChunkPage> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:39:    const page: ChunkPage = await storeCall({ member: 'getChunkPage', slug }, () => brain.getChunkPage(slug, options));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:43:export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts: ChunkWindowOpts], ChunkWindowPage[]> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:56:      await storeCall({ member: 'getChunkWindows' }, () => brain.getChunkWindows(wire, { ...options, maxRows }));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:60:export const readSegmentRegions: StoreMember<[hits: readonly SegmentRegionHit[]], SegmentRegionRow[]> = async (brain, hits) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:63:  const rows: SegmentRegionRow[] = await storeCall({ member: 'readSegmentRegions' }, () => brain.readSegmentRegions(wire));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:67:export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageReadScope], FrozenHitRow[]> = async (brain, hits, scope) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:76:  const rows = await storeCall({ member: 'resolveFrozenHits' }, () => brain.resolveFrozenHits({
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:94:export const deleteChunksExcept: StoreMember<[slug: string, keepIds: readonly number[], opts?: { sourceId?: string }], void> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:98:    await storeCall({ member: 'deleteChunksExcept', slug }, () => brain.deleteChunksExcept({ slug, keepIds: [...keepIds], sourceId: sourceId ?? 'default' }));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:101:export const countChunklessPagesWithContent: StoreMember<[opts?: { sourceId?: string }], number> = (brain, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:103:  return storeCall({ member: 'countChunklessPagesWithContent' }, () => brain.countChunklessPagesWithContent(options));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:106:export const listChunklessPagesWithContent: StoreMember<[opts?: { batchSize?: number; afterPageId?: number; sourceId?: string }], ChunklessPageRow[]> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:109:    return storeCall({ member: 'listChunklessPagesWithContent' }, () => brain.listChunklessPagesWithContent(options));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:114:export const readWindowChunk: StoreMember<[chunkId: number, pageId: number], WindowChunkRow | null> = async (brain, chunkId, pageId) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:116:  const row: WindowChunkRow | null = await storeCall({ member: 'readWindowChunk' }, () => brain.readWindowChunk(chunkId, pageId));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:121:export const countPageChunks: StoreMember<[pageId: number], PageChunkCounts> = async (brain, pageId) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chunk-queries.ts:123:  const counts: { total: number | string; embedded: number | string } = await storeCall({ member: 'countPageChunks' }, () => brain.countPageChunks(pageId));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:2:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:4:export const getConfig: StoreMember<[key: string], string | null> = (brain, key) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:5:  storeCall({ member: 'getConfig' }, () => brain.getConfig(key));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:8:export const readStoredConfigValue: StoreMember<[key: string], string | null> = (brain, key) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:9:  storeCall({ member: 'readStoredConfigValue' }, () => brain.getConfig(key));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:11:export const setConfig: StoreMember<[key: string, value: string], void> = async (brain, key, value) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:12:  await storeCall({ member: 'setConfig' }, () => brain.setConfig(key, value));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:15:export const unsetConfig: StoreMember<[key: string], number> = (brain, key) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:16:  storeCall({ member: 'unsetConfig' }, () => brain.unsetConfig(key));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:18:export const listConfigKeys: StoreMember<[prefix: string], string[]> = (brain, prefix) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:19:  storeCall({ member: 'listConfigKeys' }, () => brain.listConfigKeys(prefix));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:21:export const getAllConfig: StoreMember<[], Record<string, string>> = (brain) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:22:  storeCall({ member: 'getAllConfig' }, () => brain.getAllConfig());
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:28:export const getConfigValues: StoreMember<[keys: readonly string[], opts?: { forShare?: boolean }], Array<{ key: string; value: string }>> = (brain, keys) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/config.ts:29:  storeCall({ member: 'getConfigValues' }, () => brain.getConfigValues([...keys]));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-count.ts:1:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-count.ts:3:export const countBrainLivePages: StoreMember<[], number | null> = async brain =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-count.ts:4:  storeCall({ member: 'countBrainLivePages' }, () => brain.countBrainLivePages());
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:59:/** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:214:    // Remote redaction: the visibility recall reads (worldOnlyFacts), resolved before
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:249:    // put_page's create on it does), and the observation is never wider than that page, as remember and extract_facts.
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/access-setup-reads.ts:3:import {storeCall,type StoreMember} from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/access-setup-reads.ts:5:  return storeCall<Array<{ id: string }>>({ member }, () => brain.listAllSources(includeArchived ? { includeArchived: true } : {}));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/access-setup-reads.ts:9:  return storeCall({ member, sourceId }, () => brain.listAccessPrefixSlugs(sourceId, [prefix]));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/access-setup-reads.ts:12:export const filterUnarchivedSourceIds: StoreMember<[ids: readonly string[]], string[]> = async (brain, ids) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/access-setup-reads.ts:17:export const countPeopleFolderPages: StoreMember<[], PeopleFolderCount[]> = async (brain) => {
+/code/c1-stacktop-probe/src/core/ops/links.ts:66: * tagged 'frontmatter' with no origin_page_id would be a phantom that put_page
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:149:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:203:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:221:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:269:        store.put_page(slug, &input, &options).unwrap();
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:8:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:15:const listOp = (brain: Parameters<StoreMember<[], unknown>>[0], member: string, op: string) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:16:  storeCall({ member }, () => brain.listOpCheckpointRecords(op)) as Promise<CheckpointRow[]>;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:19:export const listSourceCheckpointRecords: StoreMember<[op: string, sourceIds: readonly string[] | null], SourceCheckpointRecord<unknown>[]> = async (brain, op, sourceIds) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:26:export const insertOpCheckpointIfAbsent: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[]], boolean> = (brain, op, fingerprint, completedKeys) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:27:  storeCall({ member: 'insertOpCheckpointIfAbsent' }, () => brain.insertOpCheckpointIfAbsent(op, fingerprint, [...completedKeys])) as Promise<boolean>;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:30:export const upsertFenceTrendRunRecord: StoreMember<[op: string, fingerprint: string, record: unknown], void> = async (brain, op, fingerprint, record) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/fence-repair-records.ts:31:  await storeCall({ member: 'upsertFenceTrendRunRecord' }, () => brain.upsertFenceTrendRunRecord(op, fingerprint, record));
+/code/c1-stacktop-probe/src/core/ops/storage-manifest.ts:88:    const response = await submitPageMutation(storageDoorContext(ctx), { operation: 'put_page', params: {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-72.ts:3: * Provenance: 4163032dd5 rust-engine/store-members/{facts-purge,facts-write-path,facts-repair,facts-trust,facts-remember,facts-forget,
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-72.ts:11:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-72.ts:18:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-72.ts:22:const call = <T>(member: string, run: () => Promise<T>, ctx: { sourceId?: string; slug?: string } = {}): Promise<T> => guarded(() => storeCall({ member, ...ctx }, run));
+/code/c1-stacktop-probe/src/core/persistence/refresh-barrier.ts:58:const APPENDING_OPERATIONS = ['remember', 'add_timeline_entry'];
+/code/c1-stacktop-probe/src/core/persistence/refresh-barrier.ts:138: * same way, except a `remember`, which ends as its `pending_import` refusal did (conflict `source_changed`, origin
+/code/c1-stacktop-probe/src/core/persistence/refresh-barrier.ts:144: * the ceiling counted from its admission (holdOverdue). An expired remember says whether a sync will replay it: only one that named its entity is replayed (failed-writes.ts).
+/code/c1-stacktop-probe/src/core/persistence/refresh-barrier.ts:169:      if (row.operation === 'remember') return completeWrite(tx, row, 'conflict', {}, { code: 'source_changed', detail: { origin: PENDING_IMPORT },
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:15:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:18:type Member<K extends keyof Part7b74DMembers> = Part7b74DMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:24:  const rows: Array<[string, string]> = await storeCall({ member: 'listSegmentedPageSlugs' }, () => brain.listSegmentedPagePairs(pages.map(([sourceId, slug]) => [sourceId, slug])));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:29:  const rows: Array<{ id: number | string; source_id: string; slug: string }> = await storeCall({ member: 'listLivePageIdsBySlugs' }, () =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:35:  storeCall({ member: 'listLiveSlugSources', slug }, () => brain.listLiveSlugSources({ slug, sourceIds: [...sourceIds] })));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:40:  const rows: Array<{ id: number | string; compiled_truth: string }> = await storeCall({ member: 'listRetainedVersionBodies' }, () =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:46:  const origin: { source_path: string | null } | null = await storeCall({ member: 'readPageSourcePath', sourceId, slug }, () =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:54:    await storeCall({ member: 'readPageInlineBody' }, () => brain.readPageInlineBody(pageId));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:79:  return refusing('restoreUnwithdrawnFact', () => storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/part7b-74-d.ts:86:  return storeCall({ member: 'deleteOrphanedFenceHoldRow', sourceId: row.sourceId }, () => brain.deleteOrphanedFenceHoldRow({
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:3:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:4:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:6:  storeCall({ member: 'listActiveFactsForEntity' }, () => brain.listActiveFactsForEntity({ sourceId, entitySlug, limit }));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:9:  storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:12:  const row: Record<string, unknown> | null = await storeCall({ member: 'readFactForForget' }, () => brain.readFactForForget(id));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:16:  (await storeCall({ member: 'readPageFileOrigin', sourceId, slug }, () => brain.readPageFileOrigin({ sourceId, slug, includeDeleted: opts?.includeDeleted ?? false }))) ?? null;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/facts-cycle.ts:19:  storeCall({ member: 'maxFenceRowNum' }, () => brain.maxFenceRowNum({ sourceId, slug }));
+/code/c1-stacktop-probe/src/core/ops/timeline.ts:62:    // #2778: same fail-closed slug fence as put_page. add_timeline_entry is
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/git-durability.ts:16:import { storeCall } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/git-durability.ts:22:  const call = <T>(run: () => Promise<T>): Promise<T> => storeCall({ member: MEMBER }, run);
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:70:        "principalKind": "local_cli", "principalId": "99999999-0000-4000-8000-000000000001", "requestId": id, "operation": "put_page",
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:106:    store.put_page(slug, &input, &options).unwrap();
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:1507:        .put_page("notes/a", &input, &Default::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:1543:    store.put_page("notes/a", &input, &opts).unwrap();
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/doctor-derived.ts:11:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/doctor-derived.ts:13:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/doctor-derived.ts:27:  return (await storeCall({ member }, () => brain.listExtractRollupDays(since))) as RollupDayRow[];
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/doctor-derived.ts:61:  return storeCall({ member: 'listBudgetLimitedRows' }, () => brain.listBudgetLimitedRows(opts.sourceId ?? null, opts.signature ?? null));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/doctor-derived.ts:66:  storeCall({ member: 'readBudgetHoldAge' }, () => brain.readBudgetHoldAge());
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-privacy.ts:2:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-privacy.ts:5:type Member<K extends keyof C1PrivacyMembers> = C1PrivacyMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-privacy.ts:8:  const row = await storeCall({ member: 'readLiveAccessTokenScope' }, () => brain.readLiveAccessTokenScope(id)) as Awaited<ReturnType<C1PrivacyMembers['readLiveAccessTokenScope']>>;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/c1-privacy.ts:13:  storeCall({ member: 'readLabelGuardTiers' }, () => brain.readLabelGuardTiers(pageId));
+/code/c1-stacktop-probe/src/core/persistence/change-reason.ts:21:export const CHANGE_REASON_OPERATIONS: readonly string[] = ['put_page', 'edit_page', 'revert_version'];
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/field_usage.rs:156:        s.put_page(slug, &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:29:const REMEMBER_OP = { name: 'remember', scope: 'write', mutating: true } as const;
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:47:  'Memory for the rest of this conversation (the user asked): save only what the user explicitly asks you to keep, with remember and concise provenance. ' +
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:77:    recallAvailable: callerCan(ctx, { name: 'recall', scope: 'read', mutating: false }),
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:101:    const canRemember = callerCan(ctx, REMEMBER_OP);
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:109:    const canSwitch = canRemember && callerCan(ctx, SWITCH_OP);
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:120:      rule_text: canRemember ? ruleFor(res, res.bundle.mode, ctx, 'brain') : null,
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:121:      ...(canRemember ? {} : { rule_text_note: 'This connection cannot call remember, so its instructions carry no writeback rule.' }),
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:133:      conversation_switch: canSwitch ? { available: true } : { available: false, why: 'memory_conversation_mode needs a connection that can call remember and is not bound to specific pages or tools.' },
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:216:    if (!callerCan(ctx, REMEMBER_OP) || !callerCan(ctx, SWITCH_OP)) {
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:217:      throw opError('permission_denied', 'memory_conversation_mode needs a connection that can call remember, and this one cannot.',
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:8:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:11:export const slugsEndingIn: StoreMember<[sourceId: string, word: string], string[]> = (brain, sourceId, word) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:12:  storeCall({ member: 'slugsEndingIn', sourceId }, () => brain.slugsEndingIn(sourceId, word));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:14:export const generatedPagesIn: StoreMember<[ids: number[]], GeneratedPageRow[]> = async (brain, ids) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:15:  ids.length === 0 ? [] : storeCall({ member: 'generatedPagesIn' }, () => brain.generatedPagesIn([...ids]));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:17:export const livePageIdsAt: StoreMember<[refs: Array<{ slug: string; source_id: string }>], number[]> = async (brain, refs) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:18:  refs.length === 0 ? [] : storeCall({ member: 'livePageIdsAt' }, () => brain.livePageIdsAt(refs.map(r => ({ slug: r.slug, source_id: r.source_id }))));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:25:export const readPageTwinCandidates: StoreMember<[slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }], PageTwinRow[]> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:29:    return storeCall({ member: 'readPageTwinCandidates', slug }, () => brain.readPageTwinCandidates({
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:37:export const readPageTwinMeta: StoreMember<[ids: readonly number[]], PageTwinRow[]> = async (brain, ids) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/cli-reads-search-pages.ts:41:  return ids.length === 0 ? [] : storeCall({ member: 'readPageTwinMeta' }, () => brain.readPageTwinMeta([...ids]));
+/code/c1-stacktop-probe/src/core/ops/search-source-scope.ts:29:export function parseSourceIdsParam(ctx: OperationContext, tool: 'search' | 'query' | 'recall' | 'list_pages' | 'memory_recall' | 'get_timeline' | 'find_experts' | 'volunteer_context', raw: unknown): string[] | undefined {
+/code/c1-stacktop-probe/src/core/ops/search-source-scope.ts:50:/** The sources one search, query, recall or list_pages request reads; `sourceIds: []` means it reads none. */
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:8:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:14:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:45:  const row = await storeCall({ member: 'readChronicleRow', sourceId: key.sourceId }, () => brain.readChronicleRow(key)) as
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:57:  storeCall({ member: 'hasPendingAutoChronicleRow', sourceId }, () => brain.hasPendingAutoChronicleRow(sourceId, pageId, extractorVersion));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:60:  storeCall({ member: 'countRecentChronicleReservations' }, () => brain.countRecentChronicleReservations());
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:64:  storeCall({ member: 'reserveChronicleJudgeSlot', sourceId: key.sourceId }, () => brain.reserveChronicleJudgeSlot(limit, key));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:67:  await storeCall({ member: 'pruneChronicleReservations' }, () => brain.pruneChronicleReservations());
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:71:  await storeCall({ member: 'insertConfigIfAbsent' }, () => brain.insertConfigIfAbsent(key, value));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:75:  storeCall({ member: 'readPageTruthLead' }, () => brain.readPageTruthLead(pageId));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/chronicle-ledger.ts:99:    return engine._runAdmitted('chronicleStore', () => storeCall({ member: 'chronicleStore' }, () => store.brain.chronicleExecutor(op, args)));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:3:import { storeCall, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:6:export const readRefreshBarrierMaxWaitMs: StoreMember<[opts?: { signal?: AbortSignal }], number> = async brain => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:7:  const value = await storeCall({ member: 'readRefreshBarrierMaxWaitMs' }, () => brain.getConfig('persistence.refresh_barrier_max_wait_ms')) as string | null;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:21:export const listOverdueHeldWrites: StoreMember<[hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }], Record<string, unknown>[]> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:23:    const scan = async (wait: number) => (await storeCall({ member: 'listOverdueHeldWrites' }, () => brain.listOverdueHeldWrites(hostId, wait, hold)) as unknown[])
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:35:export const lockOverdueHold: StoreMember<[q: OverdueHoldLock], boolean> = async (brain, q) =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:36:  Boolean(await storeCall({ member: 'lockOverdueHold' }, () => q.hold === 'refresh'
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:41:export const listOwnerRecoveryHeads: StoreMember<[hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }], Record<string, unknown>[]> =
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:42:  (brain, hostId, excluded) => storeCall({ member: 'listOwnerRecoveryHeads' }, () => brain.listOwnerRecoveryHeads(hostId, [...excluded])) as Promise<Record<string, unknown>[]>;
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:44:export const listSourceLastCommits: StoreMember<[sourceIds: readonly string[]], { last_commit: string | null }[]> = async (brain, sourceIds) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/owner-scans.ts:47:    const row = await storeCall({ member: 'listSourceLastCommits', sourceId }, () => brain.getSource(sourceId)) as { last_commit?: string | null } | null;
+/code/c1-stacktop-probe/src/core/persistence/ipc.ts:24:  'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
+/code/c1-stacktop-probe/src/core/persistence/ipc.ts:25:  'remember', 'forget', 'extract_facts', 'get_write_request', 'list_write_requests', 'cancel_write_request',
+/code/c1-stacktop-probe/src/core/persistence/ipc.ts:28:  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
+/code/c1-stacktop-probe/src/core/persistence/ipc.ts:42:  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
+/code/c1-stacktop-probe/src/core/persistence/ipc.ts:54:  'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page', 'remember', 'forget', 'extract_facts',
+/code/c1-stacktop-probe/src/core/ops/page-edit.ts:15:  description: 'Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.',
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:6:import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:12:export const addLink: StoreMember<[from: string, to: string, context?: string, linkType?: string, linkSource?: string,
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:17:    await storeCall({ member: 'addLink', slug: from }, () =>
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:24:export const addLinksBatch: StoreMember<[links: LinkBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = async (brain, links, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:31:  return storeCall({ member: 'addLinksBatch' }, () => brain.addLinksBatch(links, refresh));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:34:export const removeLink: StoreMember<[from: string, to: string, linkType?: string, linkSource?: string,
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:39:    return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources, refresh }));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:88:export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:91:  return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:94:export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/links.ts:97:  return finishTemporal(await storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope)), opts);
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:5: * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:11:import { storeCall, takeOptions, type StoreMember } from './common.ts';
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:19:export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:21:  return storeCall({ member: 'getTimelineForDate' }, () => brain.getTimelineForDate(date, options));
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:24:export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
+/code/c1-stacktop-probe/src/core/rust-engine/store-members/timeline-queries.ts:26:  return storeCall({ member: 'getSince' }, () => brain.getSince(date, options));

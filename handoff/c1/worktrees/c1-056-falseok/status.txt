@@ -1,0 +1,6 @@
+ M src/commands/doctor/checks/data-integrity.ts
+ M src/commands/doctor/checks/local-edit-adoptions.ts
+ M src/commands/doctor/checks/queue-assets.ts
+ M src/commands/doctor/skill-checks.ts
+?? src/commands/doctor/capability-evidence.ts
+?? test/c1-doctor-falseok-evidence.test.ts

@@ -1,0 +1,305 @@
+{
+  "schema_version": 1,
+  "run": "c1-048-autoplan-agtpob-20261213100425",
+  "status": "complete",
+  "required_phases": [
+    "eng"
+  ],
+  "phases": {
+    "ceo": {
+      "skipped": "lean run: merged into the one eng reviewer (R65)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "design": {
+      "skipped": "no UI scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "dx": {
+      "skipped": "no developer-facing scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "eng": {
+      "draft": {
+        "base": "bbda503ef301680334bc86307831a17ae973bcad",
+        "none": "no code changes against bbda503ef301680334bc86307831a17ae973bcad"
+      },
+      "snapshot": "50b525dce5c024e49e12c3a9b14d25e8390c885db77facd5c62ffa504f9256a6",
+      "snapshot_dir": "/code/.plans/c1-048-autoplan/autoplan-eng-ORMAqQ",
+      "snapshot_path": "/code/.plans/c1-048-autoplan/autoplan-eng-ORMAqQ/eng-implementation.md",
+      "methodology": "/code/.plans/c1-048-autoplan/autoplan-eng-methodology-mZHLb7/methodology.md",
+      "opened_at": "2026-12-13T10:04:25.439Z",
+      "sections": {
+        "loaded": [
+          "review-sections"
+        ],
+        "skipped": [],
+        "checklist": true
+      },
+      "native": {
+        "status": "completed",
+        "attempts": [
+          {
+            "attempt": "c1-048-autoplan-agtpob-20261213100425-a1",
+            "state": "submitted",
+            "prompt": "/code/.plans/c1-048-autoplan/eng-native-prompt.md",
+            "result": "/code/.plans/c1-048-autoplan/eng-native.a1.md",
+            "estimate_usd": 5,
+            "dispatched_at": "2026-12-13T10:04:25.441Z",
+            "terminal_at": "2026-12-13T10:06:29.350Z"
+          }
+        ],
+        "attempt": "c1-048-autoplan-agtpob-20261213100425-a1",
+        "model": "gpt-5.2",
+        "provider": "host-subagent",
+        "output": "eng-native.a1.bound.md",
+        "result_sha256": "58548c5828af165482855da0026ae1ea5eb9711be58bf5e2d0dc33e478793385",
+        "findings": 3,
+        "usage": {
+          "usd": "unknown"
+        },
+        "receipt": "verified",
+        "findings_source": "fence",
+        "reviewed_sha256": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1"
+      },
+      "outside": {
+        "status": "disabled",
+        "outcome": "not_run",
+        "reason": "lean",
+        "detail": "lean run (R65): one native reviewer; --full adds the outside voice"
+      },
+      "prompts": {
+        "native": "/code/.plans/c1-048-autoplan/eng-native-prompt.md",
+        "outside": "/code/.plans/c1-048-autoplan/eng-outside-prompt.md",
+        "nativeResult": "/code/.plans/c1-048-autoplan/eng-native.md",
+        "outsideResult": "/code/.plans/c1-048-autoplan/eng-outside.md"
+      },
+      "consensus": {
+        "confirmed": 0,
+        "unverified": 0,
+        "disagree": 0,
+        "new": 0,
+        "native_only": 3,
+        "coverage": "native_only"
+      },
+      "closed_at": "2026-12-13T10:06:29.353Z",
+      "rebound": [
+        {
+          "k": 1,
+          "from": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1",
+          "to": "50b525dce5c024e49e12c3a9b14d25e8390c885db77facd5c62ffa504f9256a6",
+          "decisions": [
+            "c1-048-autoplan-agtpob-20261213100425-d1",
+            "c1-048-autoplan-agtpob-20261213100425-d2"
+          ],
+          "at": "2026-12-13T10:06:50.773Z"
+        }
+      ]
+    }
+  },
+  "artifacts": {
+    "eng-native.a1.bound.md": {
+      "path": "eng-native.a1.bound.md",
+      "sha256": "58548c5828af165482855da0026ae1ea5eb9711be58bf5e2d0dc33e478793385"
+    },
+    "plan.md": {
+      "path": "plan.md",
+      "sha256": "fd72ac9e2f7fbd7f3e0ef59dcc91b995a33f843a3f09e0773f9644020312cace"
+    },
+    "review-record.md": {
+      "path": "review-record.md",
+      "sha256": "b0ac3014e134b23af840dfe5adb182f283999cc22cb93afbc841498c9dc381d1"
+    },
+    "findings.jsonl": {
+      "path": "findings.jsonl",
+      "sha256": "3f934d26a05fa6ab34afc496bc72dd539fef733eeb05966990d2df4553dff21c"
+    },
+    "tasks.jsonl": {
+      "path": "tasks.jsonl",
+      "sha256": "92080aceaa691221b182e3c2cbfd1ab6e199a115851ef468d49fd8fb74294189"
+    },
+    "decisions.jsonl": {
+      "path": "decisions.jsonl",
+      "sha256": "71fab4fc0963214a967324d73edae466d5be8032920fd720fb8e7177a74aa063"
+    },
+    "timing.json": {
+      "path": "timing.json",
+      "sha256": "38c48fe97bb6032b047cb270f735f7e32f999f3f3da26dd0897709f5aca226e3"
+    },
+    "gate.json": {
+      "path": "gate.json",
+      "sha256": "06e6bb3076002643ed5a21da8d8a590582b362a6070673c67defce291236fbc9"
+    },
+    "eng-consensus.md": {
+      "path": "eng-consensus.md",
+      "sha256": "31c8f83662212b70eccdecea73c34ea978189d790d7744198f5363ffe680a532"
+    },
+    "eng-consensus.json": {
+      "path": "eng-consensus.json",
+      "sha256": "f3a50a70a78e5cf5983314ed0104706810436c7e1f12774e63de99595596c80e"
+    }
+  },
+  "revision": 8,
+  "out": "/code/.plans/c1-048-autoplan",
+  "plan_source": "/code/.plans/c1-048-autoplan/plan-source.v1.md",
+  "active_plan": "/code/.plans/c1-048-autoplan/plan-active.md",
+  "restore": "/code/.plans/c1-048-autoplan/restore.md",
+  "scope": {
+    "ui": false,
+    "dx": false,
+    "ui_matches": 2,
+    "dx_matches": 6,
+    "developer_tool": false,
+    "agent_primary": false,
+    "sources": {
+      "ui": "flag",
+      "dx": "flag"
+    },
+    "ui_evidence": {
+      "terms": [
+        {
+          "term": "row",
+          "count": 1
+        },
+        {
+          "term": "list",
+          "count": 1
+        }
+      ],
+      "visual": [],
+      "files": []
+    },
+    "dx_terms": [
+      {
+        "term": "CLI",
+        "count": 3
+      },
+      {
+        "term": "MCP",
+        "count": 3
+      }
+    ],
+    "cli_flags": [
+      "--no-ui",
+      "--no-dx"
+    ],
+    "marker": null,
+    "pin": {
+      "marker": "<!-- gstack-autoplan-scope: --no-ui --no-dx -->",
+      "file": "/code/.plans/c1-048.md"
+    },
+    "docs_only": false,
+    "docs_only_source": "detected"
+  },
+  "phase_order": [
+    "eng"
+  ],
+  "outside_enabled": false,
+  "attempt_counter": 1,
+  "spend_cap_usd": 20,
+  "session_kind": "unattended",
+  "host": "gstack-autoplan",
+  "max_rounds": 1,
+  "history": [],
+  "created_at": "2026-12-13T10:04:25.366Z",
+  "updated_at": "2026-12-13T10:06:50.864Z",
+  "deviations": [
+    "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
+  ],
+  "shadow": {
+    "enabled": false,
+    "reason": "off by default",
+    "source": "default"
+  },
+  "gstack_version": "1.111.0.0",
+  "plan_input": "/code/.plans/c1-048.md",
+  "scope_flags": {
+    "ui": false,
+    "developerTool": false,
+    "agentPrimary": false,
+    "dx": false
+  },
+  "carry_forward": false,
+  "lean": {
+    "kind": "feature",
+    "source": "flag",
+    "base": "bbda503ef301680334bc86307831a17ae973bcad"
+  },
+  "native_model": "gpt-5.2",
+  "gate_rev": 1,
+  "gate": {
+    "rev": 1,
+    "items": 3,
+    "written_at": "2026-12-13T10:06:29.358Z",
+    "answered_at": "2026-12-13T10:06:42.386Z",
+    "reply": "rec",
+    "gate_rev": 1,
+    "plan": "b",
+    "overrides": [],
+    "answered_by": "agent:b636d471-ad92-4d17-9250-f5deb25c3cdd",
+    "owner_reply": "EMBER-c1-049: the compare is accepted, and the typed 0.53.0 fix on carry is a GO.\nRulings:\n1. Init exit semantics stay unchanged on carry, because exit 0 on a failed migration is master behaviour.\n2. 0.53.0 on Rust: GO, test-first.\n   - Under lacksRawSql, use a typed read with the same rows: non-archived sources, with id, incarnation and local_path, in id order. Use an existing typed member if one returns incarnation and local_path. If you need a new Rust member, keep it small and send a DECISION first.\n   - SQL engines keep the master statement byte for byte.\n   - Order: source ids are ASCII, so a JS sort matches ORDER BY id. Pin that with a test, or say why one is not needed.\n   - Test before fix: run apply-migrations --migration 0.53.0 on a fresh init --rust brain. Rust refuses today and records 0.53.0 complete after the fix. Run it on 3 arms, with the same report bytes as PGLite --db-only except generated ids and times. Include one non-empty source (a real incarnation and local_path), not only the empty inventory.\n   - REVERT-RED, then GATE. No loosened tests.\n3. The 0.11.0 jobs smoke stop is the queue lane's. Do not copy or merge it.\n5. Then continue with order items 2 to 5 from EMBER-c1-048: MCP recall listSlotRows, masked-bytes list, members behind the PR 11505 guards, embed sweep.\n",
+    "owner_reply_parsed": false
+  },
+  "dispatches": {
+    "total": 1,
+    "by_phase": {
+      "eng": {
+        "native": 1
+      }
+    }
+  },
+  "est_input_tokens": 3523,
+  "counts": {
+    "decisions": 3,
+    "decisions_pending": 0,
+    "findings": 3,
+    "tasks": 2
+  },
+  "amendments": [
+    {
+      "decision": "c1-048-autoplan-agtpob-20261213100425-d1",
+      "title": "High: Separate source reads can bind a stale checkout to a new incarnation [c1-048-autoplan-agtpob-20261213100425-eng-native-1]",
+      "chosen": "a",
+      "text": "apply the fix to the plan: Use list IDs only. Take path, incarnation and archive state together from readSourceState. Test recreation, disappearance and failed reads before any success checkpoint.",
+      "gate_rev": 1,
+      "status": "incorporated",
+      "at": "2026-12-13T10:06:42.386Z",
+      "item": "d1",
+      "phase": "eng",
+      "plan_sha256": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1",
+      "settled_at": "2026-12-13T10:06:50.773Z",
+      "old_plan_sha256": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1",
+      "new_plan_sha256": "50b525dce5c024e49e12c3a9b14d25e8390c885db77facd5c62ffa504f9256a6"
+    },
+    {
+      "decision": "c1-048-autoplan-agtpob-20261213100425-d2",
+      "title": "High: Removing the shared world-only refusal would enable untested pool reads [c1-048-autoplan-agtpob-20261213100425-eng-native-2]",
+      "chosen": "a",
+      "text": "apply the fix to the plan: Limit support to listSlotRows and representable caller visibility. Test a sibling refusal, explicit empty scope, grant widening and lineage refusal alongside positive MCP results.",
+      "gate_rev": 1,
+      "status": "incorporated",
+      "at": "2026-12-13T10:06:42.386Z",
+      "item": "d2",
+      "phase": "eng",
+      "plan_sha256": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1",
+      "settled_at": "2026-12-13T10:06:50.773Z",
+      "old_plan_sha256": "6ad08f89b58e05ab736e018fa6966d3355ee42d1338ff5b1377a4c515ef0a3d1",
+      "new_plan_sha256": "50b525dce5c024e49e12c3a9b14d25e8390c885db77facd5c62ffa504f9256a6"
+    }
+  ],
+  "plan_revision": 1
+}

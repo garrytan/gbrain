@@ -1,0 +1,14 @@
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+[gbrain phase] import.collect_files start dir=/var/tmp/c1/execution-final048-composed/inputs/pages strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done

@@ -1,0 +1,2 @@
+removed_worktree=/code/c1-057-combined
+combined_tree_before_cleanup=4919d1e9c2f0a69b3c8f952df58e545b600ede75

@@ -1,0 +1,1 @@
+{"argv": "import <run-root>/inputs/pages --fresh --allow-noncanonical-root --json ", "engine": "rust", "exit_code": "0", "stderr": "<run-root>/raw/rust-cli-import.stderr", "stdout": "<run-root>/raw/rust-cli-import.stdout", "transport": "actual-cli-process", "verb": "import"}

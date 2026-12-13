@@ -1,0 +1,57 @@
+{
+  "engine": "rust",
+  "transport": "real-mcp-stdio",
+  "unique_fact": "C1 MCP distinct rust 78897991-724d-4c74-ab97-967a203eea8f",
+  "remember": {
+    "name": "mcp_remember_distinct",
+    "outcome": "ok",
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write is accepted and awaiting completion; it is not committed.\",\n  \"suggestion\": \"Use the same operation with the same arguments and request_id e3a6c945-f4d6-49c1-bc00-869d7745d004. Do not submit a new request_id for this write. Poll get_write_request after 1000 ms (with applied: true, or gbrain write-request e3a6c945-f4d6-49c1-bc00-869d7745d004 --applied --json, it also says whether search can find the write yet), or retry the same verb with identical arguments if receipt helpers are unavailable. Next: get_write_request {\\\"request_id\\\":\\\"e3a6c945-f4d6-49c1-bc00-869d7745d004\\\"}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable\",\n  \"protocol_version\": 1,\n  \"write_request\": {\n    \"request_id\": \"e3a6c945-f4d6-49c1-bc00-869d7745d004\",\n    \"state\": \"queued\",\n    \"retry_after_ms\": 1000,\n    \"created_at\": \"2026-12-13T09:50:02.747Z\",\n    \"updated_at\": \"2026-12-13T09:50:02.747Z\",\n    \"target\": {\n      \"slug\": null,\n      \"entity_slug\": \"people/c1-mcp-distinct\"\n    },\n    \"diagnostic\": {\n      \"age_ms\": 5007,\n      \"assessment\": \"pending\",\n      \"reason\": \"pending\",\n      \"next_action\": \"poll\"\n    }\n  },\n  \"write_error\": \"write_pending\",\n  \"fix\": {\n    \"mcp\": {\n      \"tool\": \"get_write_request\",\n      \"arguments\": {\n        \"request_id\": \"e3a6c945-f4d6-49c1-bc00-869d7745d004\"\n      }\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"The write may still commit; its receipt says whether it did. Do not resubmit until the receipt is terminal.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"unavailable\"\n  ],\n  \"class\": \"unavailable\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "server_stderr": "[AGENT]\nwhy: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.53.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.\nactor: agent\nnext: run: gbrain apply-migrations --yes --no-autopilot-install\n[/AGENT]\n[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve, fence 3)\n[serve-sync] on-commit: default: not watched here: no local checkout path\n[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\n[persistence] phase=execution reason=storage_error message=\"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\"; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log\nGBrain MCP server: graceful exit (stdin-end)\n",
+  "transport_errors": [],
+  "direct": {
+    "drain": {
+      "name": "runPersistenceEffects_before_observe",
+      "outcome": "error",
+      "error": {
+        "name": "OperationError",
+        "message": "This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran."
+      }
+    },
+    "request_id": "e3a6c945-f4d6-49c1-bc00-869d7745d004",
+    "typed_effects": {
+      "name": "readRequestEffects_typed",
+      "outcome": "error",
+      "error": {
+        "name": "OperationError",
+        "message": "This brain's engine does not support readRequestEffects yet (it needs the persistence_journal capability), so nothing ran."
+      }
+    },
+    "vectors": {
+      "name": "getChunks_includeEmbedding",
+      "outcome": "ok",
+      "response": [
+        {
+          "chunk_id": 1,
+          "chunk_index": 0,
+          "embedding_is_array": false,
+          "embedding_length": null,
+          "embedding_null": false
+        }
+      ]
+    },
+    "stale": {
+      "name": "countStaleChunks_typed",
+      "outcome": "ok",
+      "response": 0
+    }
+  }
+}

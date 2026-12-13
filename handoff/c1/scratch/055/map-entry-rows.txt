@@ -1,0 +1,125 @@
+### All 117 refusing registry entries
+
+“Returned” means no refusal escaped the entry; it does not assert every inner refusal was harmless. Statuses are copied from the supplied outcome, not recomputed health. `+guard` is separate from the proxy event count.
+
+| # | Registry entry | Tier | Proxy events / extra guard | Boundary | Categories / callsites | Exact returned check statuses |
+|---:|---|---|---:|---|---|---|
+| 1 | `retrieval_reflex_health` | standard | 1 | Returned / swallowed | B: [001](#c001) | `retrieval_reflex_health`:warn; `volunteer_channels`:ok; `memory_verbs_usage`:ok |
+| 2 | `skill_conformance` | standard | 3 | Returned, all-ok mask | A/B: [002](#c002), [003](#c003), [004](#c004) | `skill_conformance`:ok; `skill_brain_first`:ok; `skills_manifest_integrity`:ok; `skill_currency`:ok; `skill_preconditions`:ok |
+| 3 | `memorable_relay_health` | standard | 2 | Returned, all-ok mask | A/B: [005](#c005), [006](#c006) | `memorable_relay_health`:ok; `memory_writeback`:ok |
+| 4 | `connectors` | standard | 2 | Returned / swallowed | B: [007](#c007), [008](#c008) | `connectors`:ok; `dream_paid_loop`:warn |
+| 5 | `stub_guard_24h` | quick | 2 | Returned / swallowed | A/C: [009](#c009), [010](#c010) | `sync_failures`:warn |
+| 6 | `malformed_path_pages` | standard | 3 | Returned / swallowed | B/C: [011](#c011), [012](#c012), [013](#c013) | `nightly_quality_probe_health`:ok; `extract_health`:warn; `conversation_facts_backlog`:ok; `extract_atoms_backlog`:ok; `atom_provenance_drift`:warn; `conversation_format_coverage`:ok; `progressive_batch_audit_health`:ok; `conversation_parser_probe_health`:ok |
+| 7 | `persistence_capacity` | ops | 1 | Returned / swallowed | A: [014](#c014) | `persistence_capacity`:warn |
+| 8 | `persistence_terminal_failures` | ops | 1 | Returned / swallowed | A: [015](#c015) | `persistence_terminal_failures`:warn |
+| 9 | `managed_sync_not_moving` | ops | 1 | Returned / swallowed | B: [016](#c016) | `managed_sync_not_moving`:warn |
+| 10 | `managed_sync_blocked` | standard | 1 | Returned / swallowed | C: [017](#c017) | `managed_sync_blocked`:warn |
+| 11 | `sync_admission_restricted` | ops | 1 | Returned / swallowed | A: [018](#c018) | `sync_admission_restricted`:warn |
+| 12 | `persistence_compaction` | ops | 1 | Returned / swallowed | D: [019](#c019) | `persistence_compaction`:warn |
+| 13 | `sync_soak_counters` | ops | 1 | Propagated | A: [020](#c020) | — (entry throws) |
+| 14 | `serve_build_drift` | ops | 1 | Returned / swallowed | D: [021](#c021) | `serve_build_drift`:warn |
+| 15 | `schema_pack_consistency` | ops | 1 | Returned / swallowed | B: [022](#c022) | `schema_pack_consistency`:warn |
+| 16 | `links_extraction_lag` | standard | 2 | Returned / swallowed | A: [023](#c023), [024](#c024) | `links_extraction_lag`:warn |
+| 17 | `pgvector` | standard | 9 | Returned / swallowed | B/D: [025](#c025), [026](#c026), [027](#c027), [028](#c028), [029](#c029), [030](#c030), [031](#c031), [032](#c032), [033](#c033) | `pgvector`:warn; `pages_upsert_arbiter`:warn; `text_projection_readiness`:warn; `persistence_counter_drift`:warn; `parked_effects`:warn; `worktree_refresh_stuck`:warn; `managed_guard_schema_drift`:warn; `publication_refusals`:warn; `links_link_source_check`:warn |
+| 18 | `derived_visibility` | standard | 1 | Returned / swallowed | A: [034](#c034) | `derived_visibility`:warn |
+| 19 | `git_index_lag` | standard | 1 | Returned / swallowed | A: [035](#c035) | `git_index_lag`:warn |
+| 20 | `db_ahead_of_git` | standard | 1 | Returned / swallowed | A: [036](#c036) | `db_ahead_of_git`:warn |
+| 21 | `strict_facts_outside_git` | standard | 1 | Returned / swallowed | A: [037](#c037) | `strict_facts_outside_git`:warn |
+| 22 | `owner_host_stale` | standard | 1 | Returned / swallowed | C: [038](#c038) | `owner_host_stale`:warn |
+| 23 | `access_policy_pending` | standard | 2 | Returned / swallowed | A/B: [039](#c039), [040](#c040) | `access_policy_pending`:warn; `access_policy_widening_held`:warn; `access_policy_invalid`:warn; `access_policy_store_mismatch`:warn |
+| 24 | `unlabeled_people_folders` | standard | 1 | Returned / swallowed | A: [041](#c041) | `unlabeled_people_folders`:warn |
+| 25 | `open_shared_pages` | standard | 1 | Returned / swallowed | A: [041](#c041) | `open_shared_pages`:warn |
+| 26 | `access_raw_only_rules` | standard | 2 | Returned / swallowed | A: [042](#c042), [043](#c043) | `access_raw_only_rules`:warn; `access_audience_members`:warn; `access_members_read_lineage`:ok |
+| 27 | `access_labelled_only_members` | standard | 1 | Returned / swallowed | A: [044](#c044) | `access_labelled_only_members`:warn |
+| 28 | `access_pages_read_by_nobody` | standard | 1 | Returned / swallowed | C: [045](#c045) | `access_pages_read_by_nobody`:warn |
+| 29 | `access_shared_source_unread` | standard | 2 | Returned / swallowed | A: [041](#c041), [046](#c046) | `access_shared_source_unread`:warn; `access_disabled_member_credentials`:warn |
+| 30 | `attest_read_shared_scope` | standard | 1 | Returned / swallowed | B: [047](#c047) | `attest_read_shared_scope`:warn |
+| 31 | `guest_source` | standard | 1 | Returned / swallowed | C: [048](#c048) | `guest_source`:warn |
+| 32 | `function_search_path` | standard | 1 | Returned / swallowed | D: [049](#c049) | `function_search_path`:warn |
+| 33 | `guard_ledger_checks` | standard | 1 | Returned / swallowed | D: [050](#c050) | `guard_ledger_checks`:warn |
+| 34 | `database_encoding` | standard | 1 | Returned / swallowed | D: [051](#c051) | `database_encoding`:warn |
+| 35 | `schema_version` | quick | 1 +1 guard | Returned / swallowed | C: [052](#c052) | `schema_version`:ok; `schema_columns`:warn; `schema_missing_tables`:warn |
+| 36 | `schema_function_bodies` | standard | 1 | Returned / swallowed | D: [053](#c053) | `schema_function_bodies`:warn |
+| 37 | `embedding_column_registry` | standard | 1 | Returned / swallowed | A: [054](#c054) | `embedding_column_registry`:warn |
+| 38 | `embedding_identity_unqualified` | standard | 1 | Returned / swallowed | A: [055](#c055) | `embedding_identity_unqualified`:warn |
+| 39 | `graph_coverage` | standard | 2 | Returned / swallowed | A: [056](#c056), [057](#c057) | `graph_coverage`:warn; `brain_score`:ok |
+| 40 | `orphan_ratio` | standard | 2 | Returned / swallowed | A: [056](#c056), [058](#c058) | `orphan_ratio`:warn |
+| 41 | `stale_mentions` | standard | 3 | Returned / swallowed | A/B: [059](#c059), [060](#c060), [061](#c061) | `stale_mentions`:warn; `timeline_orphans`:warn; `slug_collisions`:warn |
+| 42 | `segmented_tiling` | standard | 1 | Returned / swallowed | B: [062](#c062) | `segmented_tiling`:warn |
+| 43 | `timeline_history` | standard | 34 +1 guard | Returned / swallowed | A/B/D: [063](#c063), [064](#c064), [065](#c065), [066](#c066), [067](#c067), [068](#c068), [069](#c069), [070](#c070), [071](#c071), [072](#c072), [073](#c073), [074](#c074), [075](#c075), [076](#c076), [077](#c077), [078](#c078), [079](#c079), [080](#c080), [081](#c081), [082](#c082), [083](#c083), [084](#c084), [085](#c085), [086](#c086), [087](#c087), [088](#c088), [089](#c089), [090](#c090), [091](#c091), [092](#c092), [093](#c093), [094](#c094) | `timeline_history`:warn; `privacy_label_ignored`:warn; `safe_index_pending`:warn; `credential_projection_pending`:warn; `connector_checkpoints`:warn; `persistence_request_indexes`:warn; `persistence_request_growth`:warn; `persistence_write_stall`:warn; `lost_caller_writes`:warn; `persistence_session_timeouts`:ok; `connector_held_items`:warn; `git_held_files`:warn; `frontmatter_hook`:warn; `url_source_origin`:ok; `orphan_persistence_bindings`:warn; `foreign_ownership_marker`:warn; `coordination_lock_location`:warn; `unbound_source`:warn; `dream_write_deferred`:ok; `embedding_restamp_stalled`:ok; `writer_version`:warn; `segmented_storage`:ok; `self_capture`:ok; `vector_plan`:ok; `keyword_plan`:ok; `stale_embedding_effects`:warn; `google_file_modes`:ok; `google_calendar_readable`:warn; `google_api_access`:warn; `atom_retirements_restorable`:warn; `atom_fence_rows`:ok; `generation_retirements`:warn; `generation_held`:warn; `generation_pending`:warn; `extractor_facts_expired`:warn; `unwithdrawn_facts`:warn; `purged_page_facts`:ok; `conversation_label_facts`:warn; `conversation_outcomes_stale`:warn; `captured_facts_active`:warn; `agent_session_facts`:warn; `facts_redaction_marker`:warn; `fact_bulk_dates`:ok; `loop_facts_drift`:warn; `people_promotions_pending`:ok; `ontology_facts_fenced`:warn; `stale_frontmatter_keys`:warn; `maintenance_write_drift`:warn |
+| 44 | `jsonb_integrity` | standard | 14 | Returned / swallowed | A/B/C: [095](#c095), [096](#c096), [097](#c097), [098](#c098), [099](#c099) | `jsonb_integrity`:warn; `takes_weight_grid`:warn; `child_table_orphans`:warn; `raw_provenance`:warn; `source_config_shape`:warn |
+| 45 | `cross_modal_modality_backfill` | standard | 1 | Returned, all-ok mask | A: [100](#c100) | `cross_modal_modality_backfill`:ok; `unified_multimodal_coverage`:ok |
+| 46 | `markdown_body_completeness` | standard | 1 | Returned / swallowed | B: [101](#c101) | `markdown_body_completeness`:warn |
+| 47 | `oversized_pages` | standard | 2 | Returned / swallowed | B: [102](#c102), [103](#c103) | `oversized_pages`:warn; `scraper_junk_pages`:warn; `content_sanity_audit_recent`:ok |
+| 48 | `quarantined_pages` | standard | 3 | Returned / swallowed | B: [104](#c104), [105](#c105), [106](#c106) | `quarantined_pages`:warn; `flagged_pages`:warn; `unverified_extractions`:warn |
+| 49 | `facts_extraction_health` | standard | 1 | Returned / swallowed | B: [107](#c107) | `facts_extraction_health`:warn |
+| 50 | `effective_date_health` | standard | 1 | Returned / swallowed | B: [108](#c108) | `effective_date_health`:warn |
+| 51 | `salience_health` | standard | 1 | Returned / swallowed | A: [109](#c109) | `salience_health`:warn |
+| 52 | `queue_health` | quick | 1 | Returned / swallowed | A: [110](#c110) | `queue_health`:ok; `subagent_capability`:ok; `facts_health`:warn |
+| 53 | `global_maintenance_timeouts` | standard | 1 | Returned / swallowed | B: [111](#c111) | `global_maintenance_timeouts`:warn |
+| 54 | `global_maintenance_stalled` | standard | 1 | Returned / swallowed | B: [112](#c112) | `global_maintenance_stalled`:warn |
+| 55 | `unattended_maintenance` | standard | 2 | Returned, all-ok mask | B/C: [113](#c113), [114](#c114) | `unattended_maintenance`:ok |
+| 56 | `transcript_archive_freshness` | standard | 3 | Returned / swallowed | A/B: [005](#c005), [115](#c115) | `transcript_archive_freshness`:warn |
+| 57 | `embed_backfill_stalled` | standard | 1 | Returned / swallowed | B: [116](#c116) | `embed_backfill_stalled`:warn |
+| 58 | `connector_account_mismatch` | standard | 1 | Returned / swallowed | A: [117](#c117) | `connector_account_mismatch`:warn |
+| 59 | `legacy_job_authority` | standard | 1 | Propagated | B: [118](#c118) | — (entry throws) |
+| 60 | `legacy_token_grant_shape` | standard | 1 | Propagated | A: [119](#c119) | — (entry throws) |
+| 61 | `grant_new_ops_available` | standard | 1 | Returned / swallowed | A: [120](#c120) | `grant_new_ops_available`:warn |
+| 62 | `unscoped_multi_user_token` | standard | 2 | Propagated; 1 earlier swallowed | A: [041](#c041), [121](#c121) | — (entry throws) |
+| 63 | `image_assets` | standard | 1 | Returned, all-ok mask | B: [122](#c122) | `ocr_health`:ok |
+| 64 | `image_embedding_coverage` | standard | 1 | Returned / swallowed | B: [123](#c123) | `image_embedding_coverage`:warn |
+| 65 | `sync_freshness` | standard | 5 | Returned / swallowed | A/B/C: [124](#c124), [125](#c125), [126](#c126), [127](#c127), [128](#c128) | `sync_freshness`:ok; `backup_coverage`:ok; `sync_consolidation`:warn; `cycle_freshness`:ok; `content_hash_duplicates`:warn; `code_chunk_metadata`:warn; `undeclared_db_only_pages`:warn; `db_only_collector_collision`:ok |
+| 66 | `git_convergence` | standard | 1 | Propagated | A: [129](#c129) | — (entry throws) |
+| 67 | `checkout_lagging` | standard | 1 | Propagated | A: [129](#c129) | — (entry throws) |
+| 68 | `foreign_writers` | standard | 1 | Propagated | A: [129](#c129) | — (entry throws) |
+| 69 | `memory_proposals_pending` | standard | 1 | Propagated | D: [130](#c130) | — (entry throws) |
+| 70 | `rules_regression` | standard | 1 | Propagated | A: [131](#c131) | — (entry throws) |
+| 71 | `unlinked_facts` | standard | 1 | Returned / swallowed | A: [132](#c132) | `unlinked_facts`:warn |
+| 72 | `auto_chronicle` | standard | 1 | Propagated | B: [133](#c133) | — (entry throws) |
+| 73 | `wakeshift` | standard | 1 | Propagated | A: [134](#c134) | — (entry throws) |
+| 74 | `planner_stats_stale` | standard | 1 | Returned / swallowed | D: [135](#c135) | `planner_stats_stale`:warn |
+| 75 | `retrieval_feedback_health` | standard | 1 | Returned / swallowed | A: [136](#c136) | `retrieval_feedback_health`:warn |
+| 76 | `transcript_secret_exposure` | standard | 1 | Returned / swallowed | B: [137](#c137) | `transcript_secret_exposure`:warn |
+| 77 | `revision_backfill` | standard | 1 | Returned / swallowed | C: [138](#c138) | `revision_backfill`:warn |
+| 78 | `trust_tiers` | standard | 1 | Returned / swallowed | B: [139](#c139) | `trust_tiers`:warn |
+| 79 | `provenance_stamp_drift` | standard | 1 | Returned / swallowed | A: [140](#c140) | `provenance_stamp_drift`:warn |
+| 80 | `trust_scan` | standard | 3 | Returned / swallowed | A/B: [141](#c141), [142](#c142), [143](#c143) | `trust_scan`:warn |
+| 81 | `trust_sources_unclaimed` | standard | 1 | Returned / swallowed | A: [144](#c144) | `trust_sources_unclaimed`:warn |
+| 82 | `trust_release_unpreviewed_fields` | standard | 1 | Returned / swallowed | D: [145](#c145) | `trust_release_unpreviewed_fields`:warn |
+| 83 | `write_gate_hold_ambiguous` | standard | 1 | Propagated | D: [146](#c146) | — (entry throws) |
+| 84 | `write_gate_holds_stranded` | standard | 1 | Returned / swallowed | D: [147](#c147) | `write_gate_holds_stranded`:warn |
+| 85 | `core_memory` | standard | 1 | Returned / swallowed | B: [148](#c148) | `core_memory`:warn |
+| 86 | `two_consumers_on_host` | standard | 3 | Returned / swallowed | B/D: [021](#c021), [149](#c149) | `two_consumers_on_host`:warn; `consumers_without_heartbeat`:warn; `host_identity_mismatch`:warn |
+| 87 | `runtime_build_skew` | standard | 1 | Returned / swallowed | D: [021](#c021) | `runtime_build_skew`:warn |
+| 88 | `extract_atoms_held_failed` | standard | 1 | Returned / swallowed | C: [150](#c150) | `extract_atoms_held_failed`:warn |
+| 89 | `model_batches_stuck` | standard | 1 | Returned / swallowed | D: [151](#c151) | `model_batches_stuck`:warn |
+| 90 | `extraction_input_truncated` | standard | 2 | Returned / swallowed | B: [152](#c152), [153](#c153) | `conversation_detection_ambiguous`:warn; `extraction_input_truncated`:warn |
+| 91 | `derivation_unpriced_model` | standard | 1 | Returned / swallowed | B: [154](#c154) | `derivation_unpriced_model`:warn |
+| 92 | `ghost_pages` | standard | 1 | Returned / swallowed | A: [155](#c155) | `ghost_pages`:warn |
+| 93 | `origin_twins` | standard | 1 | Returned / swallowed | D: [156](#c156) | `origin_twins`:warn |
+| 94 | `slug_path_mismatch` | standard | 1 | Returned / swallowed | B: [157](#c157) | `slug_path_mismatch`:warn |
+| 95 | `rename_identity_downgrades` | standard | 1 | Returned / swallowed | B: [158](#c158) | `rename_identity_downgrades`:warn |
+| 96 | `legacy_slug_spellings` | standard | 1 | Returned / swallowed | D: [159](#c159) | `legacy_slug_spellings`:warn |
+| 97 | `purge_parked_pages` | standard | 1 | Returned / swallowed | C: [160](#c160) | `purge_parked_pages`:warn |
+| 98 | `derived_origin_parked` | standard | 1 | Returned / swallowed | A: [161](#c161) | `derived_origin_parked`:warn |
+| 99 | `purge_mirror` | standard | 1 | Returned / swallowed | B: [162](#c162) | `purge_mirror`:warn |
+| 100 | `derivation_purge_sweeps` | standard | 1 | Returned / swallowed | C: [163](#c163) | `derivation_purge_sweeps`:warn |
+| 101 | `missing_recorded_files` | standard | 1 | Returned / swallowed | A: [164](#c164) | `missing_recorded_files`:warn |
+| 102 | `sync_overwritten_db_edits` | standard | 1 | Returned / swallowed | A: [165](#c165) | `sync_overwritten_db_edits`:warn |
+| 103 | `sync_rows_behind_checkpoint` | standard | 1 | Returned / swallowed | A: [166](#c166) | `sync_rows_behind_checkpoint`:warn |
+| 104 | `person_title_duplicates` | standard | 1 | Returned / swallowed | A: [167](#c167) | `person_title_duplicates`:warn |
+| 105 | `entity_duplicates` | standard | 1 | Returned / swallowed | B: [168](#c168) | `entity_duplicates`:warn |
+| 106 | `dedupe_auto_links` | standard | 1 | Returned / swallowed | B: [169](#c169) | `dedupe_auto_links`:warn |
+| 107 | `local_edit_adoptions` | standard | 1 | Returned, all-ok mask | B: [170](#c170) | `local_edit_adoptions`:ok |
+| 108 | `outside_content_fences` | standard | 1 | Returned / swallowed | D: [171](#c171) | `outside_content_fences`:warn |
+| 109 | `mcp_request_log_retention` | standard | 1 | Returned / swallowed | B: [172](#c172) | `mcp_request_log_retention`:warn |
+| 110 | `storage_manifest` | standard | 1 | Returned / swallowed | A: [173](#c173) | `storage_manifest`:warn |
+| 111 | `facts_undated_lines` | standard | 1 | Returned / swallowed | B: [174](#c174) | `facts_undated_lines`:warn |
+| 112 | `secret_store` | standard | 3 | Returned / swallowed | B: [175](#c175), [176](#c176), [177](#c177) | `secret_store`:warn |
+| 113 | `owner_identity` | standard | 1 | Returned / swallowed | A: [115](#c115) | `owner_identity`:warn |
+| 114 | `fence_integrity` | standard | 1 | Returned / swallowed | A: [178](#c178) | `fence_integrity`:warn |
+| 115 | `search_mode` | standard | 1 +1 guard | Returned / swallowed | B: [179](#c179) | `search_mode`:ok; `synopsis_tier_coverage`:warn; `hidden_by_search_policy`:warn; `eval_drift`:ok; `reranker_health`:ok; `batch_retry_health`:ok |
+| 116 | `orphaned_private_queue` | standard | 1 | Returned / swallowed | A: [180](#c180) | `orphaned_private_queue`:warn; `autopilot_fanout_concurrency`:ok |
+| 117 | `graph_signals_coverage` | standard | 7 | Returned / swallowed | A/B: [056](#c056), [181](#c181), [182](#c182), [183](#c183), [184](#c184), [185](#c185) | `graph_signals_coverage`:ok; `junk_entity_hubs`:warn; `brainstorm_health`:warn; `link_resolution_opportunity`:ok; `embedding_width_consistency`:ok; `facts_embedding_width_consistency`:ok; `source_routing_health`:warn; `oauth_confidential_client_health`:warn; `oauth_client_scope_health`:warn; `autopilot_lock_scope`:ok; `stale_locks`:ok; `cycle_phase_scope`:ok; `embed_staleness`:ok; `entity_link_coverage`:warn; `timeline_coverage`:warn; `takes_count`:ok; `pack_upgrade_available`:ok; `type_proliferation`:ok; `dangling_aliases`:ok |
+
+### All 185 first application callsites

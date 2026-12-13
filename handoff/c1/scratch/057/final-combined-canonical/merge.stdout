@@ -1,0 +1,7 @@
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (HEAD vs. 3410366f7996ac5baae4ac65efe28f339350de82)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging test/engine-parity/coverage.tsv
+Auto-merging test/postgres-unit-arms.txt
+Automatic merge failed; fix conflicts and then commit the result.

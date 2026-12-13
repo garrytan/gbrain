@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-doctor-check-vocabulary.test.ts:
+(pass) C1 carry: engine_db_checks is not a doctor check name > the registry lists the note where the run reports it, but the --only and ops vocabularies do not [0.69ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > MCP run_doctor: an unknown name refuses without listing the note, and the note itself is unknown [0.95ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a PGLite brain: --only engine_db_checks refuses as master does, and a budget-expired ops run names no note [4649.89ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note [3406.82ms]
+
+test/c1-carry-fresh-rust-doctor.test.ts:
+(pass) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a pass [2539.58ms]
+(pass) C1 carry: doctor on SQL brains is unchanged > a fresh db-only PGLite brain emits no engine_db_checks and its connection check passes [6489.75ms]
+(pass) C1 carry: doctor on SQL brains is unchanged > a Postgres brain whose server refuses the connection keeps master's connection check and db-repair fix [1076.78ms]
+
+ 7 pass
+ 0 fail
+ 36 expect() calls
+Ran 7 tests across 2 files. [19.07s]

@@ -1,0 +1,15 @@
+{
+  "engine": "rust",
+  "database_path": "/var/tmp/c1/051/overlay-v2-rust-home/.gbrain/brain.rust",
+  "embedding_disabled": true,
+  "schema_pack": "gbrain-base-v2",
+  "mcp": {
+    "publish_skills": true
+  },
+  "self_upgrade": {
+    "mode": "notify",
+    "mode_prompted": true,
+    "channel": "stable"
+  },
+  "protocol_installed_at": "2026-12-13T11:06:09.376Z"
+}

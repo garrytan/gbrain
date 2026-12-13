@@ -1,0 +1,51 @@
+Shared doctor capability evidence implementation (final)
+
+Files:
+- src/commands/doctor/capability-evidence.ts
+- src/commands/doctor/checks/memory-writeback.ts
+- src/commands/doctor/checks/unattended-maintenance.ts
+- test/c1-doctor-shared-evidence.test.ts
+
+Contract:
+- observer preserves successful values, thrown objects, original Promise identity, target-bound methods, and method identity;
+  it observes only isEngineCapabilityRefusal in getters/sync/async calls.
+- capability warning has reason=engine_capability_missing, health/count=unknown,
+  docs=rust/README.md#named-limits, and fix_unavailable_reason=check_errored.
+- routes present a capability-only result (no inferred zero/empty/default data); known real non-ok finding text is retained as known_finding.
+  Existing fail remains fail; existing fixes remain. Ordinary error behavior stays unchanged.
+
+Chronological evidence:
+- red-helper-missing.log: test-first missing helper RED.
+- routes-baseline-red.log: helper-present baseline route-entry RED with two assertion failures.
+- routes-restored-green.log: initial route GREEN.
+- routes-plain-revert-red.log: initial production-only plain revert RED.
+- routes-restored-after-revert-green.log: restored GREEN.
+- corrected-routes-revert-red.log: final corrected production-only plain revert RED, two route assertions fail.
+- corrected-routes-restored-green.log: final corrected restored GREEN (4 pass/22 expects).
+
+Final backend matrix (TMPDIR=/var/tmp, addon /var/tmp/addons/c1-merge-dfa5.node):
+- matrix-pglite-final.log: 4 pass / 22 expects.
+- matrix-pg17-final.log: 4 pass / 22 expects using postgres://postgres@127.0.0.1:55432/gbrain_c1_test.
+- matrix-pg16-final.log: 4 pass / 22 expects using postgres://postgres@127.0.0.1:55433/gbrain_c1_test.
+- matrix-rust-final.log: 4 pass / 21 expects against the real Rust addon. This is an actual Rust refusal smoke: the upkeep route records Rust's typed raw_sql refusal as the capability warning.
+
+No full typecheck was run: the requester instructed aggregation-only due shared node_modules OOM/cache contention.
+Post-matrix only: extracted memoryWritebackUnknown and made test default to DATABASE_URL (with C1 override); behavior not re-run per request.
+
+Review-blocker correction:
+- writeback-config opts accepts optional onReadError callback invoked only in its existing catch. Doctor calls resolveWritebackConfig with the original engine and this callback, retaining its original-engine WeakMap LKG identity while recording typed capability refusals.
+- outer writeback catch uses only the current thrown error; an earlier observed refusal cannot relabel a later ordinary failure.
+- Tests added: original-engine LKG survives ordinary failure; earlier typed refusal + later ordinary error remains ordinary.
+- Review GREEN: review-fix-green-pglite.log (6 pass/27); review-fix-pg17.log (6/27); review-fix-pg16.log (6/27); review-fix-rust.log (5 pass/1 skip/23; LKG test is SQL-backed and not meaningful on native-only Rust).
+- Production-only review revert RED: review-fix-revert-{pglite,pg17,pg16}-red.log, each 5 pass/1 fail at the LKG assertion.
+
+Final review correction:
+- evidence is now non-null after the early null-engine return; all observe/refused uses are therefore non-nullable.
+- replaced the Rust skip with a backend-independent fake BrainEngine LKG control (runs in all arms).
+- added actual buildMemoryWritebackCheck sticky-error test: a swallowed typed getConfig refusal followed by a later ordinary getter throw returns the ordinary `memory_writeback check failed: connection reset` result. The old sticky outer catch fails this test (sticky-entry-revert-red.log).
+- Final all-arm GREEN: review-final-pglite.log 7/29; review-final-pg17.log 7/29; review-final-pg16.log 7/29; review-final-rust.log 7/28.
+
+Inspection correction (final):
+- restored the null-engine loadConfig branch inside its original try/catch; connected branch uses nonnullable observedEvidence = evidence!.
+- doctor-path LKG regression now primes the same fake engine, invokes buildMemoryWritebackCheck on that engine, and proves the original engine identity must be used. Substituting the observation proxy makes it fail from cached salient to fail-closed off (doctor-lkg-proxy-revert-red.log).
+- Final GREEN: final-inspection-fix-pglite.log 8 pass/32; final-inspection-fix-pg17.log 8/32; final-inspection-fix-pg16.log 8/32; final-inspection-fix-rust.log 8/31. No skips.

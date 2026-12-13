@@ -1,0 +1,1 @@
+{"argv": "search rivers\\ sea --json ", "engine": "rust", "exit_code": "1", "stderr": "<run-root>/raw/rust-cli-search.stderr", "stdout": "<run-root>/raw/rust-cli-search.stdout", "transport": "actual-cli-process", "verb": "search"}

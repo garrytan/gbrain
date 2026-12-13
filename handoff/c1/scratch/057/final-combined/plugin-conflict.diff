@@ -1,0 +1,4 @@
+diff --cc plugins/gbrain-context-engine/index.js
+index 719b8d468c,02af1325b4..0000000000
+--- a/plugins/gbrain-context-engine/index.js
++++ b/plugins/gbrain-context-engine/index.js

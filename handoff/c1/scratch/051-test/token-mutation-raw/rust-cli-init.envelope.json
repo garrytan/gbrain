@@ -1,0 +1,1 @@
+{"argv": "init --rust --non-interactive --json --embedding-model openai:text-embedding-3-small --embedding-dimensions 1536 --skip-embed-check ", "engine": "rust", "exit_code": "0", "stderr": "/var/tmp/c1/execution-fd8d0189/raw/rust-cli-init.stderr", "stdout": "/var/tmp/c1/execution-fd8d0189/raw/rust-cli-init.stdout", "transport": "actual-cli-process", "verb": "init"}

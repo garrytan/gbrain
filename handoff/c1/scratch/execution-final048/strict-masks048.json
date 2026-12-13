@@ -1,0 +1,453 @@
+{
+  "status": "FAIL",
+  "masks": [],
+  "differences": [
+    {
+      "path": "$.response.content[0].text.id",
+      "kind": "missing-rust",
+      "pglite": 1
+    },
+    {
+      "path": "$.response.content[0].text.slug",
+      "kind": "missing-rust",
+      "pglite": "notes/rivers"
+    },
+    {
+      "path": "$.response.content[0].text.type",
+      "kind": "missing-rust",
+      "pglite": "note"
+    },
+    {
+      "path": "$.response.content[0].text.title",
+      "kind": "missing-rust",
+      "pglite": "Rivers"
+    },
+    {
+      "path": "$.response.content[0].text.compiled_truth",
+      "kind": "missing-rust",
+      "pglite": "Rivers carry water and silt to the sea. The delta grows where the river slows."
+    },
+    {
+      "path": "$.response.content[0].text.timeline",
+      "kind": "missing-rust",
+      "pglite": ""
+    },
+    {
+      "path": "$.response.content[0].text.frontmatter",
+      "kind": "missing-rust",
+      "pglite": {}
+    },
+    {
+      "path": "$.response.content[0].text.content_hash",
+      "kind": "missing-rust",
+      "pglite": "62be9e3f782743dbbb03731ba4bc7d20efe6949e5d25cb183d5781f4ba97933a"
+    },
+    {
+      "path": "$.response.content[0].text.source_path",
+      "kind": "missing-rust",
+      "pglite": "notes/rivers.md"
+    },
+    {
+      "path": "$.response.content[0].text.knowledge_revision",
+      "kind": "missing-rust",
+      "pglite": "045bfb8b-e9d9-4e4c-aa0a-e5dde8788251"
+    },
+    {
+      "path": "$.response.content[0].text.text_projection_revision",
+      "kind": "missing-rust",
+      "pglite": "045bfb8b-e9d9-4e4c-aa0a-e5dde8788251"
+    },
+    {
+      "path": "$.response.content[0].text.emotional_weight",
+      "kind": "missing-rust",
+      "pglite": 0
+    },
+    {
+      "path": "$.response.content[0].text.created_at",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:33.355Z"
+    },
+    {
+      "path": "$.response.content[0].text.updated_at",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:33.355Z"
+    },
+    {
+      "path": "$.response.content[0].text.deleted_at",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.effective_date",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:23.364Z"
+    },
+    {
+      "path": "$.response.content[0].text.effective_date_source",
+      "kind": "missing-rust",
+      "pglite": "fallback"
+    },
+    {
+      "path": "$.response.content[0].text.import_filename",
+      "kind": "missing-rust",
+      "pglite": "rivers"
+    },
+    {
+      "path": "$.response.content[0].text.salience_touched_at",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.source_kind",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.source_uri",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.withheld_source_path",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.ingested_via",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.response.content[0].text.ingested_at",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:33.355Z"
+    },
+    {
+      "path": "$.response.content[0].text.contextual_retrieval_mode",
+      "kind": "missing-rust",
+      "pglite": "title"
+    },
+    {
+      "path": "$.response.content[0].text.source_id",
+      "kind": "missing-rust",
+      "pglite": "default"
+    },
+    {
+      "path": "$.response.content[0].text.revision",
+      "kind": "missing-rust",
+      "pglite": "045bfb8b-e9d9-4e4c-aa0a-e5dde8788251"
+    },
+    {
+      "path": "$.response.content[0].text.tags",
+      "kind": "missing-rust",
+      "pglite": []
+    },
+    {
+      "path": "$.response.content[0].text.chars",
+      "kind": "missing-rust",
+      "pglite": 78
+    },
+    {
+      "path": "$.response.content[0].text.trust_tier",
+      "kind": "missing-rust",
+      "pglite": "operator_curated"
+    },
+    {
+      "path": "$.response.content[0].text.origin",
+      "kind": "missing-rust",
+      "pglite": "import"
+    },
+    {
+      "path": "$.response.content[0].text.precedence",
+      "kind": "missing-rust",
+      "pglite": "curated"
+    },
+    {
+      "path": "$.response.content[0].text.error",
+      "kind": "missing-pglite",
+      "rust": "engine_capability_missing"
+    },
+    {
+      "path": "$.response.content[0].text.code",
+      "kind": "missing-pglite",
+      "rust": "engine_capability_missing"
+    },
+    {
+      "path": "$.response.content[0].text.message",
+      "kind": "missing-pglite",
+      "rust": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran."
+    },
+    {
+      "path": "$.response.content[0].text.suggestion",
+      "kind": "missing-pglite",
+      "rust": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it."
+    },
+    {
+      "path": "$.response.content[0].text.docs",
+      "kind": "missing-pglite",
+      "rust": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell"
+    },
+    {
+      "path": "$.response.content[0].text.detail",
+      "kind": "missing-pglite",
+      "rust": "member=readPageTrustRows capability=pages outcome=none written=nothing"
+    },
+    {
+      "path": "$.response.content[0].text.reason",
+      "kind": "missing-pglite",
+      "rust": "pages"
+    },
+    {
+      "path": "$.response.content[0].text.docs_cmd",
+      "kind": "missing-pglite",
+      "rust": [
+        "gbrain",
+        "errors",
+        "engine_capability_missing"
+      ]
+    },
+    {
+      "path": "$.response.content[0].text.class",
+      "kind": "missing-pglite",
+      "rust": "caller"
+    },
+    {
+      "path": "$.response.content[0].text.retryable",
+      "kind": "missing-pglite",
+      "rust": false
+    },
+    {
+      "path": "$.response.content[0].text.contract_version",
+      "kind": "missing-pglite",
+      "rust": 1
+    },
+    {
+      "path": "$.response.isError",
+      "kind": "missing-pglite",
+      "rust": true
+    },
+    {
+      "path": "$.id",
+      "kind": "missing-rust",
+      "pglite": "1"
+    },
+    {
+      "path": "$.status",
+      "kind": "missing-rust",
+      "pglite": "inserted"
+    },
+    {
+      "path": "$.entity_slug",
+      "kind": "missing-rust",
+      "pglite": "people/alice-example"
+    },
+    {
+      "path": "$.persistence",
+      "kind": "missing-rust",
+      "pglite": {
+        "mode": "database"
+      }
+    },
+    {
+      "path": "$.status_text",
+      "kind": "missing-rust",
+      "pglite": "remembered as fact #1"
+    },
+    {
+      "path": "$.valid_until",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.write_through",
+      "kind": "missing-rust",
+      "pglite": {
+        "skipped": "no_repo_configured",
+        "written": false
+      }
+    },
+    {
+      "path": "$.outcome",
+      "kind": "missing-rust",
+      "pglite": {
+        "id": "1",
+        "status": "inserted",
+        "entity_slug": "people/alice-example",
+        "persistence": {
+          "mode": "database"
+        },
+        "status_text": "remembered as fact #1",
+        "valid_until": null,
+        "write_through": {
+          "skipped": "no_repo_configured",
+          "written": false
+        },
+        "protocol_version": 1
+      }
+    },
+    {
+      "path": "$.request_id",
+      "kind": "missing-rust",
+      "pglite": "edbe8e1a-cba1-4014-8bbe-0b9abdcd73e0"
+    },
+    {
+      "path": "$.state",
+      "kind": "missing-rust",
+      "pglite": "committed"
+    },
+    {
+      "path": "$.retry_after_ms",
+      "kind": "missing-rust",
+      "pglite": null
+    },
+    {
+      "path": "$.created_at",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:37.431Z"
+    },
+    {
+      "path": "$.updated_at",
+      "kind": "missing-rust",
+      "pglite": "2026-12-13T10:33:37.552Z"
+    },
+    {
+      "path": "$.write_request",
+      "kind": "missing-rust",
+      "pglite": {
+        "id": "1",
+        "status": "inserted",
+        "entity_slug": "people/alice-example",
+        "persistence": {
+          "mode": "database"
+        },
+        "status_text": "remembered as fact #1",
+        "valid_until": null,
+        "write_through": {
+          "skipped": "no_repo_configured",
+          "written": false
+        },
+        "protocol_version": 1,
+        "outcome": {
+          "id": "1",
+          "status": "inserted",
+          "entity_slug": "people/alice-example",
+          "persistence": {
+            "mode": "database"
+          },
+          "status_text": "remembered as fact #1",
+          "valid_until": null,
+          "write_through": {
+            "skipped": "no_repo_configured",
+            "written": false
+          },
+          "protocol_version": 1
+        },
+        "request_id": "edbe8e1a-cba1-4014-8bbe-0b9abdcd73e0",
+        "state": "committed",
+        "retry_after_ms": null,
+        "created_at": "2026-12-13T10:33:37.431Z",
+        "updated_at": "2026-12-13T10:33:37.552Z"
+      }
+    },
+    {
+      "path": "$.visibility",
+      "kind": "missing-rust",
+      "pglite": "world"
+    },
+    {
+      "path": "$.error",
+      "kind": "missing-pglite",
+      "rust": "unavailable"
+    },
+    {
+      "path": "$.code",
+      "kind": "missing-pglite",
+      "rust": "unavailable"
+    },
+    {
+      "path": "$.message",
+      "kind": "missing-pglite",
+      "rust": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+    },
+    {
+      "path": "$.suggestion",
+      "kind": "missing-pglite",
+      "rust": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it. Next: gbrain doctor --json --brain host"
+    },
+    {
+      "path": "$.docs",
+      "kind": "missing-pglite",
+      "rust": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable"
+    },
+    {
+      "path": "$.reason",
+      "kind": "missing-pglite",
+      "rust": "raw_sql"
+    },
+    {
+      "path": "$.fix",
+      "kind": "missing-pglite",
+      "rust": {
+        "argv": [
+          "gbrain",
+          "doctor",
+          "--json",
+          "--brain",
+          "host"
+        ],
+        "command": "gbrain doctor --json --brain host",
+        "consent": [],
+        "actor": "agent",
+        "next": "run",
+        "why": "Doctor reports what is missing or failing on the brain host.",
+        "requires_exclusive": false
+      }
+    },
+    {
+      "path": "$.docs_cmd",
+      "kind": "missing-pglite",
+      "rust": [
+        "gbrain",
+        "errors",
+        "unavailable"
+      ]
+    },
+    {
+      "path": "$.class",
+      "kind": "missing-pglite",
+      "rust": "unavailable"
+    },
+    {
+      "path": "$.retryable",
+      "kind": "missing-pglite",
+      "rust": false
+    },
+    {
+      "path": "$.contract_version",
+      "kind": "missing-pglite",
+      "rust": 1
+    },
+    {
+      "path": "$.facts",
+      "kind": "array-length",
+      "pglite": 1,
+      "rust": 0
+    },
+    {
+      "path": "$.total",
+      "kind": "value",
+      "pglite": 1,
+      "rust": 0
+    },
+    {
+      "path": "$.status",
+      "kind": "missing-pglite",
+      "rust": "no_results"
+    }
+  ],
+  "checks": [
+    "mcp get row 0",
+    "cli remember",
+    "cli recall"
+  ]
+}

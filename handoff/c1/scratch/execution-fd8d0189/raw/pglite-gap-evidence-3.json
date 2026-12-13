@@ -1,0 +1,146 @@
+{
+  "engine": "pglite",
+  "transport": "real-mcp-stdio",
+  "unique_fact": "C1 MCP distinct pglite 81a0382c-9d94-4429-822a-b2a4d902da9d",
+  "remember": {
+    "name": "mcp_remember_distinct",
+    "outcome": "ok",
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write is accepted and awaiting completion; it is not committed.\",\n  \"suggestion\": \"Use the same operation with the same arguments and request_id 90365682-8fdf-43cf-972b-faf19bcd0fee. Do not submit a new request_id for this write. Its fact goes to page notes/rivers; get_write_request reports when it is saved there. Poll get_write_request after 1000 ms (with applied: true, or gbrain write-request 90365682-8fdf-43cf-972b-faf19bcd0fee --applied --json, it also says whether search can find the write yet), or retry the same verb with identical arguments if receipt helpers are unavailable. Next: get_write_request {\\\"request_id\\\":\\\"90365682-8fdf-43cf-972b-faf19bcd0fee\\\"}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable\",\n  \"protocol_version\": 1,\n  \"write_request\": {\n    \"request_id\": \"90365682-8fdf-43cf-972b-faf19bcd0fee\",\n    \"state\": \"queued\",\n    \"retry_after_ms\": 1000,\n    \"created_at\": \"2026-12-13T09:52:46.355Z\",\n    \"updated_at\": \"2026-12-13T09:52:46.355Z\",\n    \"target\": {\n      \"slug\": \"notes/rivers\",\n      \"entity_slug\": \"notes/rivers\"\n    },\n    \"diagnostic\": {\n      \"age_ms\": 5009,\n      \"assessment\": \"pending\",\n      \"reason\": \"pending\",\n      \"next_action\": \"poll\"\n    }\n  },\n  \"write_error\": \"write_pending\",\n  \"fix\": {\n    \"mcp\": {\n      \"tool\": \"get_write_request\",\n      \"arguments\": {\n        \"request_id\": \"90365682-8fdf-43cf-972b-faf19bcd0fee\"\n      }\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"The write may still commit; its receipt says whether it did. Do not resubmit until the receipt is terminal.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"unavailable\"\n  ],\n  \"class\": \"unavailable\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "polls": [
+    {
+      "name": "get_write_request_1",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":6068,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:52.420Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":6}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_2",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":7088,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:53.439Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":7}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_3",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":8105,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:54.456Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":8}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_4",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":9124,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:55.476Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":9}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_5",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":10138,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:56.490Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":10}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_6",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:52.385Z\",\"diagnostic\":{\"age_ms\":11150,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:52:57.502Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":6,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":11}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_7",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"90365682-8fdf-43cf-972b-faf19bcd0fee\",\"state\":\"committed\",\"retry_after_ms\":null,\"revision\":\"0f5501cf-362e-4d92-8b3c-ba31668a6b6d\",\"outcome\":{\"id\":\"5\",\"status\":\"inserted\",\"revision\":\"0f5501cf-362e-4d92-8b3c-ba31668a6b6d\",\"entity_slug\":\"notes/rivers\",\"persistence\":{\"mode\":\"database\"},\"status_text\":\"remembered as fact #5\",\"valid_until\":null,\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"degraded_dedup\":true,\"embedding_state\":\"queued\",\"protocol_version\":1},\"persistence\":{\"mode\":\"database\"},\"created_at\":\"2026-12-13T09:52:46.355Z\",\"updated_at\":\"2026-12-13T09:52:58.551Z\",\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"notes/rivers\",\"effects\":[{\"kind\":\"embedding\",\"state\":\"queued\"}],\"applied\":{\"sequence\":7,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":7,\"requests_pending\":{\"count\":0,\"oldest_age_seconds\":null}},\"searchable_yet\":false,\"searchable\":\"keyword\",\"state\":\"pending_embedding\",\"page\":{\"slug\":\"notes/rivers\",\"chunks\":2,\"unembedded\":2},\"embedding_hold\":null,\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":2}}}"
+          }
+        ]
+      }
+    }
+  ],
+  "server_stderr": "[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve)\n[serve-sync] on-commit: default: not watched here: no local checkout path\nGBrain MCP server: graceful exit (stdin-end)\n",
+  "transport_errors": [],
+  "direct": {
+    "drain": {
+      "name": "runPersistenceEffects_before_observe",
+      "outcome": "ok",
+      "response": 0
+    },
+    "request_id": "90365682-8fdf-43cf-972b-faf19bcd0fee",
+    "typed_effects": {
+      "name": "readRequestEffects_typed",
+      "outcome": "ok",
+      "response": []
+    },
+    "vectors": {
+      "name": "getChunks_includeEmbedding",
+      "outcome": "ok",
+      "response": [
+        {
+          "chunk_id": 5,
+          "chunk_index": 0,
+          "embedding_is_array": false,
+          "embedding_is_typed_array": false,
+          "embedding_length": null,
+          "embedding_null": true
+        },
+        {
+          "chunk_id": 6,
+          "chunk_index": 1,
+          "embedding_is_array": false,
+          "embedding_is_typed_array": false,
+          "embedding_length": null,
+          "embedding_null": true
+        }
+      ]
+    },
+    "stale": {
+      "name": "countStaleChunks_typed",
+      "outcome": "ok",
+      "response": 2
+    }
+  }
+}

@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [194.01ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [217.86ms]
+(pass) world slot boundary retains named refusal for member widening [120.47ms]
+(pass) world slot boundary retains named refusal for private grants [102.17ms]
+(pass) world slot boundary retains named refusal for lineage [96.16ms]
+(pass) world slot change does not enable sibling world pools [84.10ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 37 expect() calls
+Ran 6 tests across 1 file. [3.04s]

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "cap_usd": null,
+  "spent_usd": 0,
+  "reserved": [],
+  "settled": [
+    {
+      "attempt": "c1-056-autoplan-owyder-20261213140614-a1",
+      "usd": "unknown",
+      "reserved_usd": 5,
+      "at": "2026-12-13T14:08:19.329Z",
+      "label": "eng/native"
+    }
+  ],
+  "released": []
+}

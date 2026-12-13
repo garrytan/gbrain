@@ -1,0 +1,109 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+83 |     memberSatisfied: await withCallerAccess({ identity: ALICE, hidePrivate: true, satisfiedRuleIds: [`${RULED}:r-ruled`] }, read(true)),
+84 |     memberPending: await withCallerAccess({ identity: ALICE, hidePrivate: true, satisfiedRuleIds: [`${RULED}:r-ruled`], folderCoverage: [{ source_id: RULED, prefix: 'notes/' }] }, read(true)),
+85 |   };
+86 |   const open = ['default:notes/open'];
+87 |   const member = ['default:notes/kept-alice', ...open];
+88 |   expect(answers).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "callerless": [
++     "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "member": [
+      "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "memberGranted": [
+      "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
+      "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "memberPending": [
+      "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "memberSatisfied": [
+      "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
+      "ruled84:notes/ruled",
+    ],
+    "stdioRecord": [
++     "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "stranger": [
++     "default:notes/kept-alice",
++     "default:notes/kept-charlie",
+      "default:notes/open",
++     "default:notes/secret",
++     "ruled84:notes/ruled",
+    ],
+    "unfiltered": [
+      "default:notes/kept-alice",
+      "default:notes/kept-charlie",
+      "default:notes/open",
+      "default:notes/secret",
+      "ruled84:notes/ruled",
+    ],
+  }
+
+- Expected  - 0
++ Received  + 22
+
+      at <anonymous> (/code/c1-alias-revert/test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:88:19)
+      at async checkRustArm (/code/c1-alias-revert/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/c1-alias-revert/test/engine-parity/harness.ts:426:19)
+(fail) aliasCanonicalRefs hides every page the caller may not read, with non-vacuous unfiltered rows [233.06ms]
+(pass) aliasCanonicalRefs lineage keeps its exact refusal and SQL visibility [135.78ms]
+117 | });
+118 | 
+119 | test('the Rust arm compares the caller case and refuses only lineage', () => {
+120 |   if (!rustArmRequested()) return;
+121 |   const tally = rustArmTally('test/engine-parity/c1-carry-caller-alias-canonicals.test.ts');
+122 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 1,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/c1-alias-revert/test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:122:90)
+(fail) the Rust arm compares the caller case and refuses only lineage [0.25ms]
+[postgres arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 9 expect() calls
+Ran 3 tests across 1 file. [5.52s]

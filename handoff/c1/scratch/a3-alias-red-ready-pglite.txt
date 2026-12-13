@@ -1,0 +1,43 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+  Setting up brain schema (v350)...
+27 |       if (typeof value !== 'function' || typeof prop !== 'string') return value;
+28 |       return (...args: unknown[]) => {
+29 |         const result = (value as (...a: unknown[]) => unknown).apply(engine, args);
+30 |         if (!(result instanceof Promise)) return result;
+31 |         return result.then(done => { reached.add(`${backend}:${prop}`); return done; }, (error: unknown) => {
+32 |           if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${prop}: typed refusal is a parity failure: ${(error as Error).message}`);
+                                                                                                         ^
+error: [rust] aliasCanonicalRefs: typed refusal is a parity failure: This brain's engine does not support aliasCanonicalRefs (excludePrivate for a caller whose member pages, grants or lineage widen the policy) yet (it needs the pages capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:32:101)
+(fail) aliasCanonicalRefs hides every page the caller may not read, with non-vacuous unfiltered rows [261.47ms]
+(pass) aliasCanonicalRefs lineage keeps its exact refusal and SQL visibility [150.39ms]
+117 | });
+118 | 
+119 | test('the Rust arm compares the caller case and refuses only lineage', () => {
+120 |   if (!rustArmRequested()) return;
+121 |   const tally = rustArmTally('test/engine-parity/c1-carry-caller-alias-canonicals.test.ts');
+122 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 1,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:122:90)
+(fail) the Rust arm compares the caller case and refuses only lineage [0.24ms]
+[pglite arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 8 expect() calls
+Ran 3 tests across 1 file. [2.59s]

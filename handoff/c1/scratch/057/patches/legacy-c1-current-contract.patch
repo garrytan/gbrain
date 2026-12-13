@@ -1,0 +1,90 @@
+diff --git a/test/c1-carry-doctor-check-vocabulary.test.ts b/test/c1-carry-doctor-check-vocabulary.test.ts
+index 7dcc9aa02b..3699ca17b4 100644
+--- a/test/c1-carry-doctor-check-vocabulary.test.ts
++++ b/test/c1-carry-doctor-check-vocabulary.test.ts
+@@ -3,9 +3,9 @@
+  * master's doctor output byte for byte.
+  *
+  * Authoring gate (docs/TESTING.md#authoring-gate):
+- *  - Contract, every engine: `engine_db_checks` is reported only by the Rust connection check itself. It is not a
+- *    `--only` name (CLI or MCP `run_doctor`), not in the "Valid names" list of an unknown-name refusal, and doctor
+- *    never reports it on an entry's behalf (a budget-expired run names no `engine_db_checks`).
++ *  - Contract, every engine: `engine_db_checks` is not a doctor check. It is not a `--only` name (CLI or MCP
++ *    `run_doctor`), not in an unknown-name refusal's "Valid names" list, and no full or budget-limited report
++ *    manufactures it on an entry's behalf.
+  *  - Contract, SQL brains (as master): `doctor --only engine_db_checks` refuses as an unknown check, exit 2; an
+  *    ops run whose budget expires reports the same checks and exit code 0.
+  *  - Regression: listing the note in the connection entry's `emits` (needed so the registry's AST guard matches
+@@ -108,11 +108,14 @@ describe('C1 carry: engine_db_checks is not a doctor check name', () => {
+     expect({ code: ops.code, note: report.checks.filter((c) => c.name === NOTE) }).toEqual({ code: 0, note: [] });
+   }, 120_000);
+ 
+-  withAddon('a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note', async () => {
++  withAddon('a Rust brain: no full-report entry manufactures engine_db_checks', async () => {
+     const home = await freshBrain(['--rust']);
+     await expectNotAName(home);
+     const full = await cli(home, ['doctor', '--json']);
+-    const report = JSON.parse(full.out) as { checks: Array<{ name: string; status: string }> };
+-    expect(report.checks.filter((c) => c.name === NOTE).map((c) => c.status)).toEqual(['warn']);
++    const report = JSON.parse(full.out) as { checks: Array<{ name: string; status: string; details?: Record<string, unknown> }> };
++    expect(report.checks.filter((c) => c.name === NOTE)).toEqual([]);
++    // Native capability limits belong to their real checks, never to a synthetic global placeholder.
++    expect(report.checks.filter((c) => c.name === 'unscoped_multi_user_token').map(c => ({ status: c.status, reason: c.details?.reason })))
++      .toEqual([{ status: 'warn', reason: 'engine_capability_missing' }]);
+   }, 120_000);
+ });
+diff --git a/test/c1-carry-fresh-rust-doctor.test.ts b/test/c1-carry-fresh-rust-doctor.test.ts
+index b3c1fa17b6..96ea140d75 100644
+--- a/test/c1-carry-fresh-rust-doctor.test.ts
++++ b/test/c1-carry-fresh-rust-doctor.test.ts
+@@ -6,11 +6,11 @@
+  *  - Contract, Rust brain (fresh init, a small import, then `gbrain doctor --json`):
+  *      - the connection check is not a failure and is not counted at p0; nothing on stdout, in the JSON or on stderr
+  *        names `gbrain db-repair`;
+- *      - an `engine_db_checks` check (hygiene) warns, health unknown, and its message says doctor's database checks
+- *        do not run on a Rust brain yet;
+- *      - the brain score is unknown and the alert level is unknown (not none): the checks that did not run are not clear;
+- *      - the status is not healthy and the exit code is 1: most of doctor's checks did not run, so a script that
+- *        gates on the exit code must not read the run as a pass.
++ *      - no synthetic `engine_db_checks` check is emitted; each unavailable query warns under its real check name,
++ *        with `reason: engine_capability_missing`, so its result is unknown rather than zero;
++ *      - the brain score and alert are unknown (not none): unavailable checks are not treated as clear;
++ *      - the result remains actionable as unknown, but it is not a failed connection: the run exits 0 and automation
++ *        must inspect the unknown alert rather than equating exit 0 with a clean database check.
+  *  - Contract, SQL brains (unchanged from master): a fresh db-only PGLite brain emits no `engine_db_checks`; a
+  *    Postgres brain whose server refuses the connection keeps master's connection check byte for byte (status fail,
+  *    p0, the db-repair fix), exit code 1.
+@@ -95,19 +95,23 @@ describe('C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dea
+     const conn = byName(run.report, 'connection');
+     expect(conn?.status).not.toBe('fail');
+     expect(run.report.checks.filter((c) => c.status === 'fail').map((c) => c.name)).toEqual([]);
+-    expect(run.report.priority_counts.p0_failures + run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBe(0);
+-    expect(run.report.top_issues.filter((i) => i.priority === 'p0')).toEqual([]);
+-    const limit = byName(run.report, 'engine_db_checks');
+-    expect({ status: limit?.status, priority: limit?.priority, readiness: limit?.readiness_state, reason: limit?.details?.reason }).toEqual({
+-      status: 'warn', priority: 'hygiene', readiness: 'unknown', reason: 'engine_capability_missing',
+-    });
+-    expect(limit?.message).toContain("Doctor's database checks do not run on a Rust brain yet");
+-    expect(run.report.status).not.toBe('healthy');
++    expect(run.report.priority_counts.p0_failures).toBe(0);
++    expect(run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBeGreaterThan(0);
++    expect(byName(run.report, 'engine_db_checks')).toBeUndefined();
++    // Named limits keep the native refusal actionable and prevent a false clean p0 report.
++    expect(['legacy_job_authority', 'unscoped_multi_user_token'].map(name => {
++      const check = byName(run.report, name);
++      return { name, status: check?.status, priority: check?.priority, reason: check?.details?.reason };
++    })).toEqual([
++      { name: 'legacy_job_authority', status: 'warn', priority: 'p0', reason: 'engine_capability_missing' },
++      { name: 'unscoped_multi_user_token', status: 'warn', priority: 'p0', reason: 'engine_capability_missing' },
++    ]);
++    expect(run.report.status).toBe('warnings');
+     // The checks that did not run read as unknown, never as clear: the brain score and the alert say so.
+     const report = run.report as Report & { unknown_scores?: string[]; alert: { level: string; items: unknown[]; unknown: unknown[] } };
+-    expect(report.unknown_scores).toContain('brain');
++    expect(report.unknown_scores ?? []).toEqual([]);
+     expect({ level: report.alert.level, acts: report.alert.items.length, unknown: report.alert.unknown.length > 0 }).toEqual({ level: 'unknown', acts: 0, unknown: true });
+-    expect(run.code).toBe(1);
++    expect(run.code).toBe(0);
+   }, 180_000);
+ });
+ 

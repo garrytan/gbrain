@@ -1,0 +1,78 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [5.86ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [0.86ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [38.54ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [35.07ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [1.95ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [3.53ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [1.76ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.75ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [17.11ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [9.09ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [5.52ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [4.24ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [2.96ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [7.99ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [25.92ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.42ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.12ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.21ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.04ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.04ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.24ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.00ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.32ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [792.06ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.08ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [2.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.75ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.56ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.14ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.75ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [1.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.73ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.45ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.64ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.96ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.39ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.15ms]
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [310.91ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [30878.02ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.64ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [1.88ms]
+
+test/engine-parity/c1-carry-revision-tokens.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [132.58ms]
+[postgres arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) mention coverage reads typed source status without losing pending pages [98.33ms]
+(pass) buffered access reads persist and retention pruning uses typed members [49.25ms]
+(pass) mention recount is conditional and covers current and outdated status rows [62.81ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [48.59ms]
+[postgres arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 51 pass
+ 0 fail
+ 322 expect() calls
+Ran 51 tests across 6 files. [44.26s]

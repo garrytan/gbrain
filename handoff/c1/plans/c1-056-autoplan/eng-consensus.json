@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "phase": "eng",
+  "native": {
+    "model": "gpt-unknown",
+    "findings": 4,
+    "by_severity": {
+      "Critical": 0,
+      "High": 1,
+      "Medium": 2,
+      "Low": 1,
+      "Informational": 0
+    }
+  },
+  "outside": null,
+  "confirmed": 0,
+  "unverified": 0,
+  "disagree": 0,
+  "new": 0,
+  "native_only": 4,
+  "rows": [],
+  "native_only_ids": [
+    "c1-056-autoplan-owyder-20261213140614-eng-native-1",
+    "c1-056-autoplan-owyder-20261213140614-eng-native-2",
+    "c1-056-autoplan-owyder-20261213140614-eng-native-3",
+    "c1-056-autoplan-owyder-20261213140614-eng-native-4"
+  ],
+  "coverage": "native_only"
+}

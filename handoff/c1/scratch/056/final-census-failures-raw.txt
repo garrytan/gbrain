@@ -1,0 +1,239 @@
+112 |     const home = await freshBrain(['--rust']);
+113 |     await expectNotAName(home);
+114 |     const full = await cli(home, ['doctor', '--json']);
+115 |     const report = JSON.parse(full.out) as { checks: Array<{ name: string; status: string }> };
+116 |     expect(report.checks.filter((c) => c.name === NOTE).map((c) => c.status)).toEqual(['warn']);
+                                                                                    ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "warn",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-doctor-check-vocabulary.test.ts:116:79)
+(fail) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note [3709.13ms]
+
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-doctor-check-vocabulary.test.ts:116:79)
+(fail) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note [3709.13ms]
+
+test/c1-carry-fresh-rust-doctor.test.ts:
+93 |       stdout: { dbRepair: false, unclassified: false }, stderr: { dbRepair: false, unclassified: false },
+94 |     });
+95 |     const conn = byName(run.report, 'connection');
+96 |     expect(conn?.status).not.toBe('fail');
+97 |     expect(run.report.checks.filter((c) => c.status === 'fail').map((c) => c.name)).toEqual([]);
+98 |     expect(run.report.priority_counts.p0_failures + run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBe(0);
+                                                                                                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 40
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-fresh-rust-doctor.test.ts:98:133)
+(fail) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a pass [2574.20ms]
+(pass) C1 carry: doctor on SQL brains is unchanged > a fresh db-only PGLite brain emits no engine_db_checks and its connection check passes [6410.30ms]
+
+48 |     test(`${root.fn}: ordered names + categories match the golden`, async () => {
+49 |       const registry = await expectNormalizerStable(() => extractDoctorRegistry(root.file, root.fn), REGISTRY);
+50 |       expect(registry.unresolved).toEqual([]);
+51 |       expect(registry.names.length).toBeGreaterThan(0);
+52 |       expect(registry.names.filter((n) => categoryOf(n) === 'uncategorized')).toEqual([]);
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "${name}",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/doctor-registry-golden.test.ts:52:79)
+(fail) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [482.94ms]
+(pass) doctor check registry golden (AST, master order) > doctorReportRemote: ordered names + categories match the golden [14.09ms]
+
+75 |       const emitted = (Array.isArray(golden) ? golden : golden.report?.checks ?? []).map((c) => c.name);
+76 |       expect({ f, missing: emitted.filter((n) => !names.includes(n)) }).toEqual({ f, missing: [] });
+                                                                             ^
+error: expect(received).toEqual(expected)
+
+  {
+    "f": "json-postgres-fresh.json",
+-   "missing": [],
++   "missing": [
++     "unscoped_multi_user_token",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/doctor-registry-golden.test.ts:76:73)
+(fail) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [20.12ms]
+
+
+80 |       }
+81 |       expect({ entry: e.entry, emits: e.emits }).toEqual({ entry: e.entry, emits: e.names });
+                                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "emits": [],
++   "emits": [
++     "unscoped_multi_user_token",
++   ],
+    "entry": "unscopedMultiUserTokenEntry",
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/doctor-registry.test.ts:81:50)
+(fail) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.36ms]
+(pass) doctor check registry contract > the runtime registry is the statically walked registry, in order [0.23ms]
+
+
+If you added a deliberate write, append the path to VALID_UNTIL_WRITE_ALLOWLIST in this test AND review the `auto-supersession.ts:4` invariant first.
+
+- []
++ [
++   {
++     "file": "src/core/engine-sql/part7b-74-d.ts",
++     "hits": [
++       "58: const rows = await send<{ id: number }>(raw, sqlFragment`UPDATE facts f SET expired_at=${p.expired_at}::timestamptz, valid_until=${p.valid_until}::timestamptz, superseded_by=${p.superseded_by}::bigint,",
++     ],
++   },
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/code/garrytan/gbrain/test/eval-contradictions/no-valid-until-write.test.ts:222:7)
+(fail) R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list [89.87ms]
+(pass) R8 — only reviewed temporal and user-retraction writers may write valid_until > VALID_UNTIL_WRITE_ALLOWLIST is non-empty (consolidate is on it) [0.07ms]
+
+         ) ranked
+         WHERE s.source_id = ranked.source_id
+           AND s.client_id = ranked.client_id
+           AND s.session_id = ranked.session_id
+           AND ranked.rn > $1`,[String(Math.max(1,Math.floor(n)))])}catch{}}var w2="local",NO=(e)=>`to_char(${e} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,TO=20,kO=1000;var DO={};Ke(DO,{DETECTED_PRINCIPAL:()=>IO,bankAsSpeaker:()=>vO,speakerOf:()=>$2});import{closeSync as jse,constants as Gse,existsSync as qse,fstatSync as Yse,openSync as Kse,readdirSync as k2,readFileSync as C2,readSync as zse,renameSync as L2,writeFileSync as I2}from"node:fs";import{basename as v2,dirname as D2,join as LO}from"node:path";function Nf(e,t){try{let n=JSON.parse(C2(LO(e,Qs(t)),"utf8"));return n?.version===1&&typeof n.principal==="string"&&P2.test(n.principal)&&(n.source==="env"||n.source==="detected")?n:null}catch{return null}}function M2(e,t,n,r){if(Nf(e,t))return;let i={version:1,principal:n.principal,source:n.source,harness:r,first_seen:new Date().toISOString()},s=LO(e,Qs(t)),o=`${s}.tmp-${process.pid}`;I2(o,JSON.stringify(i)+`
+- `,{mode:384}),L2(o,s)}function F2(e){let t=Nf(D2(e),Gn(v2(e)));return t?{principal:t.principal}:void... (2364 bytes truncated) ..._posture:c.visibility,...p?{plane_drift:!0}:{},...g?{off_unsynced:!0}:{}};return FO.set(e,m),m}catch(r){try{n?.onReadError?.(r)}catch{}let i=t?.memory?.auto_writeback!=null&&Kc(t.memory.auto_writeback).mode==="off";if(!n?.gate&&!i){let s=FO.get(e);if(s)return s}return{...V2,read_error:!0}}}function zc(e,t){if(e.read_error)return{action:"hold",reason:"writeback_gate_unreadable"};if(!e.mode_valid)return{action:"hold",reason:"writeback_mode_invalid"};if(e.plane_drift)return{action:"hold",reason:"writeback_plane_drift"};if(e.enabled)return{action:"extract",reason:"writeback_on"};if(e.raw_mode==="off"||t==="writeback")return{action:"retire",reason:"writeback_off"};if(e.off_unsynced)return{action:"hold",reason:"writeback_off_unsynced"};return{action:"extract",reason:"writeback_unset"}}function UO(e){let t=z2(e);return t.mode_valid&&t.raw_mode==="off"}var G2="memory.auto_writeback",q2="memory.auto_writeback_transient_ttl",Y2,Of="3d",V2,FO,roe,ioe,soe;var BO=S(()=>{PO();MO();Y2=Object.freeze(["off","salient","all"]);V2=Object.freeze({mode:"off",enabled:!1,mode_valid:!0,raw_mode:null,transient_ttl:Of,ttl_valid:!0,visibility:"world",visibility_explicit_private:!1,visibility_posture:"world"}),FO=new WeakMap;roe=Object.freeze(["writeback","compact","session_end"]);ioe=Object.freeze({writeback:"Stop-hook turn capture",compact:"compaction harvest",session_end:"SessionEnd transcripts"}),soe=Object.freeze(["long-running `gbrain serve` processes (compaction harvest; `gbrain sources writer status --json` consumer_version is a hint, not proof, because an idle old worker leaves no receipt)","cron or autopilot sweeps (SessionEnd transcripts and the compaction backstop)","any OpenClaw gateway hosting the gbrain context engine (compaction rungs 2 and 3)"])});import{createHash as X2}from"node:crypto";function kf(e){let t=[];if(e.startsWith(`[user]
++ `,{mode:384}),L2(o,s)}function F2(e){let t=Nf(D2(e),Gn(v2(e)));return t?{principal:t.principal}:void... (2364 bytes truncated) ..._posture:c.visibility,...p?{plane_drift:!0}:{},...g?{off_unsynced:!0}:{}};return FO.set(e,m),m}catch{let r=t?.memory?.auto_writeback!=null&&Kc(t.memory.auto_writeback).mode==="off";if(!n?.gate&&!r){let i=FO.get(e);if(i)return i}return{...V2,read_error:!0}}}function zc(e,t){if(e.read_error)return{action:"hold",reason:"writeback_gate_unreadable"};if(!e.mode_valid)return{action:"hold",reason:"writeback_mode_invalid"};if(e.plane_drift)return{action:"hold",reason:"writeback_plane_drift"};if(e.enabled)return{action:"extract",reason:"writeback_on"};if(e.raw_mode==="off"||t==="writeback")return{action:"retire",reason:"writeback_off"};if(e.off_unsynced)return{action:"hold",reason:"writeback_off_unsynced"};return{action:"extract",reason:"writeback_unset"}}function UO(e){let t=z2(e);return t.mode_valid&&t.raw_mode==="off"}var G2="memory.auto_writeback",q2="memory.auto_writeback_transient_ttl",Y2,Of="3d",V2,FO,roe,ioe,soe;var BO=S(()=>{PO();MO();Y2=Object.freeze(["off","salient","all"]);V2=Object.freeze({mode:"off",enabled:!1,mode_valid:!0,raw_mode:null,transient_ttl:Of,ttl_valid:!0,visibility:"world",visibility_explicit_private:!1,visibility_posture:"world"}),FO=new WeakMap;roe=Object.freeze(["writeback","compact","session_end"]);ioe=Object.freeze({writeback:"Stop-hook turn capture",compact:"compaction harvest",session_end:"SessionEnd transcripts"}),soe=Object.freeze(["long-running `gbrain serve` processes (compaction harvest; `gbrain sources writer status --json` consumer_version is a hint, not proof, because an idle old worker leaves no receipt)","cron or autopilot sweeps (SessionEnd transcripts and the compaction backstop)","any OpenClaw gateway hosting the gbrain context engine (compaction rungs 2 and 3)"])});import{createHash as X2}from"node:crypto";function kf(e){let t=[];if(e.startsWith(`[user]
+  `))t.push({at:0,role:"user"});else if(e.startsWith(`[assistant]
+  `))t.push({at:0,role:"assistant"});let n=`
+  
+  [user]
+  `,r=`
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/openclaw-context-engine-plugin-slim.test.ts:128:58)
+(fail) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [77.14ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > loads and executes full context-engine lifecycle from an isolated temp capture dir under Node [108.06ms]
+
+
+  {
+-   "stale": [],
+-   "undecided": [],
++   "stale": [
++     "src/core/cycle/synthesize-postprocess.ts",
++   ],
++   "undecided": [
++     "src/core/engine-sql/part7b-76.ts: 1 list(s) without 'deferred' (recorded: 0)",
++     "src/core/engine-sql/part7b-7375-text.ts: 2 list(s) without 'deferred' (recorded: 0)",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 7
+
+      at <anonymous> (/code/garrytan/gbrain/test/refresh-barrier-state-audit.test.ts:86:32)
+(fail) every open-state list of write requests either names deferred or is a recorded decision [93.65ms]
+
+
+196 |       `Unreleased changelog.d fragments name gbrain commands that do not resolve:\n${violations.join('\n')}\n` +
+197 |       `Fix the command text (or, if the command should exist, wire it).`,
+198 |     ).toEqual([]);
+            ^
+error: Unreleased changelog.d fragments name gbrain commands that do not resolve:
+changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap
+Fix the command text (or, if the command should exist, wire it).
+
+- []
++ [
++   "changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/remediation-command-resolution.test.ts:198:7)
+(fail) #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [0.99ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > src strings: every `gbrain <verb> --flag` uses a real verb + registered flags [231.23ms]
+
+(pass) schema-catalog-lines-v1 normalizer > a duplicate object key is an error, not a silent overwrite [0.13ms]
+
+test/schema-error-write-paths.test.ts:
+(pass) rename write paths rethrow an unrelated schema error (1.1) > recordRenameAlias: a missing column on slug_aliases throws; a missing slug_aliases table is skipped [0.35ms]
+32 |     await expect(recordRenameAlias(tx(missingTable('zz_other')), 'default', 'old', 'new')).rejects.toThrow('zz_other');
+33 |     await expect(recordRenameAlias(tx(missingTable('slug_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+34 |   });
+35 | 
+36 |   test('moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped', async () => {
+37 |     await expect(moveSlugBindings(tx(unrelatedColumn('facts')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+                                                                                                       ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "zz_unrelated"
+Received message: "tx.listRekeyLosers is not a function. (In 'tx.listRekeyLosers(sourceId, move)', 'tx.listRekeyLosers' is undefined)"
+
+      at <anonymous> (/code/garrytan/gbrain/test/schema-error-write-paths.test.ts:37:99)
+(fail) rename write paths rethrow an unrelated schema error (1.1) > moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped [0.37ms]
+(pass) alias resolution rethrows an unrelated schema error (1.1) > a missing column under slug_aliases throws; a missing slug_aliases table reads as no alias [0.20ms]
+
++   rerun: bun test test/test-reads-source-smell.test.ts
++   docs: docs/TESTING.md#source-reads-in-tests"
++ ,
++   
++ "test-reads-source: test/c1-doctor-git-evidence.test.ts:87 reads src/ text without a tagged justification.
++   count: expected at most 0 unjustified read site(s) in this file, found 1.
++   reason: a source-text assertion pins spelling, not behavior.
++   remedy: assert runtime behavior instead, or add // test-reads-source-ok[<category>]: <why> on the read or within the 3 lines above.
++   rerun: bun test test/test-reads-source-smell.test.ts
++   docs: docs/TESTING.md#source-reads-in-tests"
++ ,
++ ]
+
+- Expected  - 1
++ Received  + 26
+
+      at <anonymous> (/code/garrytan/gbrain/test/test-reads-source-smell.test.ts:277:53)
+(fail) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.19ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > the ratchet only shrinks (stale counts must be lowered) [0.03ms]
+
+    "src/core/repair/open-facts.ts": 2,
++   "src/core/repair/redacted-facts.ts": 1,
+    "src/core/repair/rename-identity.ts": 5,
+    "src/core/repair/secret-spans.ts": 11,
+    "src/core/repair/segmented-tiling.ts": 1,
+    "src/core/repair/slug-spelling.ts": 1,
++   "src/core/repair/unwithdrawn-facts.ts": 1,
+    "src/core/repair/url-clone-fences.ts": 1,
+    "src/core/repair/visibility.ts": 2,
+    "src/core/schema-pack/page-to-alias.ts": 1,
+    "src/core/schema-pack/page-to-link.ts": 1,
+    "src/core/schema-pack/retype.ts": 1,
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/write-attribution-legacy.test.ts:205:8)
+(fail) write attribution inventory > every direct writer is either attributed or listed as unattributed until Foundations 2 [250.29ms]
+

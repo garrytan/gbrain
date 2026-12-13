@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+(pass) mention coverage reads typed source status without losing pending pages [140.77ms]
+(pass) buffered access reads persist and retention pruning uses typed members [76.72ms]
+[pglite arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 2 filtered out
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [2.38s]

@@ -1,0 +1,51 @@
+**Decision needed:** approve the plan "C1 remaining typed boundaries". Reply **c1-048-autoplan-6738: do it** to take every recommendation (recommended), or name an option from the lettered list.
+3 lettered choices below; do it takes the recommendation for each. Nothing is built until you answer.
+
+### Your words this plan follows
+
+- EMBER-c1-048: “Carry order (this replaces your A): 1. Fresh-init 0.53.0 first. First compare: run fresh init --pglite --db-only on carry and on master.” (not found in your recorded replies) → no line yet: asked below
+- EMBER-c1-048: “The fix is to make 0.53.0 succeed on Rust: test first (a fresh init --rust records 0.53.0 complete), then the typed fix. Also file a test-first master issue for the silent exit 0. Reference it only.” (not found in your recorded replies) → no line yet: asked below
+- EMBER-c1-048: “MCP recall: the listSlotRows facts read, test-first. MCP recall must match CLI recall, which already passes on Rust.” (not found in your recorded replies) → no line yet: asked below
+- EMBER-c1-048: “Mask only generated ids and timestamps. Any other difference is a finding with a test.” (not found in your recorded replies) → no line yet: asked below
+- EMBER-c1-048: “Port those typed members on carry, test-first, with no guard lift.” (not found in your recorded replies) → no line yet: asked below
+- EMBER-c1-048: “Embed sweep (executeRaw): it is not a C1 verb, because import embeds. Make it a README named-limit row unless the fix is about 30 lines or fewer.” (not found in your recorded replies) → no line yet: asked below
+
+A reviewer who wants to change one of these needs your answer. Anything else in the plan was written by the planning agent, so a reviewer's change to it is recommended below.
+
+### ELI5
+
+A new Rust brain can store notes and embeddings, but some setup and read operations still ask for SQL. We will replace only those reads that the existing typed engine can answer exactly. PGLite and Postgres will keep their original SQL text. A fresh empty database-only brain needs no shared-skill repository work. Its setup migration must record its real source incarnation and finish. MCP recall must return the same readable facts as CLI recall without exposing private facts. Output comparison will mask only generated IDs and timestamps. Search guards stay in place until the separate search PR lands. Journal and queue keep their assigned work. Every fix gets a failing test first, followed by named tests on all three arms.
+
+### Before → after
+
+Fresh Rust migration 0.53.0 currently refuses executeRaw/raw_sql at shared-skills/migration.ts:110. An empty database-only brain will complete its inventory using typed source reads with the real incarnation. MCP recall's listSlotRows world-floor refusal will gain an equivalent typed facts policy only where tested. Comparisons will identify exact JSON paths instead of broad regex masks.
+
+### Why it matters
+
+The approved C1 goal requires real fresh init, import with embeddings, search, query, get, remember and recall across CLI and MCP. This work removes the carry-owned stops without lifting safety guards or absorbing another lane.
+
+### What caused this work
+
+The accepted evidence-only stack fd8d01899e exposed remaining SQL reads. EMBER-c1-048 sets the implementation order and explicitly authorizes test-first typed fixes. Fresh PGLite init succeeds on carry bbda503ef3 and master 1e32a91166. Both also return exit 0 on a deliberately failed setup migration, so issue 11697 owns exit semantics; carry does not change them. Carry alone additionally stops at queue-owned migration 0.11.0 jobs smoke; do not copy or merge queue work.
+
+### Big decisions
+
+No unresolved product choice. Preserve raw SQL statement bytes and all source/privacy boundaries. Do not modify Rust source. Stop for a decision before about 5K source lines or if migration 0.53.0 requires shared-skills host work a database-only brain cannot do. No PR, merge, rebase, reset, amend, stash or force push. The evidence-only stack remains unchanged.
+
+### What we need from you
+
+- A: High: Separate source reads can bind a stale checkout to a new incarnation. We could: 1) apply the fix to the plan: Use list IDs only. Take path, incarnation and archive state together from readSourceState. Test recreation, disappearance and failed reads before any success checkpoint.; 2) carry it into the build as a blocking task (no plan change). Recommendation: apply the fix to the plan: Use list IDs only. Take path, incarnation and archive state together from readSourceState. Test recreation, disappearance and failed reads before any success checkpoint. (changes the plan). A1 to take recommendation.
+- B: High: Removing the shared world-only refusal would enable untested pool reads. We could: 1) apply the fix to the plan: Limit support to listSlotRows and representable caller visibility. Test a sibling refusal, explicit empty scope, grant widening and lineage refusal alongside positive MCP results.; 2) carry it into the build as a blocking task (no plan change). Recommendation: apply the fix to the plan: Limit support to listSlotRows and representable caller visibility. Test a sibling refusal, explicit empty scope, grant widening and lineage refusal alongside positive MCP results. (changes the plan). B1 to take recommendation.
+- C: Approve the plan "C1 remaining typed boundaries". We could: 1) approve, with the plan changes marked above; 2) approve the plan as reviewed; 3) interrogate (ask questions; stays pending); 4) rerun every phase on the current plan, Eng last; 5) reject. Recommendation: approve, with the plan changes marked above. C1 to take recommendation.
+
+**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option (for example "A2") takes that option instead. Anything else, say it in words: a change that alters the plan reopens its review before anything is built.
+
+Reply: **c1-048-autoplan-6738: do it**, or name options such as **c1-048-autoplan-6738: A2**. The choice id c1-048-autoplan-6738 ties your reply to this ask, so it cannot answer a different one.
+
+### Cost
+
+Cost so far: spent 0.00, worst case 5.00 (cap 20.00, headroom 15.00, 1 host attempt(s) unknown and counted at reservation; 1 reviewer attempt(s)). Taking every recommendation reopens nothing: no further spend.
+
+---
+
+_For the relaying agent, not the person:_ run c1-048-autoplan-agtpob-20261213100425, gate_rev=1, rec_hash=281e81be5de0; rec resolves to d1a d2a p1b; "do it" answers as rec; letters: A1=d1a A2=d1b B1=d2a B2=d2b C1=p1b C2=p1a C3=p1c C4=p1d C5=p1e; a named option answers as `--reply "rec except <token>"` (A2 = rec except d1b); plan /code/.plans/c1-048-autoplan/plan-active.md (sha256 6ad08f89b58e); choice_id=c1-048-autoplan-6738: pass the person's pasted line (`c1-048-autoplan-6738: do it`, `c1-048-autoplan-6738: A2`) to --reply as written, and answer refuses a line for another ask (CHOICE_ID_MISMATCH). Answer with `gstack-autoplan answer --out /code/.plans/c1-048-autoplan --gate-rev 1 --reply rec --rec-hash 281e81be5de0 --by agent:<id> --owner-reply "<their exact words>"`, then `gstack-approvals import --autoplan /code/.plans/c1-048-autoplan --by <name>`.

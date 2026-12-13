@@ -1,0 +1,1 @@
+[{"step": "init", "command": ["init", "--rust", "--no-embedding", "--non-interactive", "--json"], "rc": 0, "timeout": false, "stdout_bytes": 7946, "stderr_bytes": 578}, {"step": "doctor", "command": ["doctor", "--json"], "rc": 0, "timeout": false, "stdout_bytes": 185807, "stderr_bytes": 559}]

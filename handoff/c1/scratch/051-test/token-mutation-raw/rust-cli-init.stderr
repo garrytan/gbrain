@@ -1,0 +1,5 @@
+Detected OPENAI_API_KEY env var. Using openai:gpt-6-luna for expansion.
+Detected OPENAI_API_KEY env var. Chat + fact extraction will use openai:gpt-6.2-sol (key-aware default; nothing written to config).
+  Reranker: disabled (no VOYAGE_API_KEY — enable later: export VOYAGE_API_KEY=… && gbrain config set search.reranker.enabled true)
+{"phase":"search_mode_picker","mode":"tokenmax","reason":"A chat key is configured — tokenmax gives the widest retrieval; pick conservative or balanced if cost-sensitive.","auto":true,"source":"auto"}
+[init] Migrations: 14 recorded as not needed on a new brain; init ran the 5 setup migration(s) (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0) and one failed (migration_failed); 0 still pending (). Finish setup: gbrain apply-migrations --yes --no-autopilot-install

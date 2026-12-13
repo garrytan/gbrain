@@ -1,0 +1,51 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slot-ends-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: read-time slot ends on a failed slot read > a database error from listSlotRows leaves the rows as stored; a capability refusal reaches the caller [1.13ms]
+(pass) engine parity: read-time slot ends on a failed slot read > recall and the recall op show an employer a later one ended as ended, as before the refusal was let through [265.59ms]
+[pglite arm] test/engine-parity/slot-ends-refusal.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-ends-refusal.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/slot-windows.test.ts:
+  Setting up brain schema (v350)...
+(pass) slot windows end a shown slotted fact at the next value, read across the bare-basename key of its page [183.25ms]
+(pass) slot windows leave the bare-basename fact apart when another name-key page claims that basename [126.16ms]
+[pglite arm] test/engine-parity/slot-windows.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-windows.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [149.07ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [177.04ms]
+(pass) world slot boundary retains named refusal for member widening [93.42ms]
+(pass) world slot boundary retains named refusal for private grants [92.74ms]
+(pass) world slot boundary retains named refusal for lineage [96.38ms]
+(pass) world slot change does not enable sibling world pools [82.74ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/slot-ends.test.ts:
+  Setting up brain schema (v350)...
+(pass) recall shows a slotted fact closed at the next distinct slotted value [155.39ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [120.25ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [118.58ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [90.48ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [100.35ms]
+(pass) an active-only slot reader drops the stints that were already ended [98.13ms]
+(pass) a private unslotted change still closes a stint for the owner [98.74ms]
+(pass) a private unslotted change does not close a stint for a remote reader [123.92ms]
+[pglite arm] test/engine-parity/slot-ends.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/slot-ends.test.ts: 7 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/fact-pool-pairs-direct.test.ts:
+  Setting up brain schema (v350)...
+(pass) fact pool key reads distinguish backed and unbacked entity slugs [138.22ms]
+(pass) fact embedding metadata reports the current configured column type [65.11ms]
+[pglite arm] test/engine-parity/fact-pool-pairs-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/fact-pool-pairs-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 20 pass
+ 0 fail
+ 137 expect() calls
+Ran 20 tests across 5 files. [10.31s]

@@ -1,0 +1,47 @@
+{
+  "head": "16960f75734f24195749ce864f87d55f2884d991",
+  "registry_entries": 192,
+  "refusing_entries": 117,
+  "propagated_entries": 12,
+  "returned_refusing_entries": 105,
+  "all_ok_mask_entries": [
+    "skill_conformance",
+    "memorable_relay_health",
+    "cross_modal_modality_backfill",
+    "unattended_maintenance",
+    "image_assets",
+    "local_edit_adoptions"
+  ],
+  "proxy_events": 210,
+  "observed_guard_occurrences": 3,
+  "observed_refusal_occurrences_both_channels": 213,
+  "first_application_callsites": 185,
+  "callsite_categories": {
+    "B": 68,
+    "A": 83,
+    "C": 14,
+    "D": 20
+  },
+  "event_categories": {
+    "B": 79,
+    "A": 94,
+    "C": 14,
+    "D": 23
+  },
+  "entries_by_declared_tier": {
+    "standard": 178,
+    "quick": 4,
+    "ops": 9,
+    "deep": 1
+  },
+  "refusing_entries_by_declared_tier": {
+    "standard": 106,
+    "quick": 3,
+    "ops": 8
+  },
+  "sync_preserving_payloads_identical": true,
+  "coverage_exact": true,
+  "final_head_verified": "16960f75734f24195749ce864f87d55f2884d991",
+  "final_git_status_porcelain": "",
+  "worktree_and_index_clean": true
+}

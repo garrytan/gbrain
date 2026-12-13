@@ -1,0 +1,452 @@
+{
+  "policy": "Raw bytes are authoritative. Normalized equality excludes only fields listed per artifact; time, IDs, paths and local ports never count as byte identity.",
+  "artifacts": [
+    {
+      "file": "pglite-cli-embed.envelope.json",
+      "raw_sha256": "d0bb6ff9e17209c071007a9138187dad7d907863492fcb0b4c1470c70b7d26cc",
+      "normalized_sha256": "bdf834374b97a9fa93710fa2cc3afd7f46b55e3cb13ef4926c5f81d7eae429ed",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-embed.stderr",
+      "raw_sha256": "eb797e5b4be9370562d63f8f658f751697aa984a1237bf51724a0084ab8a36fb",
+      "normalized_sha256": "eb797e5b4be9370562d63f8f658f751697aa984a1237bf51724a0084ab8a36fb",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-embed.stdout",
+      "raw_sha256": "af1f23a0434d356e27bc9765a25758ac741a1ccd5f897435bddf34cbca6004a2",
+      "normalized_sha256": "f4d8aad9597872b67fca490ac0b69b5941ef62484b708819ebf342e5579e182a",
+      "masked": [
+        "ISO instant"
+      ]
+    },
+    {
+      "file": "pglite-cli-get.envelope.json",
+      "raw_sha256": "bf83ec938db178f7b35d950c13af00c9252cb24b2c17e0bbab69d221b5d22e3e",
+      "normalized_sha256": "dad77c81be671c458a14a14cecb6a1ef475bb2cfadac821164f45817a7a09054",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-get.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-get.stdout",
+      "raw_sha256": "f598ccfd3a3f3aec648345cafebc10c42096857a25275ed98ae2c525b19a22b2",
+      "normalized_sha256": "93ccbab1e3028a6c6c4f045f12830cb387c0ce93076b5ad2c4c46ac4a6f6d0d4",
+      "masked": [
+        "uuid/request id/brain id",
+        "ISO instant",
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-import.envelope.json",
+      "raw_sha256": "1777e264ab864918c0dd7acf0a932239eccb0be0893ec66149f11654692d9862",
+      "normalized_sha256": "eb8dbeb43f61ce7346725daf928bbddc90005848c064aaa1ba5fcdfd295d978a",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-import.stderr",
+      "raw_sha256": "0f4ff629393be480a5cb4eccb698a71d7205d31abb13a2987535435d7662a5bd",
+      "normalized_sha256": "2698c3aa0d362bc9d3bbd3bb9e0a277cdd571f9bfe7cf45b91bc39b5a88700fb",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-import.stdout",
+      "raw_sha256": "b1234bcf9f8e3fa35beb13289debb681aacc8775cdc81d614677e53ffd15859b",
+      "normalized_sha256": "b1234bcf9f8e3fa35beb13289debb681aacc8775cdc81d614677e53ffd15859b",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-init.envelope.json",
+      "raw_sha256": "792eea823f8811c12eb25e19be30c7e3dd5d663976a49d409ca4c0683962e559",
+      "normalized_sha256": "bab5d844b112d0c841340ba26e30b899e400856683cd170d40b42dc798477291",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-init.stderr",
+      "raw_sha256": "4e7a35f6c3132913943e44b12c0c46e8ccd917fd9fac5f0cdc8210014a47cf15",
+      "normalized_sha256": "4e7a35f6c3132913943e44b12c0c46e8ccd917fd9fac5f0cdc8210014a47cf15",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-init.stdout",
+      "raw_sha256": "7bcc6e3ef3b9fd2132c70d715f30eaabb3567c56ef87c046f14acd84d2094f19",
+      "normalized_sha256": "be0ca1f74e8c1c2bd469d2df46e88ecf53bf82ca6de791109307cfeae62b72e9",
+      "masked": [
+        "uuid/request id/brain id",
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-query.envelope.json",
+      "raw_sha256": "722cc337810c60b2c04ea666400c3fd6542afc154ff76f2bdb6d32034c976265",
+      "normalized_sha256": "8be07adfbef2daa5732e509e66ca45bf404ca8f00ada34342f1ea8eaa6841a49",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-query.stderr",
+      "raw_sha256": "9c5b37076012b251f645bf3da6f8c80a11807e08cf097f71bd7ac60df645bcf6",
+      "normalized_sha256": "9c5b37076012b251f645bf3da6f8c80a11807e08cf097f71bd7ac60df645bcf6",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-query.stdout",
+      "raw_sha256": "c2eba582268685b1f0ff7c96643a36caf31b34554ea0889fecfb95784528ef30",
+      "normalized_sha256": "c2eba582268685b1f0ff7c96643a36caf31b34554ea0889fecfb95784528ef30",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-recall.envelope.json",
+      "raw_sha256": "05fc17697fc2b0b9846c153b6bccdaeea8e9695a07af8aa4dc7d2e40f289cca4",
+      "normalized_sha256": "c0d46cda05174da4056cf2690b3053e4c32b82191ab995ce5ac6f7673a435b30",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-recall.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-recall.stdout",
+      "raw_sha256": "73e3d781f6d2c5bb440082d44ec85265f906f06aa1aecb25f38d4ee0493a5092",
+      "normalized_sha256": "66a911bbed5baec5703ec44efb9b748ae0f69ab14f632fb8e0db2a0d933d155a",
+      "masked": [
+        "ISO instant"
+      ]
+    },
+    {
+      "file": "pglite-cli-remember.envelope.json",
+      "raw_sha256": "6a5e7f1538749d4fb51f7325b6f551867354e76f30d7305fbfdaf2426647d6aa",
+      "normalized_sha256": "2718e5beaa45b13a5906f5df7a5f828a0dc7207c08828d61e22984c21740c43d",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-remember.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-remember.stdout",
+      "raw_sha256": "6e563f83eb60851dec3922198cfd8e9e07f941372eab63ded210cd9e24b4eb9b",
+      "normalized_sha256": "ce9aac2bfeabce1ee29e31af17a29520417b8c0d9d7a90c5c2cde700ac2c105d",
+      "masked": [
+        "uuid/request id/brain id",
+        "ISO instant"
+      ]
+    },
+    {
+      "file": "pglite-cli-search.envelope.json",
+      "raw_sha256": "b764d904d2afaa928a74578eae7fffedea2871bbaa8b73c244525d7e92cba611",
+      "normalized_sha256": "d2934090374e95cf5255867775157ab74bd4b608210d4e8ddc698a0247d3379b",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-cli-search.stderr",
+      "raw_sha256": "3477de5b88e4ea1aa30e84a349fcc97522de5255073590dbcc0d93bacf7557f6",
+      "normalized_sha256": "3477de5b88e4ea1aa30e84a349fcc97522de5255073590dbcc0d93bacf7557f6",
+      "masked": []
+    },
+    {
+      "file": "pglite-cli-search.stdout",
+      "raw_sha256": "69c698ec2def5f600a3bb66aebe5bbcaa08e2a49aca4198b60d273252621f57c",
+      "normalized_sha256": "69c698ec2def5f600a3bb66aebe5bbcaa08e2a49aca4198b60d273252621f57c",
+      "masked": []
+    },
+    {
+      "file": "pglite-effects.envelope.json",
+      "raw_sha256": "91818871c4ccaf599018667f81421608afa8450f3d5364da1a3cf2e122f032f6",
+      "normalized_sha256": "2c2689e086c61c6a0a6a433c404245a232e517f62f9dae3c7c57e4d4e015fcd2",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-effects.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-effects.stdout",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-mcp-launch.envelope.json",
+      "raw_sha256": "f7badfd83993bc27b319b9dd27512dc1a06e0ab73a366e2631cbae65232c9bef",
+      "normalized_sha256": "69c885adf04b901503e33d977dc8839faeb8bdd76ceb29e6baf6a283bf92ce5d",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "pglite-mcp-launch.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-mcp-launch.stdout",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "pglite-mcp-stdio.json",
+      "raw_sha256": "4cb2e01860ef9a109ec378df1635213b5b2a8988844769fa47d18d899e534061",
+      "normalized_sha256": "1b81976f4b5aee1fdf491132c90f06cd9f228cbb65abef0145cec95f07c0265c",
+      "masked": [
+        "uuid/request id/brain id",
+        "ISO instant"
+      ]
+    },
+    {
+      "file": "pglite-postcommit-effects.json",
+      "raw_sha256": "96026aa12de1e806d5d6ab37a3307fd5939ebf34054b03dcfc88da90d275ab62",
+      "normalized_sha256": "89103214e4d8629cb202d15034386d9c9c897fffed719bf786a3025f61d3d5b8",
+      "masked": [
+        "uuid/request id/brain id",
+        "ISO instant"
+      ]
+    },
+    {
+      "file": "rust-cli-embed.envelope.json",
+      "raw_sha256": "7b718a16c08ef2e0ecee78f03b74eb3b7c61420753ab1557cf906934715999bd",
+      "normalized_sha256": "87ae97fb212768714355628288a02f390ad35061c21d78633e6d5f827fb81185",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-embed.stderr",
+      "raw_sha256": "a0a67795e1694d60370fcd9f89116ed374358d76ed116262b50c747c65b56728",
+      "normalized_sha256": "a0a67795e1694d60370fcd9f89116ed374358d76ed116262b50c747c65b56728",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-embed.stdout",
+      "raw_sha256": "82ec40fca61436c0da84c6433ae43a4e3ce9de954a3e406a5bac9000a104bfde",
+      "normalized_sha256": "82ec40fca61436c0da84c6433ae43a4e3ce9de954a3e406a5bac9000a104bfde",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-get.envelope.json",
+      "raw_sha256": "bd5102e58c6b955b5384df5d5e5cd677fef5593735859aa82ce7b792bcd8448b",
+      "normalized_sha256": "1220a1d09cf7c21d07e163b8ac37021ad40189e3233011a56fa31ec23c0175f0",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-get.stderr",
+      "raw_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "normalized_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-get.stdout",
+      "raw_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "normalized_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-import.envelope.json",
+      "raw_sha256": "5feab1edf7ece3207bb8b91f50f530f1deee127e0870818878dd7c8d23863d70",
+      "normalized_sha256": "237a2340d1993b46e6a37d0729644465ab24e9d8bfca05f74f2e555d445108f0",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-import.stderr",
+      "raw_sha256": "e5e330d7d7297d1f48eb673c38f4276621ce301fb5934a0ba174e6c212acd03a",
+      "normalized_sha256": "394124ec39790d24740379b73373e66140350f7b9a11d87f3ae7e323189af9c7",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-import.stdout",
+      "raw_sha256": "abebf7624704a5e102d9ec91898731624ba769380eddc96e8cf8307fcaadb25c",
+      "normalized_sha256": "abebf7624704a5e102d9ec91898731624ba769380eddc96e8cf8307fcaadb25c",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-init.envelope.json",
+      "raw_sha256": "b978af0cb51659d2c958d9351d064afc619aa8b93d2d0e5daad8f7de9e392d63",
+      "normalized_sha256": "01b7a571c38b25fb5d8bbf932516f7842a0ca0df9db5f735d23b74d2c177929a",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-init.stderr",
+      "raw_sha256": "a9f210b3f1161d9e033f9ae8c00f47d5ed5c48b70f71a8ebc59bfa3de4d5b9de",
+      "normalized_sha256": "a9f210b3f1161d9e033f9ae8c00f47d5ed5c48b70f71a8ebc59bfa3de4d5b9de",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-init.stdout",
+      "raw_sha256": "0d999febce047ff9f475bcb12c1bcbf95d223d8388243fb0cbb1a8c0abea0c4c",
+      "normalized_sha256": "712625f00370e72bfba3253838582cb0f57a4f70f0ca5a8025296f0d744edb5e",
+      "masked": [
+        "uuid/request id/brain id",
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-query.envelope.json",
+      "raw_sha256": "04a781f0048361bfa96df22d2a8b4576fd9071f82c49e4105e5133f6faddd911",
+      "normalized_sha256": "ea25149627558c2b9f89aa6944a15da1721e63e8f98d5f4b3aac8e46614eefe6",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-query.stderr",
+      "raw_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "normalized_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-query.stdout",
+      "raw_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "normalized_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-recall.envelope.json",
+      "raw_sha256": "c259186f27ba3d7aeece43fd3fb1fdea112ac84072158e17f6f7d7d0ad9cefec",
+      "normalized_sha256": "ccbcaddd235bf9a3b25582409595d82a8d3822f680cdbe4810103c93e7c52868",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-recall.stderr",
+      "raw_sha256": "a08a953b525410f22ab40887ac05d6dec8f7cb6b78883b9b236013503b13ff00",
+      "normalized_sha256": "a08a953b525410f22ab40887ac05d6dec8f7cb6b78883b9b236013503b13ff00",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-recall.stdout",
+      "raw_sha256": "b85ca4d2ebc371476c38486dc5e29d6185040591ee9a51e14507fb51f1a2106f",
+      "normalized_sha256": "b85ca4d2ebc371476c38486dc5e29d6185040591ee9a51e14507fb51f1a2106f",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-remember.envelope.json",
+      "raw_sha256": "5a50132d1ad260178bdbd08d276f90beb6ff4a9e6e77c39dd51734dd50fd6087",
+      "normalized_sha256": "a9da8d7546d9dd1af60737f82fc9545a4b75cf3f79c011e42c0cec0ee9810cbd",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-remember.stderr",
+      "raw_sha256": "fea587e2fe223dbc419ac4c702d5fb8beb9ef50d4dfb56f552cde9b4e788fde8",
+      "normalized_sha256": "fea587e2fe223dbc419ac4c702d5fb8beb9ef50d4dfb56f552cde9b4e788fde8",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-remember.stdout",
+      "raw_sha256": "2023f1043231df5ede58c69f92d4a5f7a67767e745b5a177d06e70de57c4cedb",
+      "normalized_sha256": "2023f1043231df5ede58c69f92d4a5f7a67767e745b5a177d06e70de57c4cedb",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-search.envelope.json",
+      "raw_sha256": "0ab09a24de77c18d13cb3075b18f0f2844406b0d84f44989fecef9298dc21b1c",
+      "normalized_sha256": "ce5535cdbfba687ba9aa1f5cea193c203f285a6dbe71817eba8e7413d6ab8588",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-cli-search.stderr",
+      "raw_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "normalized_sha256": "01b90e1e027f36b4c21bb22bc4ab3aa1bd6e1b96e84b70509f78f6d924daa970",
+      "masked": []
+    },
+    {
+      "file": "rust-cli-search.stdout",
+      "raw_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "normalized_sha256": "ed3673ef891d17207ac84dcb0f1cbf14ba333258a2d4908caa22f170e9da5df5",
+      "masked": []
+    },
+    {
+      "file": "rust-effects.envelope.json",
+      "raw_sha256": "2bd6b42d62e3bb9910a003cd972c1dbd75a39917acf5aab79ab88a6ab6cf1186",
+      "normalized_sha256": "ba0822f42fa01ecb84632a836e10b830d55b35b362a54f498ebfd2b16cca09be",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-effects.stderr",
+      "raw_sha256": "d11eecb8f6f7fea4ca3d79a7ea31cdc7cec332d0c14e9d6549e9cf434cdbb46f",
+      "normalized_sha256": "d11eecb8f6f7fea4ca3d79a7ea31cdc7cec332d0c14e9d6549e9cf434cdbb46f",
+      "masked": []
+    },
+    {
+      "file": "rust-effects.stdout",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "rust-mcp-launch.envelope.json",
+      "raw_sha256": "8ddd2d9cbbcfbc0b9e0c4ef18dd3ed895ec03d6fdffade704bbbefedef0146f0",
+      "normalized_sha256": "31f34e10ea0e24b7ed58f27fbf61bc171a156ae969ebd477797ff7ca073f3ed9",
+      "masked": [
+        "temp run path"
+      ]
+    },
+    {
+      "file": "rust-mcp-launch.stderr",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "rust-mcp-launch.stdout",
+      "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "masked": []
+    },
+    {
+      "file": "rust-mcp-stdio.json",
+      "raw_sha256": "20ad010addec1ce3ad05ca86f789658f129301d038abba6383a14b64790d94eb",
+      "normalized_sha256": "5eadb65729285d2a7a3b03beebc85e6821576deb42d18896eb349fd1ce63dfec",
+      "masked": [
+        "ISO instant"
+      ]
+    }
+  ]
+}

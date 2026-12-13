@@ -1,0 +1,1154 @@
+bun test v1.4.5 (a7733435c)
+
+test/pg-tls-default-refusal.test.ts:
+(pass) postgres_tls_required > a non-local server without TLS fails with the coded error naming the opt-out and the secure modes [16.65ms]
+(pass) postgres_tls_required > sslmode=disable in the URL opts out: no TLS is attempted, so the refusal never fires [3003.60ms]
+(pass) postgres_tls_required > a server that does accept TLS but fails later keeps the original error [9.54ms]
+(pass) the registry explains postgres_tls_required [0.08ms]
+
+test/context-engine-prior-suppression.test.ts:
+  Setting up brain schema (v350)...
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > Turn 1 list_pages toolResult does NOT suppress Turn 2 proactive pointer; get_page DOES suppress it [104.36ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > other catalog/search tools, MCP-prefixed names, OpenAI role:tool, Anthropic tool_result, and unnamed catalog JSON/TSV do not suppress [93.42ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > Anthropic tool_result for get_page and OpenClaw entity toolResult DO suppress [20.54ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > prior assistant mention / already-injected proactive pointer still suppresses [6.23ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > unnamed tool results with single-newline, CRLF, space-joined, or multi-block [gbrain ...] trailers still classify accurately (GST-6162) [50.93ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > trailer stripping stays linear on long blank-line, space, and repeated notice-prefix runs without backtracking [1.58ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > shell TSV catalog output with leading notice or space-joined multiline notice still classifies as catalog [15.29ms]
+(pass) GST-5938: catalog tool results do not suppress proactive pointers to unopened pages > partial/filtered get_page reads (grep, section, lines, bytes, around_chunk_id, cursor, outline, window, #line=) do NOT suppress full-page proactive pointers (GST-6257) [186.47ms]
+
+test/entity-variants-warning-redaction.test.ts:
+(pass) entity lookup warning prints the failure class only > a driver failure names provider_error, not the message or code, and the degraded marker is unchanged [0.44ms]
+(pass) entity lookup warning prints the failure class only > a statement timeout names timeout, not the message or SQLSTATE, and the degraded marker is unchanged [1.66ms]
+(pass) entity lookup warning prints the failure class only > a non-Error throw prints no text of its own either [0.12ms]
+(pass) entity lookup warning prints the failure class only > a caller that reports nothing prints nothing [0.05ms]
+
+test/extract-atoms-page-state.test.ts:
+  Setting up brain schema (v350)...
+(pass) derived atom page state > zero-yield bookkeeping never changes canonical frontmatter, revision, hash, or versions [242.28ms]
+(pass) derived atom page state > malformed output counts to three without canonical mutation; transient failures do not count [226.87ms]
+(pass) derived atom page state > edited, soft-deleted, and physically recreated pages never inherit a tombstone [198.53ms]
+(pass) derived atom page state > source recreation and same-slug pages in another source never inherit state [117.62ms]
+[extract_atoms] meetings/example: atom page changed during extraction; scan state was not saved and the page remains retryable
+(pass) derived atom page state > a page edited during the provider call cannot complete stale extraction: [] [106.95ms]
+[generations] publish failed: kind=atom source=default schema=v350 mode=unmanaged operation=f6abf87ae522ea85f8234ae651afcee937a9b8deb584ee4e60b4a4fe32b4a977: The atom generation of source_slug:meetings/example was not published: its input changed after the producer read it; nothing was written.
+[extract_atoms] meetings/example: atom page changed during extraction; scan state was not saved and the page remains retryable
+(pass) derived atom page state > a page edited during the provider call cannot complete stale extraction: [{"title":"First synthetic atom","atom_type":"insight","body":"First evidence."},{"title":"Second synthetic atom","atom_type":"insight","body":"Second evidence."}] [154.46ms]
+[extract_atoms] meetings/example: atom page changed during extraction; scan state was not saved and the page remains retryable
+(pass) derived atom page state > a page recreated during the provider call cannot complete stale extraction: [] [102.82ms]
+[generations] publish failed: kind=atom source=default schema=v350 mode=unmanaged operation=914775ee771c09b19ed34bfc3621e6663c9eda4934f8cbb1ffa1bb0feff4437a: The atom generation of source_slug:meetings/example was not published: its input changed after the producer read it; nothing was written.
+[extract_atoms] meetings/example: atom page changed during extraction; scan state was not saved and the page remains retryable
+(pass) derived atom page state > a page recreated during the provider call cannot complete stale extraction: [{"title":"First synthetic atom","atom_type":"insight","body":"First evidence."},{"title":"Second synthetic atom","atom_type":"insight","body":"Second evidence."}] [153.08ms]
+(pass) derived atom page state > state write failures stay visible without private error payloads: 42501 [91.61ms]
+(pass) derived atom page state > state write failures stay visible without private error payloads: 42P01 [87.90ms]
+(pass) derived atom page state > state write failures stay visible without private error payloads: private-code-sentinel [90.52ms]
+(pass) derived atom page state > managed atom extraction refuses before any provider call, including dry runs [57.42ms]
+[generations] publish failed: kind=atom source=default schema=v350 mode=unmanaged operation=e6a279056b3fcab6dc005c614439ea23dcb4578bd0ef22ea38f4d3aeebec1ec8: synthetic second atom failure
+(pass) derived atom page state > partial atom publication never finalizes source_hash or scan state [292.05ms]
+[generations] publish failed: kind=atom source=default schema=v350 mode=unmanaged operation=98b79eef3c1b68ce9e8b8d183c0a362db322555285a02b27ad18ab40c74d4218: synthetic provenance failure
+(pass) derived atom page state > partial links publication never finalizes source_hash or scan state [282.69ms]
+[generations] publish failed: kind=atom source=default schema=v350 mode=unmanaged operation=4df165265beca34c7d31d1a73e1cf9d0c343bcffb43644976d99770e77185abb: The atom generation of source_slug:meetings/example was not activated: atoms/2026-12-13/first-synthetic-atom-c975cc44 is not live at the content just written; nothing was committed.
+(pass) derived atom page state > partial deleted-before-completion publication never finalizes source_hash or scan state [282.29ms]
+(pass) legacy atom state migration and reviewed cleanup > migration copies only well-formed matching markers, preserving canonical data and revision [84.36ms]
+(pass) legacy atom state migration and reviewed cleanup > reviewed cleanup carries state to a changed hash only for identical canonical input [85.36ms]
+
+test/timeline-omission.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #5969 (D3) remote put_page that omits the Timeline section > is refused with expected_revision and deletes nothing; the fix re-reads the page, then names drop_timeline [421.27ms]
+(pass) #5969 (D3) remote put_page that omits the Timeline section > is refused with force and deletes nothing; the fix re-reads the page, then names drop_timeline [226.10ms]
+(pass) #5969 (D3) remote put_page that omits the Timeline section > drop_timeline: true deletes and reports them (dates only); revert_version restores them [352.63ms]
+(pass) #5969 (D3) remote put_page that omits the Timeline section > an explicitly empty section is a deliberate delete: not refused, reported [235.36ms]
+(pass) #5969 (D3) remote put_page that omits the Timeline section > a partially edited section is a normal diff, reported; an unchanged section reports nothing [285.34ms]
+(pass) #5969 (D3) local writers > a local put without a revision (the preserving writer) keeps the rows and renders them back [197.78ms]
+(pass) #5969 (D3) local writers > a local revision-bound put that omits the section deletes the rows and reports them [212.10ms]
+(pass) #5969 (D3) local writers > a local preserving put with an explicitly empty section deletes the rows [199.41ms]
+(pass) #5969 (D3) put_pages entries > an entry that omits the section is refused on its own; with drop_timeline it commits and reports [279.09ms]
+(pass) #5969 (D3) concurrency and replay > a row added between preparation and publication is neither deleted nor counted [205.32ms]
+[persistence] phase=publication reason=writer_coordinator_required message="The managed-writer database guard refused an INSERT on tags: a row whose source could not be resolved. Nothing was committed." request_id=2fdc7759-45b6-4bcf-ba49-e96dd1575089 operation=put_page source=omission-bcace1ea slug=projects/example principal=local_stdio elapsed_ms=111; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #5969 (D3) concurrency and replay > failed-writes replay keeps drop_timeline and the section the first admission read [500.84ms]
+
+test/autopilot-install-repo-fallback-6755.test.ts:
+(pass) autopilot --install repo resolution (#6755) > no --repo and no sync.repo_path: installs against the default source local_path [5.07ms]
+(pass) autopilot --install repo resolution (#6755) > sync.repo_path still wins over the default source local_path [2.13ms]
+(pass) autopilot --install repo resolution (#6755) > --repo wins over both [1.84ms]
+(pass) autopilot --install repo resolution (#6755) > #7630: a relative sync.repo_path falls through to an absolute default local_path; relative everywhere refuses [2.83ms]
+(pass) autopilot --install repo resolution (#6755) > no path anywhere: refuses with exit 1 and writes nothing [0.45ms]
+
+test/conversation-facts-managed.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: slug keysets drain timestamp ties without crossing type, source or deletion fences [2062.95ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 13 page(s) in batch request b31166b3-cc14-49c6-a8a6-e09319b7bf89 (13 committed, 0 skipped, 0 blocked)
+(pass) postgres: corpus enumeration visits each page once when an unvisited page moves ahead of the cursor [3242.54ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 721b45ff-c609-473d-a235-74efb4cb739f (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: a transcript's facts and outcome commit in one receipted request; the frozen batch round-trips through JSONB [2141.43ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 4b436ce6-d32c-4b1c-a6eb-fa6a46059a11 (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: a completed managed extraction remembers the paid attempt for the page's current content (#6764) [2084.72ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 29edcf8d-5b99-4d1f-a926-b8d8300429b5 (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: facts from a private transcript publish private on a world-default brain [2018.23ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] batch request f5d40c55-2b90-4fb6-ab48-cb70726b6da3 with 2 page(s) is accepted and still pending; rerun to confirm (the rerun replays it, no model call)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/2026-09-28-plan-sync: replaying its committed batch request f5d40c55-2b90-4fb6-ab48-cb70726b6da3; no model call
+(pass) postgres: a crash after admission replays the stored batch with zero model calls [2842.77ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] SKIP meetings/2026-09-28-plan-sync: blocked at this page version (a row falls outside the conversation extractor's provenance or fact kinds); no model call runs again until the page changes
+[extract-conversation-facts] published 2 page(s) in batch request 56a70d68-ceb6-4515-ab8a-f33d49f2d4a3 (1 committed, 0 skipped, 1 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request f800fea9-cc87-4655-a259-36b7c43938f3 (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: a page whose rows fail validation is blocked inside its batch: one model call across three runs [2368.44ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 2afe0663-d555-4bf7-aa99-adf105e4f6ba (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request af0d1676-00a1-4806-a8e5-a47ba98eefec (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 65866678-6390-42b4-a1d7-1cdb83e16c55 (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: --force and a partial-then-full run each start a new generation [2081.17ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: an embedding model change without a dimension change drops the stale vectors, never the batch [2122.53ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: a page recreated at the same slug is skipped inside its batch [2298.73ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] SKIP meetings/2026-09-28-notes: no speaker turns in this meeting page (prose, not a transcript); not extractable until the page changes
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/2026-09-29-plan-sync changed during extraction (revision_conflict); its prior facts were kept and it stays unfinished for the next run
+[extract-conversation-facts] published 4 page(s) in batch request a8ebe3ca-719c-43b6-a225-3a13e897f4ab (3 committed, 1 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request ff2dd9cb-81ae-4661-a6ef-be72763c991d (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: a mixed batch publishes every page but the one that moved, which is skipped and re-extracted next run [2396.86ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=Error errno=storage_error frame=src/core/persistence/fault-points.ts:158" request_id=34ae6813-e9c2-4ab1-a6b8-07c9a2563a10 operation=submit_job source=default slug=.maintenance/conversation-facts principal=local_cli elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[extract-conversation-facts] batch request 34ae6813-e9c2-4ab1-a6b8-07c9a2563a10 with 1 page(s) failed (storage_error): Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build.; the next run resubmits their stored entries without model calls
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/2026-09-28-plan-sync: resubmitting its stored entry from failed batch request 34ae6813-e9c2-4ab1-a6b8-07c9a2563a10 (attempt 2); no model call
+[extract-conversation-facts] published 1 page(s) in batch request bfc7c5f2-e061-427e-ae8e-b2595e08be3e (1 committed, 0 skipped, 0 blocked)
+(pass) postgres: a batch that failed retryably is resubmitted from its stored entries with zero model calls [2168.82ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request e2d4772d-6596-4125-ad7e-262c14b0f0b6 (1 committed, 0 skipped, 0 blocked)
+[extract-conversation-facts] SKIP meetings/p1: no speaker turns in this meeting page (prose, not a transcript); not extractable until the page changes
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 2 page(s) in batch request d95ea97e-fb4d-46ae-ac45-3e0913f09129 (2 committed, 0 skipped, 0 blocked)
+[extract-conversation-facts] SKIP meetings/p2: no speaker turns in this meeting page (prose, not a transcript); not extractable until the page changes
+[extract-conversation-facts] SKIP meetings/p3: no speaker turns in this meeting page (prose, not a transcript); not extractable until the page changes
+[extract-conversation-facts] published 2 page(s) in batch request c1c5c89e-ce8d-4dc2-a595-8487a025f3a4 (2 committed, 0 skipped, 0 blocked)
+(pass) postgres: the batch caps split a run into several requests [2459.71ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] SKIP meetings/2026-09-28-plan-sync: up to 1 segment(s) could freeze a 466944-byte batch, over the 20000-byte request limit; its prior facts were kept and no model call ran. Narrow it with --slug meetings/2026-09-28-plan-sync --segment-limit <n>
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] batch request dc4909ad-5014-4e3d-a092-978443cbba7c with 1 page(s) is accepted and still pending; rerun to confirm (the rerun replays it, no model call)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) postgres: the intent-bytes, outstanding-request and lifetime-id bounds stop before any model call [2477.22ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) postgres: admission stops at 80% of the writer's reserved receipt bytes, before any model call, with the host's raise or compaction [2083.37ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) postgres: admission stops at 80% of the writer's permanent request ids, before any model call, and asks for host action, never a wait [2058.42ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) postgres: the up-front check counts the whole planned run and names a --limit that fits [2176.51ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 6ced6d1d-5ebc-4323-a239-38d4e99b6010 (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) postgres: a source owned by another host preflights nothing when no page needs work, and stops before any model call when one does [2115.07ms]
+(pass) a lost insert fails the replacement instead of committing a partial batch [0.45ms]
+
+test/extract-stale-managed-signal-gbra438.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) managed stale link drain (postgres) > an aborted signal passed to runManagedStaleExtraction stops extractManagedStaleLinks between pages [3796.41ms]
+
+test/guest-notes-scoped-role.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) guest notes under a scoped database role (Postgres) > the trigger refuses an unlisted page write into a guest source it cannot see as one [252.19ms]
+(pass) guest notes under a scoped database role (Postgres) > the trigger refuses an ordinary page write too, since the role cannot tell the sources apart [516.96ms]
+(pass) guest notes under a scoped database role (Postgres) > the trigger refuses a fact, take or timeline row it cannot place outside a guest source [430.59ms]
+(pass) guest notes under a scoped database role (Postgres) > admission reads refuse instead of reading the guest source as ordinary [491.23ms]
+(pass) guest notes under a scoped database role (Postgres) > with a guest_sources policy the role tells guest sources apart as before [484.08ms]
+(pass) guest notes under a scoped database role (Postgres) > a promotion link that a concurrent promotion inserts first is not a unique-key error, and one link stays [8.68ms]
+
+test/book-mirror-spend-authorization.test.ts:
+  Setting up brain schema (v350)...
+(pass) book-mirror spend authorization > every child row carries the authorization and the same group [18.31ms]
+(pass) book-mirror spend authorization > a rerun keeps queued children on their authorization and names the cancel-and-resubmit commands [5.94ms]
+(pass) book-mirror publication refusals name their next step > a pending receipt refuses with the read-only write-request fix [2.36ms]
+(pass) book-mirror publication refusals name their next step > a missing receipt refuses with a read of the page [1.91ms]
+
+test/entity-names.test.ts:
+  Setting up brain schema (v350)...
+(pass) entity names[] > codes and nicknames resolve in one call, with names, lead lines and identity siblings [208.06ms]
+(pass) entity names[] > duplicates resolve once, in first-seen order [101.72ms]
+(pass) entity names[] > name with names, an empty list and more than the cap are refused with the call that works [10.50ms]
+(pass) entity names[] > a private page is a miss for a remote caller and found locally [55.55ms]
+(pass) entity names[] > a quarantined page is a miss for a remote caller and found locally, like the single-name card (#5575) [69.56ms]
+(pass) entity names[] > a quarantined page stays a remote miss by exact slug, exact title and slug suffix, and is found locally [43.40ms]
+(pass) entity names[] > a quarantined identity sibling is left out for remote callers, in the batch rows and the single-name card [197.53ms]
+(pass) entity names[] > the lead drops headings and private fences, redacts secrets and is bounded [4.31ms]
+
+test/google-extract-body-html-plain.test.ts:
+(pass) an HTML document labelled text/plain is flagged as markup [0.96ms]
+(pass) a genuine plain part is kept as plain text [0.11ms]
+
+test/cli-json-commands.test.ts:
+(pass) apply-migrations --json > dry run: one document with the plan; unknown --migration: invalid_params envelope (exit 2) leading with the plan keys [1838.20ms]
+(pass) apply-migrations --json > a real run: one document with per-migration results; --list is a document too [3213.86ms]
+(pass) apply-migrations --json > A4: the v0.11.0 autopilot install needs consent (exit 3 payload); --no-autopilot-install skips the ask and the failure is migration_failed [1167.63ms]
+(pass) apply-migrations --json > no brain: the unconfigured document (exit 0) [555.83ms]
+(pass) post-upgrade --json > success: one report; a failing apply-migrations: one envelope leading with the report [1257.96ms]
+(pass) db-repair --json > an unreachable Postgres: one database_error envelope leading with the diagnosis report [188.90ms]
+(pass) db-repair --json > a PGLite brain: config_error naming pglite-repair; a bad flag combination: invalid_params (exit 2) [233.66ms]
+(pass) dream --json > cycle: one CycleReport document; an unknown phase: invalid_params (exit 2) [1382.56ms]
+(pass) dream --json > retriage and reset-key: refusals are envelopes, --list is a document [2309.49ms]
+(pass) jobs supervisor start --detach --json > a PGLite brain refuses with one config_error envelope; an unknown subcommand is invalid_params [1553.41ms]
+(pass) NDJSON: eval export / replay / gate, bench publish > eval export: one line per captured row; a bad --since ends with one status:error line (exit 2) [2173.12ms]
+(pass) NDJSON: eval export / replay / gate, bench publish > eval replay: one summary line; no --against: one status:error line (exit 2) [1567.48ms]
+(pass) NDJSON: eval export / replay / gate, bench publish > eval gate: a pass is one result line; a breached gate is the result line then a gate_failed status:error line [2138.09ms]
+(pass) NDJSON: eval export / replay / gate, bench publish > bench publish: one result line; an existing --to: one status:error line (exit 2) [223.59ms]
+
+test/mcp-request-log-retention.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) request-log retention (postgres, repo-less) > retention defaults to 90 days: the cycle purge prunes older rows into the tally while keeping recent and audit rows [113.08ms]
+(pass) request-log retention (postgres, repo-less) > explicit off, 0, and legacy blank DB rows disable retention: the cycle purge deletes nothing and reports nothing [177.32ms]
+(pass) request-log retention (postgres, repo-less) > retention 30: the cycle purge moves every row class past the window into the tally and lifetime totals stay exact [54.81ms]
+(pass) request-log retention (postgres, repo-less) > surface_change, memory_setting_change and access_admin audit rows survive past the window [17.35ms]
+(pass) request-log retention (postgres, repo-less) > a capped run leaves the rest for the next run, and pruned_through never passes the oldest surviving row [22.49ms]
+(pass) request-log retention (postgres, repo-less) > a failure inside the delete-and-tally statement deletes nothing [13.93ms]
+(pass) request-log retention (postgres, repo-less) > a brain without the tally table (not migrated yet) skips the prune and deletes nothing [9.84ms]
+(pass) request-log retention (postgres, repo-less) > config set refuses 1-29, fractions and values above 3650; nothing is written [16.02ms]
+(pass) request-log retention (postgres, repo-less) > the resident prune ticker arms only on PGLite, where a live serve owns the lock [6.81ms]
+(pass) request-log retention (postgres, repo-less) > two prunes at once never double-count (SKIP LOCKED) [49.18ms]
+
+test/doctor-abandoned-threads-month-precision.test.ts:
+  Setting up brain schema (v350)...
+(pass) checkAbandonedThreads month-precision since_date (#4041) > counts month-precision takes instead of warning on the cast [1.32ms]
+
+test/shared-exposure-serves.test.ts:
+  Setting up brain schema (v350)...
+(pass) one-person brain > doctor: not applicable when the member count says one person [30.68ms]
+(pass) one-person brain > doctor: not applicable when access.serves is one, even with a wired bot harness (R94) [21.14ms]
+(pass) one-person brain > the notice is silent for every subject when the brain serves one person [0.14ms]
+(pass) brain that serves several people > doctor warns and its fix binds the credential to a member [23.87ms]
+(pass) brain that serves several people > the fix text leads with binding and names a source rescope only as an unbound narrowing [0.24ms]
+139 |     mkdirSync(ws, { recursive: true });
+140 |     const setup = JSON.parse((await runCli(['setup', 'openclaw', '--workspace', ws, '--gbrain-bin', b.bin, '--dry-run', '--json'], { env: b.env, cwd: b.root })).stdout);
+141 |     expect((setup.notices ?? []).map((n: any) => n.code)).not.toContain(CODE);
+142 |     const several = await runCli(['config', 'set', 'access.serves', 'several'], { env: b.env, cwd: b.root });
+143 |     expect(several.exitCode).toBe(0);
+144 |     expect((await runCli(['auth', 'create', 'shared-bot', '--reads-unscoped', '--yes'], { env: b.env, cwd: b.root })).stderr).toContain(CODE);
+                                                                                                                                    ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "unscoped_multi_user_token"
+Received: ""
+
+      at <anonymous> (/code/c1-056-crashers/test/shared-exposure-serves.test.ts:144:127)
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [11256.81ms]
+
+test/pg-access-classify.test.ts:
+(pass) classifyPgAccessError — reason table > classifies auth_failed from message form [0.26ms]
+(pass) classifyPgAccessError — reason table > classifies auth_failed from code form [0.05ms]
+(pass) classifyPgAccessError — reason table > classifies permission_denied from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies permission_denied from code form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies tenant_not_found from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies ssl_required from message form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies tls_cert_untrusted from message form [0.08ms]
+(pass) classifyPgAccessError — reason table > classifies tls_cert_untrusted from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies tls13_unsupported from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies tls13_unsupported from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies md5_auth_refused from message form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies md5_auth_refused from code form [0.04ms]
+(pass) classifyPgAccessError — reason table > classifies channel_binding_required from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies channel_binding_required from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies pool_exhausted from message form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies pool_exhausted from code form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies conn_refused from message form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies conn_refused from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies dns_failed from message form [0.05ms]
+(pass) classifyPgAccessError — reason table > classifies dns_failed from code form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies network_unreachable from message form [0.04ms]
+(pass) classifyPgAccessError — reason table > classifies network_unreachable from code form [0.07ms]
+(pass) classifyPgAccessError — reason table > classifies conn_dropped from message form [0.05ms]
+(pass) classifyPgAccessError — reason table > classifies conn_dropped from code form [0.03ms]
+(pass) classifyPgAccessError — reason table > classifies server_starting from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies db_missing from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies db_missing from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies schema_missing from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies schema_missing from code form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies pgvector_missing from message form [0.02ms]
+(pass) classifyPgAccessError — reason table > classifies 08xxx SQLSTATEs (prefix match) as conn_dropped [0.09ms]
+(pass) classifyPgAccessError — reason table > falls back to unknown (and never throws) on weird inputs [0.15ms]
+(pass) classifyPgAccessError — reason table > carries the sqlstate only when the code is SQLSTATE-shaped [0.05ms]
+(pass) classifyPgAccessError — reason table > carries brainId from ctx into the diagnosis and marker [0.06ms]
+(pass) redaction (the runtime enforcement) > never leaks a DSN, password, or IP through message/remediation [0.21ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > pool_exhausted: transient matches the retry axis [0.11ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > server_starting: transient matches the retry axis [0.03ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > conn_refused: transient matches the retry axis [0.03ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > conn_dropped: transient matches the retry axis [0.04ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > conn_dropped: transient matches the retry axis [0.03ms]
+(pass) transient axis — agreement with isRetryableConnError on shared classes > auth_failed DIVERGES on purpose: retryable on the retry axis, not transient here [0.06ms]
+(pass) fix descriptors — hardcoded, config-URL-derived, never from error text > run_command argv[0] is always gbrain [0.25ms]
+(pass) fix descriptors — hardcoded, config-URL-derived, never from error text > conn_refused on a Supabase DIRECT url derives the transaction-pooler rewrite [0.10ms]
+(pass) fix descriptors — hardcoded, config-URL-derived, never from error text > conn_refused on a NON-supabase url carries no rewrite fix [0.04ms]
+(pass) fix descriptors — hardcoded, config-URL-derived, never from error text > network_unreachable on a derivable url derives the session-pooler rewrite [0.12ms]
+(pass) supabase enrichment > flags pausedSuspect on dns/timeout/tenant reasons against supabase hosts [0.09ms]
+(pass) supabase enrichment > #8531: dns_failed on a shared pooler host points at local DNS, not a paused project; a direct host keeps the paused hint [0.07ms]
+(pass) supabase enrichment > does not flag pausedSuspect on non-pause reasons or non-supabase urls [0.04ms]
+(pass) diagnoseDbConfig — the errorless config plane > returns null when a source exists (config plane is fine) [0.06ms]
+(pass) diagnoseDbConfig — the errorless config plane > no_url when nothing is configured [0.03ms]
+(pass) diagnoseDbConfig — the errorless config plane > env_shadowed when the #427 guard excluded a bare DATABASE_URL [0.03ms]
+(pass) marker contract (skill↔binary lockstep, the UPGRADE_AVAILABLE pattern) > pins the literal prefix [0.02ms]
+(pass) marker contract (skill↔binary lockstep, the UPGRADE_AVAILABLE pattern) > formats as PREFIX <reason> with an optional non-host brain suffix [0.05ms]
+(pass) marker contract (skill↔binary lockstep, the UPGRADE_AVAILABLE pattern) > the marker literal appears in skills/db-repair frontmatter description AND triggers [1.44ms]
+
+test/rust-engine-transaction-lifetime.test.ts:
+(pass) Rust engine transaction lifetime > catalog identity waits behind the open writer before it can create its secret [191.04ms]
+(pass) Rust engine transaction lifetime > C1: a transaction with a nested transaction still pending rolls back instead of committing [44.27ms]
+(pass) Rust engine transaction lifetime > S1: disconnect returns and frees the brain when a stop hook waits on a write queued behind an open transaction [5271.22ms]
+(pass) Rust engine transaction lifetime > R3-2: a callback that never returns leaves transaction() rejecting engine_closed after disconnect [5045.41ms]
+(pass) Rust engine transaction lifetime > O1: client writes that wait for the owner transaction leave permits for client reads [94.51ms]
+(pass) Rust engine transaction lifetime > O1+S1: disconnect ends when a stop hook waits on a client write the owner holds queued behind an open transaction [5346.99ms]
+(pass) Rust engine transaction lifetime > a served write that opens its own transaction does not wait for itself [45.09ms]
+(pass) Rust engine transaction lifetime > two served writes that each open their own transaction do not wait for each other [41.69ms]
+(pass) Rust engine transaction lifetime > two sibling transactions one served write opens both finish [38.08ms]
+(pass) Rust engine transaction lifetime > a transaction a finished write started waits for the writes still running [533.63ms]
+
+test/dream-retriage-conversation-pages-7307.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7307 dream retriage on conversation_pages brains (postgres) > conversation_pages=true without a corpus dir: retriage discovers the pages and reads their cached verdicts [30.44ms]
+(pass) #7307 dream retriage on conversation_pages brains (postgres) > neither a corpus dir nor conversation_pages=true still refuses with config_error naming both keys [12.40ms]
+
+test/fact-withdrawal-normalized.test.ts:
+  Setting up brain schema (v350)...
+(pass) punctuation, casing and spacing variants re-extracted after forget stay withdrawn; other claims do not [57.99ms]
+(pass) symbols that carry meaning in names keep their claims distinct; sentence punctuation still folds [102.69ms]
+(pass) the JS overlay normalization matches the database for every folding rule [0.82ms]
+(pass) discovery and the snapshot overlay strike a punctuation variant fence row [29.61ms]
+(pass) exact legacy ledger rows keep matching and v174 adds folded rows wherever the claim text survives [14.66ms]
+(pass) the claim fingerprint lookup is indexed [1.22ms]
+
+test/transcripts-archive-legacy-collision.test.ts:
+  Setting up brain schema (v350)...
+(pass) day pages beside legacy per-session pages (pglite) > archive writes day pages and leaves every legacy page untouched, in either order of runs [249.56ms]
+
+test/docker-postgres.test.ts:
+(pass) isGbrainDockerUrl > matches localhost on the dedicated port, both loopback spellings [0.20ms]
+(pass) isGbrainDockerUrl > rejects other ports — even other local Postgres servers [0.04ms]
+(pass) isGbrainDockerUrl > rejects non-loopback hosts, even on the dedicated port [0.04ms]
+(pass) isGbrainDockerUrl > returns false (never throws) on garbage input [0.09ms]
+(pass) constants pinned (the DRY seam between the init rung and the repair arm) > container name, image, and host port are the published contract [0.04ms]
+
+test/mounts-cli.test.ts:
+(pass) parseAddArgs > minimal pglite add [0.23ms]
+(pass) parseAddArgs > minimal postgres add [0.04ms]
+(pass) parseAddArgs > infers engine from --db-url (postgres) [0.03ms]
+(pass) parseAddArgs > infers engine from --db-path (pglite) [0.02ms]
+(pass) parseAddArgs > accepts --alias [0.02ms]
+(pass) parseAddArgs > rejects missing id [0.11ms]
+(pass) parseAddArgs > rejects missing path [0.05ms]
+(pass) parseAddArgs > rejects invalid engine [0.04ms]
+(pass) parseAddArgs > rejects unknown flag [0.04ms]
+(pass) parseAddArgs > rejects no engine + no db flags (cannot infer) [0.04ms]
+(pass) parseAddArgs > rejects postgres without --db-url [0.04ms]
+(pass) parseAddArgs > rejects flag-value missing [0.04ms]
+(pass) parseAddArgs > rejects invalid alias [0.05ms]
+(pass) redactUrl > strips password from postgres:// [0.08ms]
+(pass) redactUrl > password-less URLs do not grow *** [0.03ms]
+(pass) redactUrl > leaves opaque file:// urls alone [0.02ms]
+(pass) redactUrl > leaves non-URL strings alone [0.02ms]
+(pass) readMountsFile / writeMountsFile > empty file returns empty mounts list [0.17ms]
+(pass) readMountsFile / writeMountsFile > round-trip: write then read [0.27ms]
+(pass) readMountsFile / writeMountsFile > write is atomic: no partial file visible mid-write [0.12ms]
+(pass) runMounts — end-to-end add/list/remove > add → list → remove roundtrip via seams [0.74ms]
+Mount "m1" disabled (enabled=false)
+  cache: /tmp/gbrain-test-home-mWQIgs/.gbrain/mounts-cache/RESOLVER.md
+Mount "m1" enabled (enabled=true)
+  cache: /tmp/gbrain-test-home-mWQIgs/.gbrain/mounts-cache/RESOLVER.md
+(pass) v0.40.3.0 — mount flag verbs > enable → disable → enable cycle persists [28.94ms]
+Mount "m-trust" trust-frontmatterd (trust_frontmatter_overrides=true)
+  cache: /tmp/gbrain-test-home-mWQIgs/.gbrain/mounts-cache/RESOLVER.md
+Mount "m-trust" untrust-frontmatterd (trust_frontmatter_overrides=false)
+  cache: /tmp/gbrain-test-home-mWQIgs/.gbrain/mounts-cache/RESOLVER.md
+Mount "m-trust" trust-frontmatterd (trust_frontmatter_overrides=true)
+  cache: /tmp/gbrain-test-home-mWQIgs/.gbrain/mounts-cache/RESOLVER.md
+(pass) v0.40.3.0 — mount flag verbs > trust-frontmatter → untrust-frontmatter cycle preserves other fields [24.90ms]
+(pass) v0.40.3.0 — mount flag verbs > missing mount id → loud rejection with list-hint [0.44ms]
+(pass) v0.40.3.0 — mount flag verbs > host brain rejection: cannot trust-frontmatter "host" [0.36ms]
+Mount "m-idem" already has enabled=true; no change
+(pass) v0.40.3.0 — mount flag verbs > enable on already-enabled mount: no-op (idempotent) [0.34ms]
+
+test/features-no-sync.test.ts:
+(pass) #4767: Configure Sync keys on sources.local_path, not only the legacy key > a brain whose synced sources are non-default rows is NOT told it is not syncing [0.67ms]
+(pass) #4767: Configure Sync keys on sources.local_path, not only the legacy key > no legacy key and no source with a local_path still recommends Configure Sync [0.14ms]
+(pass) #4767: Configure Sync keys on sources.local_path, not only the legacy key > a lone source with NULL local_path (pure-DB, never synced) still recommends Configure Sync [0.11ms]
+(pass) #4767: Configure Sync keys on sources.local_path, not only the legacy key > the legacy sync.repo_path short-circuits without consulting the sources table [0.16ms]
+
+test/connector-trust-marker-8052.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[google] contacts identity links: 0 linked, 0 unlinked, 0 waiting for the owner (gbrain sync status --source connector-11df3f6c)
+[google] loops_extract: no eligible thread in this sweep; nothing to enqueue
+[google] contacts identity links: 0 linked, 0 unlinked, 0 waiting for the owner (gbrain sync status --source connector-11df3f6c)
+[google] loops_extract: no eligible thread in this sweep; nothing to enqueue
+(pass) a repaired connector page keeps its trust_tier marker across a re-import, and the drift check stays clear [463.62ms]
+[google] contacts identity links: 0 linked, 0 unlinked, 0 waiting for the owner (gbrain sync status --source connector-f5a4835e)
+[google] loops_extract: no eligible thread in this sweep; nothing to enqueue
+[google] contacts identity links: 0 linked, 0 unlinked, 0 waiting for the owner (gbrain sync status --source connector-f5a4835e)
+[google] loops_extract: no eligible thread in this sweep; nothing to enqueue
+(pass) a stored marker naming a tier above the connector tier is lowered to the connector tier in the re-render [243.97ms]
+
+test/link-extraction-dir-whitelist-2576.test.ts:
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > markdown link into ops/ produces a typed candidate (was: dropped) [1.18ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > bare-slug prose ref into ops/ produces a candidate (was: dropped) [0.33ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > [[ops/...]] wikilink with global_basename OFF produces a typed candidate (was: dropped) [0.28ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > [[ops/...]] with global_basename ON yields ONE typed candidate, not a wikilink_basename demotion [0.42ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > verb inference works for non-whitelisted dirs (typed edge, not just mentions) [1.45ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > extractEntityRefs surfaces non-whitelisted markdown refs [0.11ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > suffix rescue is preserved: [[notes/struktura]] still finds vault/notes/struktura (flag ON) [0.37ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > slash-shaped self-link is never emitted [0.34ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > bare [[name]] wikilinks (no slash) keep the flag-gated BASENAME behavior [0.53ms]
+(pass) #2576 bug 2 — non-whitelisted dirs produce candidates (ops/ = people/ parity) > LINK_EXTRACTOR_VERSION_TS was bumped so stamped pages re-extract [0.08ms]
+
+test/function-search-path-pglite.test.ts:
+  Setting up brain schema (v350)...
+(pass) function search_path ends in pg_temp on PGLite (#7632) > every function that pins a search_path ends it with pg_temp, none is SECURITY DEFINER, and each is in PINNED_FUNCTION_NAMES [2.49ms]
+(pass) function search_path ends in pg_temp on PGLite (#7632) > another application's function in public pinning the old search_path keeps it: boots and the migration leave it, and doctor does not name it [159.28ms]
+(pass) function search_path ends in pg_temp on PGLite (#7632) > temp tables named like the ledgers hide nothing: purged writes are refused and a withdrawn fact is stamped [20.67ms]
+(pass) function search_path ends in pg_temp on PGLite (#7632) > a procedure in public pinning the old search_path is left alone: boots and the migration still succeed, and doctor does not name it [127.72ms]
+(pass) function search_path ends in pg_temp on PGLite (#7632) > a schema replay keeps pg_temp by itself: each definition pins it, not only the hardening statement after it (#7785) [35.51ms]
+
+test/salience.test.ts:
+(pass) v0.29 — salience SQL shape pinned via type contract > SalienceResult is a stable contract [11.81ms]
+
+test/doctor-skills-dir.test.ts:
+(pass) doctor --skills-dir (#4673) > skill checks grade the flagged dir, not the auto-detected workspace [384.15ms]
+(pass) doctor --skills-dir (#4673) > --skills-dir=<path> (equals form) is honored too [113.22ms]
+(pass) doctor --skills-dir (#4673) > --fix targets the flagged dir (explicit flag bypasses install-path refusal) [129.09ms]
+(pass) doctor --skills-dir (#4673) > --skills-dir pointing at a NONEXISTENT dir does not throw; resolver_health grades it and names the path [102.63ms]
+(pass) doctor --skills-dir (#4673) > a RELATIVE --skills-dir resolves against cwd, not the install tree [105.32ms]
+(pass) doctor --skills-dir (#4673) > --fix with a MISSING --skills-dir creates nothing on disk [103.66ms]
+
+test/sync-delta.test.ts:
+(pass) computeSyncDelta — commit diff > A/M/D classified; only committed changes in the manifest [22.25ms]
+(pass) computeSyncDelta — commit diff > rename → destination path on the renamed list [20.12ms]
+(pass) computeSyncDelta — commit diff > [D2A] attached HEAD: dirty tracked + untracked files are NOT in the manifest [15.20ms]
+(pass) computeSyncDelta — detached HEAD merges the working-tree manifest > detached + working-tree changes → merged into the manifest [17.99ms]
+(pass) computeSyncDelta — detached HEAD merges the working-tree manifest > buildDetachedWorkingTreeManifest: clean detached tree → empty manifest [15.38ms]
+fatal: git cat-file: could not get object info
+(pass) computeSyncDelta — fail-open ladder > bogus anchor SHA → unavailable: anchor_missing [12.61ms]
+(pass) computeSyncDelta — fail-open ladder > non-ancestor anchor still diffs (the #1970 property) [19.08ms]
+(pass) computeSyncDelta — fail-open ladder > injected git failure on the diff → unavailable: diff_failed [12.70ms]
+
+test/doctor-fence-integrity.test.ts:
+  Setting up brain schema (v350)...
+(pass) fence_integrity doctor check > is registered before search_mode and categorized as a brain check [2.39ms]
+(pass) fence_integrity doctor check > a brain whose fences all parse is ok once the census is complete [45.02ms]
+(pass) fence_integrity doctor check > counts each waiting fence once per source by bucket and tier, names the oldest hold and the fence repair preview [40.45ms]
+(pass) fence_integrity doctor check > a stored-page-only source gets the same preview; with a maintenance run active it is repaired automatically by the next run [38.46ms]
+(pass) fence_integrity doctor check > model-tier fences say why they wait: model repair off, or today's budget spent [23.36ms]
+(pass) fence_integrity doctor check > the WAVE_CHECKS entry counts details.total, routes to the fences kind and its banner and remote lines say who repairs it, with no path or claim [102.79ms]
+(pass) fence_integrity doctor check > legacy fact rows the fence codec cannot render are counted by page and class with next: report, never the claim (#6278) [39.37ms]
+(pass) fence_integrity doctor check > a legacy row that copies a fenced claim of its page (duplicate_claim) points at the duplicate-facts preview, never the claim (GBRA-190) [22.04ms]
+(pass) fence_integrity doctor check > a census the scan did not finish is partial and never ok, even with nothing found so far [17.87ms]
+(pass) fence_integrity doctor check > the 7-day normalization trend warns at the threshold and not below, naming the top writers [12.18ms]
+(pass) fence_integrity doctor check > shows the model-repair caps and today's ledger spend, and says when model spend is off [17.25ms]
+
+test/persistence-file-import.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fresh public init imports a directory and a file, reads them, and refuses skill publication [49304.13ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-file-import-tgoSqn/import-ab2d024f-input strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+
+Import complete (0.2s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-file-import-tgoSqn/import-ab2d024f-input strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-file-import-tgoSqn/import-c1091dc1-input strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+
+Import complete (0.2s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-file-import-tgoSqn/import-c1091dc1-input strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+(pass) managed directory import writes through, routes the source, resumes idempotently and does not queue embeddings [1445.61ms]
+(pass) a committed import replays the durable cursor when checkpoint cleanup was interrupted [233.31ms]
+(pass) GBRA-69: the import checkpoint holds no content; an import stopped after it resumes its request with the bytes it read [400.93ms]
+(pass) managed import refuses cross-source input, symlink targets, skills, malformed YAML and disabled image modality [128.18ms]
+This source accepts only its approved committed company-brain manifest. Use sources resume or sync; ordinary import cannot write back to this read-only repository.
+This source accepts only its approved committed company-brain manifest. Use sources resume or sync; ordinary import cannot write back to this read-only repository.
+(pass) ordinary CLI imports cannot bypass an approved company source read-only committed-content policy [57.26ms]
+(pass) publication refuses admitted input-byte, canonical-target and page-identity races [320.17ms]
+(pass) publication refuses a fact withdrawn between managed-import preparation and publication [798.61ms]
+
+test/client-grants.test.ts:
+  Setting up brain schema (v350)...
+(pass) client capability grants > receipt operations require explicit regrant for an existing operation snapshot [24.78ms]
+(pass) client capability grants > profile defaults are explicit unlimited, concurrency one, renewable hour or static 30 days [0.40ms]
+(pass) client capability grants > new profile persists an operation snapshot and registration audit without secrets [5.20ms]
+(pass) client capability grants > new profile registration is full-surface and records the catalog its snapshot was written against [8.69ms]
+(pass) client capability grants > raw agent registration rejects incomplete or unavailable delegation before insert [2.54ms]
+(pass) client capability grants > valid agent-only bindings independently authorize safe job-owned delegation [3.30ms]
+(pass) client capability grants > DCR cannot grant agent even with ordinary read scope [0.67ms]
+(pass) client capability grants > ordinary source/read asymmetry remains valid; delegation cannot invent read access [5.62ms]
+(pass) client capability grants > scope intersection preserves implications without adding agent [0.12ms]
+(pass) client capability grants > scope removal affects existing tokens; added scopes need a newly issued token [15.68ms]
+(pass) client capability grants > CAS rejects stale operators without changing grant or credential hash [5.84ms]
+(pass) client capability grants > audit failure rolls back the associated grant update [8.55ms]
+(pass) client capability grants > repair preserves finite caps, concurrency, direct fences, and operation snapshots [12.84ms]
+(pass) client capability grants > repair preserves explicitly empty operation and scope ceilings [7.83ms]
+(pass) client capability grants > harness TTL-only update preserves the memory-reader grant and customized operation ceiling [8.90ms]
+(pass) client capability grants > harness TTL-only update preserves the memory-writer grant and customized operation ceiling [9.37ms]
+(pass) client capability grants > harness TTL-only update preserves the delegating-agent grant and customized operation ceiling [6.89ms]
+(pass) client capability grants > explicit harness profile changes regrant operations while preserving existing coding fences [6.20ms]
+(pass) client capability grants > archived read sources disappear on the next verification and inactive primary source disables capabilities [5.88ms]
+(pass) client capability grants > legacy NULL read metadata safely falls back to its own source [5.58ms]
+(pass) client capability grants > shared operation eligibility honors explicit snapshots and refuses degraded grants [0.15ms]
+(pass) client capability grants > repeat repair is idempotent and rejects immutable metadata in patches [6.04ms]
+(pass) client capability grants > admin preview validates profiles and bindings without creating clients or audits [1.19ms]
+(pass) client capability grants > a missing new-profile snapshot fails closed instead of becoming a legacy full catalog [6.32ms]
+(pass) client capability grants > explicit widening freezes original legacy job cap and job namespace atomically [13.68ms]
+(pass) client capability grants > migration installs grant constraints even without delegated clients [3.97ms]
+(pass) client capability grants > migration narrows invalid agent grants, preserves valid job namespace and other credentials [5.69ms]
+(pass) client capability grants > rescope flags distinguish explicit unlimited, repair, profile and optimistic revision [0.33ms]
+(pass) client capability grants > #6993 no grant flag parses as print-only on both client spellings; --repair alone still refuses [0.35ms]
+(pass) client capability grants > operations all drops the snapshot and the profile; a csv still sets a snapshot [0.09ms]
+(pass) client capability grants > admin API: a null operation list clears the profile unless a profile is named [0.11ms]
+(pass) client capability grants > a profile-snapshot client rescoped to operations all returns to the unrestricted grant [11.99ms]
+(pass) OAuth code and refresh grant boundaries > none: invalid PKCE or resource preserves code; valid exchange binds audience [12.29ms]
+(pass) OAuth code and refresh grant boundaries > client_secret_post: invalid PKCE or resource preserves code; valid exchange binds audience [6.18ms]
+(pass) OAuth code and refresh grant boundaries > refresh is capped by both original token scopes and live grant [15.08ms]
+(pass) OAuth code and refresh grant boundaries > existing OAuth clients and legacy tokens with retired localOnly code_* ops still allow deny-all rescope, consent, and valid refresh while rejecting new grants (#11018) [26.04ms]
+(pass) OAuth code and refresh grant boundaries > adding agent scope to a client with invalid historical bound_tools is still rejected with delegated_tools_unavailable (#11018) [2.91ms]
+
+test/trust-release-strict-home-gst2676.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2676: an owner release of a held fact for an entity with no page > arm A: a page rule added after the hold refuses git_home_required naming the entity's page; once the page exists the release refuses it as private, writing nothing [2196.86ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2676: an owner release of a held fact for an entity with no page > arm B: an access state this role cannot read refuses access_policy_pending naming the entity, and writes nothing [2065.28ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2676: an owner release of a held fact for an entity with no page > control: with no rule the release holds the fact on memory/unattributed in Git [2233.89ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2676: an owner release of a held fact for an entity with no page > control: on a source that is not strict a page rule keeps the database-only release [2004.64ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2676: an owner release of a held fact for an entity with no page > control: a brain with no Git repository releases as before [1906.16ms]
+
+test/sync-lock-nested-wrap.test.ts:
+  Setting up brain schema (v350)...
+(pass) a nested lock held inside the sync work is not wrapped as this source's sync lock being busy [8.23ms]
+(pass) the source's own sync lock held by another run is SyncLockBusyError with that lock key [3.96ms]
+
+test/embed-skip.test.ts:
+(pass) isEmbedSkipped > false on null [0.11ms]
+(pass) isEmbedSkipped > false on undefined [0.07ms]
+(pass) isEmbedSkipped > false on empty object [0.03ms]
+(pass) isEmbedSkipped > false when key is undefined [0.07ms]
+(pass) isEmbedSkipped > false when key value is null [0.04ms]
+(pass) isEmbedSkipped > true on full marker object (canonical write shape) [0.03ms]
+(pass) isEmbedSkipped > true on bare boolean (future flexibility) [0.02ms]
+(pass) isEmbedSkipped > true on any non-null/undefined value (key-existence semantics) [0.02ms]
+(pass) isEmbedSkipped > EMBED_SKIP_KEY constant is stable contract [0.02ms]
+(pass) filterOutEmbedSkipped > empty array passes through [0.06ms]
+(pass) filterOutEmbedSkipped > keeps pages without frontmatter [0.08ms]
+(pass) filterOutEmbedSkipped > excludes pages with embed_skip set [12.04ms]
+(pass) filterOutEmbedSkipped > preserves order of kept pages [0.06ms]
+(pass) buildEmbedSkipMarker > returns canonical marker shape [0.09ms]
+(pass) buildEmbedSkipMarker > uses injected Date for deterministic tests [0.03ms]
+(pass) EMBED_SKIP_FILTER_FRAGMENT > fragment references the canonical key name [0.03ms]
+(pass) EMBED_SKIP_FILTER_FRAGMENT > fragment negates (NOT) so kept rows are without the marker [0.02ms]
+(pass) EMBED_SKIP_FILTER_FRAGMENT > fragment uses JSONB `?` existence operator (works on Postgres + PGLite) [0.02ms]
+(pass) EMBED_SKIP_FILTER_FRAGMENT > fragment COALESCEs null frontmatter so pages without one are not filtered [0.02ms]
+(pass) EMBED_SKIP_FILTER_FRAGMENT > fragment assumes pages alias is `p` (engine-call-site contract) [0.02ms]
+
+test/trust-channel-writes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) channel tier rules (pure) > remote and local agent verbs are agent_written; tool_output lowers; connectors are external; owner and derived intents are left to their preparer [0.33ms]
+(pass) channel tier rules (pure) > frontmatter markers only lower; sources set-trust never exceeds operator_curated; connector sources are external [0.33ms]
+(pass) channel tiers on journaled writes > agent page writes are agent_written and stamp the lower-only marker; tool_output lowers to external_untrusted [701.77ms]
+(pass) channel tiers on journaled writes > content_origin is off the starter schema but a starter caller that passes it is honored (dispatch) [80.32ms]
+(pass) channel tiers on journaled writes > an unknown content_origin is invalid_params listing the accepted values, on remember and put_page [11.74ms]
+(pass) channel tiers on journaled writes > remember: the fact is agent_written (external with tool_output); a fence append keeps the owner page tier (ENG-1) [1263.76ms]
+(pass) channel tiers on journaled writes > content_origin user_said: stored in write_origin, tier stays agent_written, labeled "you told your agent" with the confirm command; a flagged one stays unconfirmed [781.84ms]
+(pass) channel tiers on journaled writes > #6550: an agent edit of an unclassified legacy page stamps the writer tier, and the round trip after backfill files no lower_page [504.20ms]
+[import] WARNING: notes/legacy-c shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-d shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-a shares content_hash with notes/legacy-c (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-c shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-d shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-a shares content_hash with notes/legacy-c (2f363743) but not its frontmatter.id. Indexing both.
+(pass) channel tiers on journaled writes > #6550 repair: a marker stamped before the fix files a spurious lower_page; the approved repair stops it and leaves unnamed and deliberate markers alone [1340.75ms]
+(pass) channel tiers on journaled writes > CEO-12: an agent rewrite of an owner page lowers it and files one lower_page proposal that later edits fold into [391.18ms]
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: people/carol-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: people/carol-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) owner-source sync tiers and the git round trip (CEO-21) > owner sync is operator_curated (or the source default); an agent write-through stamps the marker that survives owner edits until the owner deletes it [3200.86ms]
+(pass) gbrain sources set-trust > stores a default at or below operator_curated, refuses user_confirmed, clears [5.09ms]
+[gbrain] write gate: instruction-like content (override, standing_instruction, exfiltration); tier external_untrusted, detector v2: inbox/held-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] write gate: instruction-like content (override, standing_instruction, exfiltration); tier external_untrusted, detector v2: inbox/held-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) write gate on page writes (DX-1) > an agent page is flagged with a confirm command; tool_output content is quarantined with a release command; receipts carry the page tier [606.76ms]
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: notes/other-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) trust allow rules in the page gate (DX-14) > an owner allow rule on the source and server-stamped URI prefix lets matching external content through; others stay quarantined [31.88ms]
+
+test/managed-sync-chunker-version.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: a managed full walk stamps sources.chunker_version; an incremental run does not (#5566) [673.65ms]
+
+test/projection-statistics-import.test.ts:
+  Setting up brain schema (v350)...
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-planner-import-FJf0HC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=12
+Found 12 markdown files
+{"status":"success","duration_s":0.2,"imported":12,"skipped":0,"errors":0,"chunks":12,"total_files":12,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) bulk import collects planner statistics after empty initialization > the real import completion refreshes expression samples [378.28ms]
+
+test/persistence-page-authority.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) remote force cannot overwrite a private target or learn its revision [71.67ms]
+(pass) replay and receipt enumeration hide targets that become inaccessible [459.08ms]
+(pass) accepted visibility is an immutable ceiling and current policy can narrow it [79.48ms]
+(pass) sandboxed subagents keep intentional database-only writes despite a configured canonical root [199.39ms]
+(pass) OAuth delegated job namespace (#5920) > a job grant publishes and replays inside its own job tree only [182.36ms]
+(pass) OAuth delegated job namespace (#5920) > a stored receipt cannot borrow another job id or a malformed one [123.66ms]
+(pass) OAuth delegated job namespace (#5920) > a delegated job context without a usable job id is denied and writes nothing [19.77ms]
+(pass) OAuth delegated job namespace (#5920) > narrowing, switching or revoking the live job grant stops replay [114.43ms]
+(pass) OAuth delegated job namespace (#5920) > explicit prefix grants keep intersecting and never gain a job tree [91.84ms]
+
+test/storage-manifest-jsonl.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) storage shelf JSONL export and import > export, then import into an empty brain, reproduces every card; a rerun is idempotent [782.48ms]
+(pass) storage shelf JSONL export and import > a differing card is a conflict and never overwritten; invalid lines are listed without their values [104.61ms]
+(pass) storage shelf JSONL export and import > export leaves out a card that fails the card rules and names it [93.76ms]
+(pass) storage shelf JSONL export and import > export carries each card page's access labels and import restores them, so a storage-only remote caller reads neither restricted card [629.08ms]
+(pass) storage shelf JSONL export and import > an import write accepted but still pending is reported with its receipt, never as no change [109.26ms]
+
+test/rerank-audit.test.ts:
+(pass) rerank-audit JSONL round-trip > log → read returns the same event shape [0.73ms]
+(pass) rerank-audit JSONL round-trip > error_summary truncated to ~200 chars [0.26ms]
+(pass) rerank-audit JSONL round-trip > multiple failures append to same JSONL file [0.25ms]
+(pass) rerank-audit JSONL round-trip > corrupt JSONL rows skipped silently [0.24ms]
+(pass) rerank-audit JSONL round-trip > missing audit dir → readRecentRerankFailures returns [] [0.23ms]
+(pass) CDX2-F22 — logRerankSuccess MUST NOT exist > module does not export logRerankSuccess [0.08ms]
+(pass) ISO-week filename rotation > filename format is rerank-failures-YYYY-Www.jsonl [0.09ms]
+(pass) ISO-week filename rotation > readRecentRerankFailures walks current + previous week [0.33ms]
+
+test/chronicle-date-quality.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-1: nothing after the page's own day > a past meeting mentioning a future offsite publishes the meeting, never the offsite [2185.99ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-1: nothing after the page's own day > same-day events are kept, to the end of the page's day [4126.17ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-1: nothing after the page's own day > an ended calendar invite still produces its meeting event [2385.65ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-1: nothing after the page's own day > a multi-day conversation runs to its last message [2405.84ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-1: nothing after the page's own day > re-extraction keeps the old generation live when every new proposal is dropped (#7013) [2452.78ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-2: no invented days > "back in 2024" never becomes a 2024-01-01 event [2761.48ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) CL-2: no invented days > the direct extractor reports drops and keeps the dated events [2392.18ms]
+(pass) cutoff arithmetic > a date-only page keeps its own day in any brain timezone [0.80ms]
+(pass) cutoff arithmetic > a meeting's end extends the day in the brain timezone; nothing passes today [0.46ms]
+
+test/sync-reconcile-db-only.test.ts:
+(pass) listEverCommittedPaths (#2426) > returns every path ever added, including later-deleted ones; null for non-git dirs [25.91ms]
+  Setting up brain schema (v350)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-dbonly-lqWtFL...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-dbonly-lqWtFL strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 83ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-dbonly-lqWtFL...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-dbonly-lqWtFL strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 15ms imported=0 skipped=1 errors=0
+
+  Kept 1 page(s) whose markdown was never committed to git (DB-only write-through — not deleting). Re-exported 1 of them to the working tree.
+  Commit + push them (e.g. scripts/brain-commit-push.sh, or 'gbrain sources harden') so the next sync sees them as file-backed.
+  Reconciled 1 stale page(s) whose source file was removed (soft-deleted, recoverable 72h).
+(pass) #2426 — full-sync reconcile keeps never-committed (DB-only) pages > genuinely-deleted pages reconcile; never-committed pages are kept and re-exported [501.23ms]
+
+test/sources-push-cli.serial.test.ts:
+(pass) usage errors → exit 2 > neither <id> nor --path → exit 2 with usage line; engine untouched [41.78ms]
+(pass) usage errors → exit 2 > BOTH <id> and --path → exit 2 (mutually exclusive) [35.55ms]
+(pass) usage errors → exit 2 > unknown flag → exit 2 naming the flag [34.72ms]
+(pass) <id> resolution failures > unknown source id → exit 4 [31.76ms]
+(pass) <id> resolution failures > source with NULL local_path → exit 1 (nothing to push) [31.29ms]
+(pass) <id> → local_path resolution > resolves the source row local_path and pushes THAT dir; exit 0 [159.19ms]
+(pass) exit 0 — pushed and clean skip > --path push succeeds → exit 0, human summary, no DB access [138.24ms]
+(pass) exit 0 — pushed and clean skip > push already in flight → clean skip, exit 0 [G14/A5] [41.19ms]
+(pass) exit 5 — blocked and refused > secret-scan findings → exit 5, names file+pattern+allowlist hint [52.85ms]
+(pass) exit 5 — blocked and refused > tracked deny-glob match → exit 5 with the git rm --cached hint [47.35ms]
+(pass) exit 5 — blocked and refused > unverifiable remote WITHOUT --allow-unverified-remote → exit 5, PUSH REFUSED [84.53ms]
+(pass) exit 5 — blocked and refused > unscannable staged blob (over the scan ceiling) → exit 5, fail-closed [2576.33ms]
+(pass) exit 1 — push failure > unreachable origin → exit 1 with the failure status [88.55ms]
+(pass) --json output > pushed → single JSON payload on stdout, human lines suppressed, exit 0 [109.80ms]
+(pass) --json output > blocked_secrets → exit 5 AND machine-readable findings on stdout [39.93ms]
+(pass) AI-provider keys (#7959) block the push > each bare key is one finding under its own rule with its since; no key reaches stdout or stderr [43.22ms]
+(pass) blocked_secrets guidance — runnable from outside the source dir > a source path with spaces: absolute quoted allowlist path, append + retry commands, docs; JSON parity; the printed commands work [153.30ms]
+
+test/embed-input-type-wire.serial.test.ts:
+(pass) openai-compatible recipes (local/proxy asymmetric models) — input_type reaches the wire body > embedQuery against a local voyage-4 sends input_type=query [104.85ms]
+(pass) openai-compatible recipes (local/proxy asymmetric models) — input_type reaches the wire body > embed (index path) against a local voyage-4 sends input_type=document [0.80ms]
+(pass) openai-compatible recipes (local/proxy asymmetric models) — input_type reaches the wire body > non-asymmetric model: wire body carries NO input_type (strict pass-through) [0.68ms]
+(pass) openai-compatible recipes (local/proxy asymmetric models) — input_type reaches the wire body > litellm proxying an asymmetric model: embedQuery sends input_type=query [0.65ms]
+(pass) openai-compatible recipes (local/proxy asymmetric models) — input_type reaches the wire body > ollama serving an asymmetric model: embedQuery sends input_type=query [0.64ms]
+(pass) Voyage hosted — input_type reaches the wire body (opt-in preserved) > embedQuery sends input_type=query [1.27ms]
+(pass) Voyage hosted — input_type reaches the wire body (opt-in preserved) > embed (index path) keeps input_type OFF the wire (pre-v0.35.0.0 opt-in shape) [0.92ms]
+
+test/generation-identity-visibility-9386.test.ts:
+  Setting up brain schema (v350)...
+[import] atoms/legacy-insight: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) #9386 atoms stamped by repair visibility stay adoptable > a private-origin atom repaired to private matches its extractor version and stays private [135.65ms]
+(pass) #9386 atoms stamped by repair visibility stay adoptable > a content edit still changes the identity [0.14ms]
+
+test/openai-discovery-lazy.serial.test.ts:
+(pass) an existing keyless brain with OPENAI_API_KEY in the environment (#6607) > doctor and search send no model-discovery request [7079.65ms]
+(pass) OpenAI-routed calls still discover, at first use > connect sends nothing; the first OpenAI chat discovers once and runs on the discovered tier [7.02ms]
+(pass) OpenAI-routed calls still discover, at first use > an Anthropic-routed chat sends no discovery request [0.31ms]
+
+test/list-jobs-row-bound.test.ts:
+  Setting up brain schema (v350)...
+(pass) list_jobs row bound (PGLite) > a remote limit of 100000 returns 500 jobs, marks the cut, and the cursor reads the rest exactly once [16.48ms]
+(pass) list_jobs row bound (PGLite) > small pages walk created_at ties without repeating or skipping a job [82.11ms]
+(pass) list_jobs row bound (PGLite) > the agent ownership fence holds on every page [23.21ms]
+(pass) list_jobs row bound (PGLite) > the trusted local caller keeps the limit it named [11.36ms]
+(pass) list_jobs row bound (PGLite) > a bad cursor or limit is invalid_params and never reaches SQL [4.52ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) list_jobs row bound (Postgres) > a remote limit of 100000 returns 500 jobs, marks the cut, and the cursor reads the rest exactly once [7.19ms]
+(pass) list_jobs row bound (Postgres) > small pages walk created_at ties without repeating or skipping a job [52.34ms]
+(pass) list_jobs row bound (Postgres) > the agent ownership fence holds on every page [13.58ms]
+(pass) list_jobs row bound (Postgres) > the trusted local caller keeps the limit it named [4.86ms]
+(pass) list_jobs row bound (Postgres) > a bad cursor or limit is invalid_params and never reaches SQL [0.44ms]
+
+test/git-context-preload-7451.test.ts:
+(pass) git-hermetic-preload: inherited git context (#7451) > a run with GIT_DIR and GIT_WORK_TREE set leaves the outer repository config untouched [99.47ms]
+(pass) git-hermetic-preload: inherited git context (#7451) > a helper that spawns git without an env option leaves the outer repository config untouched too [97.44ms]
+(pass) git-hermetic-preload: inherited git context (#7451) > the preload drops exactly what gitChildEnv drops and keeps the gpg signing override [88.61ms]
+(pass) git-hermetic-preload: inherited git context (#7451) > the preload drops inherited GIT_AUTHOR_*, GIT_COMMITTER_*, and EMAIL while allowing explicit per-spawn overrides [105.87ms]
+
+test/sources-mirror-read-only.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) read-only mirror sources (postgres) > sources mirror-readonly / mirror-writable set the flag and sources list --json reports it [10.70ms]
+(pass) read-only mirror sources (postgres) > read-only: an overlay imports database-only, the checkout stays clean, and the next upstream commit syncs [577.46ms]
+(pass) read-only mirror sources (postgres) > writable (default): the overlay is written back into the checkout [432.83ms]
+(pass) read-only mirror sources (postgres) > a page write into a read-only mirror is stored database-only and says so; a writable source gets its file [180.33ms]
+(pass) read-only mirror sources (postgres) > a file target prepared before the source became a read-only mirror is refused at publication (Codex review) [5112.42ms]
+(pass) read-only mirror sources (postgres) > a page created while read-only stays database-only after mirror-writable and can still be edited (Codex review) [135.36ms]
+(pass) read-only mirror sources (postgres) > a fact withdrawal in a read-only mirror commits database-only with no Git or mirror effect, never failed (Codex review) [144.72ms]
+
+test/repair-slug-conflicts-sync-screen.test.ts:
+  Setting up brain schema (v350)...
+(pass) a git-root source in a subdirectory: the slug: line is removed and imported (the page slug carries the directory), not held still_invalid [459.09ms]
+(pass) a hold the sync screen now admits (the own page records the file) is cleared through a guarded canonical import, not skipped already_exempt [425.88ms]
+(pass) the clear is bound to the hold observation the repair read: a newer hold is preserved and keeps a durable retry [356.03ms]
+(pass) the publishing transaction clears only the bound observation: an import bound to an older hold keeps the newer one; an import receipt must name unchanged bytes [230.06ms]
+(pass) a slug: line resolving to the own page only through an alias, which sync holds, is slug_page_mismatch naming both slugs, not already_exempt [472.32ms]
+
+test/doctor-retrieval-reflex.test.ts:
+(pass) buildRetrievalReflexCheck > disabled via env → ok intentional-off, names the right check [0.43ms]
+(pass) buildRetrievalReflexCheck > enabled → reports policy-skill install state in details [0.47ms]
+(pass) buildRetrievalReflexCheck > enabled, policy skill absent → message includes the install hint [0.30ms]
+
+test/append-file-read.test.ts:
+(pass) gbrain append --file reads by size > a file over the page ceiling is refused before it is read or a brain is opened [1.60ms]
+(pass) gbrain append --file reads by size > a file over the part cap is never read whole: its upload-only flags are refused first [0.73ms]
+(pass) gbrain append --file reads by size > a file within the part cap is read whole once, through the seam [2.01ms]
+
+test/safety-wave-coverage-invocation-inheritance.test.ts:
+(pass) inherited fact authorization admits and settles both budgets for one provider attempt [0.35ms]
+(pass) inner authorization refusal releases the outer debit at zero usage without dispatching [0.13ms]
+(pass) outer authorization refusal prevents inner admission and provider dispatch [0.09ms]
+(pass) uncertain provider failure settles both inherited permits without fabricated usage [0.12ms]
+(pass) non-inheriting nested guards preserve the preexisting replacement contract [0.08ms]
+(pass) inherit without a parent stays isolated from concurrent provider work [0.13ms]
+
+test/persistence-onboarding.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) deliberate onboarding (postgres) > read-only preflight identifies both blocked states and explicit onboarding restores writes and sync [570.28ms]
+
+test/lean-meta-default.test.ts:
+(pass) lean-meta pure helpers > includeFullMeta precedence: explicit param > _meta > ctx.includeMeta > local/thin > lean [0.11ms]
+(pass) lean-meta pure helpers > hasNonDefaultAccess is false only for default unbound single-user access [0.07ms]
+(pass) lean-meta pure helpers > leanRetrievalMeta strips diagnostics and preserves active signals [0.38ms]
+(pass) lean-meta pure helpers > leanDeliveredField, recallDeliveredField, and shouldKeepDeliveryMeta preserve citations and active signals [0.12ms]
+(pass) lean-meta pure helpers > leanEntityCard keeps safety/degraded fields and drops verbose optional metadata [0.17ms]
+(pass) lean-meta pure helpers > formatEntityResult formats a lean card without referenced_by without throwing [0.21ms]
+  Setting up brain schema (v350)...
+(pass) lean MCP default and include_meta opt-in (PGLite end-to-end) > pre-extract entity keeps active mention_index degraded notice/stamp while shrinking card body [282.57ms]
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+(pass) lean MCP default and include_meta opt-in (PGLite end-to-end) > post-extract clean brain: lean entity, search, query, and recall shrink sharply and include_meta restores full on starter and verbs [1277.13ms]
+(pass) lean MCP default and include_meta opt-in (PGLite end-to-end) > Option A regressions: hot memory harness-only, source_id preserved on names next, conversation_over_budget, paired keyword_zero, token_budget.truncated, and _meta stripped from write params [279.19ms]
+(pass) lean MCP default and include_meta opt-in (PGLite end-to-end) > local CLI and thin client stay full by default and honor include_meta: false [118.04ms]
+
+test/dispatch-vector-incomplete.serial.test.ts:
+[notifier] reading source freshness failed: engine.hasNotifierCoverage is not a function. (In 'engine.hasNotifierCoverage()', 'engine.hasNotifierCoverage' is undefined)
+(pass) HTTP MCP dispatch preserves bounded-vector incompleteness > real operation response carries metadata when nonempty=%s [5.65ms]
+[last-retrieved] write-back failed (best-effort): engine.bumpPageRetrievals is not a function. (In 'engine.bumpPageRetrievals(pageIds)', 'engine.bumpPageRetrievals' is undefined)
+[notifier] reading source freshness failed: engine.hasNotifierCoverage is not a function. (In 'engine.hasNotifierCoverage()', 'engine.hasNotifierCoverage' is undefined)
+(pass) HTTP MCP dispatch preserves bounded-vector incompleteness > real operation response carries metadata when nonempty=%s [3.40ms]
+
+test/doctor-alert-w4.test.ts:
+(pass) alert verdict per page-class check > every page-class check ok, run fresh: none [0.63ms]
+(pass) alert verdict per page-class check > connection fail pages (act) with its own fix [0.54ms]
+(pass) alert verdict per page-class check > connection warn does not page [0.38ms]
+(pass) alert verdict per page-class check > schema_version fail pages (act) with its own fix [0.24ms]
+(pass) alert verdict per page-class check > schema_version warn pages [0.13ms]
+(pass) alert verdict per page-class check > schema_missing_tables fail pages (act) with its own fix [0.12ms]
+(pass) alert verdict per page-class check > schema_missing_tables warn does not page [0.18ms]
+(pass) alert verdict per page-class check > minions_migration fail pages (act) with its own fix [0.14ms]
+(pass) alert verdict per page-class check > minions_migration warn pages [0.13ms]
+(pass) alert verdict per page-class check > persistence_terminal_failures fail pages (act) with its own fix [0.10ms]
+(pass) alert verdict per page-class check > persistence_terminal_failures warn pages [0.08ms]
+(pass) alert verdict per page-class check > persistence_write_stall fail pages (act) with its own fix [0.11ms]
+(pass) alert verdict per page-class check > persistence_write_stall warn pages [0.07ms]
+(pass) alert verdict per page-class check > runtime_build_skew fail pages (act) with its own fix [0.09ms]
+(pass) alert verdict per page-class check > runtime_build_skew warn does not page [0.06ms]
+(pass) alert verdict per page-class check > managed_sync_blocked fail pages (act) with its own fix [0.09ms]
+(pass) alert verdict per page-class check > managed_sync_blocked warn does not page [0.11ms]
+(pass) alert verdict per page-class check > managed_sync_not_moving fail pages (act) with its own fix [0.09ms]
+(pass) alert verdict per page-class check > managed_sync_not_moving warn does not page [0.06ms]
+(pass) alert verdict per page-class check > global_maintenance_stalled fail pages (act) with its own fix [0.08ms]
+(pass) alert verdict per page-class check > global_maintenance_stalled warn does not page [0.06ms]
+(pass) alert verdict per page-class check > jsonb_integrity fail pages (act) with its own fix [0.07ms]
+(pass) alert verdict per page-class check > jsonb_integrity warn pages [0.06ms]
+(pass) alert verdict per page-class check > rls fail pages (act) with its own fix [0.07ms]
+(pass) alert verdict per page-class check > rls warn does not page [0.07ms]
+(pass) alert verdict per page-class check > dream_paid_loop fail pages (act) with its own fix [0.05ms]
+(pass) alert verdict per page-class check > dream_paid_loop warn pages [0.06ms]
+(pass) alert verdict per page-class check > dream_write_deferred fail pages (act) with its own fix [0.09ms]
+(pass) alert verdict per page-class check > dream_write_deferred warn pages [0.09ms]
+(pass) alert verdict per page-class check > embedding_restamp_stalled fail pages (act) with its own fix [0.13ms]
+(pass) alert verdict per page-class check > embedding_restamp_stalled warn pages [0.09ms]
+(pass) alert verdict per page-class check > extract_health fail pages (act) with its own fix [0.07ms]
+(pass) alert verdict per page-class check > extract_health warn does not page [0.04ms]
+(pass) alert verdict per page-class check > the opt-in autopilot install suggestion (an advisory minions_migration warning) does not page [3.24ms]
+(pass) alert verdict per page-class check > a stable details.code is the item code, and details.docs its docs [0.19ms]
+(pass) alert verdict per page-class check > warnings-only report outside the page class stays none, whatever health_score says [0.26ms]
+(pass) alert verdict per page-class check > a timed-out page-class check makes the verdict unknown, naming its budget and the rerun [0.32ms]
+(pass) alert verdict per page-class check > a page-class check reported from its last known result, errored, or not run is unknown [0.27ms]
+(pass) alert verdict per page-class check > a page-class check this run executed but did not emit did not apply [0.11ms]
+(pass) alert verdict per page-class check > act beats unknown, and both item lists are kept [0.17ms]
+(pass) alert verdict per page-class check > a connection that did not open is unknown for every database check [0.30ms]
+(pass) alert verdict per page-class check > the ops and quick tiers leave the page checks they skip unknown [0.34ms]
+(pass) alert verdict per page-class check > --alert --only <subset>: page checks outside the subset did not run, so a healthy subset is unknown, never none [0.31ms]
+(pass) remote alert items > omit check messages and local paths; a CLI-only fix becomes a host-admin step [0.29ms]
+(pass) remote alert items > the focused remote report (no ran set) is unknown for the page checks it never runs [0.28ms]
+(pass) alert run arguments > --alert runs the page class alone under its budget; --tier, --only and --budget-ms win [0.15ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > content-pglite-json.json [1.14ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > hot-checks-postgres-json.json [1.12ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-postgres-fresh.json [0.37ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-pglite-degraded.json [0.39ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-postgres-unreachable-fast.json [0.16ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-pglite-fresh.json [0.34ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-postgres-unreachable.json [0.18ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > json-pglite-fast.json [0.13ms]
+(pass) health_score, brain_checks_score, category_scores and status are unchanged by the alert (decision 4) > hot-checks-pglite-json.json [0.73ms]
+  Setting up brain schema (v350)...
+(pass) alert tier on a real repo-less PGLite brain > healthy brain: every page-class check runs fresh and the verdict is none, on repeated runs [213.03ms]
+(pass) alert tier on a real repo-less PGLite brain > MCP run_doctor with only = the page class runs them on the serve: a fresh, redacted verdict (remote=true) [251.86ms]
+(pass) alert tier on a real repo-less PGLite brain > a double-encoded JSONB row (data integrity) pages with the repair command [58.44ms]
+
+test/extract-stamp-source-3957.test.ts:
+  Setting up brain schema (v350)...
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > pipe-separated bullet splits Source — Summary like the FS extractor [76.87ms]
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > dash-separated bullet is one summary — never shattered on interior dashes [44.50ms]
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > pipe bullet without a Source delimiter keeps the FS fallback source [46.43ms]
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > delimiter inside a markdown link never splits (shared link-aware finder) [41.23ms]
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > #5282: a spaced hyphen is an accepted Source delimiter; a colon stays prose [39.67ms]
+(pass) #3957 parseTimelineEntries — FS/DB source split parity > Chinese pipe-separated bullet splits too [38.09ms]
+(pass) #3957 markPagesExtractedBatch count + stampExtracted shortfall > returns the stamped-row count; wrong-source refs are a visible shortfall [51.94ms]
+(pass) #3957 markPagesExtractedBatch count + stampExtracted shortfall > stampExtracted logs the shortfall to stderr (never throws) [44.41ms]
+Links: created 0 from 1 pages
+Timeline: created 1 entries from 1 pages
+(pass) #3957 full FS walk stamps the watermark (mode all) > runExtractCore full walk leaves walked pages fresh, not stale [84.29ms]
+Links: created 0 from 1 pages
+Timeline: created 1 entries from 1 pages
+(pass) #3957 full FS walk stamps the watermark (mode all) > full walk stamps the row's READ updated_at (clamped to versionTs), never now() (D4) [67.28ms]
+Incremental extract: created 0 link(s), 0 timeline entries from 1/1 page(s)
+(pass) #3957 full FS walk stamps the watermark (mode all) > incremental (slugs) walk stamps the pre-read updated_at too (D4) [65.84ms]
+Links: created 0 from 1 pages
+Timeline: created 0 entries from 1 pages
+(pass) #3957 full FS walk stamps the watermark (mode all) > links- or timeline-only walks do NOT stamp (C3/D6 rule) [61.89ms]
+(pass) #3957 timeline batch JOIN excludes soft-deleted pages > addTimelineEntriesBatch inserts 0 rows for a soft-deleted page [44.41ms]
+{"action":"extract_stale_done","links_created":0,"timeline_created":0,"pages_processed":1,"stale_remaining":0,"budget_hit":false,"skipped_missing_target":0,"skipped_cross_source":0,"mention_pages":1,"mention_links_created":0,"mention_links_removed":0,"mention_alias_pages":0,"mention_due_remaining":0,"mention_state":"complete","actionable":0,"attendance_blocked":0,"held":0,"mention_due":0,"complete":true}
+(pass) #3957 stale-dedup: FS-extracted bullet does not duplicate under --stale > extract --stale re-extraction of an FS-shaped row is a no-op [96.91ms]
+(pass) #3957 put_page auto-timeline threads ctx.sourceId > timeline rows attach to the source the write targeted [321.13ms]
+
+test/fix-wave-3-connector-loops.serial.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) loop extraction on a database-only connector source lands its commitment fact through the coordinator [303.68ms]
+
+test/slack-source-managed.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) managed repo-less: each day page is written through the journal with a receipt; a channel that becomes private re-publishes private [392.11ms]
+(pass) managed Git-recorded source without a bound checkout refuses the day; nothing is written database-only [90.09ms]
+
+test/init-keyless-import-hint.test.ts:
+(pass) keyless init bulk-load hint > the printed import command succeeds on the keyless brain [1302.07ms]
+
+test/skillpack-sync-register-4831.test.ts:
+(pass) skillpack sync registers what it scaffolded (#4831) > appends scaffolded skills to an existing manifest and leaves user entries first and unchanged [1422.36ms]
+(pass) registerManifestEntries refuses slugs that are not one path segment > separators, .. and empty slugs throw before anything is read or written [0.51ms]
+
+test/git-commit-push-untrack-db-only-paths-gst2964.test.ts:
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > every tracked file under a declared, ignored folder is admitted, whatever its extension [34.49ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a page root below the checkout reads gbrain.yml and the folder relative to that root [23.57ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a file outside every declared folder refuses, and its fix says to declare the folder [24.85ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a declared folder .gitignore does not ignore refuses, and its fix names .gitignore, not the declaration [20.38ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a sibling folder that shares the declared name as a string prefix refuses [24.87ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a path that climbs out of the folder with .. refuses [29.68ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a tracked symlink pointing out of the folder refuses; one pointing inside it is admitted [31.80ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a declared folder that is a symlink on disk to a directory outside the checkout refuses [19.19ms]
+(pass) GST-2964: untrackAdmitted matches a file by its path under the declared folder > a page file whose slug falls outside the declared spelling still refuses, with a fix about the slug spelling [19.88ms]
+(pass) GST-2964: a code-extension file under the declared folder, decided by what the brain says > the candidates are the code-extension files the untrack names, with the slug sync gives each; Markdown and CSV are not [19.13ms]
+(pass) GST-2964: a code-extension file under the declared folder, decided by what the brain says > a code file with no live page is admitted and one with a live page refuses, saying why, whatever the source's strategy [24.29ms]
+(pass) GST-2964: a code-extension file under the declared folder, decided by what the brain says > a code-extension file the brain read did not check (named after the read) refuses; the rest are admitted [19.31ms]
+(pass) GST-2964: a code-extension file under the declared folder, decided by what the brain says > an image under the declared folder is held to the page-slug rule whatever multimodal is set to here: on a git-root source its slug carries the folder and refuses [22.24ms]
+(pass) GST-2964: a code-extension file under the declared folder, decided by what the brain says > with no answer from the brain, or an unreadable one, every file refuses (fail closed), Markdown and CSV included [32.77ms]
+  Setting up brain schema (v350)...
+(pass) GST-2964: untrackPageVerdict opens the brain only to read > reads the source root, strategy and live pages from an on-disk brain, by source id or rooted path, and reports a missing brain or source as unreadable [315.43ms]
+  Setting up brain schema (v350)...
+(pass) GST-2964: the sync anchor a code file needs, read from an unmanaged brain > an anchor that is not a commit in the checkout, or not on its branch's history, refuses the file; one that holds its current version admits it, including when a merge brought that version in or the checkout was reset behind the anchor [1860.76ms]
+(pass) GST-2964: a classic checkout > --dry-run --untrack lists exactly the files the real run removes, non-Markdown files included, and opens no brain [447.05ms]
+(pass) GST-2964: the sync note for pages kept from the working tree > does not tell a page under a declared db_only folder to be committed [0.48ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a Markdown source whose tracked, ignored .json files its sync has processed: the untrack is admitted, the dry run lists the same files, and the next sync creates and deletes nothing [2260.94ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a source switched to a code-importing strategy after its sync skipped the .json files: they refuse as pages with no page yet, dry and real, and a sync that imports them before the untrack leaves nothing to delete [2385.69ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a code-importing source where a .json file is a live page: the untrack refuses, the dry run refuses the same, and nothing changes [2311.90ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a sync that imports a code file between the brain read and the untrack: the file refuses as a page the source's strategy imports, read before or after that sync, and no page is deleted [2636.86ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > the sync anchor decides, the same for the dry run and the real run: no finished sync, sync switched off, and a merge as the last change [2624.50ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a source rooted in a folder of its repository: from either working directory the untrack reads that folder's gbrain.yml, the dry run lists what the real run removes, and the next syncs delete nothing; a folder only a stray top-level gbrain.yml declares refuses, naming the gbrain.yml read [2755.11ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a source rooted in a folder of its repository that imports code: from either working directory a .json file that is a live page refuses, and so does one its last sync skipped under the Markdown strategy, which the next sync imports; nothing is deleted [2904.18ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > a source rooted in a folder of its repository that keeps git-root slugs: a page whose slug carries the folder refuses, naming that slug, and a .json page is found under either spelling; nothing is deleted [2566.84ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) [postgres] GST-2964: --untrack in a managed canonical worktree > the CLI, run inside a source rooted in a folder of its repository and at the repository top, lists and removes the same files and names the gbrain.yml it read [5073.09ms]
+  Setting up brain schema (v350)...
+(pass) GST-2964: the CLI in a managed worktree reads the brain for every untrack and nothing else > a plain commit opens no brain; with the brain unreachable a Markdown, CSV or .json untrack refuses, dry or real, and changes nothing [3645.71ms]
+  Setting up brain schema (v350)...
+(pass) GST-2964: the CLI in a managed worktree reads the brain for every untrack and nothing else > on PGLite, a Markdown untrack refuses with the stop-and-rerun text while another process holds the brain [12274.84ms]
+
+test/setup-review-fixes-gst4069.test.ts:
+(pass) GST-4069 review fixes > the history choice names the brain this run was pointed at, in both printed re-runs and the verify step [0.40ms]
+(pass) GST-4069 review fixes > without --brain the printed re-runs stay as they were [0.05ms]
+(pass) GST-4069 review fixes > an entry the gbrain plugin owns records no brain pin, since setup wrote no entry that carries GBRAIN_BRAIN_ID [11038.94ms]
+
+test/search-telemetry-disconnect-hang.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) telemetry flush vs disconnect (#4143, serial) > an exact-threshold search count followed by disconnect settles instead of deadlocking [633.82ms]
+
+test/skillpack-frontmatter-sources.test.ts:
+(pass) loadSkillSources > returns empty array when frontmatter has no `sources:` field [0.97ms]
+(pass) loadSkillSources > returns empty array when SKILL.md is missing (shared-conventions dirs) [13.48ms]
+(pass) loadSkillSources > reads a valid `sources:` array and returns repo-relative paths [0.56ms]
+(pass) loadSkillSources > returns empty array when `sources: []` is explicitly empty [0.26ms]
+(pass) loadSkillSources > throws BundleError when `sources:` is not an array [0.38ms]
+(pass) loadSkillSources > throws when an entry is not a string [0.33ms]
+(pass) loadSkillSources > throws on absolute paths [0.34ms]
+(pass) loadSkillSources > throws on `..` traversal [0.28ms]
+(pass) loadSkillSources > throws when a declared source file is missing on disk [0.31ms]
+(pass) loadSkillSources > throws on empty string entries [0.29ms]
+
+test/trust-claim-legacy-atoms.test.ts:
+  Setting up brain schema (v350)...
+[trust claim] pages: 1 row(s) classified, through id 2
+(pass) #6533 claim never lifts a legacy extract_atoms page to operator_curated; backfill classifies it [112.49ms]
+
+test/sync-drain-claims.test.ts:
+(pass) claim-aware no-progress window > a healthy preparation longer than the 30 s window and shorter than its budget is not cut off [71.95ms]
+(pass) claim-aware no-progress window > a live preparation past its allowance, owned on another host, stops blocked as drain_stalled with cause, step and wait cause [4.40ms]
+(pass) claim-aware no-progress window > #6317 (B2, T2): a same-host owner that renews a preparing claim forever > past the allowance but inside the ceiling the drain keeps running (the containment, not a blocked exit) and the stall line names the owner and the triple [113.77ms]
+(pass) claim-aware no-progress window > #6317 (B2, T2): a same-host owner that renews a preparing claim forever > past the ceiling it stops drain_stalled / owner_wedged_here naming the owner pid, within 2x the window, with the restart as the fix [4.01ms]
+(pass) claim-aware no-progress window > #6317 (B2, T2): a same-host owner that renews a preparing claim forever > an owner whose heartbeat row is wedged stops the drain before the ceiling with retry_after_ms to it and a rerunnable fix (safe to loop) [11.85ms]
+(pass) claim-aware no-progress window > #6317 (B2, T2): a same-host owner that renews a preparing claim forever > a stamp with this pid but another nonce is another process (pid reuse), never preparation_abandoned [3.61ms]
+(pass) claim-aware no-progress window > #6317 (B2, T2): a same-host owner that renews a preparing claim forever > a lapsed head a consumer here can reclaim gets exactly one extra window, then drain_stalled / owner_missing; without one it stops at once [120.71ms]
+(pass) claim-aware no-progress window > a preparation this process owns past its allowance ends the drain resumable as preparation_abandoned (exit 0, safe to loop) [9.36ms]
+(pass) claim-aware no-progress window > a lapsed claim (owner missing) keeps the plain window and names the cause; an unstamped head keeps today's rule [42.16ms]
+(pass) claim-aware no-progress window > an overdue publication is detected separately from an overdue preparation [3.78ms]
+(pass) claim-aware no-progress window > a tripped breaker ends the drain blocked as preparation_systemic with writer status as the next command [0.55ms]
+(pass) drainClaimOf > reads this claim's stamp: phase, step, wait cause, ages, pid and the allowance from the head's budget plus grace [0.95ms]
+(pass) drainClaimOf > #6650: an undispatched group follower's stamp (owner, no phase) is unstamped for the stall window and still names its owner [0.15ms]
+(pass) drainClaimOf > an older owner's stamp, a stamp of another claim, or no stamp read as null/unknown, never inferred; a lapsed lease is reported [0.19ms]
+  Setting up brain schema (v350)...
+(pass) engineStallProbe fingerprint > forced probe: lease renewals (updated_at, claim_expires_at) do not change the key; a step change does [14.46ms]
+(pass) live stall line during a pass (B6) > while commits flow nothing prints; once they stop, the head claim is read and named; an empty head prints nothing [2804.34ms]
+(pass) live stall line during a pass (B6) > a queued head that keeps moving is not a stall: the age counts from when this head became the head [3015.64ms]
+(pass) live stall line during a pass (B6) > a claimed head between two queued heads is progress: the next queued head counts from the read before it [3650.23ms]
+(pass) live stall line during a pass (B6) > a head read that rejects or hangs never escapes the ticker or stacks; announce off never reads [2402.07ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live stall line during a pass (B6) > forced probe: a real managed sync parked in preparation > forced probe: a head read in flight across the park stamp prints a true "preparing" line that is not the park's first line [0.40ms]
+(pass) live stall line during a pass (B6) > forced probe: a real managed sync parked in preparation > the line names the parked member's step within about two intervals, then the sync finishes once it is released [412.63ms]
+
+test/persistence-effect-statements.test.ts:
+(pass) effect statements keep the text the persistence builders produce > the claim read is the builders text with the host and dead owners as $1 and $2 [0.11ms]
+(pass) effect statements keep the text the persistence builders produce > the no-op settle candidate read carries the refresh fence term of its alias [0.17ms]
+(pass) effect statements keep the text the persistence builders produce > every effect settle statement runs under the protocol predicate [0.06ms]
+
+test/v273-validate-timeouts.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) v273 facts_source_window_chk validation (postgres) > the handler validates the constraint [8.74ms]
+(pass) v273 facts_source_window_chk validation (postgres) > a session holding facts makes the VALIDATE refuse at the schema lock bound, and a rerun validates [218.72ms]
+(pass) v273 facts_source_window_chk validation (postgres) > the VALIDATE runs under the migration statement budget [317.01ms]
+
+test/take-resolution-survives-publish.test.ts:
+(pass) postgres: take resolutions recorded only in the database > a prose edit keeps the grade and leaves the open take open [90.15ms]
+(pass) postgres: take resolutions recorded only in the database > a revert to a version from before the grade keeps the grade [81.30ms]
+(pass) postgres: take resolutions recorded only in the database > a fence that carries resolution cells writes them [64.11ms]
+(pass) postgres: take resolutions recorded only in the database > a claim edited in place drops the old claim's grade [62.82ms]
+
+test/persistence-sync-options.serial.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) noEmbed prevents effects, transport calls and vectors while the opt-in control commits all three [1242.00ms]
+(pass) noSchemaPack bypasses the configured pack and noExtract queues no optional extraction [1023.65ms]
+(pass) interrupted options survive resume and changed-option retries cannot rewrite accepted work [1441.00ms]
+[persistence] phase=preparation reason=invalid_params message="The legacy sync request has no durable processing options." request_id=8936092d-9c5e-4dac-a8ef-e80649f9e7e2 operation=submit_job source=options-205405c3-36b slug=records/example-0 principal=local_cli elapsed_ms=75; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="The legacy sync request has no durable processing options." request_id=f8d8fd04-458f-4325-9ce7-f31c736d00b9 operation=submit_job source=options-5238d672-9dc slug=records/example-0 principal=local_cli elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) unknown legacy import consent fails under its original request and the pass imports under a new one [746.22ms]
+(pass) claimed inactive filesystem and connector calls refuse before fetch or publication without activating [251.89ms]
+(pass) inherited cancellation and a released filesystem context never enter the new routing path [141.77ms]
+(pass) old inactive sync intents and managed bypass options remain refused [128.36ms]
+(pass) first and full nested source-root discovery ignore unrelated root files [941.90ms]
+  Setting up brain schema (v350)...
+PERSISTED_SYNC_OPTIONS engine=pglite noEmbed=true resumed_original_request=true processes=2 vectors=0
+  Setting up brain schema (v350)...
+PERSISTED_SYNC_OPTIONS engine=pglite noEmbed=false resumed_original_request=true processes=2 vectors=1
+  Setting up brain schema (v350)...
+  345 migration(s) applied

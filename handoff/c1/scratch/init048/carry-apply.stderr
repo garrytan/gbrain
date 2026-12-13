@@ -1,0 +1,18 @@
+UPGRADE_AVAILABLE 0.60.840.0 0.60.841.0
+
+=== Applying migration v0.11.0: GBrain Minions — durable background agents ===
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+[unhandledRejection] OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+    at assertNoUnreviewedJobs (/code/garrytan/gbrain/src/core/minions/submission-authority.ts:388:29)
+    at start (/code/garrytan/gbrain/src/core/minions/worker.ts:531:13)
+Phase B (smoke) failed: Command failed: '/home/ubuntu/.bun/bin/bun' '/code/garrytan/gbrain/src/cli.ts' jobs smoke. Aborting; re-run after fixing.
+Migration v0.11.0 reported status=failed.
+  phase smoke: Command failed: '/home/ubuntu/.bun/bin/bun' '/code/garrytan/gbrain/src/cli.ts' jobs smoke
+Error [migration_failed]: Migration v0.11.0 failed (smoke: Command failed: '/home/ubuntu/.bun/bin/bun' '/code/garrytan/gbrain/src/cli.ts' jobs smoke); the chain stopped there.
+Fix: gbrain apply-migrations --no-autopilot-install --json

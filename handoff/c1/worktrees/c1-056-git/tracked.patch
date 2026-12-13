@@ -1,0 +1,220 @@
+diff --git a/src/commands/doctor/checks/foreign-writers.ts b/src/commands/doctor/checks/foreign-writers.ts
+index 86e9ab68d4..7f83ce47ff 100644
+--- a/src/commands/doctor/checks/foreign-writers.ts
++++ b/src/commands/doctor/checks/foreign-writers.ts
+@@ -36,6 +36,8 @@ import { SCAN_REPORT_RESERVE_MS } from '../budget.ts';
+ import { sourceRoots } from './git-convergence.ts';
+ import type { BrainEngine } from '../../../core/engine.ts';
+ import { relativeEscapesRoot } from '../../../core/path-confine.ts';
++import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ export const PLUMBING_WINDOW_S = 10 * 60;
+ export const UNCONFIRMED_WINDOW_MS = 60_000;
+@@ -140,7 +142,7 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
+         roots.set(row.local_path, ids);
+       }
+     }
+-  } catch { /* an embedded engine without a host id, or a brain without the managed tables */ }
++  } catch (error) { rethrowCapabilityRefusal(error); /* an embedded engine without a host id, or a brain without the managed tables */ }
+   const repos = new Map<string, Repo>();
+   const skipped: string[] = [];
+   if (roots.size > MAX_ROOTS) skipped.push(`${roots.size - MAX_ROOTS} source root(s) past the ${MAX_ROOTS}-root scan cap were not scanned`);
+@@ -179,7 +181,7 @@ async function pendingEffectPaths(engine: BrainEngine): Promise<Set<string>> {
+          LEFT JOIN persistence_host_bindings h ON h.worktree_id=e.worktree_id AND h.host_id=$1::uuid
+         WHERE e.kind='git' AND e.state IN ('queued','running') AND e.data ? 'relative_path' LIMIT 10000`, [hostId]);
+     for (const row of rows) for (const base of [row.source_path, row.worktree_path]) if (base && row.rel) out.add(canonical(resolve(base, row.rel)));
+-  } catch { /* no persistence tables */ }
++  } catch (error) { rethrowCapabilityRefusal(error); /* no persistence tables */ }
+   return out;
+ }
+ 
+@@ -327,14 +329,25 @@ async function runForeignWriters(ctx: DoctorContext): Promise<Check[]> {
+   const checks: Check[] = [];
+   ctx.progress.heartbeat('foreign_writers');
+   const engine = connectedEngine(ctx);
+-  const { repos, skipped } = await repositories(engine);
++  let repos: Repo[];
++  let skipped: string[];
++  try { ({ repos, skipped } = await repositories(engine)); } catch (error) {
++    const warning = doctorCapabilityWarning('foreign_writers', error);
++    if (warning) return [warning];
++    throw error;
++  }
+   if (!repos.length && !skipped.length) {
+     checks.push(infoCheck('foreign_writers', 'Not applicable: no registered source on this host is a Git checkout, so there are no commits to attribute (the database is the record on a repo-less brain).', 'not_applicable'));
+     return checks;
+   }
+   const deadline = (ctx.entryDeadlineAt ?? Number.POSITIVE_INFINITY) - SCAN_REPORT_RESERVE_MS;
+   const now = Date.now();
+-  const skip = await pendingEffectPaths(engine);
++  let skip: Set<string>;
++  try { skip = await pendingEffectPaths(engine); } catch (error) {
++    const warning = doctorCapabilityWarning('foreign_writers', error);
++    if (warning) return [warning];
++    throw error;
++  }
+   const reports: RepoReport[] = [];
+   const dirty: Dirty[] = [];
+   const reasons = [...skipped];
+diff --git a/src/commands/doctor/checks/git-convergence.ts b/src/commands/doctor/checks/git-convergence.ts
+index c63e3080e4..1ae8cd779f 100644
+--- a/src/commands/doctor/checks/git-convergence.ts
++++ b/src/commands/doctor/checks/git-convergence.ts
+@@ -50,6 +50,9 @@ import { readCredentialRefusal } from '../../../core/git/commit-push.ts';
+ import { CREDENTIAL_HELPER_KEYS_WHY, credentialHelperKeysArgv, describeHelpers, type CredentialRefusalState } from '../../../core/git/push-credential.ts';
+ import { OperationError } from '../../../core/ops/contract.ts';
+ import { FORBIDDEN_SKILL_FILE_RE, isAllowedSharedSkillFilePath, skillName, skillPath } from '../../../core/shared-skills/manifest.ts';
++import { lacksRawSql } from '../../../core/engine-capabilities.ts';
++import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ export const GIT_CONVERGENCE_WARN_MS = 6 * 3_600_000;
+ export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
+@@ -219,7 +222,7 @@ async function unwatchedDurableRoots(engine: BrainEngine): Promise<Map<string, s
+      FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id
+      WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND NOT EXISTS (
+        SELECT 1 FROM persistence_effects e WHERE e.worktree_id=h.worktree_id AND e.kind='git' AND e.state IN ('queued','running','failed') AND NOT (e.data ? 'settled'))`,
+-    [hostId]).catch(() => []);
++    [hostId]).catch(error => { rethrowCapabilityRefusal(error); return []; });
+   const roots = new Map<string, string[]>();
+   for (const binding of bindings) {
+     const durable = await gitDurabilityPolicy(binding, binding.local_path).then(policy => policy.durable, () => false);
+@@ -248,11 +251,14 @@ function publishableRemote(top: string, branch: string | null): boolean {
+  */
+ async function markReadOnlyMirrors(engine: BrainEngine, reports: RootReport[], now: number): Promise<void> {
+   const sources = new Map((await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>('SELECT id, local_path, config FROM sources')
+-    .catch(() => [])).map(row => [row.id, row]));
++    .catch(error => { rethrowCapabilityRefusal(error); return []; })).map(row => [row.id, row]));
+   for (const report of reports) {
+     const rows = report.source_ids.map(id => sources.get(id));
+     if (!rows.length || rows.some(row => !row)) continue;
+-    const readOnly = (await Promise.all(report.source_ids.map(id => sourceMirrorReadOnly(engine, id).catch(() => false)))).every(Boolean);
++    const readOnly = (await Promise.all(report.source_ids.map(id => sourceMirrorReadOnly(engine, id).catch(error => {
++      rethrowCapabilityRefusal(error);
++      return false;
++    })))).every(Boolean);
+     if (readOnly) report.mirror_read_only = true;
+     if (!report.ahead || !rows.every(row => isSyncDisabledConfig(row!.config)) || (!readOnly && publishableRemote(report.root, report.branch))) continue;
+     const policyPaths = new Set(rows.flatMap(row => {
+@@ -313,14 +319,16 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
+ 
+ /** Every non-archived filesystem source root plus `sync.repo_path`, with the source ids that name each root. */
+ export async function sourceRoots(engine: BrainEngine): Promise<Map<string, string[]>> {
+-  const sources = await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
+-    'SELECT id, local_path, config FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL ORDER BY id');
++  const sources = lacksRawSql(engine)
++    ? await engine.readDoctorSources('roots_live_ordered')
++    : await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
++      'SELECT id, local_path, config FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL ORDER BY id');
+   const roots = new Map<string, string[]>();
+   for (const source of sources) {
+     if (!source.local_path || isConnectorSourceKind(parseSourceConfig(source.config).kind)) continue;
+     roots.set(source.local_path, [...(roots.get(source.local_path) ?? []), source.id]);
+   }
+-  const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
++  const repoPath = await engine.getConfig('sync.repo_path').catch(error => { rethrowCapabilityRefusal(error); return null; });
+   if (repoPath && !roots.has(repoPath)) roots.set(repoPath, []);
+   return roots;
+ }
+@@ -511,11 +519,21 @@ async function runGitConvergence(ctx: DoctorContext): Promise<Check[]> {
+   const checks: Check[] = [];
+   const engine = connectedEngine(ctx);
+   ctx.progress.heartbeat('git_convergence');
+-  const check = await gitConvergenceCheck(engine);
+-  if (check) checks.push(check);
++  try {
++    const check = await gitConvergenceCheck(engine);
++    if (check) checks.push(check);
++  } catch (error) {
++    const warning = doctorCapabilityWarning('git_convergence', error);
++    if (warning) checks.push(warning); else throw error;
++  }
+   ctx.progress.heartbeat('tracked_ownership_marker');
+-  const markers = await trackedOwnershipMarkerCheck(engine);
+-  if (markers) checks.push(markers);
++  try {
++    const markers = await trackedOwnershipMarkerCheck(engine);
++    if (markers) checks.push(markers);
++  } catch (error) {
++    const warning = doctorCapabilityWarning('tracked_ownership_marker', error);
++    if (warning) checks.push(warning); else throw error;
++  }
+   return checks;
+ }
+ 
+diff --git a/src/commands/doctor/checks/git-writer.ts b/src/commands/doctor/checks/git-writer.ts
+index 50a3892281..48907e40c8 100644
+--- a/src/commands/doctor/checks/git-writer.ts
++++ b/src/commands/doctor/checks/git-writer.ts
+@@ -32,6 +32,7 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
+ import { doctorVerify } from '../check-fix.ts';
+ import { sourceRoots } from './git-convergence.ts';
+ import { relativeEscapesRoot } from '../../../core/path-confine.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ export const CHECKOUT_LAG_WARN_MS = 60 * 60_000;
+ export const DIRTY_AGE_WARN_MS = 30 * 60_000;
+@@ -151,7 +152,14 @@ function quarantined(found: Checkout[]): Omit<Check, 'name'> {
+ async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
+   const checks: Check[] = [];
+   ctx.progress.heartbeat('checkout_lagging');
+-  const found = await checkouts(ctx);
++  let found: Checkout[];
++  try { found = await checkouts(ctx); } catch (error) {
++    for (const name of gitWriterEntry.emits) {
++      const warning = doctorCapabilityWarning(name, error);
++      if (warning) checks.push(warning); else throw error;
++    }
++    return checks;
++  }
+   if (!found.length) return checks;
+   const now = Date.now();
+   checks.push({ name: 'checkout_lagging', ...lagging(found, now) });
+diff --git a/src/commands/doctor/checks/rules-regression.ts b/src/commands/doctor/checks/rules-regression.ts
+index 247d06b263..1d58cf57a4 100644
+--- a/src/commands/doctor/checks/rules-regression.ts
++++ b/src/commands/doctor/checks/rules-regression.ts
+@@ -8,6 +8,9 @@ import type { Check } from '../../doctor.ts';
+ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+ import { doctorVerify } from '../check-fix.ts';
+ import type { BrainEngine } from '../../../core/engine.ts';
++import { sourceRecordsRawConfig } from '../../../core/source-rows.ts';
++import { lacksRawSql } from '../../../core/engine-capabilities.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ const NOTE_SCAN = 500;
+ const NOTE_SHOWN = 20;
+@@ -16,10 +19,12 @@ const NOTE_SHOWN = 20;
+ async function ownerOnlyPages(engine: BrainEngine, sourceIds: string[]): Promise<Array<{ source_id: string; slug: string }>> {
+   const { isRuleSlug, readRule, RULE_PREFIX, RULE_TYPE } = await import('../../../core/rules/record.ts');
+   const out: Array<{ source_id: string; slug: string }> = [];
++  const listOpts = (opts: { slugPrefix?: string; type?: string; sourceId: string }) =>
++    lacksRawSql(engine) ? { ...opts, sort: 'slug' as const, limit: NOTE_SCAN } : { ...opts, sort: 'slug' as const, limit: NOTE_SCAN, omitBodies: true };
+   for (const sourceId of sourceIds) {
+     const [under, typed] = await Promise.all([
+-      engine.listPages({ slugPrefix: RULE_PREFIX, sourceId, sort: 'slug', limit: NOTE_SCAN, omitBodies: true }),
+-      engine.listPages({ type: RULE_TYPE as never, sourceId, sort: 'slug', limit: NOTE_SCAN, omitBodies: true }),
++      engine.listPages(listOpts({ slugPrefix: RULE_PREFIX, sourceId })),
++      engine.listPages(listOpts({ type: RULE_TYPE, sourceId })),
+     ]);
+     const written = (p: (typeof under)[number]) => /^cr-[0-9a-f]{16}$/.test(String(readRule({ ...p, source_id: sourceId })?.receipt ?? ''));
+     for (const p of under) if (!written(p)) out.push({ source_id: sourceId, slug: p.slug });
+@@ -32,7 +37,16 @@ export async function runRulesRegressionDoctor(ctx: DoctorContext): Promise<Chec
+   const engine = connectedEngine(ctx);
+   const checks: Check[] = [];
+   const [{ runRulesCheck }, { listSources }] = await Promise.all([import('../../../core/rules/check.ts'), import('../../../core/sources-ops.ts')]);
+-  const sourceIds = (await listSources(engine)).map(s => s.id);
++  let sourceIds: string[];
++  try {
++    sourceIds = lacksRawSql(engine)
++      ? (await sourceRecordsRawConfig(engine)).map(source => source.id)
++      : (await listSources(engine)).map(source => source.id);
++  } catch (error) {
++    const warning = doctorCapabilityWarning('rules_regression', error);
++    if (warning) return [warning];
++    throw error;
++  }
+   const results = [];
+   for (const sourceId of sourceIds) results.push(...(await runRulesCheck(engine, { sourceId })).results);
+   const checked = results.length;

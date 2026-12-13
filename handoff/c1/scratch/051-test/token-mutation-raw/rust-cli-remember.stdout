@@ -1,0 +1,71 @@
+{
+  "id": "1",
+  "status": "inserted",
+  "entity_slug": "people/alice-example",
+  "persistence": {
+    "mode": "database"
+  },
+  "status_text": "remembered as fact #1",
+  "valid_until": null,
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "protocol_version": 1,
+  "outcome": {
+    "id": "1",
+    "status": "inserted",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1
+  },
+  "request_id": "c7998e6c-8732-4043-b6ad-e7faa424eefc",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-13T09:44:54.781Z",
+  "updated_at": "2026-12-13T09:44:54.834Z",
+  "write_request": {
+    "id": "1",
+    "status": "inserted",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1,
+    "outcome": {
+      "id": "1",
+      "status": "inserted",
+      "entity_slug": "people/alice-example",
+      "persistence": {
+        "mode": "database"
+      },
+      "status_text": "remembered as fact #1",
+      "valid_until": null,
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "protocol_version": 1
+    },
+    "request_id": "c7998e6c-8732-4043-b6ad-e7faa424eefc",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-13T09:44:54.781Z",
+    "updated_at": "2026-12-13T09:44:54.834Z"
+  },
+  "visibility": "world"
+}

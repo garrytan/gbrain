@@ -1,0 +1,2 @@
+{"migration":"0.14.0","ts":"2026-12-13T11:19:05.689Z","skill":"skills/migrations/v0.14.0.md","reason":"shell-jobs adoption + autopilot cooperative wiring"}
+{"migration":"0.28.0","ts":"2026-12-13T11:19:05.709Z","skill":"skills/migrations/v0.28.0.md","reason":"Pages with pre-v0.28 chunks still contain fenced takes content. Re-chunk so the new chunker strip rule is applied (Codex P0 #3 fix).","command":"gbrain reindex --markdown","_key":"rechunk-pages-with-takes"}

@@ -1,0 +1,1 @@
+{"argv": "recall --entity people/alice-example --json ", "engine": "pglite", "exit_code": "0", "stderr": "<run-root>/raw/pglite-cli-recall.stderr", "stdout": "<run-root>/raw/pglite-cli-recall.stdout", "transport": "actual-cli-process", "verb": "recall"}

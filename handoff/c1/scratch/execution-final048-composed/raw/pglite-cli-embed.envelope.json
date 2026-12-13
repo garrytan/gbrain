@@ -1,0 +1,1 @@
+{"argv": "embed --stale --yes --json ", "engine": "pglite", "exit_code": "0", "stderr": "/var/tmp/c1/execution-final048-composed/raw/pglite-cli-embed.stderr", "stdout": "/var/tmp/c1/execution-final048-composed/raw/pglite-cli-embed.stdout", "transport": "actual-cli-process", "verb": "embed"}

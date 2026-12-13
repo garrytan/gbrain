@@ -1,0 +1,10 @@
+Detected OPENAI_API_KEY env var. Using openai:gpt-6-luna for expansion.
+Detected OPENAI_API_KEY env var. Chat + fact extraction will use openai:gpt-6.2-sol (key-aware default; nothing written to config).
+Setting up local brain with PGLite (no server needed)...
+  Embedding: openai:text-embedding-3-small (1536d)
+  Expansion: openai:gpt-6-luna
+  Setting up brain schema (v350)...
+  Reranker: disabled (no VOYAGE_API_KEY — enable later: export VOYAGE_API_KEY=… && gbrain config set search.reranker.enabled true)
+[init] Using schema pack: gbrain-base-v2 (override with --schema-pack <name>)
+{"phase":"search_mode_picker","mode":"tokenmax","reason":"A chat key is configured — tokenmax gives the widest retrieval; pick conservative or balanced if cost-sensitive.","auto":true,"source":"auto"}
+[init] Migrations: 14 recorded as not needed on a new brain; 5 setup migration(s) applied by init without installing services (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0); none pending.

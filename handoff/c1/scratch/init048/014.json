@@ -1,0 +1,1 @@
+{"status":"ok","installed":"0.60.840.0","database":{"status":"connected","schemaVer":350,"latest":350},"plan":{"applied":[],"applied_pending_host_work":[],"partial":[],"pending":[],"pending_fresh_install":["0.14.0"],"skippedFuture":[],"wedged":[],"wedged_superseded":[],"wedged_host_work":[],"declined":[]},"results":[{"version":"0.14.0","status":"complete"}]}

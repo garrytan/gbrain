@@ -1,0 +1,1 @@
+{"argv": "get notes/rivers --json ", "engine": "pglite", "exit_code": "0", "stderr": "<run-root>/raw/pglite-cli-get.stderr", "stdout": "<run-root>/raw/pglite-cli-get.stdout", "transport": "actual-cli-process", "verb": "get"}

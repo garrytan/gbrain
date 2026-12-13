@@ -1,0 +1,1 @@
+{"argv": "remember Alice\\ Example\\ prefers\\ green\\ tea --entity people/alice-example --provenance C1\\ deterministic\\ CLI --content-origin inferred --json ", "engine": "rust", "exit_code": "1", "stderr": "<run-root>/raw/rust-cli-remember.stderr", "stdout": "<run-root>/raw/rust-cli-remember.stdout", "transport": "actual-cli-process", "verb": "remember"}

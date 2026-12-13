@@ -1,0 +1,19 @@
+{
+  "text_files_scanned": 3137,
+  "findings": [],
+  "precautionary_literal_replacements": [
+    {
+      "file": "scratch/mcp-stdio-c1.ts",
+      "replacements": 1
+    },
+    {
+      "file": "scratch/gap-evidence-c1.ts",
+      "replacements": 1
+    },
+    {
+      "file": "scratch/050/revisions-unmasked-20261213T105206Z/mcp-get.ts",
+      "replacements": 1
+    }
+  ],
+  "scope": "All added text scanned for provider keys, private keys, bearer literals, credential URLs and commercial textbook indicators. Owned branch deltas scanned separately in branch-scan.json. Three long fixture credential literals replaced conservatively without printing their values. No database contents or environment copied. This bounded scan is not proof against every possible secret format."
+}

@@ -1,0 +1,219 @@
+diff --git a/src/commands/doctor/checks/data-integrity.ts b/src/commands/doctor/checks/data-integrity.ts
+index 52b1aba1ee..255905e8dc 100644
+--- a/src/commands/doctor/checks/data-integrity.ts
++++ b/src/commands/doctor/checks/data-integrity.ts
+@@ -20,6 +20,7 @@ import type { Check } from '../../doctor.ts';
+ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+ import { checkError, withSkippedSegmented } from '../check-fix.ts';
+ import { isMissingSchemaObject } from '../../../core/utils.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ /** Pages `markdown_body_completeness` lists before it reports a floor. */
+ const LISTED_PAGE_LIMIT = 100;
+@@ -211,14 +212,19 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
+           `Fix: \`gbrain backfill modality\``,
+       });
+     }
+-  } catch {
++  } catch (error) {
++    const capabilityWarning = doctorCapabilityWarning('cross_modal_modality_backfill', error);
++    if (capabilityWarning) {
++      checks.push(capabilityWarning);
++    } else {
+     // Engine probably doesn't have the modality column (pre-v0.27.1 brain) —
+     // skip silently. Auto-migration will land it on next upgrade.
+-    checks.push({
+-      name: 'cross_modal_modality_backfill',
+-      status: 'ok',
+-      message: 'modality column not present (pre-v0.27.1 brain); skipped',
+-    });
++      checks.push({
++        name: 'cross_modal_modality_backfill',
++        status: 'ok',
++        message: 'modality column not present (pre-v0.27.1 brain); skipped',
++      });
++    }
+   }
+ 
+   // v0.36 Phase 3 — unified_multimodal coverage (D21 source-aware).
+@@ -289,13 +295,18 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
+         });
+       }
+     }
+-  } catch {
++  } catch (error) {
++    const capabilityWarning = doctorCapabilityWarning('unified_multimodal_coverage', error);
++    if (capabilityWarning) {
++      checks.push(capabilityWarning);
++    } else {
+     // Column probably not present (pre-v0.36 brain pre-migration); skip silently.
+-    checks.push({
+-      name: 'unified_multimodal_coverage',
+-      status: 'ok',
+-      message: 'embedding_multimodal column not present yet; skipped',
+-    });
++      checks.push({
++        name: 'unified_multimodal_coverage',
++        status: 'ok',
++        message: 'embedding_multimodal column not present yet; skipped',
++      });
++    }
+   }
+   return checks;
+ }
+diff --git a/src/commands/doctor/checks/local-edit-adoptions.ts b/src/commands/doctor/checks/local-edit-adoptions.ts
+index fe7bf87805..31e2a4ecd6 100644
+--- a/src/commands/doctor/checks/local-edit-adoptions.ts
++++ b/src/commands/doctor/checks/local-edit-adoptions.ts
+@@ -3,11 +3,13 @@
+  * owner adopted in the last 24 hours (a remember, capture or add_timeline_entry whose page file someone edited outside
+  * gbrain, adopted in its own commit before the write applied). Informational and always ok: adoption is opt-in per
+  * source (`persistence.adopt_local_edits.source.<id>`), and an edit someone keeps making by hand is worth knowing about.
++ * Ordinary read errors remain informational; a typed unavailable engine capability is unknown evidence and warns.
+  * Paths are source-relative; no page text. #8755: read from the receipt's `outcome.adopted_local_edit`, which compaction
+  * keeps (it drops the intent), so a compacted adoption is still counted.
+  */
+ import type { Check } from '../../doctor.ts';
+ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ const DOCS = 'docs/guides/write-refusals.md#file_database_drift';
+ const MAX_PATHS = 20;
+@@ -32,6 +34,11 @@ async function runLocalEditAdoptions(ctx: DoctorContext): Promise<Check[]> {
+       message: `Local edits adopted in the last 24 h: ${sources.map(source => `${source.source_id}: ${source.adoptions} (${source.paths.join(', ')})`).join('; ')}. `
+         + 'Each was committed on its own before the write that met it; someone or something is editing these files outside gbrain.' });
+   } catch (error) {
++    const capabilityWarning = doctorCapabilityWarning('local_edit_adoptions', error);
++    if (capabilityWarning) {
++      checks.push(capabilityWarning);
++      return checks;
++    }
+     checks.push({ name: 'local_edit_adoptions', status: 'ok', details: { health: 'unknown', docs: DOCS },
+       message: `Could not read local edit adoptions (${error instanceof Error ? error.message : String(error)}).` });
+   }
+diff --git a/src/commands/doctor/checks/queue-assets.ts b/src/commands/doctor/checks/queue-assets.ts
+index 428ed1f627..c0b3f11b29 100644
+--- a/src/commands/doctor/checks/queue-assets.ts
++++ b/src/commands/doctor/checks/queue-assets.ts
+@@ -12,6 +12,7 @@ import { computeQueueHealthCheck } from './queue-jobs.ts';
+ import { checkSubagentCapability } from './search-eval.ts';
+ import type { Check } from '../../doctor.ts';
+ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
++import { doctorCapabilityWarning } from '../capability-evidence.ts';
+ 
+ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
+   const { progress } = ctx;
+@@ -272,7 +273,9 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
+             + `${foreignNote.trim()}${foreignNote ? ' ' : ''}Fix: restore missing files from git, or delete the pages whose file is gone.`,
+         });
+       }
+-    } catch {
++    } catch (error) {
++      const capabilityWarning = doctorCapabilityWarning('image_assets', error);
++      if (capabilityWarning) checks.push(capabilityWarning);
+       // Pre-v36 brains may not have the files table on PGLite — quiet skip.
+     }
+ 
+@@ -312,7 +315,11 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
+           message: `OCR healthy (${succeeded}/${attempted} succeeded; ${failedNoKey} no-key, ${failedOther} other failures)`,
+         });
+       }
+-    } catch { /* config table missing on a very old brain — skip */ }
++    } catch (error) {
++      const capabilityWarning = doctorCapabilityWarning('ocr_health', error);
++      if (capabilityWarning) checks.push(capabilityWarning);
++      // config table missing on a very old brain — skip
++    }
+   }
+   return checks;
+ }
+diff --git a/src/commands/doctor/skill-checks.ts b/src/commands/doctor/skill-checks.ts
+index 86f6290e54..3604baad2b 100644
+--- a/src/commands/doctor/skill-checks.ts
++++ b/src/commands/doctor/skill-checks.ts
+@@ -34,6 +34,8 @@ import {
+ } from '../../core/audit-skill-brain-first.ts';
+ import type { Check } from '../doctor.ts';
+ import { checkError, infoCheck } from './check-fix.ts';
++import { isEngineCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
++import { doctorCapabilityWarning } from './capability-evidence.ts';
+ 
+ /** Quick skill conformance check — frontmatter + required sections */
+ export function skillConformanceCheck(skillsDir: string): Check {
+@@ -264,6 +266,11 @@ export async function skillPreconditionsCheck(
+     return { name, status: 'ok', message: 'no installed skills declare preconditions' };
+   }
+ 
++  let requiredReadRefused = false;
++  const recordRefusal = (error: unknown): void => {
++    if (isEngineCapabilityRefusal(error)) requiredReadRefused = true;
++  };
++
+   // Engine-backed precondition context. Read-only COUNT/getConfig queries;
+   // no source scoping (doctor is a trusted local context). Every accessor
+   // fails soft to a conservative value so a query error never throws the check.
+@@ -272,7 +279,7 @@ export async function skillPreconditionsCheck(
+       try {
+         const rows = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+         return rows[0]?.n ?? 0;
+-      } catch { return 0; }
++      } catch (error) { recordRefusal(error); return 0; }
+     },
+     async countPagesInDir(dir: string) {
+       const prefix = dir.endsWith('/') ? dir : `${dir}/`;
+@@ -282,7 +289,7 @@ export async function skillPreconditionsCheck(
+           [`${prefix.replace(/[%_\\]/g, m => `\\${m}`)}%`],
+         );
+         return rows[0]?.n ?? 0;
+-      } catch { return 0; }
++      } catch (error) { recordRefusal(error); return 0; }
+     },
+     async listSourceIds() {
+       // #4278: `source:<id>`'s contract is EXISTENCE — a registered-but-not-
+@@ -290,7 +297,7 @@ export async function skillPreconditionsCheck(
+       try {
+         const rows = await engine.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY id`);
+         return rows.map(r => r.id);
+-      } catch { return []; }
++      } catch (error) { recordRefusal(error); return []; }
+     },
+     async listPopulatedSourceIds() {
+       // #4278: bare `source` means "a corpus exists" — any source (including
+@@ -309,7 +316,7 @@ export async function skillPreconditionsCheck(
+             ORDER BY s.id`,
+         );
+         return rows.map(r => r.id);
+-      } catch { return []; }
++      } catch (error) { recordRefusal(error); return []; }
+     },
+     async countPagesForSource(id: string) {
+       try {
+@@ -318,12 +325,12 @@ export async function skillPreconditionsCheck(
+           [id],
+         );
+         return rows[0]?.n ?? 0;
+-      } catch { return 0; }
++      } catch (error) { recordRefusal(error); return 0; }
+     },
+     async getConfig(key: string) {
+       try {
+         return (await engine.getConfig(key)) ?? undefined;
+-      } catch { return undefined; }
++      } catch (error) { recordRefusal(error); return undefined; }
+     },
+   };
+ 
+@@ -338,9 +345,12 @@ export async function skillPreconditionsCheck(
+     }
+   }
+   if (unmet.length === 0) {
++    if (requiredReadRefused) return doctorCapabilityWarning(name)!;
+     return { name, status: 'ok', message: `${installed.length} skill(s) with preconditions, all met` };
+   }
+-  if (await ctx.countPages() === 0) {
++  const pageCount = await ctx.countPages();
++  if (requiredReadRefused) return doctorCapabilityWarning(name)!;
++  if (pageCount === 0) {
+     return infoCheck(name,
+       `${unmet.length} skill precondition(s) wait for content: the brain has no pages yet, so skills that need a corpus stay idle until the first import or sync.`,
+       'not_applicable', undefined, { unmet: unmet.slice(0, 8) });

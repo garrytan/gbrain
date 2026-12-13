@@ -1,0 +1,243 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-doctor-soak.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+24 |   return { reader, raw, typed };
+25 | }
+26 | async function strictRead(engine: BrainEngine, days = 7) {
+27 |   // A capability refusal must fail the test, not become the harness's expected Rust stop.
+28 |   try { return await readSoakCounters(engine, days, NOW); }
+29 |   catch (error) { throw new Error(`doctor counter read failed: ${(error as Error).message}`, { cause: error }); }
+                                 ^
+error: [rust] doctor counter read failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strictRead (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:29:29)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:43:24)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:336:64)
+      at readSoakCounters (/code/garrytan/gbrain/src/core/persistence/soak-counters.ts:90:29)
+      at strictRead (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:28:22)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:43:24)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) doctor counters preserve nonzero multi-day totals and operation/window isolation [92.05ms]
+24 |   return { reader, raw, typed };
+25 | }
+26 | async function strictRead(engine: BrainEngine, days = 7) {
+27 |   // A capability refusal must fail the test, not become the harness's expected Rust stop.
+28 |   try { return await readSoakCounters(engine, days, NOW); }
+29 |   catch (error) { throw new Error(`doctor counter read failed: ${(error as Error).message}`, { cause: error }); }
+                                 ^
+error: [rust] doctor counter read failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strictRead (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:29:29)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:57:23)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:336:64)
+      at readSoakCounters (/code/garrytan/gbrain/src/core/persistence/soak-counters.ts:90:29)
+      at strictRead (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:28:22)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:57:23)
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) doctor counters distinguish absent days from malformed stored counter values [42.24ms]
+70 | 
+71 | parityTest('doctor counters preserve null first-record errors instead of reporting zero', {
+72 |   methods: ['writeOpCheckpointRecords'],
+73 | }, async engine => {
+74 |   await engine.writeOpCheckpointRecords(SOAK_COUNTERS_OP, [{ fingerprint: DAYS[0]!, record: null }]);
+75 |   await expect(readSoakCounters(engine, 7, NOW)).rejects.toBeInstanceOf(TypeError);
+                                                              ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class TypeError extends Error]
+Received value: 201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:336:64)
+      at readSoakCounters (/code/garrytan/gbrain/src/core/persistence/soak-counters.ts:90:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:75:16)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:75:58)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) doctor counters preserve null first-record errors instead of reporting zero [44.75ms]
+78 | 
+79 | parityTest('doctor counters preserve empty checkpoint-array errors instead of reporting zero', {
+80 |   methods: ['writeOpCheckpointKeys'],
+81 | }, async engine => {
+82 |   await engine.writeOpCheckpointKeys(SOAK_COUNTERS_OP, DAYS[0]!, []);
+83 |   await expect(readSoakCounters(engine, 7, NOW)).rejects.toBeInstanceOf(TypeError);
+                                                              ^
+error: [rust] expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class TypeError extends Error]
+Received value: 201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:336:64)
+      at readSoakCounters (/code/garrytan/gbrain/src/core/persistence/soak-counters.ts:90:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:83:16)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:83:58)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) doctor counters preserve empty checkpoint-array errors instead of reporting zero [44.88ms]
+85 | });
+86 | 
+87 | test('doctor counter Rust cases complete comparisons without refused or diverged cases', () => {
+88 |   if (!rustArmRequested()) return;
+89 |   const tally = rustArmTally('test/engine-parity/c1-carry-doctor-soak.test.ts');
+90 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+                                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 4,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-doctor-soak.test.ts:90:90)
+(fail) doctor counter Rust cases complete comparisons without refused or diverged cases [0.19ms]
+[postgres arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 5 fail
+ 22 expect() calls
+Ran 5 tests across 1 file. [2.70s]

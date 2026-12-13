@@ -1,0 +1,8 @@
+{
+  "transport": "actual SDK stdio",
+  "repo": "/var/tmp/c1/051/overlay",
+  "kind": "rust",
+  "home": "/var/tmp/c1/051/overlay-v2-rust-home",
+  "rows": [],
+  "stderr": "[AGENT]\nwhy: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.\nactor: agent\nnext: run: gbrain apply-migrations --yes --no-autopilot-install\n[/AGENT]\n[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: claiming the notifier lease failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (logged once; the notifier keeps polling)\n[serve-sync] on-commit: listing the sources this host syncs failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (logged once; the notifier keeps polling)\n"
+}

@@ -1,0 +1,240 @@
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:2: * A fresh brain on each engine: `gbrain remember` over the CLI settles (the write commits inside the command), and
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:3: * `gbrain recall --entity` then returns the fact. PGLite is the reference; Postgres and Rust must print the same.
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:6: * 1. Protects: the first thing a user does with a new brain. `remember --json` exits 0 with the committed receipt, and
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:7: *    `recall --entity <slug> --json` lists the fact, with the same output on every engine once request ids, fact ids
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:10: *    recalled fact differs from PGLite's, or recall does not find the fact.
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:38:const scratch = mkdtempSync(join(tmpdir(), 'gbrain-remember-settles-'));
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:56:  const database = `gbrain_test_remember_settles_${randomUUID().replace(/-/g, '')}`;
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:70:interface Run { remember: { code: number; stdout: unknown; stderr: string }; recall: { code: number; stdout: unknown } }
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:72:/** remember, then recall --entity, on the brain in `home`. A non-JSON stdout is kept as text so the diff shows it. */
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:73:function rememberThenRecall(home: string): Run {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:75:  const remember = gbrain(home, ['remember', FACT, '--entity', ENTITY, '--content-origin', 'user_said', '--provenance', 'remember settles e2e', '--json']);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:76:  const recall = gbrain(home, ['recall', '--entity', ENTITY, '--json']);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:77:  return { remember: { code: remember.code, stdout: parse(remember.stdout), stderr: remember.code === 0 ? '' : remember.stderr.slice(-2000) },
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:78:    recall: { code: recall.code, stdout: parse(recall.stdout) } };
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:81:describe('a fresh brain: CLI remember settles and recall returns the fact', () => {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:84:  test('pglite (the reference): the receipt is committed and recall lists the fact', () => {
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:88:    const run = reference = rememberThenRecall(home);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:89:    expect(run.remember).toMatchObject({ code: 0, stderr: '', stdout: { status: 'inserted', state: 'committed', entity_slug: ENTITY } });
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:90:    expect(run.recall).toMatchObject({ code: 0, stdout: { total: 1, facts: [{ fact: FACT, entity_slug: ENTITY, source: 'remember settles e2e' }] } });
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:99:    expect(rememberThenRecall(home)).toEqual(reference!);
+/code/c1-stacktop-probe/test/rust-remember-settles-e2e.slow.test.ts:114:    expect(rememberThenRecall(rustHome!)).toEqual(reference!);
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:3: * and recall never reach the lineage refusal of the Rust page reads (resolveAliases, searchKeyword, searchTitles).
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:50:const RECORDED = ['resolveAliases', 'searchKeyword', 'searchTitles', 'searchKeywordChunks', 'searchKeywordPages'] as const;
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:51:const LINEAGE_REFUSING = new Set<string>(['resolveAliases', 'searchKeyword', 'searchTitles']);
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:57:  ['recall', { query: 'zephyr' }],
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:138:    withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:144:          error: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:145:          code: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:146:          message: "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:149:          detail: 'member=readPageTrustRows capability=pages outcome=none written=nothing',
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:151:          docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/c1-stacktop-probe/test/c1-carry-fresh-rust-mcp-lineage.test.ts:179:      expect(byTool.search!.text).toContain(`searchKeyword (${POLICY_REFUSAL})`);
+/code/c1-stacktop-probe/src/core/ops/attribution.ts:231:    return { kind: 'fact', label: `fact #${ids.fact}`, list: { tool: 'recall', arguments: { entity: slug } },
+/code/c1-stacktop-probe/src/core/ops/known-names.ts:193:    // First engine call: an engine without raw SQL (Rust) refuses engine_capability_missing here, before anything else reads.
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:13: *    engine_capability_missing "upsertChunks (option embeddingColumn)". The member now serves the option when it names
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:21: * Strict: a typed `engine_capability_missing` in a parity case is a failure, not an accepted Rust refusal.
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:79:    if (e?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${e.message}`);
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:174: *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:177: *    readPageTrustRows refusal. Its whole envelope is pinned below.
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:210:    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:216:    const what = 'readPageTrustRows';
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:220:        error: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:221:        code: 'engine_capability_missing',
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:227:        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:238:  expect(first![1]).not.toContain('engine_capability_missing');
+/code/c1-stacktop-probe/test/engine-parity/c1-carry-import-embeddings.test.ts:281:    const refused = { code: 'engine_capability_missing', message: REFUSED };
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:59:/** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:214:    // Remote redaction: the visibility recall reads (worldOnlyFacts), resolved before
+/code/c1-stacktop-probe/src/core/ops/chronicle.ts:249:    // put_page's create on it does), and the observation is never wider than that page, as remember and extract_facts.
+/code/c1-stacktop-probe/src/core/ops/backlinks-paged.ts:2: * get_backlinks' entity-recall parameters (`type`, `group`). Without
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:149:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:203:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:221:            .put_page("a", &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/cascade.rs:269:        store.put_page(slug, &input, &options).unwrap();
+/code/c1-stacktop-probe/src/core/ops/get-page-body.ts:12: *                   the cheap read before edit_page / put_page.
+/code/c1-stacktop-probe/src/core/ops/get-page-body.ts:107:const CONTENT_SET_ASIDE_NOTE = "This window is not the page's content: put_page with it would replace the whole page with this window, so edit through edit_page with edit_target, or read with include_content alone.";
+/code/c1-stacktop-probe/src/core/ops/timeline.ts:62:    // #2778: same fail-closed slug fence as put_page. add_timeline_entry is
+/code/c1-stacktop-probe/src/core/ops/destructive.ts:30: *   dispatch — writing or editing versioned pages (`put_page`, `put_pages`,
+/code/c1-stacktop-probe/src/core/ops/destructive.ts:33: *   rules, entities, observations, takes, links, or tags (`remember`,
+/code/c1-stacktop-probe/src/core/ops/destructive.ts:104:  remember: false,
+/code/c1-stacktop-probe/src/core/ops/destructive.ts:105:  put_page: false,
+/code/c1-stacktop-probe/src/core/ops/destructive.ts:106:  put_pages: false,
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:29:const REMEMBER_OP = { name: 'remember', scope: 'write', mutating: true } as const;
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:47:  'Memory for the rest of this conversation (the user asked): save only what the user explicitly asks you to keep, with remember and concise provenance. ' +
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:77:    recallAvailable: callerCan(ctx, { name: 'recall', scope: 'read', mutating: false }),
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:101:    const canRemember = callerCan(ctx, REMEMBER_OP);
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:109:    const canSwitch = canRemember && callerCan(ctx, SWITCH_OP);
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:120:      rule_text: canRemember ? ruleFor(res, res.bundle.mode, ctx, 'brain') : null,
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:121:      ...(canRemember ? {} : { rule_text_note: 'This connection cannot call remember, so its instructions carry no writeback rule.' }),
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:133:      conversation_switch: canSwitch ? { available: true } : { available: false, why: 'memory_conversation_mode needs a connection that can call remember and is not bound to specific pages or tools.' },
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:216:    if (!callerCan(ctx, REMEMBER_OP) || !callerCan(ctx, SWITCH_OP)) {
+/code/c1-stacktop-probe/src/core/ops/memory-settings.ts:217:      throw opError('permission_denied', 'memory_conversation_mode needs a connection that can call remember, and this one cannot.',
+/code/c1-stacktop-probe/src/core/ops/links.ts:66: * tagged 'frontmatter' with no origin_page_id would be a phantom that put_page
+/code/c1-stacktop-probe/src/core/ops/recall-collapse.ts:2: * GST-4957: Keyless recall page arm with twin collapsing so duplicate copies
+/code/c1-stacktop-probe/src/core/ops/recall-collapse.ts:31:export async function recallKeylessKeywordRows(
+/code/c1-stacktop-probe/src/core/ops/recall-collapse.ts:57:      rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+/code/c1-stacktop-probe/src/core/ops/recall-collapse.ts:72:    rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+/code/c1-stacktop-probe/src/core/ops/recall-collapse.ts:77:      dedupResults(await ctx.engine.searchKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false })),
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:70:        "principalKind": "local_cli", "principalId": "99999999-0000-4000-8000-000000000001", "requestId": id, "operation": "put_page",
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:106:    store.put_page(slug, &input, &options).unwrap();
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:1507:        .put_page("notes/a", &input, &Default::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/restore/tests.rs:1543:    store.put_page("notes/a", &input, &opts).unwrap();
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/field_usage.rs:156:        s.put_page(slug, &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/src/core/ops/storage-manifest.ts:88:    const response = await submitPageMutation(storageDoorContext(ctx), { operation: 'put_page', params: {
+/code/c1-stacktop-probe/src/core/ops/get-page-projection.ts:143:   * as quoted source material (text inside byte-exact; put_page removes the fences) and the response carries `quoted`.
+/code/c1-stacktop-probe/src/core/ops/get-page-projection.ts:162: * content_only returns just what a get→edit→put_page round trip needs (source_id
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:5: * - memory_recall: plain-text facts, one per line (`- <fact> (<date>; <kind>)`), never page bodies. The caller's own
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:10: * - memory_write: 1-20 facts saved through remember's persistence path (the same writer door, git-first where a repo
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:16: * QM reads success codes only from `structuredContent`. An unlinked actor on memory_recall is answered by dispatch
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:17: * (actorRefusal) with empty content and `{facts: [], truncated: false, code: 'actor_unlinked'}` (unlinkedRecallResult).
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:34:export const QM_MEMORY_OPS: ReadonlySet<string> = new Set(['memory_recall', 'memory_write']);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:41:const TEXT_RESULT_OPS: ReadonlySet<string> = new Set(['memory_recall', 'memory_write', 'context_pack']);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:42:export const MEMORY_RECALL_MAX_CHARS = { min: 200, max: 12_000, default: 6_000 } as const;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:46:export const MEMORY_RECALL_ARM_LIMIT = 50;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:47:/** The query ranks on its first 2000 characters (recall's `question` cap); the rest is ignored, never refused. */
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:48:export const MEMORY_RECALL_QUERY_CHARS = 2000;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:52:/** remember's input kinds (MEMORY_VERBS v1, frozen); a stored `idea` can still come back from memory_recall. */
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:67:export interface RecallFact { id: string; text: string; date: string; kind: string; arm: 'own' | 'ranked'; own_page: boolean }
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:107:  if (raw === undefined || raw === null) return MEMORY_RECALL_MAX_CHARS.default;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:108:  const { min, max } = MEMORY_RECALL_MAX_CHARS;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:110:    throw invalid(`max_chars must be a whole number from ${min} to ${max}.`, `Omit max_chars for ${MEMORY_RECALL_MAX_CHARS.default}, or pass a whole number from ${min} to ${max}.`);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:116: * memory_recall's arguments, checked before any read (and before an unlinked person's empty answer): query, max_chars and
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:117: * query_keep. A query over MEMORY_RECALL_QUERY_CHARS is ranked on its head (v1) or, with query_keep tail (v3, #8694), on
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:120:export function recallArguments(p: Record<string, unknown> | undefined): { query: string; maxChars: number; queryTruncated?: boolean } {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:123:  if (keep !== undefined && keep !== 'head' && keep !== 'tail') throw invalid('query_keep must be "head" or "tail".', `Omit query_keep to rank a long query on its first ${MEMORY_RECALL_QUERY_CHARS} characters, or send "tail" to rank it on its last ${MEMORY_RECALL_QUERY_CHARS}.`);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:125:  const kept = keep === 'tail' ? query.slice(-MEMORY_RECALL_QUERY_CHARS) : query.slice(0, MEMORY_RECALL_QUERY_CHARS);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:138:    excludeAuditRows: true, limit: MEMORY_RECALL_ARM_LIMIT,
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:140:  return lists.flat().sort((a, b) => b.created_at.getTime() - a.created_at.getTime() || b.id - a.id).slice(0, MEMORY_RECALL_ARM_LIMIT);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:143:/** The sources a recall reads and whether it names them; a named recall whose sources intersect to none reads nothing. */
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:144:async function recallSources(ctx: OperationContext, p: Record<string, unknown>): Promise<{ sources: string[]; named: boolean }> {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:145:  const sourceIdParam = parseSourceIdParam(p.source_id, 'memory_recall');
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:146:  const sourceIds = parseSourceIdsParam(ctx, 'memory_recall', p.source_ids);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:155:async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:159:  const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:161:    question: query, params: { question: query }, factSources: sources, limit: MEMORY_RECALL_ARM_LIMIT, entity: null, sessionId: null, since: null, grep: null,
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:171:  const facts: RecallFact[] = (remote ? redactRetrievalOutput(plain, {}, { uncapped: true }).results : plain).filter(f => f.text);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:176:const memory_recall: Operation = {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:177:  name: 'memory_recall',
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:181:  description: 'Facts for the person this call serves, one per line: their own recent facts first, then facts matching query. Never page bodies. For QM; agents use recall.',
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:184:    max_chars: { type: 'integer', description: `Text cap in UTF-16 code units, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max} (default ${MEMORY_RECALL_MAX_CHARS.default}).` },
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:185:    query_keep: { type: 'string', enum: ['head', 'tail'], description: `Which end of a query over ${MEMORY_RECALL_QUERY_CHARS} characters ranks the facts: head (the default) or tail. Sending it adds query_truncated.`, fullSurfaceOnly: true },
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:191:  annotations: { title: 'memory_recall (QM memory read)', readOnlyHint: true },
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:193:    const { query, maxChars, queryTruncated } = recallArguments(p);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:194:    const { sources, named } = await recallSources(ctx, p);
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:197:    if (!named || ctx.remote === false || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:198:    return { ...await withCallerAccess(await scopeReadAccess(ctx.engine), () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:207:  const { childRequestId } = await import('../remember-batch.ts');
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:248:  description: 'Save facts for the person this call serves, readable by them alone. Needs an attested person. The same idempotency_key replays the first receipt. For QM; agents use remember.',
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:288:    const remember = verbOperations.find(op => op.name === 'remember')!;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:290:      try { await remember.handler({ ...writeCtx, attestedOp: 'memory_write', dryRun: true }, item); } catch (e) {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:314:        const out = await remember.handler({ ...writeCtx, attestedOp: 'memory_write' }, item) as { id?: string | number } | null;
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:481: * A successful memory_recall or memory_write result as QM reads it: the model's text alone in `content` (notices stay
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:482: * in `_meta.gbrain_notices`, so memory_recall's text stays within max_chars) and the result in `structuredContent`.
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:487: * context_pack's text fills `content` as memory_recall's does.
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:505:/** The empty memory_recall an unlinked attested person gets (dispatch's actorRefusal seam): a success QM reads by its code. */
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:506:export function unlinkedRecallResult(): { content: Array<{ type: 'text'; text: string }>; structuredContent: Record<string, unknown> } {
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:510:export const qmMemoryOperations: Operation[] = [memory_recall, memory_write, memory_propose];
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:513: * GST-900: recall's max_chars, memory_recall's bound on recall's text: the fact texts, then the results' chunk texts,
+/code/c1-stacktop-probe/src/core/ops/qm-memory.ts:518:export function boundRecallChars<T extends { facts: Array<{ id?: unknown; fact: string }>; total: number; results?: Array<{ chunk?: unknown }>;
+/code/c1-stacktop-probe/src/core/ops/takes.ts:462:// Trust model (ungated by design — the put_page precedent: writes are
+/code/c1-stacktop-probe/src/core/ops/takes.ts:513:    validatePageSlug(slug); // defense-in-depth, matching put_page
+/code/c1-stacktop-probe/src/core/ops/takes.ts:544:    validatePageSlug(slug); // defense-in-depth, matching put_page
+/code/c1-stacktop-probe/src/core/ops/takes.ts:578:    validatePageSlug(slug); // defense-in-depth, matching put_page
+/code/c1-stacktop-probe/src/core/ops/takes.ts:614:    validatePageSlug(slug); // defense-in-depth, matching put_page
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/keyed_index/tests.rs:84:        .put_page(slug, &input, &options)
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/keyed_index/tests.rs:850:            tx.put_page(slug, &input, &options).unwrap();
+/code/c1-stacktop-probe/src/core/ops/secrets.ts:7: * get_timeline, recall, get_raw_data or get_links for a row, each counted only when the token may call it), so page visibility, source scope, member rules, fence
+/code/c1-stacktop-probe/src/core/ops/secrets.ts:21:  if (store === 'facts') return ['recall', { entity: o.slug, ...at, include_expired: true, limit: 100 }];
+/code/c1-stacktop-probe/src/core/ops/facts.ts:2:import { recordFunnelEvent, recordRecallOutcome } from '../funnel.ts';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:4:import { RECALL_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:9:import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:17: * (v0.46.x tranche 3): extract_facts, the extended `recall` verb, the
+/code/c1-stacktop-probe/src/core/ops/facts.ts:20: * The other four frozen memory verbs (remember/entity/synthesize/forget)
+/code/c1-stacktop-probe/src/core/ops/facts.ts:24: * parseTtlParam stays exported — the `remember` verb (../verbs.ts) loads it
+/code/c1-stacktop-probe/src/core/ops/facts.ts:35:import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:67:import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:70:// v0.31 — Hot memory ops: extract_facts / recall / forget_fact
+/code/c1-stacktop-probe/src/core/ops/facts.ts:78:    'Extract personal-knowledge facts (events, preferences, commitments, beliefs, ideas, and plain facts) from a conversation turn into the per-source hot memory. Sanitizes turn_text via INJECTION_PATTERNS, calls the configured extraction model (key-aware: any servable provider — OpenAI or Anthropic key both work), runs the cosine fast-path + classifier dedup pipeline, INSERTs into facts. Returns counts by status. With NO servable chat model, returns skipped: extraction_unavailable + an agent_action telling YOU to extract and write via `remember` (visibility: "private"). Skips extraction when the turn is dream-generated content (anti-loop). For agent memory writes of a SINGLE already-formed fact, prefer the `remember` verb (zero LLM, mandatory provenance).',
+/code/c1-stacktop-probe/src/core/ops/facts.ts:82:    session_id: { type: 'string', description: 'Opaque session id (e.g. topic-id from MCP _meta.session_id, or CLI --session). Stored on each fact for the recall --session filter. Not an auth surface. NOTE (#4206): the session survives on the DB row at insert time, but the `## Facts` fence has no session column — a fence rebuild/reconcile re-derives rows session-less. Treat fence-backed facts as session-less across rebuilds.' },
+/code/c1-stacktop-probe/src/core/ops/facts.ts:86:    source_slug: { type: 'string', description: "#4206: slug of the page/transcript this turn came from (e.g. 'meetings/2026-04-03'). Written to facts.context so recall/context_pack/delta consumers see the provenance." },
+/code/c1-stacktop-probe/src/core/ops/facts.ts:171:    // `remember` verb + `## Facts` fences work with zero keys). The
+/code/c1-stacktop-probe/src/core/ops/facts.ts:172:    // visibility pin in the instruction is mandatory copy: `remember`
+/code/c1-stacktop-probe/src/core/ops/facts.ts:179:    // `remember` hard-defaults to 'world'.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:181:      (visibility === 'private' ? ' (remember defaults to world unless your credential is bound to a member — omitting it could widen these facts)' : '');
+/code/c1-stacktop-probe/src/core/ops/facts.ts:189:          'yourself (up to ~10 per turn) and write each one with the `remember` verb: ' +
+/code/c1-stacktop-probe/src/core/ops/facts.ts:205:          'facts manually via the `remember` verb (one claim per call, provenance ' +
+/code/c1-stacktop-probe/src/core/ops/facts.ts:225:/** One arm of recall's budget_packing accounting. */
+/code/c1-stacktop-probe/src/core/ops/facts.ts:231: * #8042: third-party text reaches a remote recall reader quoted (facts as redacted for it), before packing so the budget
+/code/c1-stacktop-probe/src/core/ops/facts.ts:235:async function quoteRecall<F extends { id: number; fact: string; source?: string | null }>(ctx: OperationContext, facts: F[],
+/code/c1-stacktop-probe/src/core/ops/facts.ts:244:function recallClaimColumns(row: { id: number; quoted?: string; claim_metric?: string | null; claim_value?: number | null; claim_unit?: string | null; claim_period?: string | null }) {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:251: * A result row's cost in recall's packing. A delivered block costs what delivery counted (its text and title in
+/code/c1-stacktop-probe/src/core/ops/facts.ts:252: * delivery's tokenizer), so recall never re-cuts a set delivery already fit using a different estimator.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:255:function recallResultCost(delivery: DeliveryMeta | undefined): (r: SearchResult) => number {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:262: * Sized to the whole budget, delivery filled it and recall then dropped whole delivered blocks after the facts.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:265:function recallDeliveryPlan(plan: EvidencePlan | null, policy: unknown, queryText: string | null, budgetTokens: number | null, rows: Array<{ fact: string }>): EvidencePlan | null {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:271:/** recall's budget_packing meta: only policy-supplied calls carry it. */
+/code/c1-stacktop-probe/src/core/ops/facts.ts:272:function recallBudgetPacking<F extends { fact: string }>(policy: unknown, queryText: string | null, budgetTokens: number | null,
+/code/c1-stacktop-probe/src/core/ops/facts.ts:292: * recall's evidence plan: budget_tokens budgets the delivered blocks before
+/code/c1-stacktop-probe/src/core/ops/facts.ts:293: * recall's own packing. Without return_unit, budget_tokens or budget_policy
+/code/c1-stacktop-probe/src/core/ops/facts.ts:297:function recallEvidencePlan(ctx: OperationContext, p: Record<string, unknown>): Promise<EvidencePlan | null> {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:301:    budget: p.budget_tokens, snippetChars: undefined, snippetCap: 0, op: 'recall',
+/code/c1-stacktop-probe/src/core/ops/facts.ts:305:const recall: Operation = {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:306:  name: 'recall',
+/code/c1-stacktop-probe/src/core/ops/facts.ts:331:    max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
+/code/c1-stacktop-probe/src/core/ops/facts.ts:335:  annotations: { title: 'recall (memory read)', readOnlyHint: true },
+/code/c1-stacktop-probe/src/core/ops/facts.ts:339:    const limit = clampRecallLimit(p.limit);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:353:      sourceIdParam = parseSourceIdParam(p.source_id, 'recall');
+/code/c1-stacktop-probe/src/core/ops/facts.ts:356:      scope = await requestSourceScope(ctx, sourceIdParam, parseSourceIdsParam(ctx, 'recall', p.source_ids));
+/code/c1-stacktop-probe/src/core/ops/facts.ts:433:    const queryOps = queryText ? parseAndValidateQueryOperators(queryText, 'recall', opOpts) : undefined;
+/code/c1-stacktop-probe/src/core/ops/facts.ts:441:    let ranking: QuestionRecall | null = null;
+/code/c1-stacktop-probe/src/core/ops/facts.ts:455:      for (const notice of questionRecallNotices(ranking, ctx.brainId)) ctx.emitNotice?.(notice);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:523:    // v0.32: optional pending-consolidation count piggy-backed on the recall
+/code/c1-stacktop-probe/src/core/ops/facts.ts:540:          `[recall] countUnconsolidatedFacts failed: ${(e as Error).message}\n`,
+/code/c1-stacktop-probe/src/core/ops/facts.ts:557:    const evidencePlan = pageQuery ? await recallEvidencePlan(ctx, p) : null;
+/code/c1-stacktop-probe/src/core/ops/facts.ts:563:      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, queryOps));
+/code/c1-stacktop-probe/src/core/ops/facts.ts:565:      const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:576:    const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery); rows = quoted.facts; searchResults = quoted.results;
+/code/c1-stacktop-probe/src/core/ops/facts.ts:585:        ? packToBudget(searchResults, recallResultCost(delivery), budgetTokens)
+/code/c1-stacktop-probe/src/core/ops/facts.ts:601:          ? packToBudget(searchResults, recallResultCost(delivery), remaining)
+/code/c1-stacktop-probe/src/core/ops/facts.ts:609:    const budgetPacking = recallBudgetPacking(p.budget_policy, queryText, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
+/code/c1-stacktop-probe/src/core/ops/facts.ts:621:        // v0.31.2: notability surfaced to recall consumers (CLI, MCP, admin).
+/code/c1-stacktop-probe/src/core/ops/facts.ts:634:        // the recall projection like every other provenance field.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:643:        provenance: r.source, ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}), ...(r.quoted ? { quoted: r.quoted } : {}), ...recallClaimColumns(r),
+/code/c1-stacktop-probe/src/core/ops/facts.ts:660:              const delivered = recallDeliveredField(r.delivered, fullMeta);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:672:            ...(searchDegraded ? {} : await searchAnswerFeedback(ctx, 'recall', packedResults)),
+/code/c1-stacktop-probe/src/core/ops/facts.ts:681:    recordRecallOutcome(out);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:682:    if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:683:    return maxChars === null ? out : boundRecallChars(out, maxChars);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:715: * #6146: the stored provenance (`facts.source`, what `remember --provenance`
+/code/c1-stacktop-probe/src/core/ops/facts.ts:945:        // #4206: provenance context (parity with the recall projection).
+/code/c1-stacktop-probe/src/core/ops/facts.ts:948:        // #6146: recall's v1 names, so a packed fact traces back to its record.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1274:        // #4206: provenance context (parity with the recall projection).
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1277:        // #6146: recall's v1 names, so a packed fact traces back to its record.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1306:const DELTA_REPLAY_DOCS = 'docs/guides/ambient-recall.md#replay-after-a-degraded-wake';
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1399: * recall's per-arm limit clamp — applied ONCE, before the per-source fan-out.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1406:export function clampRecallLimit(raw: unknown): number {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1414: * MEMORY_VERBS v1 — parse the `remember` verb's `ttl` param into a
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1458:  extract_facts, recall, context_pack, delta, forget_fact,
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1461:/** Why recall's page-search arm runs keyword-only, or null: the brain opted out (no query text sent), or no provider. */
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1462:async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | null> {
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1464:  if (await factEmbeddingDisabled(ctx.engine, ctx.config)) return (await import('../interop-notices.ts')).RECALL_KEYWORD_ONLY_OPTED_OUT;
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1469: * recall's page arm: keyword-only when the brain opted out of embedding or has no provider (`keywordOnly` names
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1471: * ride _meta.retrieval.degraded like search's, so a partial recall is stamped instead of silent.
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1473:async function recallPageRows(
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1478:  const keywordOnly = await recallKeywordOnlyReason(ctx);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1488:    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+/code/c1-stacktop-probe/src/core/ops/facts.ts:1494:/** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/write_attribution.rs:354:            .put_page(slug, &input, &PutPageOptions::default())
+/code/c1-stacktop-probe/rust/crates/gbrain-store/src/write_attribution.rs:442:            "input": {"fact": "p", "entity_slug": "people/a", "source": "mcp:remember", "visibility": "private"},
+/code/c1-stacktop-probe/src/core/ops/pages.ts:112:  description: 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
+/code/c1-stacktop-probe/src/core/ops/pages.ts:221:    // edit-and-put_page this field round-trip losslessly; hand-concatenating
+/code/c1-stacktop-probe/src/core/ops/pages.ts:346:const put_page: Operation = {
+/code/c1-stacktop-probe/src/core/ops/pages.ts:347:  name: 'put_page',
+/code/c1-stacktop-probe/src/core/ops/pages.ts:350:  description: 'Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.',
+/code/c1-stacktop-probe/src/core/ops/pages.ts:374:    const sourceId = pageMutationSource(ctx, p, 'put_page');
+/code/c1-stacktop-probe/src/core/ops/pages.ts:379:        enforceClientSlugFence(ctx, p.slug, 'put_page');
+/code/c1-stacktop-probe/src/core/ops/pages.ts:380:        enforceSubagentSlugFence(ctx, p.slug, 'put_page');
+/code/c1-stacktop-probe/src/core/ops/pages.ts:383:      return { dry_run: true, action: 'put_page', slug: p.slug };
+/code/c1-stacktop-probe/src/core/ops/pages.ts:388:    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+/code/c1-stacktop-probe/src/core/ops/pages.ts:657:    // channel as the put_page unknown-type hint above — but with no isTTY

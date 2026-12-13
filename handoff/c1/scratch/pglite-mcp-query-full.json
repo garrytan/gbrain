@@ -1,0 +1,46 @@
+{
+  "requested_verb": "query",
+  "actual_tool": "query",
+  "semantics": "query existing imported data",
+  "arguments": {
+    "query": "where do rivers meet the sea",
+    "limit": 5
+  },
+  "outcome": "ok",
+  "response": {
+    "_meta": {
+      "retrieval": {
+        "cost": {
+          "calls": 1,
+          "embedding": {
+            "calls": 1,
+            "input_tokens": 28,
+            "output_tokens": 0,
+            "usd": 1e-06
+          },
+          "estimated_usd": 1e-06
+        },
+        "crag": {
+          "confidence": "weak",
+          "reason": "weak_semantic_top",
+          "query_shape": "factual",
+          "escalate_to_think": true
+        }
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "[{\"slug\":\"notes/rivers\",\"title\":\"Rivers\",\"type\":\"note\",\"chunk_text\":\"Rivers carry water and silt to the sea. The delta grows where the river slows.\",\"chunk_id\":1,\"score\":0.862,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvcml2ZXJzIl0\",\"trust_tier\":\"operator_curated\",\"origin\":\"import\"},{\"slug\":\"notes/mountains\",\"title\":\"Mountains\",\"type\":\"note\",\"chunk_text\":\"Mountains rise where plates meet. Snow feeds rivers below.\",\"chunk_id\":2,\"score\":0.7804,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvbW91bnRhaW5zIl0\",\"trust_tier\":\"operator_curated\",\"origin\":\"import\"},{\"slug\":\"notes/kitchens\",\"title\":\"Kitchens\",\"type\":\"note\",\"chunk_text\":\"A kitchen needs a stove, a sink and a sharp knife.\",\"chunk_id\":3,\"score\":0.6774,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMva2l0Y2hlbnMiXQ\",\"trust_tier\":\"operator_curated\",\"origin\":\"import\"}]"
+      },
+      {
+        "type": "text",
+        "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with the search tool and match: \"keyword\"."
+      },
+      {
+        "type": "text",
+        "text": "[gbrain dates] effective_date by effective_date_source: fallback = fallback (page created/imported, not from its text). Never a contract's effective or validity date (read the text)."
+      }
+    ]
+  }
+}

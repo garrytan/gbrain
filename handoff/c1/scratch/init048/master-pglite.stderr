@@ -1,0 +1,6 @@
+Setting up local brain with PGLite (no server needed)...
+  --no-embedding: deferred setup — enable later with `gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path /var/tmp/c1/init048/master-pglite/.gbrain/brain.pglite` (setting embedding_model through `gbrain config set` is refused by design)
+  Setting up brain schema (v350)...
+[init] Using schema pack: gbrain-base-v2 (override with --schema-pack <name>)
+{"phase":"search_mode_picker","mode":"conservative","reason":"No chat key (Anthropic/OpenAI/Google) and no ready reranker — conservative keeps a tight 4K budget; balanced's reranker could not run.","auto":true,"source":"auto"}
+[init] Migrations: 14 recorded as not needed on a new brain; 5 setup migration(s) applied by init without installing services (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0); none pending.

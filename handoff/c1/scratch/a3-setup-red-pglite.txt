@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-setup.test.ts:
+13 |   const env = { GBRAIN_RUST_ENGINE_ADDON: addon, GBRAIN_INIT_SKIP_FIRST_RUN: '1', TMPDIR: '/var/tmp' };
+14 |   try {
+15 |     const init = await runCli(['init', '--rust', '--no-embedding', '--non-interactive', '--json'], { home, cwd: home, env, timeoutMs: 120_000 });
+16 |     expect(init.exitCode, init.stderr).toBe(0);
+17 |     const applied = await runCli(['apply-migrations', '--migration', '0.53.0', '--yes', '--no-autopilot-install', '--json'], { home, cwd: home, env, timeoutMs: 120_000 });
+18 |     expect(applied.exitCode, applied.stdout + applied.stderr).toBe(0);
+                                                                   ^
+error: {"status":"failed","installed":"0.60.840.0","database":{"status":"connected","schemaVer":350,"latest":350},"plan":{"applied":[],"applied_pending_host_work":[],"partial":[],"pending":[],"pending_fresh_install":["0.53.0"],"skippedFuture":[],"wedged":[],"wedged_superseded":[],"wedged_host_work":[],"declined":[]},"results":[{"version":"0.53.0","status":"failed"}],"error":"migration_failed","code":"migration_failed","message":"Migration v0.53.0 failed (content-checkpoints: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); the chain stopped there.","suggestion":"Fix the failing phase named above, then run `gbrain apply-migrations` again; it resumes from this migration. Next: gbrain apply-migrations --migration 0.53.0 --no-autopilot-install --json","docs":"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#migration_failed","reason":"orchestrator_failed","fix":{"argv":["gbrain","apply-migrations","--migration","0.53.0","--no-autopilot-install","--json"],"command":"gbrain apply-migrations --migration 0.53.0 --no-autopilot-install --json","consent":[],"actor":"agent","next":"run","why":"Resumes the chain from v0.53.0 once the failing phase is fixed.","requires_exclusive":true},"docs_cmd":["gbrain","errors","migration_failed"],"class":"server","retryable":false,"contract_version":1}
+
+=== Applying migration v0.53.0: Knowledge and shared skills belong to the same source-scoped content repository. ===
+Migration v0.53.0 has failed phases (reported status=partial); recording as partial.
+  phase content-checkpoints: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Error [migration_failed]: Migration v0.53.0 failed (content-checkpoints: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); the chain stopped there.
+Fix: gbrain apply-migrations --migration 0.53.0 --no-autopilot-install --json
+
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-fresh-rust-setup.test.ts:18:63)
+(fail) fresh init --rust records selected setup migration 0.53.0 complete [1152.93ms]
+
+test/engine-parity/c1-carry-setup-migration.test.ts:
+  Setting up brain schema (v350)...
+error: [rust] a source id is 1 to 32 characters of a-z, 0-9 and -
+ code: "invalid_argument"
+
+(fail) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [173.73ms]
+[pglite arm] test/engine-parity/c1-carry-setup-migration.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-setup-migration.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 28 expect() calls
+Ran 2 tests across 2 files. [3.50s]

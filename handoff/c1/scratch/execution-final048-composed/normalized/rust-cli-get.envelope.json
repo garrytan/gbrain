@@ -1,0 +1,1 @@
+{"argv": "get notes/rivers --json ", "engine": "rust", "exit_code": "1", "stderr": "<run-root>/raw/rust-cli-get.stderr", "stdout": "<run-root>/raw/rust-cli-get.stdout", "transport": "actual-cli-process", "verb": "get"}

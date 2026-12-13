@@ -1,0 +1,35 @@
+{
+  "final": "6b67b7271803937882ff4ec7951999ee5ca85843",
+  "protected": [
+    {
+      "path": "src/core/ops/search.ts",
+      "scratch": "323f1f0eb877fc5c78f133792f8b3bc10edc51e5d2f86e52e414c56e48465e72",
+      "ab14": "323f1f0eb877fc5c78f133792f8b3bc10edc51e5d2f86e52e414c56e48465e72"
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "scratch": "e93fb8b0ed90c9875932d063f6a601f988bbd484f1d2a24b4c91af15bb8bb985",
+      "ab14": "e93fb8b0ed90c9875932d063f6a601f988bbd484f1d2a24b4c91af15bb8bb985"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/keyword.ts",
+      "scratch": "a0a07376e7b72a4982d45c7c91fa142b9a8faea0169acd7e0fb7b113d38e899f",
+      "ab14": "a0a07376e7b72a4982d45c7c91fa142b9a8faea0169acd7e0fb7b113d38e899f"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/aliases.ts",
+      "scratch": "6f0c25f6254a292784443f630367906d34a1c0579bc76d3a914bca9ed64ad319",
+      "ab14": "6f0c25f6254a292784443f630367906d34a1c0579bc76d3a914bca9ed64ad319"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/vectors.ts",
+      "scratch": "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131",
+      "ab14": "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-import.ts",
+      "scratch": "973e56828914de7447a943b3cd919ddfc2fb2541b81a15d94d9a7412150b46da",
+      "ab14": "973e56828914de7447a943b3cd919ddfc2fb2541b81a15d94d9a7412150b46da"
+    }
+  ]
+}

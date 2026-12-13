@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-setup.test.ts:
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1185.45ms]
+
+test/engine-parity/c1-carry-revision-tokens.test.ts:
+  Setting up brain schema (v350)...
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [204.46ms]
+[pglite arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-revision-tokens.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+(pass) mention coverage reads typed source status without losing pending pages [132.12ms]
+(pass) buffered access reads persist and retention pruning uses typed members [74.07ms]
+(pass) mention recount is conditional and covers current and outdated status rows [96.77ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [74.16ms]
+[pglite arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-setup-migration.test.ts:
+  Setting up brain schema (v350)...
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [167.55ms]
+[pglite arm] test/engine-parity/c1-carry-setup-migration.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-setup-migration.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [186.91ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [218.36ms]
+(pass) world slot boundary retains named refusal for member widening [91.95ms]
+(pass) world slot boundary retains named refusal for private grants [85.29ms]
+(pass) world slot boundary retains named refusal for lineage [86.65ms]
+(pass) world slot change does not enable sibling world pools [78.19ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 181 expect() calls
+Ran 13 tests across 5 files. [9.35s]

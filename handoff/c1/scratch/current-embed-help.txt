@@ -1,0 +1,11 @@
+Usage: gbrain embed [<slug>|--all|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>
+  Embeds chunks without a vector (--stale; --catch-up keeps going until the backlog is empty) or re-embeds pages (--all, a slug, --slugs).
+  --stale covers pages, not facts saved with remember: embed those with --stale --facts --source <id> (--dry-run, then --yes --max-cost-usd N).
+  A page over 1 MiB spends at most embed.max_usd_per_page (default $2) and embeds its newest chunks first. --held --dry-run lists, for every
+  source, the pages a cap or a pending approval stopped, the cost to finish and one approve command per source. --held --source <id>
+  --max-usd N (or --slugs <slug> --source <id> --max-usd N) approves them, one source at a time: N is both the run's cap and the extra per-page allowance it
+  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --yes never
+  approves a held page; --max-usd N does, on local providers too.
+  It calls the configured embedding provider, which bills per token: without a terminal it stops with exit 3 and the consent payload
+  unless --yes (cap: the estimate x1.5), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after
+  the user agrees. --dry-run previews with no provider calls. Local providers that bill nothing (ollama, llama-server, lmstudio) need no approval.

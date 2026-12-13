@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "run": "c1-055-autoplan-saoazi-20261213134305",
+  "phases": [
+    {
+      "phase": "eng",
+      "started_at": "2026-12-13T13:43:05.168Z",
+      "ended_at": "2026-12-13T13:44:30.965Z",
+      "wall_s": 86,
+      "native_s": 86
+    }
+  ],
+  "started_at": "2026-12-13T13:43:05.168Z",
+  "session_kind": "unattended",
+  "total_wall_s": 86
+}

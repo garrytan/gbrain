@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "phase": "eng",
+  "native": {
+    "model": "gpt-5.2",
+    "findings": 3,
+    "by_severity": {
+      "Critical": 0,
+      "High": 1,
+      "Medium": 1,
+      "Low": 1,
+      "Informational": 0
+    }
+  },
+  "outside": null,
+  "confirmed": 0,
+  "unverified": 0,
+  "disagree": 0,
+  "new": 0,
+  "native_only": 3,
+  "rows": [],
+  "native_only_ids": [
+    "c1-055-autoplan-saoazi-20261213134305-eng-native-1",
+    "c1-055-autoplan-saoazi-20261213134305-eng-native-2",
+    "c1-055-autoplan-saoazi-20261213134305-eng-native-3"
+  ],
+  "coverage": "native_only"
+}

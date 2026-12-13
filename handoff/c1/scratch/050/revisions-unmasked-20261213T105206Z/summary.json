@@ -1,0 +1,125 @@
+{
+  "transport": "actual-mcp-stdio",
+  "fixture": "same three generic Markdown files; read notes/rivers",
+  "runs": [
+    {
+      "engine": "pglite",
+      "fresh_import_number": 1,
+      "values": {
+        "knowledge_revision": "227477e6-1306-4fc5-a3f6-5b018887e924",
+        "text_projection_revision": "227477e6-1306-4fc5-a3f6-5b018887e924",
+        "revision": "227477e6-1306-4fc5-a3f6-5b018887e924"
+      },
+      "json_types": {
+        "knowledge_revision": "string",
+        "text_projection_revision": "string",
+        "revision": "string"
+      },
+      "all_uuid_v4": true,
+      "repeat_gets": 2,
+      "stable_across_reads": true,
+      "projection_equals_knowledge": true,
+      "revision_equals_knowledge": true,
+      "init_exit": 0,
+      "import_exit": 0,
+      "embed_exit": 0,
+      "mcp_exit": 0,
+      "raw_mcp_file": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/raw/pglite-1-mcp.json"
+    },
+    {
+      "engine": "rust",
+      "fresh_import_number": 1,
+      "values": {
+        "knowledge_revision": "d4f018b5-9922-4be7-a0f9-d8e48456dafe",
+        "text_projection_revision": "d4f018b5-9922-4be7-a0f9-d8e48456dafe",
+        "revision": "d4f018b5-9922-4be7-a0f9-d8e48456dafe"
+      },
+      "json_types": {
+        "knowledge_revision": "string",
+        "text_projection_revision": "string",
+        "revision": "string"
+      },
+      "all_uuid_v4": true,
+      "repeat_gets": 2,
+      "stable_across_reads": true,
+      "projection_equals_knowledge": true,
+      "revision_equals_knowledge": true,
+      "init_exit": 0,
+      "import_exit": 0,
+      "embed_exit": 1,
+      "mcp_exit": 0,
+      "raw_mcp_file": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/raw/rust-1-mcp.json"
+    },
+    {
+      "engine": "pglite",
+      "fresh_import_number": 2,
+      "values": {
+        "knowledge_revision": "e7ed18a1-9f46-4345-84fb-ced66ab77c77",
+        "text_projection_revision": "e7ed18a1-9f46-4345-84fb-ced66ab77c77",
+        "revision": "e7ed18a1-9f46-4345-84fb-ced66ab77c77"
+      },
+      "json_types": {
+        "knowledge_revision": "string",
+        "text_projection_revision": "string",
+        "revision": "string"
+      },
+      "all_uuid_v4": true,
+      "repeat_gets": 2,
+      "stable_across_reads": true,
+      "projection_equals_knowledge": true,
+      "revision_equals_knowledge": true,
+      "init_exit": 0,
+      "import_exit": 0,
+      "embed_exit": 0,
+      "mcp_exit": 0,
+      "raw_mcp_file": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/raw/pglite-2-mcp.json"
+    },
+    {
+      "engine": "rust",
+      "fresh_import_number": 2,
+      "values": {
+        "knowledge_revision": "4b880bbe-a104-4904-86cf-96410518557d",
+        "text_projection_revision": "4b880bbe-a104-4904-86cf-96410518557d",
+        "revision": "4b880bbe-a104-4904-86cf-96410518557d"
+      },
+      "json_types": {
+        "knowledge_revision": "string",
+        "text_projection_revision": "string",
+        "revision": "string"
+      },
+      "all_uuid_v4": true,
+      "repeat_gets": 2,
+      "stable_across_reads": true,
+      "projection_equals_knowledge": true,
+      "revision_equals_knowledge": true,
+      "init_exit": 0,
+      "import_exit": 0,
+      "embed_exit": 1,
+      "mcp_exit": 0,
+      "raw_mcp_file": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/raw/rust-2-mcp.json"
+    }
+  ],
+  "all_fields_unmasked": true,
+  "repository_status": {
+    "/code/garrytan/gbrain": {
+      "head": "3c90bcfc366214c08aac1b5d9df9164089322063",
+      "porcelain": ""
+    },
+    "/code/c1-053-stacktop-probe": {
+      "head": "ab14d259d36cbb63b50f82ce08f4450f888024b5",
+      "porcelain": ""
+    },
+    "/code/c1-stacktop-probe": {
+      "head": "fd8d01899e9d78b0d4e6259aa6e2edb65dc467e3",
+      "porcelain": ""
+    }
+  },
+  "independent_fresh_imports_differ_within_each_engine": true,
+  "byte_for_byte_cross_engine_equality": false,
+  "semantics_verified": "All three values are opaque UUID-v4 strings, not integer counters. knowledge_revision allocates logical canonical-state identity; text_projection_revision copies the current knowledge token when chunks are sealed; revision is the snapshot knowledge token exposed by get_page.",
+  "snapshot_runtime_differences_from_ab14": [
+    "src/core/rust-engine/store-members/facts.ts",
+    "src/core/rust-engine/store-members/pool-pairs.ts",
+    "src/core/search/transcript-quote.ts"
+  ]
+}

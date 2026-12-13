@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-git-evidence.test.ts:
+  Setting up brain schema (v350)...
+105 |       if (property === 'listSourceRecords') return async () => { throw refusal; };
+106 |       const value = Reflect.get(target, property, receiver);
+107 |       return typeof value === 'function' ? value.bind(target) : value;
+108 |     },
+109 |   }) as unknown as BrainEngine;
+110 |   await expect(runRulesRegressionDoctor(doctorCtx(refusing))).rejects.toBe(refusal);
+                                                                            ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-doctor-git-evidence.test.ts:110:71)
+(fail) served rule source refusal propagates unchanged without a new warning mask [3.53ms]
+
+ 0 pass
+ 5 filtered out
+ 1 fail
+Ran 1 test across 1 file. [2.32s]

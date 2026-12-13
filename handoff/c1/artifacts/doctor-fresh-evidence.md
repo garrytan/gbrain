@@ -1,0 +1,203 @@
+# Fresh doctor evidence
+
+Final head: `a406a0de4698899103a2c807de9a94d63c86dcac`. Both isolated homes did not exist before this run.
+
+Rust: 316 checks, 189 warnings, one `minions_migration` failure, exit 1, complete false, health 0, no fallback. PGLite: 314 checks, all OK, exit 0, complete true, health 100.
+
+Warnings alone do not cause exit 1. All warning names below come from this new final-head run.
+
+## Rust warning lines
+
+- `retrieval_reflex_health`: engine rust; enabled but NO resolve path exists right now: the IPC socket is only bound by a running `gbrain serve` (stdio or --http) — until one is up, hooks/reflex degrade to no_serve on this brain (host capability may still supply pointers; policy skill carries otherwise) — policy skill not installed; run `gbrain integrations install retrieval-reflex --target <host-repo>`
+- `skill_preconditions`: skill_preconditions could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `memory_writeback`: memory_writeback could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `dream_paid_loop`: Could not count dead dream submissions: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `sync_failures`: Durable sync failure state could not be read; health is unknown.
+- `extract_health`: rollup query failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `atom_provenance_drift`: atom_provenance_drift check failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `persistence_capacity`: Managed write capacity could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `persistence_terminal_failures`: Could not read terminal write failures: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `managed_sync_not_moving`: Could not read managed sync movement: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `managed_sync_blocked`: Could not read blocked managed sync runs: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `sync_admission_restricted`: Could not read sync.admission: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `persistence_compaction`: Receipt compaction state could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `serve_build_drift`: Could not read the consumer heartbeat rows: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `schema_pack_consistency`: Not verified: the check could not run (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.). Fix the cause, then re-run `gbrain schema review-orphans`.
+- `links_extraction_lag`: Could not check links_extraction_lag: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `pgvector`: Could not check pgvector extension
+- `pages_upsert_arbiter`: Could not check the pages upsert arbiter
+- `text_projection_readiness`: Text projection readiness is unknown because its read-only probe failed; index completeness could not be verified.
+- `persistence_counter_drift`: Receipt-bytes counters could not be compared: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `parked_effects`: Parked effects could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `worktree_refresh_stuck`: Worktree refreshes could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown; run gbrain apply-migrations --yes if the table is missing.
+- `managed_guard_schema_drift`: Guarded table columns could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `publication_refusals`: Publication refusals could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `links_link_source_check`: Could not check the links_link_source_check constraint
+- `derived_visibility`: derived visibility check skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `git_index_lag`: Could not read the index lag of strict sources (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); gbrain sources status --json shows each source's watermark.
+- `db_ahead_of_git`: Health unknown, not clear: the git-gap census could not run (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); run gbrain sources git-gap <source-id> for one source.
+- `strict_facts_outside_git`: Could not count the facts of strict sources without a Git home (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); gbrain sources git-gap <source-id> counts them for one source.
+- `owner_host_stale`: Could not read the owner hosts of waiting writes: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_policy_pending`: Could not read folder access policy inventory: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_policy_widening_held`: Could not read folder access policy inventory: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_policy_invalid`: Could not read folder access policy inventory: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_policy_store_mismatch`: Could not read folder access policy inventory: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `unlabeled_people_folders`: Could not run unlabeled_people_folders: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `open_shared_pages`: Could not run open_shared_pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_raw_only_rules`: Could not run access_raw_only_rules: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_audience_members`: Could not run access_audience_members: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_labelled_only_members`: Could not run access_labelled_only_members: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_pages_read_by_nobody`: Could not run access_pages_read_by_nobody: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_shared_source_unread`: Could not run access_shared_source_unread: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `access_disabled_member_credentials`: Could not run access_disabled_member_credentials: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `attest_read_shared_scope`: Could not run attest_read_shared_scope: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `guest_source`: Could not check the guest sources: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `rls`: Could not check RLS status
+- `function_search_path`: Could not check function search paths: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `guard_ledger_checks`: Could not check purge and withdrawal guards: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `database_encoding`: Could not read the database encoding: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `schema_columns`: Could not verify live schema columns
+- `schema_missing_tables`: Could not check for tables the applied migrations created: This brain's engine does not support schema missing-tables check yet (it needs the raw_sql capability), so nothing ran.
+- `schema_function_bodies`: Could not compare schema function bodies: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `rls_event_trigger`: Could not check RLS event trigger
+- `embedding_column_registry`: Could not check embedding column registry: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `embedding_identity_unqualified`: Could not read the embedding_model config row: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `graph_coverage`: Could not check graph coverage
+- `orphan_ratio`: Could not check orphan ratio
+- `stale_mentions`: stale-mentions scan skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `timeline_orphans`: timeline orphan scan skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `slug_collisions`: slug collision scan skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `segmented_tiling`: Could not read the segment rows of pages stored in segments: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `timeline_history`: timeline history check skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `privacy_label_ignored`: privacy_label_ignored could not run: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `safe_index_pending`: Safe-chunk index state could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `credential_projection_pending`: Credential-safe re-chunk state could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `connector_checkpoints`: Connector checkpoint rows could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `persistence_request_indexes`: Request indexes could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `persistence_request_growth`: Request-table growth could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `persistence_write_stall`: Could not inspect running write requests: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `lost_caller_writes`: Could not inspect refused caller writes: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `connector_held_items`: Connector holds could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `git_held_files`: Git source holds could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `frontmatter_hook`: Frontmatter pre-commit hooks could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `orphan_persistence_bindings`: Persistence source bindings could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `foreign_ownership_marker`: Ownership markers could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `coordination_lock_location`: Coordination lock locations could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `unbound_source`: Unbound-source pages could not be counted: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `writer_version`: writer_version could not run: This brain's engine does not support recentWriterVersions yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `stale_embedding_effects`: Queued embedding effects could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `google_calendar_readable`: Google calendar readability could not be read from source state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `google_api_access`: Google API access could not be read from source state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `atom_retirements_restorable`: Restorable atom retirements could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `generation_retirements`: Generation retirements could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `generation_held`: Held generations could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `generation_pending`: Pending generation members could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `extractor_facts_expired`: Expired extractor facts could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `unwithdrawn_facts`: Facts retired by facts-fence generations could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `conversation_label_facts`: Label-misattributed conversation facts could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `conversation_outcomes_stale`: Conversation extraction outcomes could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `captured_facts_active`: Captured facts could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `agent_session_facts`: Agent-session facts could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `facts_redaction_marker`: Redaction markers in facts could not be counted: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `loop_facts_drift`: Closed-loop commitment facts could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `ontology_facts_fenced`: Fenced ontology observations could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `stale_frontmatter_keys`: Could not count stored frontmatter reserved keys: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `maintenance_write_drift`: Could not check file/database drift behind conflict receipts: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `jsonb_integrity`: Could not check JSONB integrity
+- `takes_weight_grid`: Could not check takes weight grid: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `child_table_orphans`: Could not check 10/10 FK-child tables (older schema or transient error): content_chunks.page_id: This brain's engine does not support executeRaw yet (it needs the raw_sql capabi; page_versions.page_id: This brain's engine does not support executeRaw yet (it needs the raw_sql capabi; tags.page_id: This brain's engine does not support executeRaw yet (it needs the raw_sql capabi
+- `raw_provenance`: Could not check raw provenance (older schema?)
+- `source_config_shape`: Check failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `cross_modal_modality_backfill`: cross_modal_modality_backfill could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `markdown_body_completeness`: Could not check for truncated bodies: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `oversized_pages`: Could not check for oversized pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `scraper_junk_pages`: Could not scan pages for scraper junk: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `quarantined_pages`: Could not count quarantined pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `flagged_pages`: Could not count flagged pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `unverified_extractions`: Could not check unverified_extractions: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `facts_extraction_health`: Could not read ingest_log for facts:absorb: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `effective_date_health`: Could not read pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `salience_health`: Could not read pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `facts_health`: facts_health probe failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `global_maintenance_timeouts`: Global maintenance history could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `global_maintenance_stalled`: Could not read the brain-wide maintenance state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `unattended_maintenance`: unattended_maintenance could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `transcript_archive_freshness`: Could not read the conversation archive: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `embed_backfill_stalled`: Embed-backfill history could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `connector_account_mismatch`: Connector account state could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `legacy_job_authority`: legacy_job_authority could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `legacy_token_grant_shape`: legacy_token_grant_shape could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `legacy_token_grant_drift`: legacy_token_grant_drift could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `legacy_token_null_scope`: legacy_token_null_scope could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `grant_new_ops_available`: Could not read client and token grants: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `unscoped_multi_user_token`: unscoped_multi_user_token could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `image_assets`: image_assets could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `image_embedding_coverage`: image embedding coverage scan skipped: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `sync_consolidation`: Could not check sync consolidation: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `content_hash_duplicates`: Could not check content-hash duplicates: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `code_chunk_metadata`: Could not check code chunk metadata: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `undeclared_db_only_pages`: Could not check undeclared db-only pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `foreign_writers`: foreign_writers could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `memory_proposals_pending`: memory_proposals_pending could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `unlinked_facts`: Unlinked facts could not be counted: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `auto_chronicle`: auto_chronicle could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `chronicle_duplicate_events`: chronicle_duplicate_events could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `wakeshift`: wakeshift could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `planner_stats_stale`: Planner statistics could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Freshness is unknown; preview the repair with: gbrain repair planner-stats
+- `retrieval_feedback_health`: Retrieval feedback could not be inspected: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `transcript_secret_exposure`: Transcript secret exposure could not be checked: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `revision_backfill`: Could not read the page revision backfill state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `trust_tiers`: Could not read trust tier counts: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `provenance_stamp_drift`: Could not check page history for provenance stamps and trust markers a write removed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `trust_scan`: Could not read the trust scan state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `trust_sources_unclaimed`: Could not read unclaimed sources: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `trust_release_unpreviewed_fields`: Could not list released facts with unpreviewed fence-row fields: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `write_gate_hold_ambiguous`: write_gate_hold_ambiguous could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `write_gate_holds_stranded`: gbrain could not check whether a live page holds each held write: this engine refused the raw SQL read (engine_capability_missing), so the count is unknown, not zero.
+- `core_memory`: Core memory could not be checked: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `two_consumers_on_host`: Could not read the consumer heartbeat rows: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `consumers_without_heartbeat`: Could not compare running claims with the consumer heartbeat rows: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `host_identity_mismatch`: Could not compare the host identity with the binding owners: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `runtime_build_skew`: Could not read the builds of this host's gbrain processes: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `extract_atoms_held_failed`: Could not list held managed atom origins: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `model_batches_stuck`: Could not read the batch ledger: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `conversation_detection_ambiguous`: Could not read the held conversation pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `extraction_input_truncated`: Could not read the extraction receipts: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `derivation_unpriced_model`: Could not read the derivation receipts: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `ghost_pages`: Could not check live pages for a missing canonical file: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `origin_twins`: Could not check for duplicate-origin twins and the origin index: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `slug_path_mismatch`: Could not check live pages whose slug their recorded file path does not derive: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `rename_identity_downgrades`: Could not read the renames whose identity was not kept: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `legacy_slug_spellings`: Could not count the pages stored under an older spelling: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `purge_parked_pages`: Could not read the parked page purges: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `derived_origin_parked`: Could not read the parked derived-page origins: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `purge_mirror`: Could not read the recent purge tombstones: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `derivation_purge_sweeps`: Could not read the recorded derivation sweeps: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `missing_recorded_files`: Could not check live pages for a recorded file missing from their checkout: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `sync_overwritten_db_edits`: Could not check page history for database edits a sync import overwrote: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `sync_rows_behind_checkpoint`: Could not compare pages with their files at the sync checkpoint: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `person_title_duplicates`: Title-prefixed person pages could not be checked: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `entity_duplicates`: Duplicate person and company pages could not be checked: This brain's engine does not support listIdentityDecisions yet (it needs the pages capability), so nothing ran.. Health is unknown.
+- `dedupe_auto_links`: Automatic person links and collapses could not be read: This brain's engine does not support listIdentityDecisions yet (it needs the pages capability), so nothing ran.. Health is unknown.
+- `local_edit_adoptions`: local_edit_adoptions could not be checked (engine_capability_missing); the result is unknown, not zero.
+- `outside_content_fences`: Could not list fence rows indexed from imported pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `mcp_request_log_retention`: Could not read the MCP request log size or retention state: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `storage_manifest`: Could not read the storage shelf: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `facts_undated_lines`: Could not read the facts pages: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `secret_store`: The secret store could not be checked: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `owner_identity`: Owner identity could not be read: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Health is unknown.
+- `fence_integrity`: The fence census could not run: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.. Fence health is unknown; run gbrain doctor --only fence_integrity again.
+- `synopsis_tier_coverage`: Could not check synopsis tier coverage: This brain's engine does not support readSynopsisTierSources yet (it needs the raw_sql capability), so nothing ran.
+- `hidden_by_search_policy`: Could not check hidden-by-search-policy: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `orphaned_private_queue`: Check could not run (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.) — orphan detection is NOT covered this run
+- `junk_entity_hubs`: Could not check for junk entity hubs: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `brainstorm_health`: Could not probe pages.last_retrieved_at (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); brainstorm/lsd may run with degraded signal.
+- `source_routing_health`: Check failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `oauth_confidential_client_health`: Check failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `oauth_client_scope_health`: Check failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+- `entity_link_coverage`: Entity types unknown: could not resolve the active schema pack, so entity_link_coverage cannot be graded. Run `gbrain schema active --json` to debug.
+- `timeline_coverage`: Entity types unknown: could not resolve the active schema pack, so timeline_coverage cannot be graded. Run `gbrain schema active --json` to debug.
+
+## Rust failing checks
+
+- `minions_migration`: MINIONS HALF-INSTALLED (partial migration: 0.11.0). Run: gbrain apply-migrations --yes

@@ -1,0 +1,427 @@
+rust/crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs:64:    pub fn read_doctor_last_known(&self, op: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs:85:    pub fn read_latest_connector_receipt(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs:112:    pub fn list_facts_absorb_failure_groups(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/withdrawal_commit.rs:187:    pub fn list_segmented_pages_by_slug(
+rust/crates/gbrain-store/src/trust/withdrawal_commit.rs:245:    pub fn read_page_revisions(&self, ids: &[i64]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/withdrawal_commit.rs:285:    pub fn read_fact_withdrawn_row(&self, q: &WithdrawnClaimQuery) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/trust/withdrawal_commit.rs:324:    pub fn read_fact_withdrawn_backing(&self, q: &WithdrawnClaimQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/sweep_reads.rs:95:    pub fn list_facts_fence_pages(&self, spec: &FactsFencePagesSpec) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/sweep_reads.rs:121:    pub fn list_sweep_stale_pages(&self, spec: &SweepStalePagesSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/sweep_reads.rs:151:    pub fn list_sweep_deferred_pages(&self, spec: &SweepDeferredPagesSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/sweep_reads.rs:171:    pub fn list_page_refs_for_slugs(&self, spec: &PageRefsForSlugsSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_history.rs:302:    pub fn read_belief_history_rows(&self, q: &HistoryQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_history.rs:389:    pub fn list_visible_belief_lifetimes(&self, q: &VisibleLifetimesQuery) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/trust/belief_history.rs:411:    pub fn read_ledger_source(&self, source_id: &str) -> Result<Option<LedgerSource>> {
+rust/crates/gbrain-store/src/trust/belief_history.rs:444:    pub fn list_covered_sources(&self, subject_key: &str) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_tallies.rs:20:    pub fn count_live_segmented_pages(&self, projection_pending: bool) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_tallies.rs:33:    pub fn count_validity_lapsed_facts(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_tallies.rs:47:    pub fn count_orphan_event_projections(&self, source_ids: Option<&[String]>) -> Result<u64> {
+rust/crates/gbrain-store/src/trust/belief_lifetimes.rs:185:    pub fn read_open_belief_lifetimes(&self, pairs: &[LifetimePair]) -> Result<Vec<OpenLifetime>> {
+rust/crates/gbrain-store/src/trust/belief_lifetimes.rs:293:    pub fn read_moved_belief_lifetimes(&self, page_ids: &[i32]) -> Result<Vec<MovedLifetime>> {
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:737:    pub fn read_atom_generation(&self, page_id: i64, content_hash: &str) -> Result<f64> {
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:812:    pub fn read_op_checkpoint_doc(&self, op: &str, fingerprint: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:852:    pub fn read_op_checkpoint_record(
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:862:    pub fn list_op_checkpoint_records(&self, op: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:924:    pub fn read_op_checkpoint_keys(&self, op: &str, fingerprint: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs:949:    pub fn read_op_checkpoint_records(&self, op: &str, fingerprints: &[String]) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/held_rows.rs:83:    pub fn list_guarded_take_rows(
+rust/crates/gbrain-store/src/trust/held_rows.rs:157:    pub fn list_held_rows(&self, q: &HeldRowsQuery, ctx: &FenceContext) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/reads.rs:672:    pub fn list_exact_identity_candidates(
+rust/crates/gbrain-store/src/cli_reads/reads.rs:962:    pub fn list_extraction_pending_pages(
+rust/crates/gbrain-store/src/persistence/writer_versions.rs:332:    pub fn read_segmented_gate_evidence(&self, days: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/writer_versions.rs:337:    pub fn read_writer_version_cutoff(&self) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/persistence/writer_versions.rs:342:    pub fn list_writer_versions(&self, limit: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/write_gate.rs:717:    pub fn list_write_gate_receipts_for(
+rust/crates/gbrain-store/src/trust/write_gate.rs:879:    pub fn list_write_gate_hold_rows(&self, opts: &HoldListOpts) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:138:    pub fn list_oversized_pages(&self, min_bytes: i64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:168:    pub fn list_scraper_junk_candidates(&self, limit: Option<i64>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:201:    pub fn count_marked_pages(&self, marker: &str) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:216:    pub fn count_oversized_core_pages(&self, max_bytes: i64) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:234:    pub fn read_raw_provenance_gaps(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:250:    pub fn count_unverified_extractions(&self, days: f64, source_id: Option<&str>) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:265:    pub fn list_content_hash_duplicates(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:288:    pub fn count_transcript_import_pages(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:299:    pub fn count_page_rows(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:306:    pub fn count_pages_by_slug_prefix(&self, prefix: &str) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:315:    pub fn count_live_pages(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:322:    pub fn read_oldest_page_created_at(&self) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:333:    pub fn count_page_trust_tiers(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:348:    pub fn count_pages_with_mention_links(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:364:    pub fn read_image_page_coverage(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:380:    pub fn list_facts_page_bodies(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:410:    pub fn list_bracket_path_pages(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs:429:    pub fn list_slug_path_candidates(&self, source_ids: Option<Vec<String>>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:89:    pub fn read_latest_belief_coverage(&self, source_id: &str) -> Result<Option<LatestCoverage>> {
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:116:    pub fn has_belief_baseline(&self, source_id: &str, slug: &str, run: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:136:    pub fn count_belief_baseline_slugs(&self, source_id: &str, run: &str) -> Result<u64> {
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:149:    pub fn list_belief_baseline_pending(
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:191:    pub fn list_belief_drift_candidates(
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:254:    pub fn list_orphan_lifetimes(
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:322:    pub fn read_newest_belief_event(
+rust/crates/gbrain-store/src/trust/belief_coverage.rs:388:    pub fn read_belief_coverage_events(&self, source_id: &str) -> Result<Vec<CoverageEventRow>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_facts_trust.rs:30:    pub fn count_conversation_pipeline_pages(
+rust/crates/gbrain-store/src/cli_reads/doctor_facts_trust.rs:200:    pub fn count_row_trust_tiers(&self, spec: &TrustTableSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_facts_trust.rs:216:    pub fn count_claim_lifted_rows(&self, spec: &TrustTableSpec) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_facts_trust.rs:229:    pub fn count_legacy_unknown_by_source(&self, spec: &LegacyUnknownSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/embedding_candidates.rs:158:    pub fn read_stale_embedding_counts(&self, source_ids: Option<&[String]>) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/embedding_candidates.rs:175:    pub fn list_stale_embedding_effects(
+rust/crates/gbrain-store/src/persistence/embedding_candidates.rs:201:    pub fn list_embedding_candidates(
+rust/crates/gbrain-store/src/cli_reads/doctor_drift.rs:88:    pub fn list_drift_live_rows(&self, spec: &DriftLiveSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_drift.rs:116:    pub fn list_drift_version_rows(&self, spec: &DriftVersionsSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/head_blocker.rs:276:    pub fn read_head_blocker_rows(&self, spec: &HeadBlockerSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/head_blocker.rs:283:    pub fn read_recovering_head_row(&self, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:235:    pub fn read_page_size_rows(
+rust/crates/gbrain-store/src/cli_reads/sources.rs:300:    pub fn list_source_path_pages(&self, source_id: &str) -> Result<Vec<SourcePathPageRow>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:317:    pub fn read_live_identity_holders(
+rust/crates/gbrain-store/src/cli_reads/sources.rs:352:    pub fn list_quarantined_slugs(&self, source_id: &str) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:366:    pub fn read_rename_identity_rows(
+rust/crates/gbrain-store/src/cli_reads/sources.rs:396:    pub fn list_local_path_sources(&self) -> Result<Vec<LocalPathSourceRow>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:411:    pub fn read_plain_sync_source(&self, id: &str) -> Result<Option<PlainSyncSourceRow>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:422:    pub fn list_source_routing_rows(&self) -> Result<Vec<SourceRoutingRow>> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:439:    pub fn count_default_source_split(&self) -> Result<DefaultSourceSplit> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:464:    pub fn count_source_pages(&self, source_id: &str, include_deleted: bool) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/sources.rs:496:    pub fn read_sources_not_readable(
+rust/crates/gbrain-store/src/trust/belief_redactions.rs:125:    pub fn read_belief_redactions(&self, q: &RedactionQuery) -> Result<Vec<Suppression>> {
+rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs:14:    pub fn read_source_request_by_id(&self, source_id: &str, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs:23:    pub fn list_source_requests_by_request_id(
+rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs:42:    pub fn list_retry_tracked_effects(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:104:    pub fn count_safe_index_pending(&self, source_ids: Option<&[String]>) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:127:    pub fn count_pages_by_type_and_owner(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:160:    pub fn list_image_asset_files(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:201:    pub fn list_restorable_atom_retirements(&self, source_ids: &[String]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:256:    pub fn list_timeline_history_batch(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived.rs:289:    pub fn read_page_compiled_truths(&self, ids: &[i64]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/journal_redaction.rs:82:    pub fn list_requests_for_slugs(
+rust/crates/gbrain-store/src/persistence/journal_redaction.rs:113:    pub fn read_journal_ceiling(&self, source_id: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/journal_redaction.rs:208:    pub fn read_effect_bytes(&self, request_id: &str) -> Result<i64> {
+rust/crates/gbrain-store/src/trust/withdrawals.rs:444:    pub fn has_covering_fact_withdrawal(
+rust/crates/gbrain-store/src/trust/withdrawals.rs:562:    pub fn list_fact_withdrawal_dates(
+rust/crates/gbrain-store/src/trust/withdrawals.rs:656:    pub fn has_fact_withdrawal_for_subject(&self, source_id: &str, subject: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/withdrawals.rs:668:    pub fn read_source_purge_flags(&self, source_id: &str) -> Result<(bool, bool)> {
+rust/crates/gbrain-store/src/trust/withdrawals.rs:681:    pub fn read_trust_generation(&self) -> Result<String> {
+rust/crates/gbrain-store/src/trust/withdrawals.rs:688:    pub fn read_fact_cache_watermark(&self, source_id: &str) -> Result<FactCacheWatermark> {
+rust/crates/gbrain-store/src/trust/withdrawals.rs:723:    pub fn list_fact_withdrawal_keys(
+rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs:774:    pub fn read_terminal_failure_groups(&self, q: &TerminalGroupsQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs:856:    pub fn list_terminal_failure_batch(&self, q: &TerminalBatchQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:48:    pub fn read_replayed_page(
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:103:    pub fn list_facts_by_fingerprint(
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:140:    pub fn list_takes_by_fingerprint(
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:177:    pub fn list_pages_by_slugs_or_ids(
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:207:    pub fn read_known_fact_belief_key(&self, source_id: &str, claim_fp: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:226:    pub fn has_purge_tombstone_for_request(&self, request_id: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:236:    pub fn has_coverage_belief_event(&self, source_id: &str, incarnation: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:248:    pub fn list_restore_coverage_events(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:275:    pub fn list_named_fact_purge_tombstones(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:282:    pub fn list_named_take_purge_tombstones(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:289:    pub fn list_named_page_purge_tombstones(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:296:    pub fn list_all_source_incarnations(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/reflex_reads.rs:115:    pub fn read_reflex_live_keys(
+rust/crates/gbrain-store/src/cli_reads/reflex_reads.rs:136:    pub fn read_reflex_pages(
+rust/crates/gbrain-store/src/cli_reads/reflex_reads.rs:185:    pub fn read_brief_entity_pages(
+rust/crates/gbrain-store/src/cli_reads/search_reads_pages.rs:213:    pub fn read_page_twin_candidates(&self, query: &PageTwinQuery) -> Result<Vec<PageTwinRow>> {
+rust/crates/gbrain-store/src/cli_reads/search_reads_pages.rs:248:    pub fn read_page_twin_meta(&self, ids: &[i64]) -> Result<Vec<PageTwinRow>> {
+rust/crates/gbrain-store/src/trust/belief_purge.rs:91:    pub fn has_belief_events(&self, source_id: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/belief_purge.rs:105:    pub fn list_belief_events_for_purge_probe(
+rust/crates/gbrain-store/src/persistence/projection_queue.rs:919:    pub fn list_pending_segmented_projections(
+rust/crates/gbrain-store/src/persistence/projection_queue.rs:1041:    pub fn read_drain_run_start(&self) -> Result<String> {
+rust/crates/gbrain-store/src/cli_reads/doctor_join.rs:54:    pub fn list_pages_read_by_nobody(&self, live: &[String]) -> Result<Vec<PageReadersRow>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_join.rs:75:    pub fn list_rule_pages_read_by_nobody(
+rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs:246:    pub fn list_derived_origin_parks(&self, op: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs:251:    pub fn list_content_blocked_receipts(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs:257:    pub fn count_noncanonical_holds(
+rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs:267:    pub fn read_held_hit_rows(&self, q: &HeldHitQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/derivation.rs:112:    pub fn count_derived_row_taint(&self, q: &TaintCountQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/trust_scan_cursor.rs:58:    pub fn read_trust_scan_cursor(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/receipt_compaction.rs:91:    pub fn read_receipt_compaction_window(&self, hours: f64) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/receipt_compaction.rs:99:    pub fn list_receipt_compaction_candidates(
+rust/crates/gbrain-store/src/persistence/receipt_compaction.rs:153:    pub fn count_kept_failed_receipts(&self, cutoff: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/row_tier.rs:63:    pub fn read_row_trust_tier(&self, table_name: &str, id: f64) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/row_tier.rs:153:    pub fn read_tier_projection_page(&self, table_name: &str, id: f64) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:327:    pub fn read_mention_last_pass(&self, source_id: Option<&str>) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:342:    pub fn read_mention_index_status(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:369:    pub fn count_mention_due_since(&self, q: &MentionDueSinceQuery) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:436:    pub fn count_pages_due_for_mentions(&self, q: &MentionDueQuery) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:447:    pub fn count_pages_due_for_mentions_at(&self, q: &MentionDueQuery) -> Result<MentionDueCount> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:482:    pub fn read_identity_sibling_candidates(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:520:    pub fn read_sibling_group_rows(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:600:    pub fn read_retirement_hop(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:635:    pub fn read_entity_card_rows(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:676:    pub fn read_ignored_privacy_label_pages(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:723:    pub fn list_unretired_pages_by_slug_pattern(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:750:    pub fn list_name_variant_candidates(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:760:    pub fn list_visible_name_variant_candidates(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:782:    pub fn list_name_variant_card_candidates(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:803:    pub fn read_visible_variant_pages(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:835:    pub fn count_distinct_inbound_linkers(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:868:    pub fn read_live_page_frontmatter(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:888:    pub fn read_entity_anchored_pages(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:954:    pub fn read_page_titles_by_id(&self, ids: &[i64]) -> Result<Vec<PageTitleRow>> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:981:    pub fn read_image_seal_probe(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:996:    pub fn read_page_chunker_version(&self, page_id: i64) -> Result<Option<ChunkerVersionRow>> {
+rust/crates/gbrain-store/src/cli_reads/entities.rs:1018:    pub fn read_prefix_anchored_pages(
+rust/crates/gbrain-store/src/cli_reads/entities.rs:1052:    pub fn read_text_mention_pages(
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:202:    pub fn list_queued_page_projections(
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:296:    pub fn read_projection_job_reason(&self, key: &ProjectionJobKey) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:308:    pub fn read_chunk_keep_state(
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:362:    pub fn read_chunk_input_hashes(&self, page_id: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:436:    pub fn read_chunk_rows_fingerprint(&self, page_id: f64) -> Result<String> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:463:    pub fn list_stale_chunk_vectors(
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:518:    pub fn count_pending_text_chunks(&self, page_id: f64) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:560:    pub fn read_projection_head(&self, source_id: &str, slug: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:571:    pub fn has_segmented_page(&self, source_id: &str, slug: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:580:    pub fn list_projection_drain_preview(&self, limit: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:628:    pub fn has_queued_projection_work(&self, media: bool) -> Result<bool> {
+rust/crates/gbrain-store/src/persistence/projection_rebuild.rs:648:    pub fn has_drainable_projection_job(&self, media: bool) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:349:    pub fn list_derived_stream_slugs(&self, q: &DerivedStreamQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:382:    pub fn list_missing_preimages(&self, q: &PreimageQuery) -> Result<Vec<i64>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:444:    pub fn list_belief_carrier_events(&self, source_id: &str, after: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:470:    pub fn read_belief_event_value(&self, source_id: &str, id: i64) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:528:    pub fn list_belief_quoting_rows(
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:607:    pub fn list_page_belief_lifetimes(
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:636:    pub fn list_page_purge_live_claims(
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:659:    pub fn list_page_version_fence_bodies(&self, page_id: i64, after: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:679:    pub fn list_lifetime_claim_events(
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:715:    pub fn list_purge_carrier_versions(&self, q: &CarrierVersionQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:744:    pub fn read_legacy_claim_fingerprints(&self, q: &LegacyClaimQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs:754:    pub fn list_known_belief_subject_keys(
+rust/crates/gbrain-store/src/cli_reads/doctor.rs:52:    pub fn count_page_child_orphans(&self, target: &str) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor.rs:72:    pub fn count_contextual_coverage(
+rust/crates/gbrain-store/src/trust/allow_rules.rs:304:    pub fn read_trust_allow_rule(&self, id: u64) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/allow_rules.rs:311:    pub fn list_trust_allow_rules(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_ledgers.rs:78:    pub fn list_untiled_segmented_page_rows(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_ledgers.rs:129:    pub fn list_ambiguous_extraction_inputs(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_ledgers.rs:165:    pub fn list_extraction_input_receipts(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_ledgers.rs:269:    pub fn list_unpriced_derivation_models(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/image_seal.rs:66:    pub fn list_image_seal_window(
+rust/crates/gbrain-store/src/persistence/image_seal.rs:122:    pub fn read_image_seal_pages(&self, rows: &[ImageSealRow]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/image_seal.rs:151:    pub fn list_image_seal_chunks(
+rust/crates/gbrain-store/src/trust/page_version_reads.rs:63:    pub fn read_page_version(&self, version_id: i64, page_id: i64) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/trust/page_version_reads.rs:76:    pub fn read_proposal_target_revision(&self, proposal_id: i64) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_acc.rs:22:    pub fn read_mcp_request_log_bytes(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_acc.rs:35:    pub fn count_mcp_request_log_rows(&self, limit: f64) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_acc.rs:57:    pub fn has_mcp_log_rows_past_window(&self, days: f64, keep: &[String]) -> Result<bool> {
+rust/crates/gbrain-store/src/cli_reads/doctor_acc.rs:96:    pub fn list_reader_pages(&self, updated_within_days: Option<f64>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/rename_identity.rs:21:    pub fn read_page_identity(&self, page_id: u64) -> Result<Option<PageIdentityRow>> {
+rust/crates/gbrain-store/src/persistence/pass_blockers.rs:124:    pub fn list_open_pass_checkpoint_blockers(
+rust/crates/gbrain-store/src/persistence/pass_blockers.rs:178:    pub fn list_worktree_blocker_requests(
+rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs:78:    pub fn list_doctor_sources(&self) -> Result<Vec<DoctorSourceRow>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs:86:    pub fn list_source_ids_with_live_pages(&self) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs:100:    pub fn count_default_source_files(&self) -> Result<DefaultSourceFiles> {
+rust/crates/gbrain-store/src/persistence/binding_reads.rs:134:    pub fn list_orphan_binding_rows(&self, limit: Option<i64>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/binding_reads.rs:139:    pub fn list_worktree_ids(&self) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/persistence/binding_reads.rs:144:    pub fn list_owner_bindings(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/scan_state.rs:45:    pub fn list_claim_pending_source_ids(&self, q: &ClaimPendingQuery) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/trust/scan_state.rs:67:    pub fn read_trust_scan_ceilings(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:161:    pub fn list_fence_census_sources(&self, spec: &CensusSourcesSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:180:    pub fn read_fence_pass_horizon(&self, spec: &PassHorizonSpec) -> Result<String> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:186:    pub fn list_fence_census_pages(&self, spec: &CensusPagesSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:227:    pub fn list_live_fence_page_ids(&self, spec: &PageIdsSpec) -> Result<Vec<u64>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:240:    pub fn read_fence_checkpoint_record(&self, r: &CheckpointRef) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:317:    pub fn list_fence_candidate_records(&self, spec: &CandidateRecordsSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_fence.rs:356:    pub fn count_segmented_fence_pages(&self, spec: &SegmentedPagesSpec) -> Result<u64> {
+rust/crates/gbrain-store/src/persistence/effect_worker.rs:582:    pub fn read_mirror_gate_rows(&self, request_ids: &[String]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/effect_worker.rs:587:    pub fn has_rearmable_targets(&self, request_ids: &[String], code: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/trust/valid_time.rs:242:    pub fn list_valid_time_identities(&self, q: &ValidTimeIdentityQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/valid_time.rs:289:    pub fn read_page_version_edition(&self, q: &VersionEditionQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/valid_time.rs:317:    pub fn read_cursor_edition(&self, q: &CursorEditionQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:194:    pub fn list_core_page_rows(&self, q: &CorePageRowQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:279:    pub fn list_trust_scan_rows(&self, q: &TrustScanQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:295:    pub fn count_unscanned_trust_rows(&self, q: &TrustScanQuery) -> Result<u64> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:420:    pub fn list_version_trust_tiers(&self, q: &VersionIdsQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:431:    pub fn list_version_reason_writers(&self, q: &VersionIdsQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:463:    pub fn list_page_refs_by_ids(&self, q: &PageIdsQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:488:    pub fn list_page_quote_tiers(&self, q: &PageQuoteTierQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/tier_reads.rs:531:    pub fn list_page_trust_tiers_by_key(&self, refs: &[PageKeyRef]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/housekeeping.rs:578:    pub fn read_receipt_budget(&self, retention_key: &str, floor_days: f64) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/housekeeping.rs:583:    pub fn list_reservations_after(&self, after: &str, limit: i64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/housekeeping.rs:588:    pub fn list_true_up_requests(&self, ids: &[String]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/housekeeping.rs:598:    pub fn list_compactable_receipts(&self, retention_days: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/housekeeping.rs:603:    pub fn read_capacity_forecast_inputs(&self, light: bool) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:204:    pub fn list_export_page_keys(&self, q: &ExportPageKeyQuery) -> Result<Vec<ExportPageKey>> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:273:    pub fn read_export_withdrawal_ledger_bytes(&self, source_id: &str) -> Result<i64> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:297:    pub fn list_purge_tombstones(&self, source_id: &str) -> Result<serde_json::Value> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:309:    pub fn list_export_withdrawals(&self, source_id: &str) -> Result<Vec<ExportWithdrawal>> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:349:    pub fn read_export_page_rows(&self, ids: &[String]) -> Result<Vec<ExportPageRow>> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:402:    pub fn read_segmented_page_head(&self, page_id: i64) -> Result<Option<SegmentedPageHead>> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:431:    pub fn read_body_manifest_rows(
+rust/crates/gbrain-store/src/cli_reads/export.rs:501:    pub fn read_body_manifest_meta(
+rust/crates/gbrain-store/src/cli_reads/export.rs:520:    pub fn read_body_manifest_outline(
+rust/crates/gbrain-store/src/cli_reads/export.rs:552:    pub fn list_forced_cut_seqs(&self, page_id: i64, generation: i64) -> Result<Vec<i64>> {
+rust/crates/gbrain-store/src/cli_reads/export.rs:566:    pub fn read_manifest_seq_at(
+rust/crates/gbrain-store/src/cli_reads/export.rs:583:    pub fn read_segmented_version_body_bytes(
+rust/crates/gbrain-store/src/cli_reads/export.rs:597:    pub fn list_access_policy_source_ids(&self) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/trust/proposals.rs:703:    pub fn list_unreadable_privacy_hold_ids(&self, q: &HoldReadQuery) -> Result<Vec<i64>> {
+rust/crates/gbrain-store/src/trust/proposals.rs:738:    pub fn list_trust_proposals(&self, filter: &ProposalFilter) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/trust/proposals.rs:1062:    pub fn list_accepted_take_removals(&self, q: &AcceptedTakeQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:291:    pub fn list_owed_purge_records(&self, op: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:444:    pub fn list_released_purge_origins(
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:487:    pub fn list_managed_purge_candidates(
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:541:    pub fn list_expiring_origin_pages(
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:569:    pub fn list_rederive_held_concept_ids(&self) -> Result<Vec<u64>> {
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:589:    pub fn list_expired_pages(&self, hours: &str) -> Result<Vec<ExpiredPage>> {
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:609:    pub fn list_expired_page_ids(&self, hours: &str) -> Result<Vec<u64>> {
+rust/crates/gbrain-store/src/persistence/retention_purge.rs:619:    pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiredPage>> {
+rust/crates/gbrain-store/src/trust/belief_state.rs:148:    pub fn read_belief_state_rows(&self, q: &BeliefStateQuery) -> Result<BeliefStateRows> {
+rust/crates/gbrain-store/src/trust/belief_state.rs:268:    pub fn read_belief_facts_by_id(&self, ids: &[i64]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:77:    pub fn list_orphaned_alias_counts(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:101:    pub fn read_soft_deleted_alias_counts(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:120:    pub fn list_page_type_pairs(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:136:    pub fn list_truncated_markdown_bodies(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:165:    pub fn count_segmented_markdown_bodies(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:184:    pub fn list_recent_page_bodies(&self, source_ids: Option<Vec<String>>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:195:    pub fn count_segmented_recent_pages(&self, source_ids: Option<Vec<String>>) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:209:    pub fn count_pages_hidden_by_prefix(
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs:241:    pub fn list_git_image_hold_counts(&self, source_ids: Vec<String>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/checkpoint_rows.rs:76:    pub fn read_op_checkpoint_row(&self, op: &str, fingerprint: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/checkpoint_rows.rs:137:    pub fn list_op_checkpoint_rows(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:86:    pub fn list_live_page_source_ids(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:100:    pub fn list_gazetteer_pages(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:125:    pub fn list_gazetteer_aliases(&self, types: &[String]) -> Result<Vec<GazetteerAliasRow>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:151:    pub fn read_page_stamp_times(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:167:    pub fn read_page_revision_for_share(&self, source_id: &str, slug: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:176:    pub fn read_explain_page(&self, source_id: &str, slug: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:185:    pub fn read_explain_scan_page(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:204:    pub fn count_mention_links_to(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:229:    pub fn read_page_name_text(&self, source_id: &str, slug: &str) -> Result<Vec<PageNameTextRow>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:238:    pub fn list_frontmatter_alias_norms(&self, source_id: &str, slug: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:253:    pub fn list_rejected_declaration_pages(
+rust/crates/gbrain-store/src/cli_reads/mention_reads.rs:281:    pub fn read_segmented_page_sealed(&self, source_id: &str, slug: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/topology.rs:507:    pub fn read_topology_change(
+rust/crates/gbrain-store/src/persistence/topology.rs:516:    pub fn list_topology_recoveries(
+rust/crates/gbrain-store/src/persistence/topology.rs:538:    pub fn read_topology_change_digest(
+rust/crates/gbrain-store/src/trust/belief_events.rs:425:    pub fn read_belief_tombstones(&self, q: &TombstoneQuery) -> Result<Tombstones> {
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:139:    pub fn read_brief_meeting_pages(
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:180:    pub fn read_brief_email_alias_pages(
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:211:    pub fn read_brief_world_facts(
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:247:    pub fn read_brief_edit_page(
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:281:    pub fn read_brief_timeline_entry(
+rust/crates/gbrain-store/src/cli_reads/brief_reads.rs:347:    pub fn read_brief_page_versions(
+rust/crates/gbrain-store/src/persistence/dream_reads.rs:81:    pub fn list_later_persistence_requests(
+rust/crates/gbrain-store/src/persistence/dream_reads.rs:92:    pub fn list_committed_output_requests(
+rust/crates/gbrain-store/src/cli_reads/remote_reads.rs:125:    pub fn read_rank_coverage(&self, input: &RankCoverageInput) -> Result<RankCoverageRow> {
+rust/crates/gbrain-store/src/cli_reads/remote_reads.rs:177:    pub fn read_exact_snippet_chunks(
+rust/crates/gbrain-store/src/cli_reads/remote_reads.rs:218:    pub fn list_exact_rescan_chunks(
+rust/crates/gbrain-store/src/cli_reads/import.rs:248:    pub fn list_source_records(&self) -> Result<Vec<SourceRecordRow>> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:257:    pub fn read_source_incarnation(&self, source_id: &str) -> Result<Option<SourceIncarnationRow>> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:268:    pub fn has_company_brain_receipt(&self, _source_id: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:275:    pub fn read_guest_source_row(&self, source_id: &str) -> Result<GuestSourceLookupRow> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:296:    pub fn list_guest_source_ids(&self, source_ids: &[String]) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:308:    pub fn has_guest_source(&self) -> Result<bool> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:322:    pub fn has_guest_source_row(&self, source_id: &str) -> Result<bool> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:328:    pub fn read_page_trust_rows(&self, lookup: &PageTrustLookup) -> Result<Vec<PageTrustRow>> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:356:    pub fn read_row_trust_rows(&self, lookup: &RowTrustLookup) -> Result<Vec<RowTrustRow>> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:430:    pub fn read_database_clock(&self) -> Result<String> {
+rust/crates/gbrain-store/src/cli_reads/import.rs:435:    pub fn list_link_page_metadata(
+rust/crates/gbrain-store/src/cli_reads/import.rs:454:    pub fn read_link_page_metadata_for_slugs(
+rust/crates/gbrain-store/src/cli_reads/import.rs:473:    pub fn list_stored_timeline_rows(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:55:    pub fn read_live_slugs(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:83:    pub fn read_live_page_types(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:121:    pub fn read_trigram_candidates(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:180:    pub fn read_prefix_candidates(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:218:    pub fn read_prefix_dirs(&self, source_id: &str, patterns: &[String]) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:236:    pub fn read_prefix_title_matches(
+rust/crates/gbrain-store/src/cli_reads/resolve_reads.rs:266:    pub fn read_named_entity_slugs(
+rust/crates/gbrain-store/src/cli_reads/doctor_brain.rs:34:    pub fn list_interim_stored_object_counts(&self, q: &InterimQuery) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_brain.rs:58:    pub fn read_oldest_source_created_at(&self) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_brain.rs:71:    pub fn list_visibility_candidate_pages(
+rust/crates/gbrain-store/src/cli_reads/doctor_brain.rs:111:    pub fn list_reader_candidate_pages(&self, source_ids: Option<&[String]>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/purge_effects.rs:117:    pub fn list_git_effects_carrying_reason(
+rust/crates/gbrain-store/src/persistence/purge_effects.rs:136:    pub fn list_page_git_effects_for_strip(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:356:    pub fn read_embed_backlog_rows(&self, _column: &str, source_ids: &[String]) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:373:    pub fn read_embedding_backlog_age(&self, _column: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:392:    pub fn list_body_recheck_groups(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:463:    pub fn count_reused_managed_atoms(&self) -> Result<u64> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:512:    pub fn read_body_recheck_page(&self, page_id: i64) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:534:    pub fn list_body_recheck_versions(&self, page_id: i64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:566:    pub fn read_atom_provenance_counts(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:640:    pub fn count_credential_projection_pending(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:679:    pub fn read_ignored_privacy_label_counts(
+rust/crates/gbrain-store/src/cli_reads/doctor_derived_health.rs:737:    pub fn count_derived_visibility(&self, source_ids: &[String]) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/admin_reads.rs:17:    pub fn list_visible_page_slugs(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:114:    pub fn list_capacity_counters(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:132:    pub fn list_lifetime_counters(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:141:    pub fn count_persistence_request_rows(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:148:    pub fn read_admission_sample(&self, principal: Option<(&str, &str)>) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:169:    pub fn list_outstanding_holders(&self, principal: Option<(&str, &str)>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:201:    pub fn list_running_request_stalls(&self, max_claim_ms: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:252:    pub fn read_max_request_sequence(&self) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:262:    pub fn list_recent_drift_receipt_slugs(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:280:    pub fn list_older_drift_receipt_slugs(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:297:    pub fn list_refusal_breaker_rows(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:352:    pub fn read_counter_drift(&self, clamped_key: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:406:    pub fn read_publication_refusals(&self) -> Result<Value> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:440:    pub fn list_running_claim_owners(&self, host_id: Option<&str>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:472:    pub fn list_local_edit_adoptions(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:515:    pub fn list_caller_refusal_rows(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:558:    pub fn count_compacted_caller_refusals(
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs:579:    pub fn list_recent_writer_versions(&self, days: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/sync_pass_pages.rs:299:    pub fn read_sync_import_page_rows(
+rust/crates/gbrain-store/src/persistence/retained_sources.rs:18:    pub fn read_retained_sources(&self, source_ids: &[String]) -> Result<Vec<String>> {
+rust/crates/gbrain-store/src/persistence/origin_holds.rs:68:    pub fn list_purge_origins(
+rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs:250:    pub fn read_incomplete_sync_receipt(
+rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs:258:    pub fn read_open_pass_work(&self, spec: &OpenPassWorkSpec) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs:263:    pub fn read_incomplete_sync_receipt_rows(
+rust/crates/gbrain-store/src/persistence/sync_run_reads.rs:116:    pub fn read_admitted_write_requests(
+rust/crates/gbrain-store/src/persistence/sync_run_reads.rs:143:    pub fn read_page_revision_writer(
+rust/crates/gbrain-store/src/persistence/sync_run_reads.rs:155:    pub fn read_revision_writer_request(&self, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/sync_run_reads.rs:206:    pub fn read_sync_admission_effects(&self, q: &SyncAdmissionEffectsQuery) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/identity_downgrade.rs:298:    pub fn read_identity_downgrade_rows(&self, spec: &IdentityDowngradeSpec) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/identity_downgrade.rs:303:    pub fn read_identity_downgrade_old_page(
+rust/crates/gbrain-store/src/persistence/identity_downgrade.rs:313:    pub fn count_identity_downgrade_carry(
+rust/crates/gbrain-store/src/persistence/identity_downgrade.rs:323:    pub fn read_identity_remedy_side(
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1033:    pub fn list_orphan_bindings(&self, limit: Option<usize>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1044:    pub fn list_host_topology_rows(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1049:    pub fn list_pending_git_effect_paths(&self, host_id: Option<&str>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1054:    pub fn list_host_repository_roots(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1059:    pub fn list_worktree_members(&self, worktree_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1074:    pub fn read_worktree_owner(&self, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1079:    pub fn read_worktree_manifest(&self, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1142:    pub fn read_content_receipt_binding(&self, source_id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1190:    pub fn list_host_worktrees(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1195:    pub fn read_worktree(&self, id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1200:    pub fn read_host_binding(&self, worktree_id: &str, host_id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1225:    pub fn list_host_root_bindings(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/worktrees.rs:1230:    pub fn read_worktree_heartbeat(&self, id: &str) -> Result<Option<String>> {
+rust/crates/gbrain-store/src/persistence/connector_orphans.rs:279:    pub fn list_orphan_connector_checkpoints(
+rust/crates/gbrain-store/src/persistence/connector_orphans.rs:289:    pub fn count_connector_checkpoints_keyed(&self, keys: &[String]) -> Result<i64> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1037:    pub fn read_notifier_lease(&self, host_id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1052:    pub fn read_notifier_sources(&self, ids: Option<&[String]>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1076:    pub fn read_notifier_status_rows(&self, ids: Option<&[String]>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1081:    pub fn has_notifier_coverage(&self) -> Result<bool> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1086:    pub fn read_first_due(&self, ids: &[String]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1091:    pub fn list_notifier_host_source_rows(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1112:    pub fn read_wanted_markers(&self, ids: Option<&[String]>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1117:    pub fn read_due_wanted_markers(&self, ids: Option<&[String]>) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1147:    pub fn list_source_wanted_markers(&self, source_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1152:    pub fn read_source_sync_shape(&self, source_id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/notifier.rs:1157:    pub fn read_notifier_first_due(&self, ids: &[String]) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/freshness.rs:77:    pub fn list_freshness_targets(
+rust/crates/gbrain-store/src/persistence/sync_orphan_reads.rs:44:    pub fn list_source_request_rows(&self, source_id: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/effects.rs:534:    pub fn read_owner_host_binding(&self, worktree_id: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/effects.rs:558:    pub fn read_remirror_effects(&self, request_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/effects.rs:578:    pub fn read_request_effects(&self, request_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/effects.rs:587:    pub fn read_request_effect_states(
+rust/crates/gbrain-store/src/persistence/owner_scans.rs:186:    pub fn list_overdue_held_writes(
+rust/crates/gbrain-store/src/persistence/owner_scans.rs:209:    pub fn list_owner_recovery_heads(
+rust/crates/gbrain-store/src/persistence/owner_scans.rs:219:    pub fn list_resumable_refreshes(&self, host_id: &str, budget_ms: f64) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:61:    pub fn list_fact_extraction_requests(
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:100:    pub fn list_lost_caller_writes(
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:165:    pub fn list_committed_slug_spans(
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:203:    pub fn list_committed_digest_spans(
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:239:    pub fn list_later_request_counts(&self, ids: &[String]) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:272:    pub fn read_page_updated_after(&self, source_id: &str, slug: &str, at: &str) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:284:    pub fn list_superseding_requests(&self, ids: &[String]) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs:354:    pub fn read_worktree_admission(&self, key: &WorktreeAdmissionKey) -> Result<Value> {
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs:365:    pub fn has_deferral_room(&self, worktree_id: &str, live_ms: i64) -> Result<bool> {
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs:370:    pub fn read_refresh_timing(&self, refresh_id: &str) -> Result<Option<Value>> {
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs:375:    pub fn count_held_behind_import(
+rust/crates/gbrain-store/src/persistence/noop_settle.rs:236:    pub fn read_noop_embedding_candidates(
+rust/crates/gbrain-store/src/persistence/graduation_blockers.rs:141:    pub fn list_graduation_pending_requests(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/graduation_blockers.rs:146:    pub fn list_graduation_topology_recoveries(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/graduation_blockers.rs:151:    pub fn list_graduation_effect_recoveries(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/graduation_blockers.rs:156:    pub fn list_foreign_host_bindings(&self, host_id: &str) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/graduation_blockers.rs:163:    pub fn list_dangling_oauth_clients(&self) -> Result<Vec<Value>> {
+rust/crates/gbrain-store/src/persistence/receipt_list.rs:195:    pub fn list_write_request_rows(
+rust/crates/gbrain-store/src/persistence/receipt_list.rs:206:    pub fn list_incarnation_requests(
+rust/crates/gbrain-store/src/persistence/effect_scans.rs:173:    pub fn list_gated_mirror_requests(
+rust/crates/gbrain-store/src/persistence/effect_scans.rs:183:    pub fn list_effect_recoveries(

@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-mcp-lineage.test.ts:
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > a fresh brain has no owner and no stdio member [0.71ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > search, query and recall over stdio read every page with lineage off [80.38ms]
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > search, query and recall over http read every page with lineage off [24.55ms]
+[search] Keyword match count failed (SQLSTATE engine_capability_missing); search reports keyword_count_unavailable instead of a total. This is a bug: report it with the SQLSTATE.
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > after the operator names a bound owner, the same reads run with lineage on [16.94ms]
+
+ 4 pass
+ 0 fail
+ 36 expect() calls
+Ran 4 tests across 1 file. [1400.00ms]

@@ -1,0 +1,185 @@
+1	B	listVolunteerChannels	Native 7-day volunteer channel aggregate; expose typed read and keep channel ordering/time codecs.
+2	B	countPagesBySlugPrefix	Native prefix count includes soft-deleted pages, as this SQL does; preserve escaping of %, _ and backslash.
+3	A	readDoctorSources	Use ids_with_live_pages; this is populated-source existence, not every registered source.
+4	B	countPageRows	Native all-page count, including deleted. getStats.page_count is not a proven substitute.
+5	B	readClientOpUsage	Native grouped request-log rows; retain TS operation-name hygiene, rolling window, client aggregation and ordering.
+6	A	readDoctorSources	Use all_ids, including archived sources.
+7	B	readLatestConnectorReceipt	Native connector-receipt maximum; preserve null/empty handling.
+8	B	countDeadDreamSubmissionRows	Native job-check count; not listPersistentWriterContention.
+9	A	readDoctorSources	Use local_path_state; preserve archived flag and path handling before durable failure reads.
+10	C	listOpCheckpointRows,listSourceRecords	Exact managed-sync backlog member absent; native checkpoint rows plus source incarnation join can implement it. Preserve missing-incarnation COALESCE and done text predicate; native primitives are not currently public BrainEngine members.
+11	B	listBracketPathPages	Native malformed bracket-path page scan; later file-plane checks remain unchanged.
+12	C	listExtractRollupDays,readExtractKindRollup7d	Native day rows exist; served kind rollup is not the all-kind GROUP BY this query asks for. Add exact all-kind aggregation, including real-number summation and day boundary.
+13	B	readAtomProvenanceCounts	Native full atom provenance counts; preserve existing diagnostics.
+14	A	listCapacityCounters	Existing served capacity-counter read; normalize returned numeric/string values only, no new native member.
+15	A	getConfigValues	Existing bulk config read; later terminal-failure census still needs its own typed routing.
+16	B	movementBindingRows,sourceMovementRows	Native writer-status movement bindings include current incarnation and owner; expose typed surface under the shared helper names and route subsequent movement reads too.
+17	C	listOpCheckpointRows	No served unfinished-managed-sync cursor member. Compose native checkpoint rows by op/fingerprint and compare failure/update stamps, preserving NULL and done semantics; downstream held receipts also need mapping.
+18	A	readSyncAdmissionSettingRow	Served read combines config and checkpoint first-record fields; preserve scalar-to-text normalization.
+19	D	consumer rows	Native Rust intentionally stores no persistence_consumers (seed/not_copied.rs; housekeeping.rs). A matching consumer-liveness census is missing. Define a real native liveness diagnostic/domain contract; do not invent zero live hosts.
+20	A	readOpCheckpointRecords	Exact first-record read over op sync-soak-counters and UTC day fingerprints; map each result to {counts:record}, leave arithmetic and original SQL arm unchanged. Preserve null/bad-record errors.
+21	D	consumer rows	No native resident-consumer rows, timestamps, process/namespace/version/renewal fields. Same missing domain as19; affects three registry entries. Host file-plane evidence alone is not this database census.
+22	B	countPagesByTypeAndOwner	Native schema-pack population count by type and owner; retain consistency validator.
+23	A	readMentionIndexStatus	Served mention watermark/config read; adapt UTC whole-second formatting exactly, do not use host-local formatting.
+24	A	listMentionSourceIds	Served typed list for the by-mention source scope.
+25	D	SQL extension catalog	pgvector extension/version is PostgreSQL-specific; no Rust SQL-extension state. Need an explicit engine-aware vector-store diagnostic/applicability contract, not a fake extension row or silent skip.
+26	D	SQL upsert constraint catalog	to_regclass is only first gate; full check inspects unique arbiter/index definition. Native page identity is key-based, so a native key/index invariant diagnostic is required. hasTable alone does not verify arbiter health.
+27	B	readProjectionBacklog	Native text-projection backlog read exists; preserve live/archive and revision eligibility.
+28	B	readCounterDrift	Native persistence counter true-up read exists, including clamp config key.
+29	B	parkedEffectCount,parkedEffectRows	Native parked/unsettled effect count and rows match data-key predicates; full check also needs git push hold rows, not just first count.
+30	B	refreshRows	Native RefreshRead::Stuck {minutes} exists in persistence/refresh_store.rs, and NAPI refreshRows; no served refreshStore facade. Preserve state list, created_at cutoff and order.
+31	D	SQL guarded-column catalog	SQL nullability/default/identity/generated metadata is not Rust schema. Need real native write-guard/record invariant diagnostic; catalog hasColumn cannot certify this check.
+32	B	readPublicationRefusals	Native publication-refusal diagnostic exists; expose typed read with current time-window semantics.
+33	D	SQL CHECK/function catalog	links_link_source_check is a SQL constraint. Rust must verify its native accepted-provenance invariant separately; do not synthesize pg_constraint rows.
+34	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served live-source roster; then route deeper derived-visibility reads (native countDerivedVisibility is available), retain privacy/lineage refusal boundaries.
+35	A	readDoctorSources	Use strict_git; preserve live sources, canonical config text and path/commit fields.
+36	A	listUnarchivedSourceRows	Served unarchived source rows contain roster fields; downstream Git-gap typed reads already exist but caller routing still required.
+37	A	readDoctorSources	Use strict_git for the live strict source ids; downstream outside-Git fact census must retain row scope.
+38	C	hasTable,listOwnerBindings	Served hasTable can answer mapped persistence relation presence; native owner/binding/request reads exist, but no equivalent complete owner-activity/consumer diagnostic is served. Full check cannot be fixed by replacing catalog gate alone.
+39	A	isAccessStateUnreadable,readAccessStateUnreadable	Served fail-closed unreadable-policy probe; preserve its meaning before enumerating policies.
+40	B	listAccessPolicySourceIds	Native source-state enumeration in cli_reads/export.rs exists but current registered raw_sql member is unserved. Expose or compose listSourceRecords + hasAccessPolicyState; full pending policy check has additional stamp-drift SQL.
+41	A	readAccessMembers	Use includeRemoved:false, then disabled_at==null; same enabled member ids. Retain config access.serves and derived policy logic. Do not treat failure as serves one.
+42	A	listAllSources,listAccessRules	Compose all sources including archived, list stored rules per source, filter !covers_derived, project source/rule/prefix and sort. Applied-only rules would miss pending state.
+43	A	listAudienceAccessMembers	Served member-kind audience + enabled/not-tombstoned list; same ids.
+44	A	readAccessMembers	Filter enabled/nonremoved labelled_only members, preserving current member contract.
+45	C	listAccessMemberStatuses,listPagesReadByNobody,listRulePagesReadByNobody	Initial member status read is served. Native page/rule nobody readers exist but unexposed; full verdict must retain groups, folder coverage and fail-closed privacy, not stop at member statuses.
+46	A	listAccessTokenRows,listOauthClients,readAccessMembers	Compose nonrevoked tokens, nondeleted clients and members includeRemoved:true; left-join missing/disabled/removed, sort name/kind/id, compute total before LIMIT20. Served token rows intentionally omit hash, which this check never uses.
+47	B	listAttestCredentialRows	Native active attest-token/client rows exist. Retain to_jsonb time spelling if reused as rows; client secret removed, token hash is not needed by diagnostic and must never appear in output.
+48	C	listGuestSourceRows	Served roster exists, but store has no guest_sources writer-list/ceiling domain. Native direct read cannot fabricate a configured guest's authority. Keep config-marked guests unknown until capability is real; readGuestSourceRow served guard already does so.
+49	D	SQL function search_path catalog	No Rust pg_proc functions/search_path. Requires explicit native applicability/security diagnostic; not a missing connection.
+50	D	SQL SECURITY DEFINER ledger guards	No native SQL function source/prosecdef/constraint catalog. Equivalent native ledger write-guard validation is a separate capability, not a fabricated pg_proc result.
+51	D	SQL server encoding	SHOW server_encoding has no Rust counterpart. Rust UTF-8 record encoding is a different invariant; expose an engine-aware encoding diagnostic rather than claim a server setting exists.
+52	C	hasTable,hasColumn,listCatalogRelations,readCatalogSchemaVersion	Served mapped schema/catalog probes exist, but getActualColumns asks a full SQL metadata census and schema missing-tables has a separate pre-proxy sqlEngineKind guard. Need native record-schema diagnostic, preserving absent versus unmapped distinctions.
+53	D	SQL function bodies	Native backend has no SQL function definitions to diff. Need a declared engine-aware invariant diagnostic, not body hashes from invented functions.
+54	A	readChunkVectorColumn	Served per-column probe returns existence/type/dims; compose for each declared column instead of pg_attribute/format_type. Keep real model/dimension state and explicit unsupported-vector refusals; PostgreSQL HNSW-only branch already gated.
+55	A	getConfig	Read embedding_model through existing typed config. Later signature census/identity members are served; do not use model default to hide absent metadata.
+56	A	listConfigKeys,listAllSources	Replicate config LIKE schema_pack.source.% including underscore wildcard and PostgreSQL character-count substring, intersect registered sources (including archived). Existing stats.ts entityTypeEngine demonstrates native composition. Preserve original SQL arm; getHealth alone is not a type-filter replacement.
+57	A	countEntityPages	Use {excludeQuarantined:true} for first live-entity gate. Subsequent eligible aggregate is native entityGraphCoverage (unexposed); it additionally removes fixtures/template and must not be used for first count.
+58	A	countEntityPages	Use sourceId with excludeQuarantined:false for exact first count; unlike57 this includes quarantined entity pages. Keep deep/full/sampled orphan algorithm separate.
+59	B	countPagesWithMentionLinks	Native distinct page count exists; deeper stale-mention reads still need routing on populated brains.
+60	B	listTimelineOrphanPages	Native timeline orphan read exists, current raw_sql member unserved; dry-run must stay read-only and preserve count semantics.
+61	A	readDoctorSources	Use roots_live_ordered for collision roots; preserve connector/root filtering in caller.
+62	B	listUntiledSegmentedPageRows	Native manifest-gap/coverage read exists; preserve generation visibility, live source scope, revision and LIMIT.
+63	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live source ids only; subsequent timeline-history native reads and nested wave reads are separate work, not fixed by roster substitution alone.
+64	B	readIgnoredPrivacyLabelCounts	Native privacy-label-ignored count read exists; preserve table membership and labels.
+65	B	countSafeIndexPending	Native safe-index pending aggregate by scope exists; do not conflate with unsealed-page existence.
+66	B	countCredentialProjectionPending	Native credential-reseal read exists; retain credential scope and effective watermark.
+67	A	readDoctorSources	Use connector_keys; includes archived connector sources and incarnation.
+68	D	SQL request indexes	to_regclass named indexes is SQL-specific. Need native required key/index invariants, not hasTable on an index or unconditional present:true.
+69	B	countPersistenceRequestRows	Native request growth counts exist; preserve time windows and state buckets.
+70	B	listRunningRequestStalls	Native running-request stall rows exist, parameter max claim ms; preserve heartbeat/phase checks.
+71	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Initial roster is served; later listLostCallerWrites/countCompactedCallerRefusals and terminal reads are separately served/native. Preserve exact existing caller-write failure predicate.
+72	A	readDoctorSources	Use live_incarnations then existing connector-kind filter before checkpoint holds; archived exclusion and recreation fences stay.
+73	A	readLiveSyncPassRows	Served current-incarnation checkpoint rows include value, updated_at and read_at. Existing adapter uses JS clock; add boundary parity for deadlines/clock skew before calling this byte-equivalent to database now().
+74	A	readDoctorSources	Use paths_scoped; includes archived and respects sourceIds.
+75	B	listOrphanBindingRows	Native orphan binding read exists; preserve current-incarnation and missing-source rules.
+76	A	readRepairBrainId,readPersistenceBrainId	Served brain-id read; adapt scalar into original {brain_id} shape. Keep filesystem marker checks unchanged.
+77	A	listCheckoutRoots	Served live source/host-binding UNION root roster; retain source nulls and duplicate semantics.
+78	B	listUnboundSourcePages	Native unbound-source page count exists; preserve effective default-source treatment.
+79	B	readStaleEmbeddingCounts	Native old embedding-effect count exists; retain revision and model matching.
+80	A	readDoctorSources	Use google_connectors; filter archive/kind/incarnation before filesystem/API readability diagnostic.
+81	A	readDoctorSources	Use google_connectors, same roster as80.
+82	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served. This diagnostic builds its own atomRetirementsSql aggregate; it does NOT call guarded atoms-restore repair functions. A full native aggregate needs ledger-covered subset, origins and hold times, not just native restorable rows.
+83	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; generation retirement/held/pending helpers have native reads but require full downstream routing.
+84	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; classifyExtractorFacts is the diagnostic path. The recentWriterVersions guard belongs to the repair planner and is NOT reached here; native classification reads still need full routing.
+85	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; listUnwithdrawnFacts is served, preserve dry-run/read-only route.
+86	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; label fact counts/candidates are served; preserve segmented label/visibility checks.
+87	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; downstream conversation outcomes have typed reads, preserve input freshness and source scopes.
+88	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; captured-fact classification members are served, do not turn unknown into zero.
+89	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; agent-session fact/take classification members are served.
+90	A	listAllUnarchivedSourceIds,listRedactedFactCandidates	Use live ids then unexpired, unsuperseded redacted candidates(ids:null), count rows. Native fact/text_repair.rs120 exactly contains [redacted filter; no bodies needed in output.
+91	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; downstream loopFactDrift uses raw SQL and has a native counterpart. closedLoopWithActiveFact's guard is loops_close retry logic, NOT this diagnostic path.
+92	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; listOntologyFactCandidates is served; retain scope and dry-run semantics.
+93	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; reserved-frontmatter census deeper than first gate must be ported too.
+94	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Live-source roster served; native conflict-receipt/file evidence reads are separate, preserve unknown when filesystem cannot prove drift.
+95	C	hasTable,native JSON validation	Served hasTable can replace relation existence only. Full check examines double-encoded JSON across eight targets including subagent fields with container-like-string exceptions. Need native record integrity census or invariant proof; do not return zero from relation presence.
+96	A	countOffGridTakeWeights	Existing served native weight-grid count; preserve diagnostic thresholds.
+97	B	countPageChildOrphans,countOrphanChunks	Native per-child target read exists. Port all ten target predicates, including nullable-reference rules; not only first content_chunks count.
+98	B	readRawProvenanceGaps	Native raw provenance aggregate exists; preserve raw payload/source handling.
+99	A	readDoctorSources	Use config_shape. Existing adapter returns no bad configs because source config is a native object invariant; verify native writer/seed invariant with regression, not a new zero stub.
+100	A	hasChunkImageVectors	Served probe is false under explicit unsupported image-vector invariant: chunks.ts rejects embedding_image on every served chunk write. Mismatch subset is therefore empty on supported native writes; report backend applicability, do not claim an absent modality column. Native seed/corruption boundary needs test. Unified-multimodal-on branch remains unsupported, not fixed by this first probe.
+101	B	listTruncatedMarkdownBodies,countSegmentedMarkdownBodies	Native inline/segmented markdown census exists; keep both parts and first-chunk truncation semantics.
+102	B	listOversizedPages	Native size threshold scan exists; preserve truth/body byte and source filters.
+103	B	listScraperJunkCandidates	Native scraper-junk sample exists; preserve LIMIT and markers.
+104	B	countMarkedPages	Use marker quarantine; existing native counts stored marker keys, not inferred truthiness.
+105	B	countMarkedPages	Use marker content_flag, distinct diagnostic from104.
+106	B	countUnverifiedExtractions	Native recent extraction stamp read exists; preserve window and optional source.
+107	B	listFactsAbsorbFailureGroups	Native dead facts-absorb job/failure grouping exists; keep current group/count spelling.
+108	B	sampleEffectiveDates	Native effective-date sample exists, registered raw_sql member unserved; preserve sampling/order/date parser semantics.
+109	A	countZeroWeightWithTakes	Served member returns BOTH zero_weight_with_takes and nonzero_weight; exact aggregate replacement, including soft-deleted pages. No second missing weight count.
+110	A	hasTable,readQueueHealthSignals	Served hasTable('facts') replaces catalog gate, then served queue health signals. Preserve genuinely absent domain versus failed read distinction.
+111	B	readGlobalMaintenanceDeaths	Native job-check timeouts/deaths rows exist; maintain aggregate/group and timeout pattern.
+112	B	readLastFailedGlobalMaintenanceJob	Native last failed global-maintenance job includes submission time/log metadata; keep latest ordering and config gate.
+113	C	listExpiredPages,listOwedExpiredPages,readIdentityDowngradeRows	Native tombstone/retirement/identity holds exist, but listExpiredPages alone omits exclusion CTE and listOwedExpiredPages has different combined holds. Need exact recordedTombstones query variant, retaining recent managed-atom holds/30-day horizon and order.
+114	B	readOldestPageCreatedAt	Native all-page creation minimum exists; keep DB/store clock baseline; preserve null empty-brain behavior.
+115	A	readAccessMembers,listAccessMemberRows	Served member rows with groups and date codecs; pass includeRemoved correctly and retain sorted id.
+116	B	listStalledEmbedBackfillSources	Native job-check source backlog scan exists.
+117	A	readDoctorSources	Use live_incarnations; compare connector account identity against current incarnation, not archived rows.
+118	B	readLegacyJobAuthority,readQueuedSpendRows	Native first member covers live authority rows + first10 active ids + terminal-keyed counts. Native second covers by-basis and all waiting ids. Retain parseSubmissionAuthority, paidJobNames filtering, first10 slicing and worker-file error classification. Five current SQL statements, not just first.
+119	A	listAccessTokenRows	Existing served rows contain every field grantFromTokenRow and legacy diagnostic use; filter revoked_at null, sort created_at ASC then id (original list is DESC). Hash is absent but unused. If exact SELECT* row equivalence required instead, expose native listActiveAccessTokenRows(B).
+120	A	listOauthClients,listAccessTokenRows	Served full OAuth rows and token grant rows suffice; filter deleted/revoked, preserve client_id ordering and grant evaluation. Native listActiveOauthClientRows also exists(B). Keep original SQL statements unchanged in SQL arm.
+121	A	listAccessTokenRows,listOauthClients,readAccessMembers	Same credential fields sufficient (hash unused); ports first token/client scans and brainServes. Full check conditionally reaches credentialReadSources/chatChannelCensus, scope/owner/federation helpers; these need full typed routing, not default serves-one short circuit.
+122	B	listImageAssetFiles	Native registered image files/metadata scan exists; later OCR file checks stay.
+123	B	readImagePageCoverage	Native image page/chunk coverage exists. No image-vector implementation is implied.
+124	A	readDoctorSources	Use live_path_ids with scope; keep sync consolidation mode and child backlog reads.
+125	B	listContentHashDuplicates	Native live content-hash duplicates exist; preserve nonempty hash, group order and source set.
+126	C	listPages,getChunks	No exact aggregate native member located; served listPages(type code,include-unsealed chunk reads) plus getChunks can count missing symbol_name/language per live code page, but must keyset beyond defaults and include raw/unsealed chunks, no source/archive/policy loss. Prefer new bounded native count over N+1 scan; Rust implementation likely small.
+127	A	readDoctorSources	Use roots_live_fallback for live roots; leave historical SQL fallback bytes untouched.
+128	A	listSourceRecords	All source records including archived, filter local_path !==null and project config; roots_live variants would wrongly drop archived roots needed for undeclared DB-only comparison.
+129	A	readDoctorSources	Use roots_live_ordered, retain connector exclusions and config sync.repo_path. Fixes first shared propagated barrier in git_convergence, checkout_lagging and foreign_writers; full diagnostics include additional raw queries on populated roots.
+130	D	memory_proposals	No native memory_proposals storage/writer/seed/read family found in either Rust crate. Shared readPendingProposalSummary exists but unserved and cannot manufacture awaiting-owner data/expiry. Need real native proposal domain or an explicitly approved domain-absence/applicability contract; zero is forbidden as an invented answer.
+131	A	listSourceRecords,countSourcePages	Source rows + {includeDeleted:false} exact live page count, preserve includeArchived, explicit allowedSourceIds:[], default-first ordering/config parsing/date formatting. Then runRulesCheck uses served listPages/searchKeyword, not raw SQL. Source roster alone would merely expose countVisiblePages raw query.
+132	A	hasTable,factRelinkAttemptsTableExists	Served relation-existence reads replace first catalog tuple; downstream relink candidate/outcome stats are typed/native and must be retained, not inferred from table existence.
+133	B	readChronicleLedger	Native counts,reasons,calls,principals cover all four ledger-stat SQL reads; map to ChronicleLedgerStats. Full auto_chronicle ALSO always calls readChronicleDuplicateEvents after settings: no exact duplicate-surplus native read found; event arrays exist in LedgerRecord, so add native census or proven composition (not zero).
+134	A	countPendingWakeForgets	Served exact pending-forget count for disabled branch observed. Enabled branch native readWakeDoctor covers watch states/id_reused, unregistered crons, stale/dead forgets but is unexposed; liveAccessMembers still uses raw SQL and must use member rows. Keep configured/key branches and terms checks.
+135	D	PostgreSQL planner statistics	pg_stat_user_tables/reltuples/analyze state have no Rust SQL planner counterpart. Need engine-aware statistics health diagnostic/applicability decision; do not simulate recent:true.
+136	A	readFeedbackStatus	Served feedback health aggregate; preserve scoring/config and timestamp handling.
+137	B	countTranscriptImportPages	Native transcript-import page count exists; deeper secret-exposure probes may execute only for populated pages and need separate typed routing.
+138	C	native revision invariant	SQL NOT NULL/pg_attribute backfill status differs from native mandatory revision records; current native page-state primitives can validate revisions but no matching backfill-status diagnostic located. Preserve pending/partial/corrupt distinctions rather than report migration complete unconditionally.
+139	B	countPageTrustTiers,countRowTrustTiers	Native page + fact/take/timeline tier counts exist; use all four, preserving null/unrecognized tiers and deleted-page treatment.
+140	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served live-source roster; provenance stamp drift deeper read must retain caller/write-origin fields, not just page trust.
+141	A	readOpCheckpointRecord	Served parent record contains completed_keys; apply existing first-element and detector-version validation. Native readTrustScanCursor is an unserved direct alternative.
+142	A	getConfig	Existing config value for write_gate.scan_baseline, retain JSON parse/version check and conservative error handling.
+143	B	countUnscannedTrustRows	Native TrustScanQuery supports table,tiers,afterId,until; exact count for all four tables, unlike paginated listTrustScanRows or raw tier totals.
+144	A	readDoctorSources	Use claim_candidates (live nonconnectors, claimed and lifted bits) retaining operator-curated tier and pending lift logic.
+145	D	page-bound hold/rename diagnostic	Native HoldRecord lacks page_id/page_candidates, so released-fact latest-hold predicate and rename-aware attribution cannot be expressed faithfully with listWriteGateHoldRows. Needs native bound-hold state plus exact read, not filtering old shape.
+146	D	ambiguous page-bound holds	Native HoldRecord and to_row lack page_id/page_candidates entirely; listWriteGateHoldRows is NOT equivalent. Add/seed/persist real binding/candidate fields and ascending first50 + full total predicate, with migration/parity. This makes full12-blocker fix require rust/ edits.
+147	D	native complete-evidence/hold reachability	SQL row_security_active is a fail-closed completeness guard, not optional boilerplate. Rust has no SQL RLS; native read must establish complete snapshot and rename/candidate-aware hold applicability. Same missing page-bound fields as146; retain row/deadline budgets and unknown results.
+148	B	listCorePageRows	Native always_load pages respect generation marks, privacy, floor, suppression and withdrawals. Need adapter plus body_storage/segmented/revision shape conversion; preserve existing source/exclude filters and body-window handling, not just name match.
+149	B	listOwnerBindings	Native owner/worktree binding rows exist; preserve host identity mismatch evidence. Consumer liveness portion remains missing domain19/21.
+150	C	listOpCheckpointRows,native request/page reads	Exact held-managed-atom diagnostic is absent; native checkpoint/request/page primitives contain inputs. Need full DISTINCT ON latest hold, current incarnation, superseding success, receipt-expired child checks, page revision and storage-role filters; not just list held=true.
+151	D	model batch ledger	No native model_batches/model_batch_items family found. hasTable can distinguish mapped tables but cannot answer outstanding provider batch health. Need real native ledger or explicitly approved absent-domain contract; no successful empty result to hide unsupported batches.
+152	B	listAmbiguousExtractionInputs	Native extraction-input ambiguity read exists; preserve first sample and counts.
+153	B	listExtractionInputReceipts	Native receipts include truncated/failed windows and purge-sweep reason. Preserve status parsing and ordering.
+154	B	listUnpricedDerivationModels	Native derivation model census exists; preserve true missing prices versus absent rows.
+155	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served source gate; later ghost-page preview queries and linked page/version proof are separate typed routing work, not fixed by source ids alone.
+156	D	SQL origin index catalog	Native origin-path keyspace exists but no SQL named index. Need actual native index/key consistency diagnostic; do not return present:true based on backend kind.
+157	B	listSlugPathCandidates	Native source-scoped candidate pages exist; preserve path normalization, sourceId filter and sample limits.
+158	B	readIdentityDowngradeRows	Native IdentityDowngradeSpec op+sourceIds performs old tombstone/incarnation/disposition validation and new live slugs, preserving recorded_at/fingerprint ordering; expose typed member.
+159	D	SQL row-security evidence guard	No native SQL RLS. Need complete native source/page/alias/rename diagnostic with same fail-closed hidden-evidence contract; do not remove guard and run partial SQL-like scan. Later slug spelling scans have their own native alternatives.
+160	C	listOpCheckpointRows,native tombstones	No exact exposed purge-park read; compose checkpoint first records with exact deleted_us tombstone match. listDerivedOriginParks is a different op/shape and not an automatic substitute.
+161	A	listDerivedOriginParks	Served exact park read joins current tombstone, returns row.park and native ordering; retain caller validation.
+162	B	listRecentPurgeRequests	Native request purge-mirror diagnostics exist; preserve window and row-state matching.
+163	C	readDerivationPurgeState	Served per-request purge state exists but cannot enumerate all sweeps/request refs/created_at. Native SweepRecord is real pending state; missing aggregate enumeration diagnostic, including appropriate backend stalled/lock semantics. Never substitute [] because no sweeper runs.
+164	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served source roster; downstream missing-file/page checkpoint reads preserve file-plane errors and source scope.
+165	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served source roster; native listOverwriteCandidates exists unexposed for deeper exact version comparison.
+166	A	listAllUnarchivedSourceIds,listUnarchivedSourceRows	Served source roster; deeper rows-behind checkpoint and revision reads must preserve current incarnation.
+167	A	listAllUnarchivedSourceIds,listLivePersonTitles	Served live-source roster and person title rows; retain normalization and cross-source duplicate policy.
+168	B	listIdentityDecisions	Native returns decisions,pending,revision with decision-id order, exact member mismatch reasons; NAPI exists, adapter/admission absent. Not a raw SQL refusal: capability pages.
+169	B	listIdentityDecisions	Same native decision state; retain date text and link provenance constraints for dedupe-auto-links.
+170	B	listLocalEditAdoptions	Native committed-receipt adoption count/paths read exists. Current catch returns ok and no items, masking refusal; do not preserve that false empty signal as a fix.
+171	D	outside-fence acceptance fingerprint	transaction itself is served; nested tx.executeRaw(SET LOCAL TimeZone UTC) refuses. Native listOutsideContentFenceCounts lacks page_id,fingerprint,content_hash,importer/current-text and legacy provenance. Full exact acceptance needs real native row JSON canonicalization/hash/read, preserving projection-key subtraction and UTC spelling. Counts-only replacement is unsafe.
+172	B	readMcpRequestLogBytes,countMcpRequestLogRows,hasMcpLogRowsPastWindow	Native metrics exist. Bytes are KV key+record bytes, not PG relation pages: explicit backend-metric contract needed. Full retention diagnostic also needs bounded row count and oldest-window evidence.
+173	A	readDoctorSources	Use storage_shelf with sourceId; exact live source path/config record, preserve missing source.
+174	B	listFactsPageBodies	Native live facts page body/segmented/head read exists; preserve bounded 65536-character semantics and source ordering.
+175	B	countSecretsByRule	Native per-rule distinct entries/occurrences, optional source, ordered rule; shared SQL helper naming is not served exposure.
+176	B	listSecretKeysInUse	Native per key_id,key_host entry counts, sorted pair; preserve key fingerprints only in output, no secret plaintext.
+177	B	countUnreferencedSecretEntries	Native no-occurrence secret-entry count; real secret store exists, not an absent-domain zero.
+178	A	listFenceCandidateRecords	Served candidate-part checkpoint read joins current source incarnation and fingerprint order; preserve explicit empty sourceIds semantics.
+179	B	countPagesHiddenByPrefix	Native per-pattern count includes chunks, live/unarchived/projected/unquarantined/unpinned eligibility and nested retired-atoms special case. Run four patterns preserving original aggregate meaning and source scope; SQL arm retains original one statement.
+180	A	readCycleLocks	Served all lock rows include db_now, ttl_expires_at,last_refreshed_at,acquired_at. Filter id prefix and alive OR recent-refresh(100s) using store clock; compute epoch ms, not host wall-clock approximation.
+181	B	listJunkEntityHubs	Native exact junk-hub link/chunk/entity predicate exists; preserve both directions UNION ALL and row thresholds. Not countPagesHiddenByPrefix.
+182	A	hasColumn	Served mapped pages.last_retrieved_at existence probe; after it succeeds continue retrieval/pricing/cold-start checks, not conclude brainstorm healthy from column presence.
+183	A	readDoctorSources,listSourceRecords	Use all_ids excluding default; includes archived. Downstream routing rules must still inspect each source config/read scope.
+184	A	listOauthClients	Served whole client rows include auth method and secret hash and include deleted clients, as original query does; project only diagnostic fields. Active-only client read would miss deleted malformed rows. Never print hashes.
+185	A	listOauthClients,readDoctorSources	Compose nondeleted clients' federated_read occurrences against ALL source ids including archived, keep duplicate grants and ORDER client_id,grant_id. Existing listDanglingOAuthClients checks bound_source_id, NOT federated_read, so is not an equivalent replacement.

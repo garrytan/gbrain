@@ -1,0 +1,39 @@
+**Decision needed:** approve the plan "Doctor checkpoint counter read". Reply **c1-055-autoplan-0350: do it** to take every recommendation (recommended), or name an option from the lettered list.
+2 lettered choices below; do it takes the recommendation for each. Nothing is built until you answer.
+
+### ELI5
+
+Doctor opens a fresh Rust brain, then stops when it reads maintenance counters through SQL. Rust already has a typed read for the same checkpoint records. This slice sends only the Rust reader through that existing read. SQL engines keep the exact current statement and parameters. Tests first prove failure, then success, then failure after a plain revert. This slice does not make all of doctor work. The owner approved this precise slice in EMBER-c1-055, so do not ask for the same approval again.
+
+### Before → after
+
+The counter reader refuses on Rust. After this slice it reads the same completed_keys first elements through readOpCheckpointRecords and keeps its existing aggregation and malformed-record behavior.
+
+### Why it matters
+
+This removes the first uncaught doctor capability failure without inventing zero counters or changing SQL engines.
+
+### What caused this work
+
+Fresh isolated Rust doctor exits 1 and falls back to filesystem checks. Fresh PGLite doctor exits 0. The owner explicitly approved only the bounded counter read.
+
+### Big decisions
+
+Use an existing served and classified member. No new member, rust/ edit, member-access.ts edit, merge, PR or external communication. Target 8–15 production lines. Preserve SQL byte-for-byte and use no new masks. Other doctor failures require a separate DECISION after this slice is green.
+
+### What we need from you
+
+- A: High: The new parity file lacks its required Postgres registration. We could: 1) apply the fix to the plan: Include parityArms(testBackends()) and the byte-sorted test/postgres-unit-arms.txt row. Check coverage.test.ts and refresh changed coverage counts.; 2) carry it into the build as a blocking task (no plan change). Recommendation: apply the fix to the plan: Include parityArms(testBackends()) and the byte-sorted test/postgres-unit-arms.txt row. Check coverage.test.ts and refresh changed coverage counts. (changes the plan). A1 to take recommendation.
+- B: Approve the plan "Doctor checkpoint counter read". We could: 1) approve, with the plan changes marked above; 2) approve the plan as reviewed; 3) interrogate (ask questions; stays pending); 4) rerun every phase on the current plan, Eng last; 5) reject. Recommendation: approve, with the plan changes marked above. B1 to take recommendation.
+
+**do it** takes every recommendation in this list at full scope, the follow-ons the plan names (docs, trains, cleanups) included, carried through to done with no further ask. A named option (for example "A2") takes that option instead. Anything else, say it in words: a change that alters the plan reopens its review before anything is built.
+
+Reply: **c1-055-autoplan-0350: do it**, or name options such as **c1-055-autoplan-0350: A2**. The choice id c1-055-autoplan-0350 ties your reply to this ask, so it cannot answer a different one.
+
+### Cost
+
+Cost so far: spent 0.00, worst case 5.00 (no cap set, 1 host attempt(s) unknown and counted at reservation; 1 reviewer attempt(s)). Taking every recommendation reopens nothing: no further spend.
+
+---
+
+_For the relaying agent, not the person:_ run c1-055-autoplan-saoazi-20261213134305, gate_rev=1, rec_hash=ed585a017ee4; rec resolves to d1a p1b; "do it" answers as rec; letters: A1=d1a A2=d1b B1=p1b B2=p1a B3=p1c B4=p1d B5=p1e; a named option answers as `--reply "rec except <token>"` (A2 = rec except d1b); plan /code/.plans/c1-055-autoplan/plan-active.md (sha256 a6f24494b76d); choice_id=c1-055-autoplan-0350: pass the person's pasted line (`c1-055-autoplan-0350: do it`, `c1-055-autoplan-0350: A2`) to --reply as written, and answer refuses a line for another ask (CHOICE_ID_MISMATCH). Answer with `gstack-autoplan answer --out /code/.plans/c1-055-autoplan --gate-rev 1 --reply rec --rec-hash ed585a017ee4 --by agent:<id> --owner-reply "<their exact words>"`, then `gstack-approvals import --autoplan /code/.plans/c1-055-autoplan --by <name>`.

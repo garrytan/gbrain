@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "run": "c1-056-autoplan-owyder-20261213140614",
+  "phases": [
+    {
+      "phase": "eng",
+      "started_at": "2026-12-13T14:06:14.466Z",
+      "ended_at": "2026-12-13T14:08:19.332Z",
+      "wall_s": 125,
+      "native_s": 125
+    }
+  ],
+  "started_at": "2026-12-13T14:06:14.466Z",
+  "session_kind": "unattended",
+  "total_wall_s": 125
+}

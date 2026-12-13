@@ -1,0 +1,1 @@
+{"engine": "rust", "exit_code": "1", "probe": "postcommit-effects", "result": "<run-root>/raw/rust-postcommit-effects.json"}

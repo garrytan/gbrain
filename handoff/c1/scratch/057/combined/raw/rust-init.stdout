@@ -1,0 +1,30 @@
+{
+  "error": "internal_error",
+  "code": "internal_error",
+  "message": "Cannot find package '@gskills/core' imported from /code/c1-057-combined/src/core/skills/resolver/frontmatter.ts",
+  "suggestion": "Server-side failure in init, not a caller mistake. Run `gbrain doctor --json --brain host` on the brain host; if it repeats, report it to the user.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#internal_error",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "doctor",
+      "--json",
+      "--brain",
+      "host"
+    ],
+    "command": "gbrain doctor --json --brain host",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "Doctor checks the brain host for the failing dependency.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "internal_error"
+  ],
+  "class": "server",
+  "retryable": false,
+  "contract_version": 1
+}

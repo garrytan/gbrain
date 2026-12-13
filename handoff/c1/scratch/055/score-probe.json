@@ -1,0 +1,518 @@
+{
+  "note": "Synthetic computation with real report functions, not an implemented diagnostic fix or CLI run. Source unchanged outside owner soak change. alertRan marks all page checks run to isolate target warning impact.",
+  "summaries": [
+    {
+      "label": "one known ok",
+      "check_count": 1,
+      "status": "healthy",
+      "health_score": 100,
+      "brain_checks_score": 100,
+      "category_scores": {
+        "brain": 100,
+        "skill": 100,
+        "ops": 100,
+        "meta": 100
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": true,
+      "unknown_sections": [],
+      "priority_counts": {
+        "p0_failures": 0,
+        "p0_warnings": 0,
+        "p0_unknown": 0,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 0,
+        "hygiene_unknown": 0
+      },
+      "ordinary_exit_by_source_rule": 0,
+      "alert_level": "none",
+      "alert_exit": 0,
+      "alert_unknown": []
+    },
+    {
+      "label": "one capability unknown",
+      "check_count": 1,
+      "status": "warnings",
+      "health_score": 95,
+      "brain_checks_score": 95,
+      "category_scores": {
+        "brain": 95,
+        "skill": 100,
+        "ops": 100,
+        "meta": 100
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": false,
+      "unknown_sections": [
+        "write_gate_hold_ambiguous"
+      ],
+      "priority_counts": {
+        "p0_failures": 0,
+        "p0_warnings": 0,
+        "p0_unknown": 0,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 0,
+        "hygiene_unknown": 1
+      },
+      "ordinary_exit_by_source_rule": 0,
+      "alert_level": "none",
+      "alert_exit": 0,
+      "alert_unknown": []
+    },
+    {
+      "label": "affected entries saved PGLite",
+      "check_count": 27,
+      "status": "healthy",
+      "health_score": 100,
+      "brain_checks_score": 100,
+      "category_scores": {
+        "brain": 100,
+        "skill": 100,
+        "ops": 100,
+        "meta": 100
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": true,
+      "unknown_sections": [],
+      "priority_counts": {
+        "p0_failures": 0,
+        "p0_warnings": 0,
+        "p0_unknown": 0,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 0,
+        "hygiene_unknown": 0
+      },
+      "ordinary_exit_by_source_rule": 0,
+      "alert_level": "none",
+      "alert_exit": 0,
+      "alert_unknown": []
+    },
+    {
+      "label": "affected entries synthetic recommendation",
+      "check_count": 29,
+      "status": "warnings",
+      "health_score": 5,
+      "brain_checks_score": 45,
+      "category_scores": {
+        "brain": 45,
+        "skill": 95,
+        "ops": 65,
+        "meta": 100
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": false,
+      "unknown_sections": [
+        "legacy_job_authority",
+        "legacy_token_grant_shape",
+        "legacy_token_grant_drift",
+        "legacy_token_null_scope",
+        "unscoped_multi_user_token",
+        "git_convergence",
+        "tracked_ownership_marker",
+        "foreign_writers",
+        "memory_proposals_pending",
+        "auto_chronicle",
+        "chronicle_duplicate_events",
+        "wakeshift",
+        "write_gate_hold_ambiguous",
+        "skill_preconditions",
+        "memory_writeback",
+        "cross_modal_modality_backfill",
+        "unattended_maintenance",
+        "image_assets",
+        "local_edit_adoptions"
+      ],
+      "priority_counts": {
+        "p0_failures": 0,
+        "p0_warnings": 0,
+        "p0_unknown": 3,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 0,
+        "hygiene_unknown": 16
+      },
+      "ordinary_exit_by_source_rule": 0,
+      "alert_level": "none",
+      "alert_exit": 0,
+      "alert_unknown": []
+    },
+    {
+      "label": "all saved PGLite direct-entry results",
+      "check_count": 315,
+      "status": "healthy",
+      "health_score": 100,
+      "brain_checks_score": 100,
+      "category_scores": {
+        "brain": 100,
+        "skill": 100,
+        "ops": 100,
+        "meta": 100
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": true,
+      "unknown_sections": [],
+      "priority_counts": {
+        "p0_failures": 0,
+        "p0_warnings": 0,
+        "p0_unknown": 0,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 0,
+        "hygiene_unknown": 0
+      },
+      "ordinary_exit_by_source_rule": 0,
+      "alert_level": "none",
+      "alert_exit": 0,
+      "alert_unknown": []
+    },
+    {
+      "label": "saved Rust direct-entry returned only; 12 throws omitted",
+      "check_count": 301,
+      "status": "unhealthy",
+      "health_score": 0,
+      "brain_checks_score": 0,
+      "category_scores": {
+        "brain": 0,
+        "skill": 95,
+        "ops": 0,
+        "meta": 40
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": false,
+      "unknown_sections": [
+        "atom_provenance_drift",
+        "persistence_capacity",
+        "persistence_terminal_failures",
+        "managed_sync_not_moving",
+        "managed_sync_blocked",
+        "persistence_compaction",
+        "serve_build_drift",
+        "persistence_counter_drift",
+        "parked_effects",
+        "worktree_refresh_stuck",
+        "managed_guard_schema_drift",
+        "publication_refusals",
+        "derived_visibility",
+        "git_index_lag",
+        "db_ahead_of_git",
+        "strict_facts_outside_git",
+        "owner_host_stale",
+        "timeline_history",
+        "privacy_label_ignored",
+        "safe_index_pending",
+        "credential_projection_pending",
+        "persistence_request_indexes",
+        "persistence_request_growth",
+        "persistence_write_stall",
+        "connector_held_items",
+        "git_held_files",
+        "coordination_lock_location",
+        "writer_version",
+        "stale_embedding_effects",
+        "atom_retirements_restorable",
+        "markdown_body_completeness",
+        "oversized_pages",
+        "scraper_junk_pages",
+        "global_maintenance_timeouts",
+        "global_maintenance_stalled",
+        "embed_backfill_stalled",
+        "connector_account_mismatch",
+        "write_gate_holds_stranded",
+        "two_consumers_on_host",
+        "consumers_without_heartbeat",
+        "host_identity_mismatch",
+        "runtime_build_skew",
+        "extract_atoms_held_failed",
+        "model_batches_stuck",
+        "conversation_detection_ambiguous",
+        "extraction_input_truncated",
+        "derivation_unpriced_model",
+        "ghost_pages",
+        "outside_content_fences",
+        "mcp_request_log_retention",
+        "owner_identity",
+        "fence_integrity"
+      ],
+      "priority_counts": {
+        "p0_failures": 1,
+        "p0_warnings": 1,
+        "p0_unknown": 36,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 32,
+        "hygiene_unknown": 104
+      },
+      "ordinary_exit_by_source_rule": 1,
+      "alert_level": "act",
+      "alert_exit": 17,
+      "alert_unknown": [
+        "schema_missing_tables",
+        "persistence_terminal_failures",
+        "persistence_write_stall",
+        "runtime_build_skew",
+        "managed_sync_blocked",
+        "managed_sync_not_moving",
+        "global_maintenance_stalled",
+        "jsonb_integrity",
+        "rls",
+        "dream_paid_loop"
+      ]
+    },
+    {
+      "label": "synthetic recommended target replacement; remaining returned unchanged",
+      "check_count": 318,
+      "status": "unhealthy",
+      "health_score": 0,
+      "brain_checks_score": 0,
+      "category_scores": {
+        "brain": 0,
+        "skill": 90,
+        "ops": 0,
+        "meta": 40
+      },
+      "unknown_count": 0,
+      "unknown_scores": [],
+      "complete": false,
+      "unknown_sections": [
+        "atom_provenance_drift",
+        "persistence_capacity",
+        "persistence_terminal_failures",
+        "managed_sync_not_moving",
+        "managed_sync_blocked",
+        "persistence_compaction",
+        "serve_build_drift",
+        "persistence_counter_drift",
+        "parked_effects",
+        "worktree_refresh_stuck",
+        "managed_guard_schema_drift",
+        "publication_refusals",
+        "derived_visibility",
+        "git_index_lag",
+        "db_ahead_of_git",
+        "strict_facts_outside_git",
+        "owner_host_stale",
+        "timeline_history",
+        "privacy_label_ignored",
+        "safe_index_pending",
+        "credential_projection_pending",
+        "persistence_request_indexes",
+        "persistence_request_growth",
+        "persistence_write_stall",
+        "connector_held_items",
+        "git_held_files",
+        "coordination_lock_location",
+        "writer_version",
+        "stale_embedding_effects",
+        "atom_retirements_restorable",
+        "markdown_body_completeness",
+        "oversized_pages",
+        "scraper_junk_pages",
+        "global_maintenance_timeouts",
+        "global_maintenance_stalled",
+        "embed_backfill_stalled",
+        "connector_account_mismatch",
+        "write_gate_holds_stranded",
+        "two_consumers_on_host",
+        "consumers_without_heartbeat",
+        "host_identity_mismatch",
+        "runtime_build_skew",
+        "extract_atoms_held_failed",
+        "model_batches_stuck",
+        "conversation_detection_ambiguous",
+        "extraction_input_truncated",
+        "derivation_unpriced_model",
+        "ghost_pages",
+        "outside_content_fences",
+        "mcp_request_log_retention",
+        "owner_identity",
+        "fence_integrity",
+        "legacy_job_authority",
+        "legacy_token_grant_shape",
+        "legacy_token_grant_drift",
+        "legacy_token_null_scope",
+        "unscoped_multi_user_token",
+        "git_convergence",
+        "tracked_ownership_marker",
+        "foreign_writers",
+        "memory_proposals_pending",
+        "auto_chronicle",
+        "chronicle_duplicate_events",
+        "wakeshift",
+        "write_gate_hold_ambiguous",
+        "skill_preconditions",
+        "memory_writeback",
+        "cross_modal_modality_backfill",
+        "unattended_maintenance",
+        "image_assets",
+        "local_edit_adoptions"
+      ],
+      "priority_counts": {
+        "p0_failures": 1,
+        "p0_warnings": 1,
+        "p0_unknown": 39,
+        "hygiene_failures": 0,
+        "hygiene_warnings": 32,
+        "hygiene_unknown": 119
+      },
+      "ordinary_exit_by_source_rule": 1,
+      "alert_level": "act",
+      "alert_exit": 17,
+      "alert_unknown": [
+        "schema_missing_tables",
+        "persistence_terminal_failures",
+        "persistence_write_stall",
+        "runtime_build_skew",
+        "managed_sync_blocked",
+        "managed_sync_not_moving",
+        "global_maintenance_stalled",
+        "jsonb_integrity",
+        "rls",
+        "dream_paid_loop"
+      ]
+    }
+  ],
+  "perTarget": [
+    {
+      "name": "legacy_job_authority",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "legacy_token_grant_shape",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "legacy_token_grant_drift",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "legacy_token_null_scope",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "unscoped_multi_user_token",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "git_convergence",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "tracked_ownership_marker",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "foreign_writers",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "memory_proposals_pending",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "auto_chronicle",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "chronicle_duplicate_events",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "wakeshift",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "write_gate_hold_ambiguous",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "skill_preconditions",
+      "category": "skill",
+      "page_class": false
+    },
+    {
+      "name": "memory_writeback",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "cross_modal_modality_backfill",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "unattended_maintenance",
+      "category": "ops",
+      "page_class": false
+    },
+    {
+      "name": "image_assets",
+      "category": "brain",
+      "page_class": false
+    },
+    {
+      "name": "local_edit_adoptions",
+      "category": "brain",
+      "page_class": false
+    }
+  ],
+  "served": 1456,
+  "unclassified": [],
+  "tokenPrecision": {
+    "nativeDesc": [
+      {
+        "id": "a",
+        "at": "2026-01-01T00:00:00.000900Z"
+      },
+      {
+        "id": "z",
+        "at": "2026-01-01T00:00:00.000100Z"
+      }
+    ],
+    "sqlAsc": [
+      {
+        "id": "z",
+        "at": "2026-01-01T00:00:00.000100Z"
+      },
+      {
+        "id": "a",
+        "at": "2026-01-01T00:00:00.000900Z"
+      }
+    ],
+    "jsDateSort": [
+      {
+        "id": "a",
+        "at": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "id": "z",
+        "at": "2026-01-01T00:00:00.000Z"
+      }
+    ],
+    "exactTimeTieReversal": [
+      {
+        "id": "z",
+        "at": "2026-01-01T00:00:00.000900Z"
+      },
+      {
+        "id": "a",
+        "at": "2026-01-01T00:00:00.000900Z"
+      }
+    ]
+  }
+}

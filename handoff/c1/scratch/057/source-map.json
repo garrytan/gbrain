@@ -1,0 +1,2290 @@
+[
+  {
+    "name": "resolver_health",
+    "emits": [
+      "resolver_health"
+    ],
+    "run": "runResolverHealth",
+    "path": "src/commands/doctor/checks/skill-group.ts",
+    "entry_line": 99,
+    "run_line": 37,
+    "registry_line": 237
+  },
+  {
+    "name": "retrieval_reflex_health",
+    "emits": [
+      "retrieval_reflex_health",
+      "volunteer_channels",
+      "memory_verbs_usage"
+    ],
+    "run": "runRetrievalReflex",
+    "path": "src/commands/doctor/checks/skill-group.ts",
+    "entry_line": 136,
+    "run_line": 106,
+    "registry_line": 238
+  },
+  {
+    "name": "skill_conformance",
+    "emits": [
+      "skill_conformance",
+      "skill_brain_first",
+      "skills_manifest_integrity",
+      "skill_currency",
+      "skill_preconditions"
+    ],
+    "run": "runSkillConformance",
+    "path": "src/commands/doctor/checks/skill-group.ts",
+    "entry_line": 191,
+    "run_line": 144,
+    "registry_line": 239
+  },
+  {
+    "name": "skill_health",
+    "emits": [
+      "skill_health"
+    ],
+    "run": "runSkillHealth",
+    "path": "src/commands/doctor/checks/skill-health.ts",
+    "entry_line": 39,
+    "run_line": 16,
+    "registry_line": 240
+  },
+  {
+    "name": "skill_save_hooks",
+    "emits": [
+      "skill_save_hooks"
+    ],
+    "run": "runSkillSaveHooks",
+    "path": "src/commands/doctor/checks/skill-save-hooks.ts",
+    "entry_line": 42,
+    "run_line": 15,
+    "registry_line": 241
+  },
+  {
+    "name": "skill_follow_health",
+    "emits": [
+      "skill_follow_health"
+    ],
+    "run": "runSkillFollowHealth",
+    "path": "src/commands/doctor/checks/skill-follow-health.ts",
+    "entry_line": 78,
+    "run_line": 12,
+    "registry_line": 242
+  },
+  {
+    "name": "skillpack_update_incomplete",
+    "emits": [
+      "skillpack_update_incomplete",
+      "skillpack_backups"
+    ],
+    "run": "runSkillpackUpdateChecks",
+    "path": "src/commands/doctor/checks/skillpack-update.ts",
+    "entry_line": 61,
+    "run_line": 30,
+    "registry_line": 243
+  },
+  {
+    "name": "plugin_lane_collision",
+    "emits": [
+      "plugin_lane_collision",
+      "bootstrap_harness_health",
+      "bootstrap_hooks_heartbeat",
+      "bootstrap_push_health",
+      "bootstrap_durability_job",
+      "bootstrap_serve_lock",
+      "bootstrap_hook_schema_pairing",
+      "bootstrap_runbook_skew",
+      "bootstrap_last_verify"
+    ],
+    "run": "runBootstrapChecks",
+    "path": "src/commands/doctor/checks/local-runtime.ts",
+    "entry_line": 39,
+    "run_line": 27,
+    "registry_line": 244
+  },
+  {
+    "name": "memorable_relay_health",
+    "emits": [
+      "memorable_relay_health",
+      "memory_writeback"
+    ],
+    "run": "runMemorableRelay",
+    "path": "src/commands/doctor/checks/local-runtime.ts",
+    "entry_line": 74,
+    "run_line": 55,
+    "registry_line": 245
+  },
+  {
+    "name": "connectors",
+    "emits": [
+      "connectors",
+      "dream_paid_loop"
+    ],
+    "run": "runConnectors",
+    "path": "src/commands/doctor/checks/local-runtime.ts",
+    "entry_line": 109,
+    "run_line": 81,
+    "registry_line": 246
+  },
+  {
+    "name": "minions_migration",
+    "emits": [
+      "minions_migration",
+      "upgrade_errors",
+      "self_upgrade_health",
+      "bun_runtime"
+    ],
+    "run": "runMinionsMigration",
+    "path": "src/commands/doctor/checks/local-runtime.ts",
+    "entry_line": 280,
+    "run_line": 116,
+    "registry_line": 247
+  },
+  {
+    "name": "supervisor",
+    "emits": [
+      "supervisor",
+      "supervisor_singleton",
+      "supervisor_niceness",
+      "worker_oom_loop",
+      "pool_reap_health"
+    ],
+    "run": "runSupervisor",
+    "path": "src/commands/doctor/checks/supervisor-health.ts",
+    "entry_line": 298,
+    "run_line": 14,
+    "registry_line": 248
+  },
+  {
+    "name": "stub_guard_24h",
+    "emits": [
+      "stub_guard_24h",
+      "sync_failures",
+      "managed_sync_backlog",
+      "slug_fallback_audit"
+    ],
+    "run": "runStubGuard",
+    "path": "src/commands/doctor/checks/local-audits.ts",
+    "entry_line": 127,
+    "run_line": 35,
+    "registry_line": 249
+  },
+  {
+    "name": "malformed_path_pages",
+    "emits": [
+      "malformed_path_pages",
+      "nightly_quality_probe_health",
+      "extract_health",
+      "conversation_facts_backlog",
+      "extract_atoms_backlog",
+      "atom_provenance_drift",
+      "conversation_format_coverage",
+      "progressive_batch_audit_health",
+      "conversation_parser_probe_health"
+    ],
+    "run": "runExtractionBacklogs",
+    "path": "src/commands/doctor/checks/local-audits.ts",
+    "entry_line": 384,
+    "run_line": 135,
+    "registry_line": 250
+  },
+  {
+    "name": "home_dir_in_worktree",
+    "emits": [
+      "home_dir_in_worktree",
+      "npm_squat",
+      "pglite_leftovers",
+      "cron_gbrain_home",
+      "graduation_interrupted"
+    ],
+    "run": "runHomeDirInWorktree",
+    "path": "src/commands/doctor/checks/local-audits.ts",
+    "entry_line": 542,
+    "run_line": 401,
+    "registry_line": 251
+  },
+  {
+    "name": "default_source_local_path",
+    "emits": [
+      "default_source_local_path",
+      "fts_reindex_incomplete",
+      "multi_source_drift",
+      "orphan_clones"
+    ],
+    "run": "runDefaultSourcePath",
+    "path": "src/commands/doctor/checks/local-audits.ts",
+    "entry_line": 653,
+    "run_line": 548,
+    "registry_line": 252
+  },
+  {
+    "name": "embedding_key_source",
+    "emits": [
+      "embedding_key_source"
+    ],
+    "run": "runEmbeddingKeySource",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 529,
+    "run_line": 520,
+    "registry_line": 253
+  },
+  {
+    "name": "provider_consent",
+    "emits": [
+      "provider_consent"
+    ],
+    "run": "runProviderConsent",
+    "path": "src/commands/doctor/checks/provider-consent.ts",
+    "entry_line": 74,
+    "run_line": 44,
+    "registry_line": 254
+  },
+  {
+    "name": "harness_wiring",
+    "emits": [
+      "harness_wiring",
+      "skill_resolver"
+    ],
+    "run": "runHarnessWiring",
+    "path": "src/commands/doctor/checks/harness-wiring.ts",
+    "entry_line": 730,
+    "run_line": 706,
+    "registry_line": 255
+  },
+  {
+    "name": "agent_contract",
+    "emits": [
+      "agent_contract"
+    ],
+    "run": "runAgentContract",
+    "path": "src/commands/doctor/checks/agent-contract.ts",
+    "entry_line": 114,
+    "run_line": 107,
+    "registry_line": 256
+  },
+  {
+    "name": "pglite_data_dir",
+    "emits": [
+      "pglite_data_dir",
+      "pglite_scratch_probe"
+    ],
+    "run": "runPgliteDataDir",
+    "path": "src/commands/doctor/checks/db-connection.ts",
+    "entry_line": 126,
+    "run_line": 30,
+    "registry_line": 257
+  },
+  {
+    "name": "rust_engine_addon",
+    "emits": [
+      "rust_engine_addon"
+    ],
+    "run": "runRustEngineAddon",
+    "path": "src/commands/doctor/checks/rust-engine-addon.ts",
+    "entry_line": 51,
+    "run_line": 43,
+    "registry_line": 258
+  },
+  {
+    "name": "ipc_socket_path",
+    "emits": [
+      "ipc_socket_path"
+    ],
+    "run": "runIpcSocketPath",
+    "path": "src/commands/doctor/checks/local-ipc.ts",
+    "entry_line": 32,
+    "run_line": 13,
+    "registry_line": 259
+  },
+  {
+    "name": "text_projection_readiness",
+    "emits": [
+      "text_projection_readiness"
+    ],
+    "run": "runProjectionResident",
+    "path": "src/commands/doctor/checks/projection-readiness.ts",
+    "entry_line": 198,
+    "run_line": 163,
+    "registry_line": 260
+  },
+  {
+    "name": "connection",
+    "emits": [
+      "connection",
+      "engine_db_checks",
+      "pgbouncer_prepare",
+      "db_repair_recurrence"
+    ],
+    "run": "runOfflineConnection",
+    "path": "src/commands/doctor/checks/db-connection.ts",
+    "entry_line": 290,
+    "run_line": 240,
+    "registry_line": 261
+  },
+  {
+    "name": "connection",
+    "emits": [],
+    "run": "stopWithoutEngine",
+    "path": "src/commands/doctor/checks/db-connection.ts",
+    "entry_line": 304,
+    "run_line": 296,
+    "registry_line": 262
+  },
+  {
+    "name": "connection",
+    "emits": [
+      "pgbouncer_prepare",
+      "db_repair_recurrence",
+      "connection"
+    ],
+    "run": "runConnection",
+    "path": "src/commands/doctor/checks/db-connection.ts",
+    "entry_line": 356,
+    "run_line": 306,
+    "registry_line": 263
+  },
+  {
+    "name": "connection",
+    "emits": [],
+    "run": "stopOnConnectionFailure",
+    "path": "src/commands/doctor/checks/db-connection.ts",
+    "entry_line": 370,
+    "run_line": 362,
+    "registry_line": 264
+  },
+  {
+    "name": "persistence_capacity",
+    "emits": [
+      "persistence_capacity"
+    ],
+    "run": "runPersistenceCapacity",
+    "path": "src/commands/doctor/checks/ops-sections.ts",
+    "entry_line": 35,
+    "run_line": 28,
+    "registry_line": 266
+  },
+  {
+    "name": "persistence_terminal_failures",
+    "emits": [
+      "persistence_terminal_failures"
+    ],
+    "run": "runTerminalFailures",
+    "path": "src/commands/doctor/checks/ops-sections.ts",
+    "entry_line": 50,
+    "run_line": 42,
+    "registry_line": 267
+  },
+  {
+    "name": "managed_sync_not_moving",
+    "emits": [
+      "managed_sync_not_moving"
+    ],
+    "run": "runManagedSyncMovementCheck",
+    "path": "src/commands/doctor/checks/managed-sync-movement.ts",
+    "entry_line": 118,
+    "run_line": 51,
+    "registry_line": 268
+  },
+  {
+    "name": "managed_sync_blocked",
+    "emits": [
+      "managed_sync_blocked"
+    ],
+    "run": "runManagedSyncBlockedCheck",
+    "path": "src/commands/doctor/checks/managed-sync-blocked.ts",
+    "entry_line": 46,
+    "run_line": 19,
+    "registry_line": 269
+  },
+  {
+    "name": "sync_admission_restricted",
+    "emits": [
+      "sync_admission_restricted"
+    ],
+    "run": "runSyncAdmissionCheck",
+    "path": "src/commands/doctor/checks/sync-admission.ts",
+    "entry_line": 55,
+    "run_line": 17,
+    "registry_line": 270
+  },
+  {
+    "name": "persistence_compaction",
+    "emits": [
+      "persistence_compaction"
+    ],
+    "run": "runPersistenceCompaction",
+    "path": "src/commands/doctor/checks/ops-sections.ts",
+    "entry_line": 65,
+    "run_line": 58,
+    "registry_line": 271
+  },
+  {
+    "name": "sync_soak_counters",
+    "emits": [
+      "sync_soak_counters"
+    ],
+    "run": "runSoakCounters",
+    "path": "src/commands/doctor/checks/ops-sections.ts",
+    "entry_line": 103,
+    "run_line": 92,
+    "registry_line": 272
+  },
+  {
+    "name": "serve_build_drift",
+    "emits": [
+      "serve_build_drift"
+    ],
+    "run": "runServeBuildDrift",
+    "path": "src/commands/doctor/checks/persistence-consumers.ts",
+    "entry_line": 167,
+    "run_line": 161,
+    "registry_line": 273
+  },
+  {
+    "name": "schema_pack_consistency",
+    "emits": [
+      "schema_pack_consistency"
+    ],
+    "run": "runSchemaPackConsistency",
+    "path": "src/commands/doctor/checks/ops-sections.ts",
+    "entry_line": 80,
+    "run_line": 72,
+    "registry_line": 274
+  },
+  {
+    "name": "embedding_state",
+    "emits": [
+      "embedding_state"
+    ],
+    "run": "runEmbeddingState",
+    "path": "src/commands/doctor/checks/embedding-state.ts",
+    "entry_line": 75,
+    "run_line": 26,
+    "registry_line": 275
+  },
+  {
+    "name": "links_extraction_lag",
+    "emits": [
+      "links_extraction_lag"
+    ],
+    "run": "runLinksExtractionLag",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 132,
+    "run_line": 122,
+    "registry_line": 277
+  },
+  {
+    "name": "partial_embedding",
+    "emits": [
+      "partial_embedding"
+    ],
+    "run": "runPartialEmbedding",
+    "path": "src/commands/doctor/checks/content-quality.ts",
+    "entry_line": 275,
+    "run_line": 259,
+    "registry_line": 278
+  },
+  {
+    "name": "sync_landing_gaps",
+    "emits": [
+      "sync_landing_gaps"
+    ],
+    "run": "runLandingGaps",
+    "path": "src/commands/doctor/checks/landing-gaps.ts",
+    "entry_line": 57,
+    "run_line": 19,
+    "registry_line": 279
+  },
+  {
+    "name": "pgvector",
+    "emits": [
+      "pgvector",
+      "postgres_cancellation_driver",
+      "pages_upsert_arbiter",
+      "text_projection_readiness",
+      "persistence_counter_drift",
+      "parked_effects",
+      "worktree_refresh_stuck",
+      "managed_guard_schema_drift",
+      "publication_refusals",
+      "links_link_source_check",
+      "pglite_scale"
+    ],
+    "run": "runPgvector",
+    "path": "src/commands/doctor/checks/schema-health.ts",
+    "entry_line": 75,
+    "run_line": 36,
+    "registry_line": 280
+  },
+  {
+    "name": "derived_visibility",
+    "emits": [
+      "derived_visibility"
+    ],
+    "run": "runDerivedVisibility",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 326,
+    "run_line": 318,
+    "registry_line": 282
+  },
+  {
+    "name": "git_index_lag",
+    "emits": [
+      "git_index_lag"
+    ],
+    "run": "runGitIndexLag",
+    "path": "src/commands/doctor/checks/git-index-lag.ts",
+    "entry_line": 70,
+    "run_line": 27,
+    "registry_line": 284
+  },
+  {
+    "name": "db_ahead_of_git",
+    "emits": [
+      "db_ahead_of_git"
+    ],
+    "run": "runDbAheadOfGit",
+    "path": "src/commands/doctor/checks/db-ahead-of-git.ts",
+    "entry_line": 102,
+    "run_line": 65,
+    "registry_line": 285
+  },
+  {
+    "name": "strict_facts_outside_git",
+    "emits": [
+      "strict_facts_outside_git"
+    ],
+    "run": "runStrictFactsOutsideGit",
+    "path": "src/commands/doctor/checks/strict-facts-outside-git.ts",
+    "entry_line": 86,
+    "run_line": 25,
+    "registry_line": 286
+  },
+  {
+    "name": "owner_host_stale",
+    "emits": [
+      "owner_host_stale"
+    ],
+    "run": "runOwnerHostStale",
+    "path": "src/commands/doctor/checks/owner-host-stale.ts",
+    "entry_line": 56,
+    "run_line": 50,
+    "registry_line": 287
+  },
+  {
+    "name": "uncommitted_sync_deletions",
+    "emits": [
+      "uncommitted_sync_deletions"
+    ],
+    "run": "runUncommittedSyncDeletions",
+    "path": "src/commands/doctor/checks/uncommitted-sync-deletions.ts",
+    "entry_line": 82,
+    "run_line": 23,
+    "registry_line": 288
+  },
+  {
+    "name": "access_readers_malformed",
+    "emits": [
+      "access_readers_malformed",
+      "access_unknown_readers",
+      "access_recent_narrowings",
+      "access_page_readers_backfill"
+    ],
+    "run": "runMemberAccess",
+    "path": "src/commands/doctor/checks/member-access.ts",
+    "entry_line": 109,
+    "run_line": 98,
+    "registry_line": 289
+  },
+  {
+    "name": "access_policy_pending",
+    "emits": [
+      "access_policy_pending",
+      "access_policy_widening_held",
+      "access_policy_invalid",
+      "access_policy_store_mismatch"
+    ],
+    "run": "runFolderAccess",
+    "path": "src/commands/doctor/checks/folder-access.ts",
+    "entry_line": 161,
+    "run_line": 127,
+    "registry_line": 290
+  },
+  {
+    "name": "unlabeled_people_folders",
+    "emits": [
+      "unlabeled_people_folders"
+    ],
+    "run": "runUnlabeledPeopleFolders",
+    "path": "src/commands/doctor/checks/unlabeled-people-folders.ts",
+    "entry_line": 46,
+    "run_line": 16,
+    "registry_line": 291
+  },
+  {
+    "name": "open_shared_pages",
+    "emits": [
+      "open_shared_pages"
+    ],
+    "run": "runOpenSharedPages",
+    "path": "src/commands/doctor/checks/open-shared-pages.ts",
+    "entry_line": 58,
+    "run_line": 16,
+    "registry_line": 292
+  },
+  {
+    "name": "unscoped_shared_reads",
+    "emits": [
+      "unscoped_shared_reads"
+    ],
+    "run": "runUnscopedSharedReads",
+    "path": "src/commands/doctor/checks/unscoped-shared-reads.ts",
+    "entry_line": 48,
+    "run_line": 16,
+    "registry_line": 293
+  },
+  {
+    "name": "shared_stdio_binding",
+    "emits": [
+      "shared_stdio_binding"
+    ],
+    "run": "runSharedStdioBinding",
+    "path": "src/commands/doctor/checks/shared-stdio-binding.ts",
+    "entry_line": 45,
+    "run_line": 17,
+    "registry_line": 294
+  },
+  {
+    "name": "access_may_act_for_wildcard",
+    "emits": [
+      "access_may_act_for_wildcard"
+    ],
+    "run": "runSharedAgentAccess",
+    "path": "src/commands/doctor/checks/shared-agent-access.ts",
+    "entry_line": 58,
+    "run_line": 51,
+    "registry_line": 295
+  },
+  {
+    "name": "access_owner_reads_restricted",
+    "emits": [
+      "access_owner_reads_restricted"
+    ],
+    "run": "runOwnerReadsRestricted",
+    "path": "src/commands/doctor/checks/owner-reads-restricted.ts",
+    "entry_line": 45,
+    "run_line": 38,
+    "registry_line": 296
+  },
+  {
+    "name": "access_raw_only_rules",
+    "emits": [
+      "access_raw_only_rules",
+      "access_audience_members",
+      "access_members_read_lineage"
+    ],
+    "run": "runAccessLineage",
+    "path": "src/commands/doctor/checks/access-lineage.ts",
+    "entry_line": 68,
+    "run_line": 57,
+    "registry_line": 297
+  },
+  {
+    "name": "access_labelled_only_members",
+    "emits": [
+      "access_labelled_only_members"
+    ],
+    "run": "runAccessLabelledOnly",
+    "path": "src/commands/doctor/checks/access-labelled-only.ts",
+    "entry_line": 46,
+    "run_line": 39,
+    "registry_line": 298
+  },
+  {
+    "name": "access_pages_read_by_nobody",
+    "emits": [
+      "access_pages_read_by_nobody"
+    ],
+    "run": "runAccessPagesReadByNobody",
+    "path": "src/commands/doctor/checks/access-pages-read-by-nobody.ts",
+    "entry_line": 84,
+    "run_line": 77,
+    "registry_line": 299
+  },
+  {
+    "name": "access_shared_source_unread",
+    "emits": [
+      "access_shared_source_unread",
+      "access_disabled_member_credentials"
+    ],
+    "run": "runAccessReach",
+    "path": "src/commands/doctor/checks/access-reach.ts",
+    "entry_line": 119,
+    "run_line": 110,
+    "registry_line": 300
+  },
+  {
+    "name": "attest_read_shared_scope",
+    "emits": [
+      "attest_read_shared_scope"
+    ],
+    "run": "runAttestReadAccess",
+    "path": "src/commands/doctor/checks/attest-read-access.ts",
+    "entry_line": 71,
+    "run_line": 64,
+    "registry_line": 301
+  },
+  {
+    "name": "guest_source",
+    "emits": [
+      "guest_source"
+    ],
+    "run": "runGuestSource",
+    "path": "src/commands/doctor/checks/guest-source.ts",
+    "entry_line": 115,
+    "run_line": 108,
+    "registry_line": 302
+  },
+  {
+    "name": "rls",
+    "emits": [
+      "rls"
+    ],
+    "run": "runRls",
+    "path": "src/commands/doctor/checks/schema-health.ts",
+    "entry_line": 192,
+    "run_line": 93,
+    "registry_line": 303
+  },
+  {
+    "name": "postgres_tls",
+    "emits": [
+      "postgres_tls"
+    ],
+    "run": "runPostgresTls",
+    "path": "src/commands/doctor/checks/postgres-tls.ts",
+    "entry_line": 143,
+    "run_line": 122,
+    "registry_line": 304
+  },
+  {
+    "name": "function_search_path",
+    "emits": [
+      "function_search_path"
+    ],
+    "run": "runFunctionSearchPath",
+    "path": "src/commands/doctor/checks/function-search-path.ts",
+    "entry_line": 70,
+    "run_line": 38,
+    "registry_line": 305
+  },
+  {
+    "name": "guard_ledger_checks",
+    "emits": [
+      "guard_ledger_checks"
+    ],
+    "run": "runGuardLedgerChecks",
+    "path": "src/commands/doctor/checks/guard-ledger-checks.ts",
+    "entry_line": 58,
+    "run_line": 19,
+    "registry_line": 306
+  },
+  {
+    "name": "owner_only_marks_triggers",
+    "emits": [
+      "owner_only_marks_triggers"
+    ],
+    "run": "runOwnerOnlyMarksTriggers",
+    "path": "src/commands/doctor/checks/owner-only-marks-triggers.ts",
+    "entry_line": 97,
+    "run_line": 21,
+    "registry_line": 307
+  },
+  {
+    "name": "database_encoding",
+    "emits": [
+      "database_encoding"
+    ],
+    "run": "runDatabaseEncoding",
+    "path": "src/commands/doctor/checks/database-encoding.ts",
+    "entry_line": 39,
+    "run_line": 11,
+    "registry_line": 308
+  },
+  {
+    "name": "schema_version",
+    "emits": [
+      "schema_version",
+      "schema_columns",
+      "schema_missing_tables"
+    ],
+    "run": "runSchemaVersion",
+    "path": "src/commands/doctor/checks/schema-health.ts",
+    "entry_line": 310,
+    "run_line": 205,
+    "registry_line": 309
+  },
+  {
+    "name": "schema_function_bodies",
+    "emits": [
+      "schema_function_bodies"
+    ],
+    "run": "runSchemaFunctionBodies",
+    "path": "src/commands/doctor/checks/schema-function-bodies.ts",
+    "entry_line": 73,
+    "run_line": 44,
+    "registry_line": 310
+  },
+  {
+    "name": "schema_pack_active",
+    "emits": [
+      "schema_pack_active"
+    ],
+    "run": "runSchemaPackActive",
+    "path": "src/commands/doctor/checks/schema-pack-active.ts",
+    "entry_line": 16,
+    "run_line": 9,
+    "registry_line": 311
+  },
+  {
+    "name": "rls_event_trigger",
+    "emits": [
+      "rls_event_trigger"
+    ],
+    "run": "runRlsEventTrigger",
+    "path": "src/commands/doctor/checks/schema-health.ts",
+    "entry_line": 384,
+    "run_line": 317,
+    "registry_line": 312
+  },
+  {
+    "name": "embeddings",
+    "emits": [
+      "embeddings"
+    ],
+    "run": "runEmbeddings",
+    "path": "src/commands/doctor/checks/schema-health.ts",
+    "entry_line": 502,
+    "run_line": 433,
+    "registry_line": 313
+  },
+  {
+    "name": "embedding_provider",
+    "emits": [
+      "embedding_provider"
+    ],
+    "run": "runEmbeddingProvider",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 211,
+    "run_line": 40,
+    "registry_line": 314
+  },
+  {
+    "name": "alternative_providers",
+    "emits": [
+      "alternative_providers"
+    ],
+    "run": "runAlternativeProviders",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 256,
+    "run_line": 217,
+    "registry_line": 315
+  },
+  {
+    "name": "embedding_query_prefix",
+    "emits": [
+      "embedding_query_prefix"
+    ],
+    "run": "runEmbeddingQueryPrefix",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 290,
+    "run_line": 262,
+    "registry_line": 316
+  },
+  {
+    "name": "embedding_column_registry",
+    "emits": [
+      "embedding_column_registry"
+    ],
+    "run": "runEmbeddingColumnRegistry",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 465,
+    "run_line": 296,
+    "registry_line": 317
+  },
+  {
+    "name": "embedding_env_override",
+    "emits": [
+      "embedding_env_override",
+      "embedding_migration_state"
+    ],
+    "run": "runEmbeddingEnvOverride",
+    "path": "src/commands/doctor/checks/embedding-health.ts",
+    "entry_line": 485,
+    "run_line": 471,
+    "registry_line": 318
+  },
+  {
+    "name": "embedding_identity_unqualified",
+    "emits": [
+      "embedding_identity_unqualified"
+    ],
+    "run": "runEmbeddingIdentity",
+    "path": "src/commands/doctor/checks/embedding-identity.ts",
+    "entry_line": 64,
+    "run_line": 34,
+    "registry_line": 319
+  },
+  {
+    "name": "supersession_calibration",
+    "emits": [
+      "supersession_calibration"
+    ],
+    "run": "runSupersessionCalibration",
+    "path": "src/commands/doctor/checks/supersession-calibration.ts",
+    "entry_line": 91,
+    "run_line": 48,
+    "registry_line": 320
+  },
+  {
+    "name": "fact_admission_floors",
+    "emits": [
+      "fact_admission_floors"
+    ],
+    "run": "runFactAdmissionFloors",
+    "path": "src/commands/doctor/checks/fact-admission-floors.ts",
+    "entry_line": 46,
+    "run_line": 17,
+    "registry_line": 321
+  },
+  {
+    "name": "chat_fallback_chain",
+    "emits": [
+      "chat_fallback_chain"
+    ],
+    "run": "runChatFallbackChain",
+    "path": "src/commands/doctor/checks/chat-fallback.ts",
+    "entry_line": 142,
+    "run_line": 136,
+    "registry_line": 322
+  },
+  {
+    "name": "behavior_changes",
+    "emits": [
+      "behavior_changes"
+    ],
+    "run": "runBehaviorChanges",
+    "path": "src/commands/doctor/checks/behavior-changes.ts",
+    "entry_line": 51,
+    "run_line": 45,
+    "registry_line": 323
+  },
+  {
+    "name": "graph_coverage",
+    "emits": [
+      "graph_coverage",
+      "brain_score"
+    ],
+    "run": "runGraphCoverage",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 138,
+    "run_line": 23,
+    "registry_line": 324
+  },
+  {
+    "name": "orphan_ratio",
+    "emits": [
+      "orphan_ratio"
+    ],
+    "run": "runOrphanRatio",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 257,
+    "run_line": 144,
+    "registry_line": 325
+  },
+  {
+    "name": "stale_mentions",
+    "emits": [
+      "stale_mentions",
+      "timeline_orphans",
+      "slug_collisions"
+    ],
+    "run": "runStaleMentions",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 288,
+    "run_line": 263,
+    "registry_line": 326
+  },
+  {
+    "name": "segmented_tiling",
+    "emits": [
+      "segmented_tiling"
+    ],
+    "run": "runSegmentedTiling",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 344,
+    "run_line": 336,
+    "registry_line": 327
+  },
+  {
+    "name": "timeline_history",
+    "emits": [
+      "timeline_history",
+      "privacy_label_ignored",
+      "safe_index_pending",
+      "credential_projection_pending",
+      "connector_checkpoints",
+      "persistence_request_indexes",
+      "persistence_request_growth",
+      "persistence_write_stall",
+      "lost_caller_writes",
+      "persistence_session_timeouts",
+      "connector_held_items",
+      "git_held_files",
+      "frontmatter_hook",
+      "url_source_origin",
+      "orphan_persistence_bindings",
+      "foreign_ownership_marker",
+      "coordination_lock_location",
+      "unbound_source",
+      "dream_write_deferred",
+      "embedding_restamp_stalled",
+      "writer_version",
+      "segmented_storage",
+      "self_capture",
+      "vector_plan",
+      "keyword_plan",
+      "stale_embedding_effects",
+      "google_file_modes",
+      "google_calendar_readable",
+      "google_api_access",
+      "atom_retirements_restorable",
+      "atom_fence_rows",
+      "generation_retirements",
+      "generation_held",
+      "generation_pending",
+      "extractor_facts_expired",
+      "unwithdrawn_facts",
+      "purged_page_facts",
+      "conversation_label_facts",
+      "conversation_outcomes_stale",
+      "captured_facts_active",
+      "agent_session_facts",
+      "facts_redaction_marker",
+      "fact_bulk_dates",
+      "loop_facts_drift",
+      "people_promotions_pending",
+      "ontology_facts_fenced",
+      "stale_frontmatter_keys",
+      "maintenance_write_drift"
+    ],
+    "run": "runTimelineHistory",
+    "path": "src/commands/doctor/checks/graph-health.ts",
+    "entry_line": 350,
+    "run_line": 294,
+    "registry_line": 328
+  },
+  {
+    "name": "extraction_date_grounding",
+    "emits": [
+      "extraction_date_grounding"
+    ],
+    "run": "runExtractionDateGrounding",
+    "path": "src/commands/doctor/checks/ranking-extraction.ts",
+    "entry_line": 33,
+    "run_line": 16,
+    "registry_line": 329
+  },
+  {
+    "name": "integrity",
+    "emits": [
+      "integrity"
+    ],
+    "run": "runIntegrity",
+    "path": "src/commands/doctor/checks/data-integrity.ts",
+    "entry_line": 90,
+    "run_line": 28,
+    "registry_line": 330
+  },
+  {
+    "name": "jsonb_integrity",
+    "emits": [
+      "jsonb_integrity",
+      "takes_weight_grid",
+      "child_table_orphans",
+      "raw_provenance",
+      "source_config_shape"
+    ],
+    "run": "runJsonbIntegrity",
+    "path": "src/commands/doctor/checks/data-integrity.ts",
+    "entry_line": 144,
+    "run_line": 92,
+    "registry_line": 331
+  },
+  {
+    "name": "whoknows_health",
+    "emits": [
+      "whoknows_health"
+    ],
+    "run": "runWhoknows",
+    "path": "src/commands/doctor/checks/data-integrity.ts",
+    "entry_line": 172,
+    "run_line": 156,
+    "registry_line": 332
+  },
+  {
+    "name": "cross_modal_modality_backfill",
+    "emits": [
+      "cross_modal_modality_backfill",
+      "unified_multimodal_coverage"
+    ],
+    "run": "runCrossModal",
+    "path": "src/commands/doctor/checks/data-integrity.ts",
+    "entry_line": 314,
+    "run_line": 179,
+    "registry_line": 333
+  },
+  {
+    "name": "markdown_body_completeness",
+    "emits": [
+      "markdown_body_completeness"
+    ],
+    "run": "runMarkdownBody",
+    "path": "src/commands/doctor/checks/data-integrity.ts",
+    "entry_line": 386,
+    "run_line": 320,
+    "registry_line": 334
+  },
+  {
+    "name": "oversized_pages",
+    "emits": [
+      "oversized_pages",
+      "scraper_junk_pages",
+      "content_sanity_audit_recent"
+    ],
+    "run": "runContentSanity",
+    "path": "src/commands/doctor/checks/content-quality.ts",
+    "entry_line": 248,
+    "run_line": 23,
+    "registry_line": 335
+  },
+  {
+    "name": "quarantined_pages",
+    "emits": [
+      "quarantined_pages",
+      "flagged_pages",
+      "unverified_extractions"
+    ],
+    "run": "runQuarantine",
+    "path": "src/commands/doctor/checks/content-quality.ts",
+    "entry_line": 340,
+    "run_line": 282,
+    "registry_line": 336
+  },
+  {
+    "name": "frontmatter_integrity",
+    "emits": [
+      "frontmatter_integrity",
+      "frontmatter_repairable"
+    ],
+    "run": "runFrontmatter",
+    "path": "src/commands/doctor/checks/content-quality.ts",
+    "entry_line": 492,
+    "run_line": 346,
+    "registry_line": 337
+  },
+  {
+    "name": "eval_capture",
+    "emits": [
+      "eval_capture"
+    ],
+    "run": "runEvalCapture",
+    "path": "src/commands/doctor/checks/knowledge-health.ts",
+    "entry_line": 78,
+    "run_line": 18,
+    "registry_line": 338
+  },
+  {
+    "name": "contradictions",
+    "emits": [
+      "contradictions"
+    ],
+    "run": "runContradictions",
+    "path": "src/commands/doctor/checks/knowledge-health.ts",
+    "entry_line": 165,
+    "run_line": 84,
+    "registry_line": 339
+  },
+  {
+    "name": "facts_extraction_health",
+    "emits": [
+      "facts_extraction_health"
+    ],
+    "run": "runFactsExtraction",
+    "path": "src/commands/doctor/checks/knowledge-health.ts",
+    "entry_line": 452,
+    "run_line": 171,
+    "registry_line": 340
+  },
+  {
+    "name": "effective_date_health",
+    "emits": [
+      "effective_date_health"
+    ],
+    "run": "runEffectiveDate",
+    "path": "src/commands/doctor/checks/knowledge-health.ts",
+    "entry_line": 583,
+    "run_line": 458,
+    "registry_line": 341
+  },
+  {
+    "name": "salience_health",
+    "emits": [
+      "salience_health"
+    ],
+    "run": "runSalience",
+    "path": "src/commands/doctor/checks/knowledge-health.ts",
+    "entry_line": 641,
+    "run_line": 589,
+    "registry_line": 342
+  },
+  {
+    "name": "queue_health",
+    "emits": [
+      "queue_health",
+      "subagent_capability",
+      "facts_health"
+    ],
+    "run": "runQueueHealth",
+    "path": "src/commands/doctor/checks/queue-assets.ts",
+    "entry_line": 88,
+    "run_line": 17,
+    "registry_line": 343
+  },
+  {
+    "name": "global_maintenance_timeouts",
+    "emits": [
+      "global_maintenance_timeouts"
+    ],
+    "run": "runGlobalMaintenanceTimeouts",
+    "path": "src/commands/doctor/checks/global-maintenance-timeouts.ts",
+    "entry_line": 85,
+    "run_line": 78,
+    "registry_line": 344
+  },
+  {
+    "name": "global_maintenance_stalled",
+    "emits": [
+      "global_maintenance_stalled"
+    ],
+    "run": "runGlobalMaintenanceStalled",
+    "path": "src/commands/doctor/checks/global-maintenance-stalled.ts",
+    "entry_line": 42,
+    "run_line": 21,
+    "registry_line": 345
+  },
+  {
+    "name": "unattended_maintenance",
+    "emits": [
+      "unattended_maintenance"
+    ],
+    "run": "runUnattendedMaintenance",
+    "path": "src/commands/doctor/checks/unattended-maintenance.ts",
+    "entry_line": 61,
+    "run_line": 55,
+    "registry_line": 346
+  },
+  {
+    "name": "transcript_archive_freshness",
+    "emits": [
+      "transcript_archive_freshness"
+    ],
+    "run": "runTranscriptArchive",
+    "path": "src/commands/doctor/checks/transcript-archive.ts",
+    "entry_line": 122,
+    "run_line": 116,
+    "registry_line": 347
+  },
+  {
+    "name": "embed_backfill_stalled",
+    "emits": [
+      "embed_backfill_stalled"
+    ],
+    "run": "runEmbedBackfillStalled",
+    "path": "src/commands/doctor/checks/embed-backfill-stalled.ts",
+    "entry_line": 77,
+    "run_line": 71,
+    "registry_line": 348
+  },
+  {
+    "name": "content_drift_sweep",
+    "emits": [
+      "content_drift_sweep"
+    ],
+    "run": "runContentDriftSweepCheck",
+    "path": "src/commands/doctor/checks/content-drift-sweep.ts",
+    "entry_line": 50,
+    "run_line": 16,
+    "registry_line": 349
+  },
+  {
+    "name": "connector_account_mismatch",
+    "emits": [
+      "connector_account_mismatch"
+    ],
+    "run": "runConnectorAccountMismatch",
+    "path": "src/commands/doctor/checks/connector-account-mismatch.ts",
+    "entry_line": 58,
+    "run_line": 52,
+    "registry_line": 350
+  },
+  {
+    "name": "legacy_job_authority",
+    "emits": [
+      "legacy_job_authority"
+    ],
+    "run": "runLegacyJobAuthority",
+    "path": "src/commands/doctor/checks/legacy-job-authority.ts",
+    "entry_line": 171,
+    "run_line": 122,
+    "registry_line": 351
+  },
+  {
+    "name": "legacy_token_grant_shape",
+    "emits": [
+      "legacy_token_grant_shape",
+      "legacy_token_grant_drift",
+      "legacy_token_null_scope"
+    ],
+    "run": "runLegacyTokenGrants",
+    "path": "src/commands/doctor/checks/legacy-token-grants.ts",
+    "entry_line": 108,
+    "run_line": 30,
+    "registry_line": 352
+  },
+  {
+    "name": "grant_new_ops_available",
+    "emits": [
+      "grant_new_ops_available"
+    ],
+    "run": "runGrantNewOps",
+    "path": "src/commands/doctor/checks/grant-new-ops.ts",
+    "entry_line": 203,
+    "run_line": 197,
+    "registry_line": 353
+  },
+  {
+    "name": "unscoped_multi_user_token",
+    "emits": [
+      "unscoped_multi_user_token"
+    ],
+    "run": "runUnscopedMultiUserToken",
+    "path": "src/commands/doctor/checks/unscoped-multi-user-token.ts",
+    "entry_line": 150,
+    "run_line": 131,
+    "registry_line": 354
+  },
+  {
+    "name": "index_audit",
+    "emits": [
+      "index_audit"
+    ],
+    "run": "runIndexAudit",
+    "path": "src/commands/doctor/checks/queue-assets.ts",
+    "entry_line": 184,
+    "run_line": 95,
+    "registry_line": 355
+  },
+  {
+    "name": "image_assets",
+    "emits": [
+      "image_assets",
+      "ocr_health"
+    ],
+    "run": "runImageAssets",
+    "path": "src/commands/doctor/checks/queue-assets.ts",
+    "entry_line": 327,
+    "run_line": 190,
+    "registry_line": 356
+  },
+  {
+    "name": "image_embedding_coverage",
+    "emits": [
+      "image_embedding_coverage"
+    ],
+    "run": "runImageEmbeddingCoverage",
+    "path": "src/commands/doctor/checks/image-embedding-coverage.ts",
+    "entry_line": 59,
+    "run_line": 51,
+    "registry_line": 357
+  },
+  {
+    "name": "sync_freshness",
+    "emits": [
+      "sync_freshness",
+      "canonical_content_writes",
+      "shared_skills_sources",
+      "backup_coverage",
+      "sync_consolidation",
+      "cycle_freshness",
+      "content_hash_duplicates",
+      "code_chunk_metadata",
+      "undeclared_db_only_pages",
+      "db_only_collector_collision"
+    ],
+    "run": "runSyncFreshness",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 100,
+    "run_line": 50,
+    "registry_line": 358
+  },
+  {
+    "name": "managed_sync_latency",
+    "emits": [
+      "managed_sync_latency"
+    ],
+    "run": "runManagedSyncLatencyCheck",
+    "path": "src/commands/doctor/checks/managed-sync-latency.ts",
+    "entry_line": 120,
+    "run_line": 46,
+    "registry_line": 359
+  },
+  {
+    "name": "commit_notifier",
+    "emits": [
+      "commit_notifier"
+    ],
+    "run": "runCommitNotifierCheck",
+    "path": "src/commands/doctor/checks/commit-notifier.ts",
+    "entry_line": 52,
+    "run_line": 20,
+    "registry_line": 360
+  },
+  {
+    "name": "git_convergence",
+    "emits": [
+      "git_convergence",
+      "tracked_ownership_marker"
+    ],
+    "run": "runGitConvergence",
+    "path": "src/commands/doctor/checks/git-convergence.ts",
+    "entry_line": 540,
+    "run_line": 518,
+    "registry_line": 361
+  },
+  {
+    "name": "checkout_lagging",
+    "emits": [
+      "checkout_lagging",
+      "dirty_age",
+      "commits_outside_source_root",
+      "quarantined_changes"
+    ],
+    "run": "runGitWriter",
+    "path": "src/commands/doctor/checks/git-writer.ts",
+    "entry_line": 175,
+    "run_line": 152,
+    "registry_line": 362
+  },
+  {
+    "name": "foreign_writers",
+    "emits": [
+      "foreign_writers"
+    ],
+    "run": "runForeignWriters",
+    "path": "src/commands/doctor/checks/foreign-writers.ts",
+    "entry_line": 409,
+    "run_line": 328,
+    "registry_line": 363
+  },
+  {
+    "name": "decide_health",
+    "emits": [
+      "decide_health"
+    ],
+    "run": "runDecideHealth",
+    "path": "src/commands/doctor/checks/decide.ts",
+    "entry_line": 80,
+    "run_line": 14,
+    "registry_line": 364
+  },
+  {
+    "name": "learning_note",
+    "emits": [
+      "learning_note"
+    ],
+    "run": "runLearningNote",
+    "path": "src/commands/doctor/checks/learning-note.ts",
+    "entry_line": 54,
+    "run_line": 14,
+    "registry_line": 365
+  },
+  {
+    "name": "first_session_suggestion",
+    "emits": [
+      "first_session_suggestion"
+    ],
+    "run": "runFirstSessionSuggestion",
+    "path": "src/commands/doctor/checks/first-session-suggestion.ts",
+    "entry_line": 35,
+    "run_line": 12,
+    "registry_line": 366
+  },
+  {
+    "name": "memory_proposals_pending",
+    "emits": [
+      "memory_proposals_pending"
+    ],
+    "run": "runMemoryProposalsDoctor",
+    "path": "src/commands/doctor/checks/memory-proposals.ts",
+    "entry_line": 36,
+    "run_line": 11,
+    "registry_line": 367
+  },
+  {
+    "name": "policy_valid",
+    "emits": [
+      "policy_valid"
+    ],
+    "run": "runPolicyValidDoctor",
+    "path": "src/commands/doctor/checks/policy-valid.ts",
+    "entry_line": 38,
+    "run_line": 12,
+    "registry_line": 368
+  },
+  {
+    "name": "policy_served_mismatch",
+    "emits": [
+      "policy_served_mismatch"
+    ],
+    "run": "runPolicyServedDoctor",
+    "path": "src/commands/doctor/checks/policy-served.ts",
+    "entry_line": 33,
+    "run_line": 12,
+    "registry_line": 369
+  },
+  {
+    "name": "policy_hook_missing",
+    "emits": [
+      "policy_hook_missing"
+    ],
+    "run": "runPolicyHookDoctor",
+    "path": "src/commands/doctor/checks/policy-hook.ts",
+    "entry_line": 46,
+    "run_line": 17,
+    "registry_line": 370
+  },
+  {
+    "name": "rules_regression",
+    "emits": [
+      "rules_regression"
+    ],
+    "run": "runRulesRegressionDoctor",
+    "path": "src/commands/doctor/checks/rules-regression.ts",
+    "entry_line": 75,
+    "run_line": 36,
+    "registry_line": 371
+  },
+  {
+    "name": "unlinked_facts",
+    "emits": [
+      "unlinked_facts"
+    ],
+    "run": "runUnlinkedFacts",
+    "path": "src/commands/doctor/checks/unlinked-facts.ts",
+    "entry_line": 263,
+    "run_line": 250,
+    "registry_line": 372
+  },
+  {
+    "name": "edge_validity",
+    "emits": [
+      "edge_validity"
+    ],
+    "run": "runEdgeValidity",
+    "path": "src/commands/doctor/checks/edge-validity.ts",
+    "entry_line": 85,
+    "run_line": 72,
+    "registry_line": 373
+  },
+  {
+    "name": "auto_chronicle",
+    "emits": [
+      "auto_chronicle",
+      "chronicle_config_invalid",
+      "chronicle_duplicate_events",
+      "auto_chronicle_default_on"
+    ],
+    "run": "runAutoChronicle",
+    "path": "src/commands/doctor/checks/auto-chronicle.ts",
+    "entry_line": 170,
+    "run_line": 55,
+    "registry_line": 374
+  },
+  {
+    "name": "facts_drain",
+    "emits": [
+      "facts_drain"
+    ],
+    "run": "runFactsDrainCheck",
+    "path": "src/commands/doctor/checks/facts-drain.ts",
+    "entry_line": 31,
+    "run_line": 11,
+    "registry_line": 375
+  },
+  {
+    "name": "wakeshift",
+    "emits": [
+      "wakeshift"
+    ],
+    "run": "runWakeshiftCheck",
+    "path": "src/commands/doctor/checks/wakeshift.ts",
+    "entry_line": 137,
+    "run_line": 28,
+    "registry_line": 376
+  },
+  {
+    "name": "wakeshift_openclaw",
+    "emits": [
+      "wakeshift_openclaw"
+    ],
+    "run": "runWakeshiftOpenclawCheck",
+    "path": "src/commands/doctor/checks/wakeshift-openclaw.ts",
+    "entry_line": 28,
+    "run_line": 12,
+    "registry_line": 377
+  },
+  {
+    "name": "fact_take_vectors",
+    "emits": [
+      "fact_take_vectors"
+    ],
+    "run": "runFactTakeVectors",
+    "path": "src/commands/doctor/checks/vector-coverage.ts",
+    "entry_line": 109,
+    "run_line": 26,
+    "registry_line": 378
+  },
+  {
+    "name": "planner_stats_stale",
+    "emits": [
+      "planner_stats_stale"
+    ],
+    "run": "runPlannerStats",
+    "path": "src/commands/doctor/checks/planner-stats.ts",
+    "entry_line": 128,
+    "run_line": 40,
+    "registry_line": 379
+  },
+  {
+    "name": "retrieval_feedback_health",
+    "emits": [
+      "retrieval_feedback_health"
+    ],
+    "run": "runRetrievalFeedback",
+    "path": "src/commands/doctor/checks/retrieval-feedback.ts",
+    "entry_line": 52,
+    "run_line": 14,
+    "registry_line": 380
+  },
+  {
+    "name": "transcript_secret_exposure",
+    "emits": [
+      "transcript_secret_exposure"
+    ],
+    "run": "runTranscriptSecretExposure",
+    "path": "src/commands/doctor/checks/transcript-secrets.ts",
+    "entry_line": 75,
+    "run_line": 67,
+    "registry_line": 381
+  },
+  {
+    "name": "revision_backfill",
+    "emits": [
+      "revision_backfill"
+    ],
+    "run": "runRevisionBackfill",
+    "path": "src/commands/doctor/checks/revision-backfill.ts",
+    "entry_line": 64,
+    "run_line": 23,
+    "registry_line": 382
+  },
+  {
+    "name": "belief_ledger_coverage",
+    "emits": [
+      "belief_ledger_coverage"
+    ],
+    "run": "runBeliefLedger",
+    "path": "src/commands/doctor/checks/belief-ledger.ts",
+    "entry_line": 111,
+    "run_line": 29,
+    "registry_line": 383
+  },
+  {
+    "name": "trust_tiers",
+    "emits": [
+      "trust_tiers"
+    ],
+    "run": "runTrustTiers",
+    "path": "src/commands/doctor/checks/trust-tiers.ts",
+    "entry_line": 63,
+    "run_line": 24,
+    "registry_line": 384
+  },
+  {
+    "name": "provenance_stamp_drift",
+    "emits": [
+      "provenance_stamp_drift"
+    ],
+    "run": "runProvenanceStampDrift",
+    "path": "src/commands/doctor/checks/provenance-stamp-drift.ts",
+    "entry_line": 67,
+    "run_line": 18,
+    "registry_line": 385
+  },
+  {
+    "name": "trust_scan",
+    "emits": [
+      "trust_scan"
+    ],
+    "run": "runTrustScan",
+    "path": "src/commands/doctor/checks/trust-scan.ts",
+    "entry_line": 53,
+    "run_line": 25,
+    "registry_line": 386
+  },
+  {
+    "name": "trust_sources_unclaimed",
+    "emits": [
+      "trust_sources_unclaimed"
+    ],
+    "run": "runTrustSourcesUnclaimed",
+    "path": "src/commands/doctor/checks/trust-sources-unclaimed.ts",
+    "entry_line": 67,
+    "run_line": 25,
+    "registry_line": 387
+  },
+  {
+    "name": "trust_release_unpreviewed_fields",
+    "emits": [
+      "trust_release_unpreviewed_fields"
+    ],
+    "run": "runTrustReleaseUnpreviewed",
+    "path": "src/commands/doctor/checks/trust-release-unpreviewed.ts",
+    "entry_line": 54,
+    "run_line": 18,
+    "registry_line": 388
+  },
+  {
+    "name": "write_gate_hold_ambiguous",
+    "emits": [
+      "write_gate_hold_ambiguous"
+    ],
+    "run": "runWriteGateHoldAmbiguous",
+    "path": "src/commands/doctor/checks/write-gate-hold-ambiguous.ts",
+    "entry_line": 47,
+    "run_line": 17,
+    "registry_line": 389
+  },
+  {
+    "name": "write_gate_holds_stranded",
+    "emits": [
+      "write_gate_holds_stranded"
+    ],
+    "run": "runWriteGateHoldsStranded",
+    "path": "src/commands/doctor/checks/write-gate-holds-stranded.ts",
+    "entry_line": 264,
+    "run_line": 248,
+    "registry_line": 391
+  },
+  {
+    "name": "core_memory",
+    "emits": [
+      "core_memory"
+    ],
+    "run": "runCoreMemory",
+    "path": "src/commands/doctor/checks/core-memory.ts",
+    "entry_line": 124,
+    "run_line": 112,
+    "registry_line": 392
+  },
+  {
+    "name": "compiled_context_withdrawal_stale",
+    "emits": [
+      "compiled_context_withdrawal_stale",
+      "compiled_context_withdrawal_hygiene"
+    ],
+    "run": "runCompiledContextWithdrawal",
+    "path": "src/commands/doctor/checks/compiled-context-withdrawal.ts",
+    "entry_line": 422,
+    "run_line": 412,
+    "registry_line": 393
+  },
+  {
+    "name": "two_consumers_on_host",
+    "emits": [
+      "two_consumers_on_host",
+      "consumers_without_heartbeat",
+      "host_identity_mismatch"
+    ],
+    "run": "runPersistenceConsumers",
+    "path": "src/commands/doctor/checks/persistence-consumers.ts",
+    "entry_line": 155,
+    "run_line": 145,
+    "registry_line": 394
+  },
+  {
+    "name": "session_lane_budget",
+    "emits": [
+      "session_lane_budget"
+    ],
+    "run": "runSessionLaneBudget",
+    "path": "src/commands/doctor/checks/session-lane.ts",
+    "entry_line": 54,
+    "run_line": 17,
+    "registry_line": 396
+  },
+  {
+    "name": "runtime_build_skew",
+    "emits": [
+      "runtime_build_skew"
+    ],
+    "run": "runRuntimeBuildSkew",
+    "path": "src/commands/doctor/checks/runtime-build-skew.ts",
+    "entry_line": 153,
+    "run_line": 147,
+    "registry_line": 397
+  },
+  {
+    "name": "cli_socket_refusals",
+    "emits": [
+      "cli_socket_refusals"
+    ],
+    "run": "runCliSocketRefusals",
+    "path": "src/commands/doctor/checks/cli-socket-refusals.ts",
+    "entry_line": 36,
+    "run_line": 16,
+    "registry_line": 398
+  },
+  {
+    "name": "extract_atoms_held_failed",
+    "emits": [
+      "extract_atoms_held_failed"
+    ],
+    "run": "runAtomHeldFailedCheck",
+    "path": "src/commands/doctor/checks/atom-holds.ts",
+    "entry_line": 54,
+    "run_line": 17,
+    "registry_line": 399
+  },
+  {
+    "name": "model_batches_stuck",
+    "emits": [
+      "model_batches_stuck"
+    ],
+    "run": "runModelBatchesStuckCheck",
+    "path": "src/commands/doctor/checks/model-batches.ts",
+    "entry_line": 44,
+    "run_line": 13,
+    "registry_line": 401
+  },
+  {
+    "name": "extraction_input_truncated",
+    "emits": [
+      "conversation_detection_ambiguous",
+      "extraction_input_truncated"
+    ],
+    "run": "runExtractionInputTruncatedCheck",
+    "path": "src/commands/doctor/checks/extraction-input.ts",
+    "entry_line": 143,
+    "run_line": 64,
+    "registry_line": 402
+  },
+  {
+    "name": "derivation_unpriced_model",
+    "emits": [
+      "derivation_unpriced_model"
+    ],
+    "run": "runDerivationUnpricedModelCheck",
+    "path": "src/commands/doctor/checks/derivation-pricing.ts",
+    "entry_line": 50,
+    "run_line": 18,
+    "registry_line": 403
+  },
+  {
+    "name": "ghost_pages",
+    "emits": [
+      "ghost_pages"
+    ],
+    "run": "runGhostPages",
+    "path": "src/commands/doctor/checks/ghost-pages.ts",
+    "entry_line": 87,
+    "run_line": 30,
+    "registry_line": 404
+  },
+  {
+    "name": "origin_twins",
+    "emits": [
+      "origin_twins"
+    ],
+    "run": "runOriginTwins",
+    "path": "src/commands/doctor/checks/origin-twins.ts",
+    "entry_line": 46,
+    "run_line": 15,
+    "registry_line": 405
+  },
+  {
+    "name": "slug_path_mismatch",
+    "emits": [
+      "slug_path_mismatch"
+    ],
+    "run": "runSlugPathMismatch",
+    "path": "src/commands/doctor/checks/slug-path-mismatch.ts",
+    "entry_line": 113,
+    "run_line": 58,
+    "registry_line": 406
+  },
+  {
+    "name": "rename_identity_downgrades",
+    "emits": [
+      "rename_identity_downgrades"
+    ],
+    "run": "runRenameIdentityDowngrades",
+    "path": "src/commands/doctor/checks/rename-identity-downgrades.ts",
+    "entry_line": 64,
+    "run_line": 18,
+    "registry_line": 407
+  },
+  {
+    "name": "legacy_slug_spellings",
+    "emits": [
+      "legacy_slug_spellings"
+    ],
+    "run": "runLegacySlugSpellings",
+    "path": "src/commands/doctor/checks/legacy-slug-spellings.ts",
+    "entry_line": 66,
+    "run_line": 21,
+    "registry_line": 408
+  },
+  {
+    "name": "purge_parked_pages",
+    "emits": [
+      "purge_parked_pages"
+    ],
+    "run": "runPurgeParkedPages",
+    "path": "src/commands/doctor/checks/purge-parks.ts",
+    "entry_line": 45,
+    "run_line": 39,
+    "registry_line": 409
+  },
+  {
+    "name": "derived_origin_parked",
+    "emits": [
+      "derived_origin_parked"
+    ],
+    "run": "runDerivedOriginParked",
+    "path": "src/commands/doctor/checks/purge-parks.ts",
+    "entry_line": 85,
+    "run_line": 79,
+    "registry_line": 410
+  },
+  {
+    "name": "purge_mirror",
+    "emits": [
+      "purge_mirror"
+    ],
+    "run": "runPurgeMirror",
+    "path": "src/commands/doctor/checks/purge-mirror.ts",
+    "entry_line": 68,
+    "run_line": 62,
+    "registry_line": 411
+  },
+  {
+    "name": "derivation_purge_sweeps",
+    "emits": [
+      "derivation_purge_sweeps"
+    ],
+    "run": "runDerivationPurgeSweeps",
+    "path": "src/commands/doctor/checks/derivation-purge-sweeps.ts",
+    "entry_line": 51,
+    "run_line": 17,
+    "registry_line": 412
+  },
+  {
+    "name": "missing_recorded_files",
+    "emits": [
+      "missing_recorded_files"
+    ],
+    "run": "runMissingRecordedFiles",
+    "path": "src/commands/doctor/checks/missing-recorded-files.ts",
+    "entry_line": 70,
+    "run_line": 20,
+    "registry_line": 413
+  },
+  {
+    "name": "unindexed_files",
+    "emits": [
+      "unindexed_files"
+    ],
+    "run": "runUnindexedFiles",
+    "path": "src/commands/doctor/checks/unindexed-files.ts",
+    "entry_line": 139,
+    "run_line": 70,
+    "registry_line": 414
+  },
+  {
+    "name": "sync_overwritten_db_edits",
+    "emits": [
+      "sync_overwritten_db_edits"
+    ],
+    "run": "runOverwrittenEdits",
+    "path": "src/commands/doctor/checks/overwritten-edits.ts",
+    "entry_line": 57,
+    "run_line": 18,
+    "registry_line": 415
+  },
+  {
+    "name": "sync_rows_behind_checkpoint",
+    "emits": [
+      "sync_rows_behind_checkpoint"
+    ],
+    "run": "runRowsBehind",
+    "path": "src/commands/doctor/checks/rows-behind.ts",
+    "entry_line": 80,
+    "run_line": 29,
+    "registry_line": 416
+  },
+  {
+    "name": "sync_config_keys",
+    "emits": [
+      "sync_config_keys"
+    ],
+    "run": "runSyncConfigKeys",
+    "path": "src/commands/doctor/checks/sync-config-keys.ts",
+    "entry_line": 63,
+    "run_line": 12,
+    "registry_line": 417
+  },
+  {
+    "name": "managed_sync_convergence",
+    "emits": [
+      "managed_sync_convergence"
+    ],
+    "run": "runManagedSyncConvergenceCheck",
+    "path": "src/commands/doctor/checks/managed-sync-convergence.ts",
+    "entry_line": 47,
+    "run_line": 15,
+    "registry_line": 419
+  },
+  {
+    "name": "person_title_duplicates",
+    "emits": [
+      "person_title_duplicates"
+    ],
+    "run": "runPersonTitleDuplicates",
+    "path": "src/commands/doctor/checks/entity-duplicates.ts",
+    "entry_line": 126,
+    "run_line": 45,
+    "registry_line": 421
+  },
+  {
+    "name": "entity_duplicates",
+    "emits": [
+      "entity_duplicates"
+    ],
+    "run": "runEntityDuplicates",
+    "path": "src/commands/doctor/checks/entity-duplicates.ts",
+    "entry_line": 215,
+    "run_line": 130,
+    "registry_line": 423
+  },
+  {
+    "name": "dedupe_auto_links",
+    "emits": [
+      "dedupe_auto_links"
+    ],
+    "run": "runDedupeAutoLinks",
+    "path": "src/commands/doctor/checks/entity-duplicates.ts",
+    "entry_line": 249,
+    "run_line": 223,
+    "registry_line": 425
+  },
+  {
+    "name": "local_edit_adoptions",
+    "emits": [
+      "local_edit_adoptions"
+    ],
+    "run": "runLocalEditAdoptions",
+    "path": "src/commands/doctor/checks/local-edit-adoptions.ts",
+    "entry_line": 48,
+    "run_line": 19,
+    "registry_line": 427
+  },
+  {
+    "name": "outside_content_fences",
+    "emits": [
+      "outside_content_fences"
+    ],
+    "run": "runOutsideContentFences",
+    "path": "src/commands/doctor/checks/outside-content-fences.ts",
+    "entry_line": 73,
+    "run_line": 23,
+    "registry_line": 429
+  },
+  {
+    "name": "embedding_plane_disagreement",
+    "emits": [
+      "embedding_plane_disagreement"
+    ],
+    "run": "runEmbeddingPlaneDisagreement",
+    "path": "src/commands/doctor/checks/embedding-plane.ts",
+    "entry_line": 60,
+    "run_line": 54,
+    "registry_line": 431
+  },
+  {
+    "name": "mcp_request_log_retention",
+    "emits": [
+      "mcp_request_log_retention"
+    ],
+    "run": "runMcpRequestLogRetention",
+    "path": "src/commands/doctor/checks/mcp-request-log.ts",
+    "entry_line": 103,
+    "run_line": 91,
+    "registry_line": 433
+  },
+  {
+    "name": "storage_manifest",
+    "emits": [
+      "storage_manifest"
+    ],
+    "run": "runStorageManifest",
+    "path": "src/commands/doctor/checks/storage-manifest.ts",
+    "entry_line": 64,
+    "run_line": 58,
+    "registry_line": 435
+  },
+  {
+    "name": "facts_undated_lines",
+    "emits": [
+      "facts_undated_lines"
+    ],
+    "run": "runFactsPages",
+    "path": "src/commands/doctor/checks/facts-pages.ts",
+    "entry_line": 58,
+    "run_line": 52,
+    "registry_line": 437
+  },
+  {
+    "name": "secret_store",
+    "emits": [
+      "secret_store"
+    ],
+    "run": "runSecretStore",
+    "path": "src/commands/doctor/checks/secret-store.ts",
+    "entry_line": 126,
+    "run_line": 119,
+    "registry_line": 439
+  },
+  {
+    "name": "owner_identity",
+    "emits": [
+      "owner_identity"
+    ],
+    "run": "runOwnerIdentity",
+    "path": "src/commands/doctor/checks/owner-identity.ts",
+    "entry_line": 125,
+    "run_line": 119,
+    "registry_line": 441
+  },
+  {
+    "name": "fence_integrity",
+    "emits": [
+      "fence_integrity"
+    ],
+    "run": "runFenceIntegrity",
+    "path": "src/commands/doctor/checks/fence-integrity.ts",
+    "entry_line": 266,
+    "run_line": 253,
+    "registry_line": 442
+  },
+  {
+    "name": "search_mode",
+    "emits": [
+      "search_mode",
+      "synopsis_tier_coverage",
+      "hidden_by_search_policy",
+      "eval_drift",
+      "reranker_health",
+      "batch_retry_health"
+    ],
+    "run": "runSearchMode",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 168,
+    "run_line": 138,
+    "registry_line": 443
+  },
+  {
+    "name": "wedged_queue",
+    "emits": [
+      "wedged_queue"
+    ],
+    "run": "runWedgedQueue",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 194,
+    "run_line": 181,
+    "registry_line": 444
+  },
+  {
+    "name": "orphaned_private_queue",
+    "emits": [
+      "orphaned_private_queue",
+      "autopilot_fanout_concurrency"
+    ],
+    "run": "runOrphanedPrivateQueue",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 214,
+    "run_line": 200,
+    "registry_line": 445
+  },
+  {
+    "name": "google_oauth",
+    "emits": [
+      "google_oauth"
+    ],
+    "run": "runGoogleOauth",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 237,
+    "run_line": 220,
+    "registry_line": 446
+  },
+  {
+    "name": "graph_signals_coverage",
+    "emits": [
+      "graph_signals_coverage",
+      "junk_entity_hubs",
+      "brainstorm_health",
+      "link_resolution_opportunity",
+      "embedding_width_consistency",
+      "facts_embedding_width_consistency",
+      "source_routing_health",
+      "oauth_confidential_client_health",
+      "oauth_client_scope_health",
+      "autopilot_lock_scope",
+      "stale_locks",
+      "cycle_phase_scope",
+      "embed_staleness",
+      "entity_link_coverage",
+      "timeline_coverage",
+      "takes_count",
+      "pack_upgrade_available",
+      "type_proliferation",
+      "dangling_aliases"
+    ],
+    "run": "runGraphSignalsCoverage",
+    "path": "src/commands/doctor/checks/sync-search.ts",
+    "entry_line": 306,
+    "run_line": 243,
+    "registry_line": 447
+  }
+]

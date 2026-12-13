@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+1249 |   function ErrorResponse(x) {
+1250 |     if (query) {
+1251 |       (query.cursorFn || query.describeFirst) && write(Sync)
+1252 |       errorResponse = Errors.postgres(parseError(x))
+1253 |     } else {
+1254 |       errored(Errors.postgres(parseError(x)))
+                            ^
+PostgresError: password authentication failed for user "postgres"
+ severity_local: "FATAL",
+   severity: "FATAL",
+       file: "auth.c",
+    routine: "auth_failed",
+       code: "28P01"
+
+      at ErrorResponse (/code/garrytan/gbrain/vendor/postgres/src/connection.js:1254:22)
+      at handle (/code/garrytan/gbrain/vendor/postgres/src/connection.js:786:7)
+      at data (/code/garrytan/gbrain/vendor/postgres/src/connection.js:546:9)
+      at emit (node:events:100:22)
+      at addChunk (internal:streams/readable:267:47)
+      at readableAddChunkPushByteMode (internal:streams/readable:245:18)
+      at pushDataToSocket (node:net:360:21)
+      at data (node:net:863:74)
+(fail) (unnamed) [715.35ms]
+36 |     },
+37 |   });
+38 | }
+39 | 
+40 | afterAll(() => {
+41 |   for (const backend of selected()) expect(reached.has(`${backend}:aliasCanonicalRefs`), `${backend}:aliasCanonicalRefs not reached`).toBe(true);
+                                                                                                                                           ^
+error: postgres:aliasCanonicalRefs not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:41:135)
+(fail) (unnamed) [0.11ms]
+
+ 0 pass
+ 2 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [1158.00ms]

@@ -1,0 +1,52 @@
+diff --git a/code/garrytan/gbrain/src/commands/doctor/checks/unscoped-multi-user-token.ts b/src/commands/doctor/checks/unscoped-multi-user-token.ts
+index 3ae25e01b3..76ab6ffe3a 100644
+--- a/code/garrytan/gbrain/src/commands/doctor/checks/unscoped-multi-user-token.ts
++++ b/src/commands/doctor/checks/unscoped-multi-user-token.ts
+@@ -74,14 +74,18 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
+   }
+   const local: Finding[] = [];
+   let mayActFor: string | null = null;
++  let audienceRead = true;
+   try { mayActFor = await engine.getConfig(STDIO_MAY_ACT_FOR_KEY); }
+-  catch (error) { if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error; }
++  catch (error) {
++    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
++    audienceRead = false;
++  }
+   const entries = mayActFor?.trim() === 'none' ? [] : (mayActFor ?? '').split(',').map(s => s.trim()).filter(Boolean);
+   const actsForStdioAudience = entries.length > 0 && entries.every(e => e === '*' || e === 'guest' || !!normalizePrincipal(e));
+   if (!ctx.remote) {
+     const plugins = claudeCodeChannelPlugins();
+     const harnesses = [...new Set([
+-      ...(actsForStdioAudience ? [] : readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness)),
++      ...(!audienceRead || actsForStdioAudience ? [] : readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness)),
+       ...(plugins.length ? ['claude-code'] : []),
+     ])];
+     let stdio: ChatCensus | null = null;
+diff --git a/code/garrytan/gbrain/src/commands/doctor/checks/wakeshift.ts b/src/commands/doctor/checks/wakeshift.ts
+index 277dea0f7a..fe6d50ea4a 100644
+--- a/code/garrytan/gbrain/src/commands/doctor/checks/wakeshift.ts
++++ b/src/commands/doctor/checks/wakeshift.ts
+@@ -83,14 +83,16 @@ async function runWakeshiftCheck(ctx: DoctorContext): Promise<Check[]> {
+       } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+         const warning = doctorCapabilityWarning('wakeshift', error);
+         if (!warning) throw error;
+-        const known = counts.id_reused! > 0
+-          ? `${counts.id_reused} watch(es) were refused with id_reused in the last 7 days: a gbrain bug, so please report it with this output.`
+-          : counts.dead! > 0
+-            ? `${counts.dead} wake(s) died in the last 7 days (5 failed attempts or a final Wakeshift refusal); the agents were told the watch ended. Check the key and the app with gbrain wakeshift test.`
+-            : null;
++        const known = termsMissing
++          ? `This brain has ${members} live access member(s) but no operator terms links, so every watch refuses and open watches end without a wake. Fix: gbrain wakeshift enable --terms-url <https url> --privacy-url <https url>`
++          : counts.id_reused! > 0
++            ? `${counts.id_reused} watch(es) were refused with id_reused in the last 7 days: a gbrain bug, so please report it with this output.`
++            : counts.dead! > 0
++              ? `${counts.dead} wake(s) died in the last 7 days (5 failed attempts or a final Wakeshift refusal); the agents were told the watch ended. Check the key and the app with gbrain wakeshift test.`
++              : null;
+         if (!known) { checks.push(warning); return checks; }
+         checks.push({ name: 'wakeshift', status: 'warn', message: `${known} Supporting Wakeshift evidence could not be checked (engine_capability_missing); the result is unknown, not zero.`,
+-          details: { enabled, key_source: read.source, kid, watches_7d: counts, known_finding: true,
++          details: { enabled, key_source: read.source, kid, watches_7d: counts, ...(termsMissing ? { live_members: members, terms_set: false } : {}), known_finding: true,
+             reason: 'engine_capability_missing', health: 'unknown', count: 'unknown', docs: DOCS } });
+         return checks;
+       }

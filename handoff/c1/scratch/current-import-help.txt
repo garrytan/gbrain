@@ -1,0 +1,26 @@
+gbrain import: Import a directory (or one file) of markdown into the brain.
+
+Usage: gbrain import <dir|file> [--source <id> | --source-id <id>] [--no-embed] [--workers <n>] [--fresh] [--include-gitignored] [--allow-noncanonical-root] [--convert-documents] [--slug <slug>] [--log-noop] [--calls [--prefix <slug prefix>]] [--json]
+
+Flags:
+  --source <value>           string   Write into this source id (must already exist; see `gbrain sources list`).
+  --source-id <value>        string   Same as --source; pass one or the other.
+  --no-embed                 boolean  Skip embeddings (no provider calls); embed the new pages later with `gbrain embed`.
+  --workers <n>              number   Parallel import workers (positive integer, default 1; clamped to the connection budget).
+  --fresh                    boolean  Ignore the resume checkpoint and walk every file again.
+  --include-gitignored       boolean  Also import files git ignores.
+  --allow-noncanonical-root  boolean  Import even when the directory is not the source's configured root.
+  --convert-documents        boolean  When importing a directory, also convert .docx, .xlsx, .pptx, .csv, .tsv, and .svg files offline into distinct Markdown notes (single-file document imports convert automatically).
+  --slug <value>             string   Target page slug for a single converted document file (overrides the derived <stem>-<ext> slug).
+  --log-noop                 boolean  Write an ingest_log row even when nothing changed.
+  --calls                    boolean  Import .txt and .md call or meeting transcripts once each as <prefix>/<date>-<title> pages, credentials redacted, keyword-only.
+  --prefix <value>           string   With --calls: the slug folder for the call pages (default calls).
+  --json                     boolean  Print the import summary as JSON on stdout (progress stays on stderr).
+
+Examples:
+  gbrain import ~/notes
+  gbrain import ~/notes --source notes --no-embed
+  gbrain import ./brain --workers 4 --json
+  gbrain import ~/call-exports --calls --prefix company/calls --source company --no-embed
+
+Machine-readable: gbrain import --help --json

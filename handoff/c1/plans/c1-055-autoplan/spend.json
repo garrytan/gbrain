@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "cap_usd": null,
+  "spent_usd": 0,
+  "reserved": [],
+  "settled": [
+    {
+      "attempt": "c1-055-autoplan-saoazi-20261213134305-a1",
+      "usd": "unknown",
+      "reserved_usd": 5,
+      "at": "2026-12-13T13:44:30.962Z",
+      "label": "eng/native"
+    }
+  ],
+  "released": []
+}

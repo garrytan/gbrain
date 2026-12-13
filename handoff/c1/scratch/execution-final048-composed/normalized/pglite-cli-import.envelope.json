@@ -1,0 +1,1 @@
+{"argv": "import <run-root>/inputs/pages --fresh --allow-noncanonical-root --json ", "engine": "pglite", "exit_code": "0", "stderr": "<run-root>/raw/pglite-cli-import.stderr", "stdout": "<run-root>/raw/pglite-cli-import.stdout", "transport": "actual-cli-process", "verb": "import"}

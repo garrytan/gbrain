@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) mention coverage reads typed source status without losing pending pages [103.41ms]
+(pass) buffered access reads persist and retention pruning uses typed members [49.29ms]
+34 |     const brain = (await (engine as RustEngine).storeFor('readMentionIndexStatus')).brain;
+35 |     await brain.writeMentionIndexStatus('default', { state: 'complete', pending: 0, fingerprint: 'policy;v0.0', setFingerprint: true });
+36 |   } else await engine.executeRaw("INSERT INTO mention_index_status(source_id,state,pending,policy_fingerprint) VALUES ('default','complete',0,'policy;v0.0')");
+37 |   const coverage = await strict(() => readMentionCoverage(engine, ['default']));
+38 |   expect(coverage.pending_pages).toBe(1);
+39 |   expect((await strict(() => readMentionCoverage(engine, ['default']))).pending_pages).toBe(1);
+                                                                                            ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: 1
+Received: 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-retrieval-state.test.ts:39:88)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) mention recount is conditional and covers current and outdated status rows [67.43ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [50.78ms]
+[postgres arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 1 fail
+ 37 expect() calls
+Ran 4 tests across 1 file. [2.49s]

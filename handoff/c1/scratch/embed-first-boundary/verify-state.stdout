@@ -1,0 +1,78 @@
+{
+  "sourceCount": 1,
+  "archivedSources": 0,
+  "staleChunks": 0,
+  "identity": {
+    "model": "openai:text-embedding-3-small",
+    "dimensions": 1536
+  },
+  "chunks": [
+    {
+      "source": "default",
+      "slug": "notes/kitchens",
+      "sealed": true,
+      "chunks": [
+        {
+          "index": 0,
+          "dims": 1536
+        }
+      ]
+    },
+    {
+      "source": "default",
+      "slug": "notes/mountains",
+      "sealed": true,
+      "chunks": [
+        {
+          "index": 0,
+          "dims": 1536
+        }
+      ]
+    },
+    {
+      "source": "default",
+      "slug": "notes/rivers",
+      "sealed": true,
+      "chunks": [
+        {
+          "index": 0,
+          "dims": 1536
+        }
+      ]
+    }
+  ]
+}
+{
+  "memberAvailability": [
+    {
+      "member": "countArchivedEmbeddingWork",
+      "engine": "undefined",
+      "native": "function"
+    },
+    {
+      "member": "countEmbedPendingProjections",
+      "engine": "undefined",
+      "native": "function"
+    },
+    {
+      "member": "listEmbedPendingProjections",
+      "engine": "undefined",
+      "native": "function"
+    },
+    {
+      "member": "listEmbedProjectionRepairPages",
+      "engine": "undefined",
+      "native": "function"
+    },
+    {
+      "member": "ensureConfig",
+      "engine": "undefined",
+      "native": "function"
+    },
+    {
+      "member": "invalidateContentDriftChunks",
+      "engine": "undefined",
+      "native": "function"
+    }
+  ]
+}

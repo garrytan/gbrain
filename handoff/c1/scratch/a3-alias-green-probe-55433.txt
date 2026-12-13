@@ -1,0 +1,164 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-import-embeddings.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-8LXegH strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.2,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-vbLTuS strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) an embedded import stores the same chunks, vectors, model labels and signature; vector and hybrid search answer the same order and scores [480.59ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-LBWcnv strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0.1,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+No page contains these words (literal match). The rows below matched only by meaning.
+No page contains these words (literal match). The rows below matched only by meaning.
+Keyword matches: 2 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+Keyword matches: 2 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-Sxq012 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+{"status":"success","duration_s":0,"imported":3,"skipped":0,"errors":0,"chunks":3,"total_files":3,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+207 |       const parsed = JSON.parse(line);
+208 |       const t = (i % 2 === 0 ? JSON.parse(parsed.content?.[0]?.text ?? '{}') : parsed.thrown) as { code?: unknown; message?: string } | undefined;
+209 |       return { code: t?.code, member: /does not support (\w+)/.exec(t?.message ?? '')?.[1] ?? t?.message, capability: /needs the (\w+) capability/.exec(t?.message ?? '')?.[1] ?? null };
+210 |     });
+211 |     const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+212 |     expect(stops).toEqual([
+                        ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "capability": "pages",
+      "code": "engine_capability_missing",
+      "member": "readPageTrustRows",
+    },
+    {
+      "capability": "pages",
+      "code": "engine_capability_missing",
+      "member": "readPageTrustRows",
+    },
+    {
+      "capability": "pages",
+      "code": "engine_capability_missing",
+-     "member": "aliasCanonicalRefs",
++     "member": "readPageTrustRows",
+    },
+    {
+      "capability": "pages",
+      "code": "engine_capability_missing",
+      "member": "readPageTrustRows",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:212:19)
+(fail) query and search operations: the same envelopes on the SQL arms; the Rust arm stops on named refusals [461.94ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-SUWtZe strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-Da74B2 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) a chunk is labelled with the gateway model, not the config embedding_model, when the two differ [140.14ms]
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-s5Jrxm strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-AVlHbQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+  Warning: skipped notes/rivers.md: page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree.
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=1
+[import.files] 1/1 (100%) done
+{"status":"partial","duration_s":0,"imported":0,"skipped":1,"errors":1,"chunks":0,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[{"path":"notes/rivers.md","error":"page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree."}],"source_id":"default"}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-58IfSs strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":1,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-import-embeddings-wtT5Ax strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+  Warning: skipped notes/rivers.md: page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree.
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=1
+[import.files] 1/1 (100%) done
+{"status":"partial","duration_s":0,"imported":0,"skipped":1,"errors":1,"chunks":0,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[{"path":"notes/rivers.md","error":"page 'notes/rivers' was NOT written: the runtime embedder emitted 8d vectors but the content_chunks.embedding column is 1536d (expected 1536 dimensions, not 8). Every embedding write fails until the planes agree."}],"source_id":"default"}
+(pass) a chunk vector the store refuses stops that page inside the import transaction; the rows end the same [167.60ms]
+(pass) rust: upsertChunks serves embeddingColumn only for embedding with the recorded model; any other column refuses with the same detail [38.78ms]
+(pass) rust arm tally [0.08ms]
+[postgres arm] test/engine-parity/c1-carry-import-embeddings.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-import-embeddings.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) aliasCanonicalRefs hides every page the caller may not read, with non-vacuous unfiltered rows [190.47ms]
+(pass) aliasCanonicalRefs lineage keeps its exact refusal and SQL visibility [128.74ms]
+(pass) the Rust arm compares the caller case and refuses only lineage [0.06ms]
+[postgres arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 1 fail
+ 44 expect() calls
+Ran 9 tests across 2 files. [11.59s]

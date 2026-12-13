@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-git-evidence.test.ts:
+  Setting up brain schema (v350)...
+62 |       if (property === 'readDoctorSources') return async () => { throw refusal; };
+63 |       const value = Reflect.get(target, property, receiver);
+64 |       return typeof value === 'function' ? value.bind(target) : value;
+65 |     },
+66 |   }) as unknown as BrainEngine;
+67 |   await expect(gitWriterEntry.run(doctorCtx(refusing))).rejects.toBe(refusal);
+                                                                     ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-doctor-git-evidence.test.ts:67:65)
+(fail) served checkout refusal propagates unchanged without new warning routes [1.07ms]
+
+ 0 pass
+ 4 filtered out
+ 1 fail
+Ran 1 test across 1 file. [2.56s]

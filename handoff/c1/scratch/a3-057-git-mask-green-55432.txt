@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-git-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) served checkout refusal propagates unchanged without new warning routes [0.86ms]
+
+ 1 pass
+ 4 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [2.31s]

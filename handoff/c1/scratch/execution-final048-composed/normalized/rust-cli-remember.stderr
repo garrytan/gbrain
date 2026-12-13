@@ -1,0 +1,7 @@
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+Error [unavailable]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: gbrain doctor --json --brain host

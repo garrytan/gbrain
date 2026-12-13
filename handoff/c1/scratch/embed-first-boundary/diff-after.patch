@@ -1,0 +1,61 @@
+diff --git a/src/core/rust-engine/store-members/pool-pairs.ts b/src/core/rust-engine/store-members/pool-pairs.ts
+index 7bc4f525ca..34c5bfe228 100644
+--- a/src/core/rust-engine/store-members/pool-pairs.ts
++++ b/src/core/rust-engine/store-members/pool-pairs.ts
+@@ -8,13 +8,20 @@ import {escapeLikePattern} from '../../cjk.ts';
+ import {SCOPED_SLOT_BASES} from '../../facts/slots.ts';
+ import {UNSLOTTED_TRANSITION_STEMS,unslottedTransitionBounds} from '../../engine-sql/facts-recall.ts';
+ import {privateProvenanceFilterUnderPolicy} from '../../search/private-visibility.ts';
++import {factVisibilitySql} from '../../access/member-facts.ts';
+ import {refuseUnmodelledLineage,storePrivacyPolicy} from './private-provenance.ts';
+ import {refuseMember,storeCall,type StoreMember} from './common.ts';
+ type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
+ type Row=Record<string,unknown>;
+ async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
+   // A world-only pool is widened per row for the caller's member page and private-facts grant, as the fact lists are.
+-  if(scope.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const widen=undefined;
++  if (scope.worldOnly) {
++    if (member !== 'listSlotRows') refuseMember(member, 'world-only policy not yet ported in this slice');
++    if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
++      refuseMember(member, 'visibility widened by member pages or grants');
++    }
++  }
++  const widen=undefined;
+   const grep = filters?.grep?.trim();
+   const excludePrivate = await storePrivacyPolicy(brain, member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+   return {
+diff --git a/src/core/search/transcript-quote.ts b/src/core/search/transcript-quote.ts
+index 1de600f80d..6b9c5a9704 100644
+--- a/src/core/search/transcript-quote.ts
++++ b/src/core/search/transcript-quote.ts
+@@ -40,6 +40,7 @@
+  * text inside stays byte-exact.
+  */
+ import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
++import { lacksRawSql } from '../engine-capabilities.ts';
+ import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
+ import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
+ import type { SearchResult } from '../types.ts';
+@@ -526,8 +527,12 @@ export function relabelGuestQuote(text: string, slug: string, guest: string): st
+ }
+ 
+ /** Of `ids`, the facts whose stored tier is at or above the owner's (OWNER_TIER_FLOOR); an id with no row is not among them. */
+-async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]): Promise<ReadonlySet<number>> {
++async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'readRowTrustRows'>>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+   if (!ids.length) return new Set();
++  if (lacksRawSql(engine as BrainEngine) && engine.readRowTrustRows) {
++    const rows = await engine.readRowTrustRows({ table: 'facts', ids: [...new Set(ids.map(Number))] });
++    return new Set(rows.filter(row => admitsTrust(storedTrustTier(row.trust_tier), OWNER_TIER_FLOOR)).map(row => Number(row.id)));
++  }
+   const rows = await engine.executeRaw<{ id: number | string }>(
+     `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${trustRankSql('trust_tier')} >= $2`,
+     [[...new Set(ids.map(Number))], TRUST_TIER_RANK[OWNER_TIER_FLOOR]]);
+@@ -541,7 +546,7 @@ async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: read
+  * live-ingested fact, read from the database, not from the caller's row); any other comes back as it is.
+  */
+ export async function quoteFacts<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[] }>(
+-  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
++  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads & Pick<BrainEngine, 'readRowTrustRows'>>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
+   const [fromPages, owners] = await Promise.all([factsFromQuotedPages(engine, facts.flatMap(f => f.collapsed_ids ?? [f.id])),
+     untrusted ? ownerTierFacts(engine, facts.map(f => f.id)) : null]);
+   return facts.map(f => isQuotedFactSource(f.source) || (f.collapsed_ids ?? [f.id]).some(id => fromPages.has(Number(id))) || (owners !== null && !owners.has(Number(f.id)))

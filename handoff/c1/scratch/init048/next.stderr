@@ -1,0 +1,3 @@
+RAW_CALL "SELECT id,incarnation,local_path FROM sources WHERE NOT archived ORDER BY id" Error
+    at <anonymous> (/var/tmp/c1/init048/trace-next.ts:12:59)
+    at runSharedSkillsMigration (/code/garrytan/gbrain/src/core/shared-skills/migration.ts:110:34)

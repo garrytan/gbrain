@@ -1,0 +1,8 @@
+{
+  "transport": "actual SDK stdio",
+  "repo": "/var/tmp/c1/051/overlay",
+  "kind": "rust",
+  "home": "/var/tmp/c1/051/overlay-rust-home",
+  "rows": [],
+  "stderr": ""
+}

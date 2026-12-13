@@ -1,0 +1,115 @@
+{
+  "status": "FAIL",
+  "masks": [
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.knowledge_revision",
+      "valueClass": "generated UUID",
+      "pglite": "82590630-33ef-4ad7-839d-8d1859b62de1",
+      "rust": "cf2de19e-14a3-4ad0-8251-b32edf95aeb2"
+    },
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.text_projection_revision",
+      "valueClass": "generated UUID",
+      "pglite": "82590630-33ef-4ad7-839d-8d1859b62de1",
+      "rust": "cf2de19e-14a3-4ad0-8251-b32edf95aeb2"
+    },
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.created_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:36.531Z",
+      "rust": "2026-12-13T09:44:52.436Z"
+    },
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.updated_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:36.531Z",
+      "rust": "2026-12-13T09:44:52.436Z"
+    },
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.ingested_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:36.531Z",
+      "rust": "2026-12-13T09:44:52.436Z"
+    },
+    {
+      "surface": "mcp get row 0",
+      "path": "$.response.content[0].text.revision",
+      "valueClass": "generated UUID",
+      "pglite": "82590630-33ef-4ad7-839d-8d1859b62de1",
+      "rust": "cf2de19e-14a3-4ad0-8251-b32edf95aeb2"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.request_id",
+      "valueClass": "generated UUID",
+      "pglite": "b9cc2904-5e62-4e3e-a35e-6bdfcde48857",
+      "rust": "c7998e6c-8732-4043-b6ad-e7faa424eefc"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.created_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:41.054Z",
+      "rust": "2026-12-13T09:44:54.781Z"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.updated_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:41.212Z",
+      "rust": "2026-12-13T09:44:54.834Z"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.write_request.request_id",
+      "valueClass": "generated UUID",
+      "pglite": "b9cc2904-5e62-4e3e-a35e-6bdfcde48857",
+      "rust": "c7998e6c-8732-4043-b6ad-e7faa424eefc"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.write_request.created_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:41.054Z",
+      "rust": "2026-12-13T09:44:54.781Z"
+    },
+    {
+      "surface": "cli remember",
+      "path": "$.write_request.updated_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:41.212Z",
+      "rust": "2026-12-13T09:44:54.834Z"
+    },
+    {
+      "surface": "cli recall",
+      "path": "$.facts[0].created_at",
+      "valueClass": "generated ISO-8601 timestamp",
+      "pglite": "2026-12-13T09:43:41.212Z",
+      "rust": "2026-12-13T09:44:54.834Z"
+    }
+  ],
+  "differences": [
+    {
+      "path": "$.response.content[0].text.tags[0]",
+      "kind": "value",
+      "pglite": "first",
+      "rust": "second"
+    },
+    {
+      "path": "$.response.content[0].text.tags[1]",
+      "kind": "value",
+      "pglite": "second",
+      "rust": "first"
+    }
+  ],
+  "checks": [
+    "mcp get row 0",
+    "cli remember",
+    "cli recall"
+  ]
+}

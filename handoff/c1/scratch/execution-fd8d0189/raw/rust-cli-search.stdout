@@ -1,0 +1,17 @@
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support search yet (it needs the raw_sql capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=search capability=raw_sql outcome=none written=nothing",
+  "reason": "raw_sql",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}

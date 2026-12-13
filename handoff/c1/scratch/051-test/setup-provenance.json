@@ -1,0 +1,64 @@
+{
+  "scratch": "/var/tmp/c1/051-test/stack",
+  "candidate": "c50641cddb6226e4776aac5884a077a6197b68d7",
+  "accepted_delta_base": "3c90bcfc366214c08aac1b5d9df9164089322063",
+  "protected_ab14": "ab14d259d36cbb63b50f82ce08f4450f888024b5",
+  "protected": [
+    {
+      "path": "src/core/ops/search.ts",
+      "scratch_sha256": "323f1f0eb877fc5c78f133792f8b3bc10edc51e5d2f86e52e414c56e48465e72",
+      "ab14_sha256": "323f1f0eb877fc5c78f133792f8b3bc10edc51e5d2f86e52e414c56e48465e72",
+      "identical": true
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "scratch_sha256": "e93fb8b0ed90c9875932d063f6a601f988bbd484f1d2a24b4c91af15bb8bb985",
+      "ab14_sha256": "e93fb8b0ed90c9875932d063f6a601f988bbd484f1d2a24b4c91af15bb8bb985",
+      "identical": true
+    },
+    {
+      "path": "src/core/rust-engine/store-members/keyword.ts",
+      "scratch_sha256": "a0a07376e7b72a4982d45c7c91fa142b9a8faea0169acd7e0fb7b113d38e899f",
+      "ab14_sha256": "a0a07376e7b72a4982d45c7c91fa142b9a8faea0169acd7e0fb7b113d38e899f",
+      "identical": true
+    },
+    {
+      "path": "src/core/rust-engine/store-members/aliases.ts",
+      "scratch_sha256": "6f0c25f6254a292784443f630367906d34a1c0579bc76d3a914bca9ed64ad319",
+      "ab14_sha256": "6f0c25f6254a292784443f630367906d34a1c0579bc76d3a914bca9ed64ad319",
+      "identical": true
+    },
+    {
+      "path": "src/core/rust-engine/store-members/vectors.ts",
+      "scratch_sha256": "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131",
+      "ab14_sha256": "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131",
+      "identical": true
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-import.ts",
+      "scratch_sha256": "973e56828914de7447a943b3cd919ddfc2fb2541b81a15d94d9a7412150b46da",
+      "ab14_sha256": "973e56828914de7447a943b3cd919ddfc2fb2541b81a15d94d9a7412150b46da",
+      "identical": true
+    }
+  ],
+  "accepted_final_delta_files": [
+    "rust/README.md",
+    "src/core/access/read-log.ts",
+    "src/core/engine-members/retrieval-state.ts",
+    "src/core/engine-sql/part8-facades.ts",
+    "src/core/engine-sql/retrieval-state-facade.ts",
+    "src/core/engine-sql/retrieval-state.ts",
+    "src/core/engine.ts",
+    "src/core/mentions/coverage.ts",
+    "src/core/rust-engine/members.ts",
+    "src/core/rust-engine/store-members/index.ts",
+    "src/core/rust-engine/store-members/retrieval-state.ts",
+    "src/shadow/adapter-digests.generated.ts",
+    "test/engine-parity/c1-carry-retrieval-state.test.ts",
+    "test/engine-parity/c1-carry-revision-tokens.test.ts",
+    "test/engine-parity/coverage.ts",
+    "test/engine-parity/coverage.tsv",
+    "test/postgres-unit-arms.txt"
+  ],
+  "missing": []
+}

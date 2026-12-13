@@ -1,0 +1,11 @@
+Detected OPENAI_API_KEY env var. Using openai:gpt-6-luna for expansion.
+Detected OPENAI_API_KEY env var. Chat + fact extraction will use openai:gpt-6.2-sol (key-aware default; nothing written to config).
+  Reranker: disabled (no VOYAGE_API_KEY — enable later: export VOYAGE_API_KEY=… && gbrain config set search.reranker.enabled true)
+{"phase":"search_mode_picker","mode":"tokenmax","reason":"A chat key is configured — tokenmax gives the widest retrieval; pick conservative or balanced if cost-sensitive.","auto":true,"source":"auto"}
+TRACE_RAW 1 executeRaw /var/tmp/c1/embed-first-boundary/init-raw-001.sql
+Error: RAW_CALL
+    at value (/var/tmp/c1/embed-first-boundary/trace-raw.ts:18:120)
+    at readClientOpUsage (/code/garrytan/gbrain/src/core/mcp-usage.ts:138:29)
+    at classifyBrainAudience (/code/garrytan/gbrain/src/core/facts/writeback-audience.ts:79:25)
+    at async resolveArchiveEnabled (/code/garrytan/gbrain/src/core/transcripts/archive-default.ts:51:39)
+[init] Migrations: 14 recorded as not needed on a new brain; init ran the 5 setup migration(s) (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0) and one failed (migration_failed); 4 still pending (0.14.0, 0.22.4, 0.28.0, 0.53.0). Finish setup: gbrain apply-migrations --yes --no-autopilot-install

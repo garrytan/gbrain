@@ -1,0 +1,55 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "world slot reads keep private and other-source rows hidden for an anonymous caller",
+-   "caughtRefusals": 0,
++   "caughtRefusals": 4,
+    "reachesRefusingMember": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) world slot reads keep private and other-source rows hidden for an anonymous caller [168.28ms]
+66 |   const result = await strict(() => withCallerAccess(record, () => op.handler({
+67 |     engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default',
+68 |     logger: { info() {}, warn() {}, error() {} },
+69 |   } as never, { entity: ENTITY })));
+70 |   const facts = (value: unknown) => (value as { facts: Array<{ fact: string }> }).facts.map(row => /```text\n([^\n]*)\n```/.exec(row.fact)?.[1] ?? row.fact);
+71 |   expect(facts(result)).toEqual([claim]);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+- [
+-   "Alice Example prefers green tea.",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-world-slot-rows.test.ts:71:25)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) anonymous remote recall returns the same readable claim as CLI recall [228.92ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 17 expect() calls
+Ran 2 tests across 1 file. [2.65s]

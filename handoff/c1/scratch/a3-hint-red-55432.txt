@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-scoped-link-hint.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+43 |       };
+44 |       const rows = await operationsByName[name].handler(ctx, { slug: SLUG, ...params });
+45 |       return { rows, warnings };
+46 |     };
+47 |     const result = await run();
+48 |     expect(result).toEqual({ rows: [], warnings: [
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "rows": [],
+-   "warnings": [
+-     
+- "[gbrain] links: no outgoing links for notes/anchor in source default; found 1 in source a-first, 1 in source z-last. Rerun with:
+-   gbrain links notes/anchor --source a-first
+-   gbrain links notes/anchor --source z-last"
+- ,
+-   ],
++   "warnings": [],
+  }
+
+- Expected  - 7
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-scoped-link-hint.test.ts:48:20)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) scoped link misses preserve warning bytes in both directions and never warn remote or JSON callers [309.99ms]
+[postgres arm] test/engine-parity/c1-carry-scoped-link-hint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-scoped-link-hint.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 11 expect() calls
+Ran 1 test across 1 file. [2.69s]

@@ -1,0 +1,146 @@
+
+### engine_db_checks is not a doctor check name
+
+test/c1-carry-doctor-check-vocabulary.test.ts
+81-  expect({ code: unknown.code, refusal: unknownRefusal.code, listsConnection: unknownRefusal.suggestion.includes('connection'), listsNote: unknownRefusal.suggestion.includes(NOTE) })
+82-    .toEqual({ code: 2, refusal: 'invalid_params', listsConnection: true, listsNote: false });
+83-}
+84-
+85:describe('C1 carry: engine_db_checks is not a doctor check name', () => {
+86-  test('the registry lists the note where the run reports it, but the --only and ops vocabularies do not', () => {
+87-    const connection = DOCTOR_CHECK_REGISTRY.find((e) => e.name === 'connection');
+88-    expect(connection?.emits).toContain(NOTE);
+89-    expect({ only: doctorCheckNames().has(NOTE), ops: opsCheckNames().has(NOTE), connection: doctorCheckNames().has('connection') })
+
+### doctor on a fresh Rust brain names the Rust limit
+
+test/c1-carry-fresh-rust-doctor.test.ts
+84-}
+85-
+86-const byName = (report: Report, name: string): Check | undefined => report.checks.find((c) => c.name === name);
+87-
+88:describe('C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database', () => {
+89-  withAddon('the connection is not a failure, nothing names db-repair, and the run is not a pass', async () => {
+90-    const run = await doctorOnFreshBrain(['--rust']);
+91-    const names = (text: string): Record<string, boolean> => ({ dbRepair: text.includes('db-repair'), unclassified: text.includes('Unclassified database error') });
+92-    expect({ stdout: names(run.out), stderr: names(run.err) }).toEqual({
+
+### buildChecks: ordered names
+No exact source-title match; original raw assertion output was not retained.
+
+### every runtime doctor golden emits
+
+test/doctor-registry-golden.test.ts
+62-    expect(names.indexOf('connection')).toBeLessThan(names.indexOf('pgvector'));
+63-    expect(names.at(-1)).toBe('dangling_aliases');
+64-  });
+65-
+66:  test('every runtime doctor golden emits registry names in registry order (extractor recall)', () => {
+67-    const { names, sequence } = extractDoctorRegistry();
+68-    const dir = join(GOLDENS_DIR, 'doctor');
+69-    const files = readdirSync(dir).filter((f) => /^(json-pglite|json-postgres|early-stop)-.*\.json$/.test(f));
+70-    expect(files.length).toBeGreaterThan(0);
+
+### emits\[\] lists exactly
+
+test/doctor-registry.test.ts
+70-    expect(uncategorizedFailures([{ name: 'bad_entry_example', emits: [] }])[0]).toContain("name 'bad_entry_example' is not categorized");
+71-    expect(uncategorizedFailures([{ name: 'rls', emits: ['rls'] }])).toEqual([]);
+72-  });
+73-
+74:  test("emits[] lists exactly the checks each entry's run can push, and name is one of them", () => {
+75-    for (const e of STATIC) {
+76-      if (JSON.stringify(e.emits) !== JSON.stringify(e.names)) {
+77-        console.error(
+78-          `FAIL: entry ${e.entry} declares emits ${JSON.stringify(e.emits)} but its run pushes ${JSON.stringify(e.names)}\nWhy: emits[] is checked against an AST walk of run, which only sees checks.push({ name: '<literal>', ... }) inside run itself.\nFix: build const checks: Check[] = [] in run and call checks.push({ name: '<literal>', ... }) directly (no helper, no returned array literal), or correct emits.\nSee: test/helpers/doctor-registry-ast.ts, CONTRIBUTING.md#where-does-my-change-go`,
+
+### only reviewed temporal and user-retraction writers
+
+test/eval-contradictions/no-valid-until-write.test.ts
+188-    }
+189-  });
+190-});
+191-
+192:describe('R8 — only reviewed temporal and user-retraction writers may write valid_until', () => {
+193-  test('every src/ TypeScript file that writes valid_until is on the allow-list', () => {
+194-    const files = walkTs('src');
+195-    const offenders: Array<{ file: string; hits: string[] }> = [];
+196-
+
+### rebuilds deterministically and matches committed
+
+test/openclaw-context-engine-plugin-slim.test.ts
+119-    expect(slimPkg.openclaw?.extensions).toEqual(['./index.js']);
+120-    expect(slimPkg.openclaw?.compat).toEqual(rootManifest.openclaw?.compat);
+121-  });
+122-
+123:  it('rebuilds deterministically and matches committed files byte-for-byte', async () => {
+124-    const [first, second] = await Promise.all([buildSlimPluginFiles(), buildSlimPluginFiles()]);
+125-    expect(Object.keys(first.files).sort()).toEqual(['index.js', 'openclaw.plugin.json', 'package.json']);
+126-    for (const [name, content] of Object.entries(first.files)) {
+127-      expect(second.files[name]).toBe(content);
+
+### every open-state list of write requests
+
+test/refresh-barrier-state-audit.test.ts
+73-  }
+74-  return out;
+75-}
+76-
+77:test('every open-state list of write requests either names deferred or is a recorded decision', () => {
+78-  const found: Record<string, number> = {};
+79-  for (const file of walk('src')) {
+80-    const count = readFileSync(file, 'utf8').match(OPEN_WITHOUT_DEFERRED)?.length ?? 0;
+81-    if (count) found[file] = count;
+
+### remediation text resolves against the live CLI surface
+
+test/remediation-command-resolution.test.ts
+178-  }
+179-  return violations;
+180-}
+181-
+182:describe('#3697 — remediation text resolves against the live CLI surface', () => {
+183-  test('CHANGELOG top entry: every gbrain verb resolves', () => {
+184-    const violations = scanChangelogTopEntry();
+185-    expect(
+186-      violations,
+
+### moveSlugBindings: a missing column
+
+test/schema-error-write-paths.test.ts
+32-    await expect(recordRenameAlias(tx(missingTable('zz_other')), 'default', 'old', 'new')).rejects.toThrow('zz_other');
+33-    await expect(recordRenameAlias(tx(missingTable('slug_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+34-  });
+35-
+36:  test('moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped', async () => {
+37-    await expect(moveSlugBindings(tx(unrelatedColumn('facts')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+38-    await expect(moveSlugBindings(tx(missingTable('facts')), 'default', 'old', 'new')).resolves.toBeUndefined();
+39-    await expect(moveSlugBindings(tx(missingTable('page_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+40-  });
+
+### no new unjustified src/ read sites
+
+test/test-reads-source-smell.test.ts
+272-  test('every test-reads-source-ok marker carries a category tag', () => {
+273-    expect(corpus.untagged, corpus.untagged.join('\n\n')).toEqual([]);
+274-  });
+275-
+276:  test('no new unjustified src/ read sites (per-file exact-count ratchet)', () => {
+277-    expect(corpus.fresh, corpus.fresh.join('\n\n')).toEqual([]);
+278-  });
+279-
+280-  test('the ratchet only shrinks (stale counts must be lowered)', () => {
+
+### every direct writer is either attributed
+
+test/write-attribution-legacy.test.ts
+195-    if (section === undefined) throw new Error(`system-of-record.md is missing the ${marker} list`);
+196-    return Object.fromEntries([...section.matchAll(/^- `([^`]+)` \((\d+)\)/gm)].map(match => [match[1], Number(match[2])]));
+197-  }
+198-
+199:  test('every direct writer is either attributed or listed as unattributed until Foundations 2', () => {
+200-    const unattributed = documentedList('write-attribution-unattributed');
+201-    const attributed = documentedList('write-attribution-covered');
+202-    expect(Object.keys(unattributed).filter(path => path in attributed)).toEqual([]);
+203-    expect({ ...attributed, ...unattributed }, 'A direct writer moved. Run it in maintenanceTransaction (or route it through the coordinator) and list it under '

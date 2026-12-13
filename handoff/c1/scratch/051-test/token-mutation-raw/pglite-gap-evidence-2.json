@@ -1,0 +1,150 @@
+{
+  "engine": "pglite",
+  "transport": "real-mcp-stdio",
+  "unique_fact": "C1 MCP distinct pglite d904bb00-da90-4f29-a7b9-41934c5ae4b8",
+  "remember": {
+    "name": "mcp_remember_distinct",
+    "outcome": "ok",
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write is accepted and awaiting completion; it is not committed.\",\n  \"suggestion\": \"Use the same operation with the same arguments and request_id e22e332f-2143-4cfa-99f0-0a6a39839209. Do not submit a new request_id for this write. Poll get_write_request after 1000 ms (with applied: true, or gbrain write-request e22e332f-2143-4cfa-99f0-0a6a39839209 --applied --json, it also says whether search can find the write yet), or retry the same verb with identical arguments if receipt helpers are unavailable. Next: get_write_request {\\\"request_id\\\":\\\"e22e332f-2143-4cfa-99f0-0a6a39839209\\\"}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable\",\n  \"protocol_version\": 1,\n  \"write_request\": {\n    \"request_id\": \"e22e332f-2143-4cfa-99f0-0a6a39839209\",\n    \"state\": \"queued\",\n    \"retry_after_ms\": 1000,\n    \"created_at\": \"2026-12-13T09:50:54.723Z\",\n    \"updated_at\": \"2026-12-13T09:50:54.723Z\",\n    \"target\": {\n      \"slug\": null,\n      \"entity_slug\": \"people/c1-mcp-distinct\"\n    },\n    \"diagnostic\": {\n      \"age_ms\": 5009,\n      \"assessment\": \"pending\",\n      \"reason\": \"pending\",\n      \"next_action\": \"poll\"\n    }\n  },\n  \"write_error\": \"write_pending\",\n  \"fix\": {\n    \"mcp\": {\n      \"tool\": \"get_write_request\",\n      \"arguments\": {\n        \"request_id\": \"e22e332f-2143-4cfa-99f0-0a6a39839209\"\n      }\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"The write may still commit; its receipt says whether it did. Do not resubmit until the receipt is terminal.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"unavailable\"\n  ],\n  \"class\": \"unavailable\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+        }
+      ],
+      "isError": true
+    }
+  },
+  "polls": [
+    {
+      "name": "get_write_request_1",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":6034,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:00.753Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":94}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_2",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":7093,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:01.813Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":95}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_3",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":8107,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:02.827Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":96}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_4",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":9124,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:03.844Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":97}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_5",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":10137,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:04.858Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":98}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_6",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"queued\",\"retry_after_ms\":5000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:50:54.723Z\",\"diagnostic\":{\"age_ms\":11149,\"assessment\":\"blocked\",\"reason\":\"waiting_on_earlier_write\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:05.870Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":4,\"requests_pending\":{\"count\":2,\"oldest_age_seconds\":99}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":1,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_7",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:51:06.852Z\",\"diagnostic\":{\"age_ms\":12161,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:06.880Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":5,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":12}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_write_request_8",
+      "outcome": "ok",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"request_id\":\"e22e332f-2143-4cfa-99f0-0a6a39839209\",\"state\":\"running\",\"retry_after_ms\":1000,\"created_at\":\"2026-12-13T09:50:54.723Z\",\"updated_at\":\"2026-12-13T09:51:06.852Z\",\"diagnostic\":{\"age_ms\":13171,\"assessment\":\"pending\",\"reason\":\"pending\",\"next_action\":\"poll\",\"observed_at\":\"2026-12-13T09:51:07.892Z\"},\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/c1-mcp-distinct\",\"effects\":[],\"applied\":{\"sequence\":6,\"watermark\":{\"source_id\":\"default\",\"indexed_through\":{\"commit\":null,\"synced_at\":null},\"committed_through_request\":5,\"requests_pending\":{\"count\":1,\"oldest_age_seconds\":13}},\"page\":null,\"embedding_hold\":null,\"searchable_yet\":false,\"searchable\":false,\"state\":\"pending_write\",\"gap\":{\"requests_ahead\":0,\"unembedded_chunks\":0}}}"
+          }
+        ]
+      }
+    }
+  ],
+  "server_stderr": "[gbrain serve] surface=full (source: env GBRAIN_SURFACE)\nStarting GBrain MCP server (stdio)...\n[serve-sync] on-commit: owner of this host's notifier (serve)\n[serve-sync] on-commit: default: not watched here: no local checkout path\nGBrain MCP server: graceful exit (stdin-end)\n",
+  "transport_errors": [],
+  "direct": {
+    "drain": {
+      "name": "runPersistenceEffects_before_observe",
+      "outcome": "ok",
+      "response": 0
+    },
+    "request_id": "e22e332f-2143-4cfa-99f0-0a6a39839209",
+    "typed_effects": {
+      "name": "readRequestEffects_typed",
+      "outcome": "ok",
+      "response": []
+    },
+    "vectors": {
+      "name": "getChunks_includeEmbedding",
+      "outcome": "ok",
+      "response": [
+        {
+          "chunk_id": 1,
+          "chunk_index": 0,
+          "embedding_is_array": false,
+          "embedding_is_typed_array": true,
+          "embedding_length": 1536,
+          "embedding_null": false
+        }
+      ]
+    },
+    "stale": {
+      "name": "countStaleChunks_typed",
+      "outcome": "ok",
+      "response": 0
+    }
+  }
+}

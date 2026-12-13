@@ -1,0 +1,17 @@
+{
+  "engine": "rust",
+  "database_path": "/var/tmp/c1/embed-first-boundary/fresh-rust-home/.gbrain/brain.rust",
+  "embedding_model": "openai:text-embedding-3-small",
+  "embedding_dimensions": 1536,
+  "expansion_model": "openai:gpt-6-luna",
+  "schema_pack": "gbrain-base-v2",
+  "mcp": {
+    "publish_skills": true
+  },
+  "self_upgrade": {
+    "mode": "notify",
+    "mode_prompted": true,
+    "channel": "stable"
+  },
+  "protocol_installed_at": "2026-12-13T10:26:01.706Z"
+}

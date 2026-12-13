@@ -1,0 +1,285 @@
+{
+  "schema_version": 1,
+  "run": "c1-055-autoplan-saoazi-20261213134305",
+  "status": "complete",
+  "required_phases": [
+    "eng"
+  ],
+  "phases": {
+    "ceo": {
+      "skipped": "lean run: merged into the one eng reviewer (R65)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "design": {
+      "skipped": "no UI scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "dx": {
+      "skipped": "no developer-facing scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "eng": {
+      "draft": {
+        "base": "16960f75734f24195749ce864f87d55f2884d991",
+        "none": "no code changes against 16960f75734f24195749ce864f87d55f2884d991"
+      },
+      "snapshot": "d363e99bab725e7371c5b0159b75e52b390224a63d31df05a3134c2d182b3aea",
+      "snapshot_dir": "/code/.plans/c1-055-autoplan/autoplan-eng-m0uCSx",
+      "snapshot_path": "/code/.plans/c1-055-autoplan/autoplan-eng-m0uCSx/eng-implementation.md",
+      "methodology": "/code/.plans/c1-055-autoplan/autoplan-eng-methodology-P0mGbC/methodology.md",
+      "opened_at": "2026-12-13T13:43:05.245Z",
+      "sections": {
+        "loaded": [
+          "review-sections"
+        ],
+        "skipped": [],
+        "checklist": true
+      },
+      "native": {
+        "status": "completed",
+        "attempts": [
+          {
+            "attempt": "c1-055-autoplan-saoazi-20261213134305-a1",
+            "state": "submitted",
+            "prompt": "/code/.plans/c1-055-autoplan/eng-native-prompt.md",
+            "result": "/code/.plans/c1-055-autoplan/eng-native.a1.md",
+            "estimate_usd": 5,
+            "dispatched_at": "2026-12-13T13:43:05.246Z",
+            "terminal_at": "2026-12-13T13:44:30.963Z"
+          }
+        ],
+        "attempt": "c1-055-autoplan-saoazi-20261213134305-a1",
+        "model": "gpt-5.2",
+        "provider": "host-subagent",
+        "output": "eng-native.a1.bound.md",
+        "result_sha256": "c120b38e4b90591243a58d399a07b427b4968a4113c4478f13f28ee7a5b53900",
+        "findings": 3,
+        "usage": {
+          "usd": "unknown"
+        },
+        "receipt": "verified",
+        "findings_source": "fence",
+        "reviewed_sha256": "a6f24494b76d2546dd979ce0b48bc86aea05bb0d720b479e9b729a2a2d306911"
+      },
+      "outside": {
+        "status": "disabled",
+        "outcome": "not_run",
+        "reason": "lean",
+        "detail": "lean run (R65): one native reviewer; --full adds the outside voice"
+      },
+      "prompts": {
+        "native": "/code/.plans/c1-055-autoplan/eng-native-prompt.md",
+        "outside": "/code/.plans/c1-055-autoplan/eng-outside-prompt.md",
+        "nativeResult": "/code/.plans/c1-055-autoplan/eng-native.md",
+        "outsideResult": "/code/.plans/c1-055-autoplan/eng-outside.md"
+      },
+      "consensus": {
+        "confirmed": 0,
+        "unverified": 0,
+        "disagree": 0,
+        "new": 0,
+        "native_only": 3,
+        "coverage": "native_only"
+      },
+      "closed_at": "2026-12-13T13:44:30.965Z",
+      "rebound": [
+        {
+          "k": 1,
+          "from": "a6f24494b76d2546dd979ce0b48bc86aea05bb0d720b479e9b729a2a2d306911",
+          "to": "d363e99bab725e7371c5b0159b75e52b390224a63d31df05a3134c2d182b3aea",
+          "decisions": [
+            "c1-055-autoplan-saoazi-20261213134305-d1"
+          ],
+          "at": "2026-12-13T13:44:50.346Z"
+        }
+      ]
+    }
+  },
+  "artifacts": {
+    "eng-native.a1.bound.md": {
+      "path": "eng-native.a1.bound.md",
+      "sha256": "c120b38e4b90591243a58d399a07b427b4968a4113c4478f13f28ee7a5b53900"
+    },
+    "plan.md": {
+      "path": "plan.md",
+      "sha256": "ccd3a58e0d371c12150c0c6b24c76a016412d312b4e8f121d7b071a2619ba4bb"
+    },
+    "review-record.md": {
+      "path": "review-record.md",
+      "sha256": "9a45682bce016202f32c4e2e0b2ec92ea42c74243d217f62de48a1971c598982"
+    },
+    "findings.jsonl": {
+      "path": "findings.jsonl",
+      "sha256": "936dc549b156f8a5b52612acb8ec9db196643ba97ea7d57a2a897266b6fb1cd3"
+    },
+    "tasks.jsonl": {
+      "path": "tasks.jsonl",
+      "sha256": "19319abdef3a5722a7f7bae89e52a29a086d38c26e426817155e6d81288401ea"
+    },
+    "decisions.jsonl": {
+      "path": "decisions.jsonl",
+      "sha256": "4bfb365a90b8251ecb819b5e204e535b7ab610117fcd71aba2e05bbb7cf080d9"
+    },
+    "timing.json": {
+      "path": "timing.json",
+      "sha256": "d80be21f135835d5b10f40bcd3ec6826a43fea99a91921e811630f973ac506a3"
+    },
+    "gate.json": {
+      "path": "gate.json",
+      "sha256": "ac00b45b71b2e72548f1044212a800ac21ac6e43bfac4ecddd9cb98847aed810"
+    },
+    "eng-consensus.md": {
+      "path": "eng-consensus.md",
+      "sha256": "ffb3a42644bdfa1bfec34ed9a049976b9ee2c51dd5ee1d344b4e102dc7f9bcc7"
+    },
+    "eng-consensus.json": {
+      "path": "eng-consensus.json",
+      "sha256": "443f13a14c7751496ae1afad5afc50ed99e4d0cbd4d3b919cf4b3067a3fbaaef"
+    }
+  },
+  "revision": 7,
+  "out": "/code/.plans/c1-055-autoplan",
+  "plan_source": "/code/.plans/c1-055-autoplan/plan-source.v1.md",
+  "active_plan": "/code/.plans/c1-055-autoplan/plan-active.md",
+  "restore": "/code/.plans/c1-055-autoplan/restore.md",
+  "scope": {
+    "ui": false,
+    "dx": false,
+    "ui_matches": 1,
+    "dx_matches": 2,
+    "developer_tool": false,
+    "agent_primary": false,
+    "sources": {
+      "ui": "flag",
+      "dx": "flag"
+    },
+    "ui_evidence": {
+      "terms": [
+        {
+          "term": "row",
+          "count": 1
+        }
+      ],
+      "visual": [],
+      "files": []
+    },
+    "dx_terms": [
+      {
+        "term": "terminal",
+        "count": 1
+      },
+      {
+        "term": "require",
+        "count": 1
+      }
+    ],
+    "cli_flags": [
+      "--no-ui",
+      "--no-dx"
+    ],
+    "marker": null,
+    "pin": {
+      "marker": "<!-- gstack-autoplan-scope: --no-ui --no-dx -->",
+      "file": "/code/.plans/c1-055.md"
+    },
+    "docs_only": false,
+    "docs_only_source": "detected"
+  },
+  "phase_order": [
+    "eng"
+  ],
+  "outside_enabled": false,
+  "attempt_counter": 1,
+  "spend_cap_usd": null,
+  "session_kind": "unattended",
+  "host": "gstack-autoplan",
+  "max_rounds": 1,
+  "history": [],
+  "created_at": "2026-12-13T13:43:05.168Z",
+  "updated_at": "2026-12-13T13:44:50.441Z",
+  "deviations": [
+    "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
+  ],
+  "shadow": {
+    "enabled": false,
+    "reason": "off by default",
+    "source": "default"
+  },
+  "gstack_version": "1.111.0.0",
+  "plan_input": "/code/.plans/c1-055.md",
+  "scope_flags": {
+    "ui": false,
+    "developerTool": false,
+    "agentPrimary": false,
+    "dx": false
+  },
+  "carry_forward": false,
+  "lean": {
+    "kind": "feature",
+    "source": "flag",
+    "base": "16960f75734f24195749ce864f87d55f2884d991"
+  },
+  "native_model": "gpt-5.2",
+  "gate_rev": 1,
+  "gate": {
+    "rev": 1,
+    "items": 2,
+    "written_at": "2026-12-13T13:44:30.970Z",
+    "answered_at": "2026-12-13T13:44:41.128Z",
+    "reply": "rec",
+    "gate_rev": 1,
+    "plan": "b",
+    "overrides": [],
+    "answered_by": "agent:b636d471-ad92-4d17-9250-f5deb25c3cdd",
+    "owner_reply": "RULING EMBER-c1-055 (head 16960f7573), on the doctor DECISION.\n\nA: GO for the bounded slice only: sync_soak_counters, served on Rust through the existing readOpCheckpointRecords with the same completed_keys->0 rows. Rules:\n- Keep the PGLite/Postgres SQL unchanged and add Rust-only routing.\n- Do not edit rust/ or member-access.ts.\n- Write the test first: red, then green, then revert to red.\n- Size: about 8-15 production lines.\nFull doctor parity (10-25K lines, a native proposal domain, Rust hold-record changes) is OUT of C1. It goes on the follow-up list for the capability gaps. It is not a Garry ask now.\n",
+    "owner_reply_parsed": false
+  },
+  "dispatches": {
+    "total": 1,
+    "by_phase": {
+      "eng": {
+        "native": 1
+      }
+    }
+  },
+  "est_input_tokens": 3342,
+  "counts": {
+    "decisions": 2,
+    "decisions_pending": 0,
+    "findings": 3,
+    "tasks": 1
+  },
+  "amendments": [
+    {
+      "decision": "c1-055-autoplan-saoazi-20261213134305-d1",
+      "title": "High: The new parity file lacks its required Postgres registration [c1-055-autoplan-saoazi-20261213134305-eng-native-1]",
+      "chosen": "a",
+      "text": "apply the fix to the plan: Include parityArms(testBackends()) and the byte-sorted test/postgres-unit-arms.txt row. Check coverage.test.ts and refresh changed coverage counts.",
+      "gate_rev": 1,
+      "status": "incorporated",
+      "at": "2026-12-13T13:44:41.128Z",
+      "item": "d1",
+      "phase": "eng",
+      "plan_sha256": "a6f24494b76d2546dd979ce0b48bc86aea05bb0d720b479e9b729a2a2d306911",
+      "settled_at": "2026-12-13T13:44:50.346Z",
+      "old_plan_sha256": "a6f24494b76d2546dd979ce0b48bc86aea05bb0d720b479e9b729a2a2d306911",
+      "new_plan_sha256": "d363e99bab725e7371c5b0159b75e52b390224a63d31df05a3134c2d182b3aea"
+    }
+  ],
+  "plan_revision": 1
+}

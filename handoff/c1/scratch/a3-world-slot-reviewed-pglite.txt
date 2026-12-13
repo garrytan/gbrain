@@ -1,0 +1,51 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [193.14ms]
+1 | import{b as ne,e as r,f as h,g as d,h as p,i as re,j as y}from"./chunk-QY3QWFKW.js";var dn={};ne(dn,{ABSTIME:()=>xt,ACLITEM:()=>Ot,BIT:()=>Vt,BOOL:()=>fe,BPCHAR:()=>Ge,BYTEA:()=>me,CHAR:()=>mt,CID:()=>gt,CIDR:()=>It,CIRCLE:()=>Et,DATE:()=>Qe,FLOAT4:()=>Ve,FLOAT8:()=>Fe,GTSVECTOR:()=>Zt,INET:()=>Nt,INT2:()=>ke,INT4:()=>Ue,INT8:()=>ye,INTERVAL:()=>Ut,JSON:()=>be,JSONB:()=>_e,MACADDR:()=>Pt,MACADDR8:()=>Ct,MONEY:()=>Tt,NUMERIC:()=>Gt,OID:()=>Le,PATH:()=>Bt,PG_DEPENDENCIES:()=>Jt,PG_LSN:()=>Wt,PG_NDISTINCT:()=>Kt,PG_NODE_TREE:()=>At,POLYGON:()=>Dt,REFCURSOR:()=>vt,REGCLASS:()=>zt,REGCONFIG:()=>en,REGDICTIONARY:()=>tn,REGNAMESPACE:()=>nn,REGOPER:()=>Ht,REGOPERATOR:()=>_t,REGPROC:()=>yt,REGPROCEDURE:()=>Qt,REGROLE:()=>rn,REGTYPE:()=>Yt,RELTIME:()=>Mt,SMGR:()=>St,TEXT:()=>he,TID:()=>ht,TIME:()=>kt,TIMESTAMP:()=>He,TIMESTAMPTZ:()=>ge,TIMETZ:()=>Lt,TINTERVAL:()=>Rt,TSQUERY:()=>Xt,TSVECTOR:()=>$t,TXID_SNAPSHOT:()=>qt,UUID:()=>jt,VARBIT:()=>Ft,VARCHAR:()=>ve,XID:()=>bt,XML:()=>wt,arrayParser:()=>pn,arraySerializer:()=>Y
+
+error: [pglite] trust_raise_refused: raising a tier needs owner confirmation
+     length: 299,
+   severity: "ERROR",
+     detail: "{\"op\": \"UPDATE\", \"to\": \"operator_curated\", \"from\": \"unknown\", \"backfill\": false}",
+       hint: undefined,
+   position: undefined,
+ internalPosition: undefined,
+ internalQuery: undefined,
+      where: "PL/pgSQL function gbrain_stamp_trust_tier() line 99 at RAISE",
+     schema: "public",
+      table: "facts",
+   dataType: undefined,
+ constraint: "trust_tier_guard",
+       file: "pl_exec.c",
+    routine: "exec_stmt_raise",
+      query: "UPDATE facts SET trust_tier = $2,\n            write_origin = COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('owner_decision', $3::text::jsonb)\n          WHERE id = $1 RETURNING id",
+     params: [
+  1, "operator_curated", "{\"tier\":\"operator_curated\"}"
+],
+ queryOptions: undefined,
+       code: "P0001"
+
+      at Oe (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:17620)
+      at parse (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:13757)
+      at /code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/index.js:3:281689
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at execProtocolRawSync (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/index.js:3:274446)
+(fail) anonymous remote recall returns the same readable claim as CLI recall [85.17ms]
+(pass) world slot boundary retains named refusal for member widening [111.68ms]
+(pass) world slot boundary retains named refusal for private grants [99.27ms]
+(pass) world slot boundary retains named refusal for lineage [106.68ms]
+(pass) world slot change does not enable sibling world pools [82.98ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 1 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 1 fail
+ 25 expect() calls
+Ran 6 tests across 1 file. [2.95s]

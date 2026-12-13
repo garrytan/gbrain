@@ -1,0 +1,1 @@
+{"qid":"cd2bb297-5626-4c62-ad05-5fb8da3679ad","ts":"2026-12-13T10:00:00.000Z","gbrain_version":"0.60.840.0","os":"linux","arch":"x64","bun_version":"1.4","install_method":"git_clone","deployment":"unknown","source":"live","event_type":"setup","step":"brain_create","outcome":"success","duration_s":8,"embedding":"none"}

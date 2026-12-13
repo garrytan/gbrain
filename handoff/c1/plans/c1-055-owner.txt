@@ -1,0 +1,8 @@
+RULING EMBER-c1-055 (head 16960f7573), on the doctor DECISION.
+
+A: GO for the bounded slice only: sync_soak_counters, served on Rust through the existing readOpCheckpointRecords with the same completed_keys->0 rows. Rules:
+- Keep the PGLite/Postgres SQL unchanged and add Rust-only routing.
+- Do not edit rust/ or member-access.ts.
+- Write the test first: red, then green, then revert to red.
+- Size: about 8-15 production lines.
+Full doctor parity (10-25K lines, a native proposal domain, Rust hold-record changes) is OUT of C1. It goes on the follow-up list for the capability gaps. It is not a Garry ask now.

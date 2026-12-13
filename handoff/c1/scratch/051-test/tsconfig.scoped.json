@@ -1,0 +1,17 @@
+{
+  "extends": "/var/tmp/c1/051-test/stack/tsconfig.json",
+  "include": [
+    "/var/tmp/c1/051-test/stack/src/core/access/read-log.ts",
+    "/var/tmp/c1/051-test/stack/src/core/engine-members/retrieval-state.ts",
+    "/var/tmp/c1/051-test/stack/src/core/engine-sql/part8-facades.ts",
+    "/var/tmp/c1/051-test/stack/src/core/engine-sql/retrieval-state-facade.ts",
+    "/var/tmp/c1/051-test/stack/src/core/engine-sql/retrieval-state.ts",
+    "/var/tmp/c1/051-test/stack/src/core/engine.ts",
+    "/var/tmp/c1/051-test/stack/src/core/mentions/coverage.ts",
+    "/var/tmp/c1/051-test/stack/src/core/rust-engine/members.ts",
+    "/var/tmp/c1/051-test/stack/src/core/rust-engine/store-members/index.ts",
+    "/var/tmp/c1/051-test/stack/src/core/rust-engine/store-members/retrieval-state.ts",
+    "/var/tmp/c1/051-test/stack/test/engine-parity/c1-carry-retrieval-state.test.ts",
+    "/var/tmp/c1/051-test/stack/test/engine-parity/c1-carry-revision-tokens.test.ts"
+  ]
+}

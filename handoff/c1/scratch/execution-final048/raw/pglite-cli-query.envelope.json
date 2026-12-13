@@ -1,0 +1,1 @@
+{"argv": "query where\\ do\\ rivers\\ meet\\ the\\ sea --json ", "engine": "pglite", "exit_code": "0", "stderr": "/var/tmp/c1/execution-final048/raw/pglite-cli-query.stderr", "stdout": "/var/tmp/c1/execution-final048/raw/pglite-cli-query.stdout", "transport": "actual-cli-process", "verb": "query"}

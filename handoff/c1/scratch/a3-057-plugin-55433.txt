@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/openclaw-context-engine-plugin-slim.test.ts:
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [79.59ms]
+
+ 1 pass
+ 13 filtered out
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [339.00ms]

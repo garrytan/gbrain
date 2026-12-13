@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-setup.test.ts:
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1228.83ms]
+
+test/engine-parity/c1-carry-setup-migration.test.ts:
+  Setting up brain schema (v350)...
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [201.43ms]
+[pglite arm] test/engine-parity/c1-carry-setup-migration.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-setup-migration.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [209.04ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [259.88ms]
+(pass) world slot boundary retains named refusal for member widening [116.70ms]
+(pass) world slot boundary retains named refusal for private grants [98.26ms]
+(pass) world slot boundary retains named refusal for lineage [101.16ms]
+(pass) world slot change does not enable sibling world pools [93.10ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 94 expect() calls
+Ran 8 tests across 3 files. [6.31s]

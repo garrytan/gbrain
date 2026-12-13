@@ -1,0 +1,3 @@
+ src/commands/doctor/checks/memory-writeback.ts     | 51 ++++++++++++++--------
+ .../doctor/checks/unattended-maintenance.ts        | 18 ++++++--
+ 2 files changed, 47 insertions(+), 22 deletions(-)

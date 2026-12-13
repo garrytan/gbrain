@@ -1,0 +1,45 @@
+{
+  "facts": [
+    {
+      "id": 2,
+      "source_id": "default",
+      "fact": "Alice Example keeps a private tea note.",
+      "kind": "fact",
+      "entity_slug": "people/alice-example",
+      "visibility": "private",
+      "notability": "medium",
+      "valid_from": null,
+      "valid_until": null,
+      "expired_at": null,
+      "superseded_by": null,
+      "consolidated_at": null,
+      "consolidated_into": null,
+      "source": "fixture:typed-insertFacts",
+      "source_session": null,
+      "confidence": 1,
+      "effective_confidence": 1,
+      "created_at": "2026-12-13T10:43:42.860Z"
+    },
+    {
+      "id": 1,
+      "source_id": "default",
+      "fact": "Alice Example prefers green tea.",
+      "kind": "fact",
+      "entity_slug": "people/alice-example",
+      "visibility": "world",
+      "notability": "medium",
+      "valid_from": null,
+      "valid_until": null,
+      "expired_at": null,
+      "superseded_by": null,
+      "consolidated_at": null,
+      "consolidated_into": null,
+      "source": "fixture:typed-insertFacts",
+      "source_session": null,
+      "confidence": 1,
+      "effective_confidence": 1,
+      "created_at": "2026-12-13T10:43:42.860Z"
+    }
+  ],
+  "total": 2
+}

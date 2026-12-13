@@ -1,0 +1,434 @@
+[
+  {
+    "name": "retrieval_reflex_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "extract_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "atom_provenance_drift",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "persistence_capacity",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "persistence_compaction",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "schema_pack_consistency",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "text_projection_readiness",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "persistence_counter_drift",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "parked_effects",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "worktree_refresh_stuck",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "managed_guard_schema_drift",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "publication_refusals",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "derived_visibility",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "git_index_lag",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "db_ahead_of_git",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "strict_facts_outside_git",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "stale_mentions",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "timeline_orphans",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "slug_collisions",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "timeline_history",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "privacy_label_ignored",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "safe_index_pending",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "credential_projection_pending",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "persistence_request_indexes",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "persistence_request_growth",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "connector_held_items",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "foreign_ownership_marker",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "coordination_lock_location",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "unbound_source",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "writer_version",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "stale_embedding_effects",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "atom_retirements_restorable",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "conversation_outcomes_stale",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "source_config_shape",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "facts_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "global_maintenance_timeouts",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "image_embedding_coverage",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "unlinked_facts",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "retrieval_feedback_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "core_memory",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "person_title_duplicates",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "entity_duplicates",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "dedupe_auto_links",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "orphaned_private_queue",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "brainstorm_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "source_routing_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "oauth_confidential_client_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  },
+  {
+    "name": "oauth_client_scope_health",
+    "changed": {
+      "fix_unavailable_reason": {
+        "old": null,
+        "new": "unstructured"
+      }
+    }
+  }
+]

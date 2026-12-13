@@ -1,0 +1,240 @@
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:3: * and recall never reach the lineage refusal of the Rust page reads (resolveAliases, searchKeyword, searchTitles).
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:50:const RECORDED = ['resolveAliases', 'searchKeyword', 'searchTitles', 'searchKeywordChunks', 'searchKeywordPages'] as const;
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:51:const LINEAGE_REFUSING = new Set<string>(['resolveAliases', 'searchKeyword', 'searchTitles']);
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:57:  ['recall', { query: 'zephyr' }],
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:138:    withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:144:          error: 'engine_capability_missing',
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:145:          code: 'engine_capability_missing',
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:146:          message: "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:149:          detail: 'member=readPageTrustRows capability=pages outcome=none written=nothing',
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:151:          docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:179:      expect(byTool.search!.text).toContain(`searchKeyword (${POLICY_REFUSAL})`);
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:13: *    engine_capability_missing "upsertChunks (option embeddingColumn)". The member now serves the option when it names
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:21: * Strict: a typed `engine_capability_missing` in a parity case is a failure, not an accepted Rust refusal.
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:79:    if (e?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${e.message}`);
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:174: *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:177: *    readPageTrustRows refusal. Its whole envelope is pinned below.
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:210:    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:216:    const what = 'readPageTrustRows';
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:220:        error: 'engine_capability_missing',
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:221:        code: 'engine_capability_missing',
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:227:        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:238:  expect(first![1]).not.toContain('engine_capability_missing');
+/code/garrytan/gbrain/test/engine-parity/c1-carry-import-embeddings.test.ts:281:    const refused = { code: 'engine_capability_missing', message: REFUSED };
+/code/garrytan/gbrain/src/core/ops/known-names.ts:193:    // First engine call: an engine without raw SQL (Rust) refuses engine_capability_missing here, before anything else reads.
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:5: * engine implements it, a call rejects with `engine_capability_missing` naming that capability, before any work, so
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:68:  aliasCanonicalRefs: 'pages',
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:212:  searchKeyword: 'keyword_search',
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:214:  searchKeywordPages: 'keyword_search',
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:215:  searchTitles: 'keyword_search',
+/code/garrytan/gbrain/src/core/rust-engine/members.ts:216:  searchKeywordChunks: 'keyword_search',
+/code/garrytan/gbrain/src/core/ops/backlinks-paged.ts:2: * get_backlinks' entity-recall parameters (`type`, `group`). Without
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:3: * put_page, capture, remember or add_timeline_entry whose page file holds a committed change managed sync has not imported yet is not refused
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:6: * prepared again from scratch, as if it had queued behind the import: a remember or add_timeline_entry applies on top, a put_page
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:7: * with expected_revision ends revision_conflict when the import moved the page, and a blind put_page or a capture lands. A blind
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:8: * put_page or a capture that replaces content the import brought in names what it replaced (`supersedes`) on its receipt, in a
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:23:const IMPORT_HELD_OPERATIONS = ['put_page', 'capture', 'remember', 'add_timeline_entry', 'append_page'];
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:25:const REPLACING_OPERATIONS = ['put_page', 'capture'];
+/code/garrytan/gbrain/src/core/persistence/import-deferral.ts:65: * A put_page or capture that was held for an import and replaces the page the import wrote: its outcome carries `supersedes`
+/code/garrytan/gbrain/src/core/persistence/page-input.ts:10:const PAGE_TEXT_PARAMS: Record<string, string[]> = { put_page: ['content'], add_timeline_entry: ['summary', 'detail', 'source'] };
+/code/garrytan/gbrain/src/core/persistence/page-input.ts:78: * #5880: put_page stores an explicit type the write source's active pack
+/code/garrytan/gbrain/src/core/persistence/page-input.ts:95:    cause: `${undeclaredPageTypeMessage(type, pack, 'put_page')} The page was stored with this type as-is.`,
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:6: * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:19:import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:28:export const getChunkPage: StoreMember<[slug: string, opts: PageReadScope & { fromIndex: number; limit: number }], ChunkPage> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:39:    const page: ChunkPage = await storeCall({ member: 'getChunkPage', slug }, () => brain.getChunkPage(slug, options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:43:export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts: ChunkWindowOpts], ChunkWindowPage[]> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:56:      await storeCall({ member: 'getChunkWindows' }, () => brain.getChunkWindows(wire, { ...options, maxRows }));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:60:export const readSegmentRegions: StoreMember<[hits: readonly SegmentRegionHit[]], SegmentRegionRow[]> = async (brain, hits) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:63:  const rows: SegmentRegionRow[] = await storeCall({ member: 'readSegmentRegions' }, () => brain.readSegmentRegions(wire));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:67:export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageReadScope], FrozenHitRow[]> = async (brain, hits, scope) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:76:  const rows = await storeCall({ member: 'resolveFrozenHits' }, () => brain.resolveFrozenHits({
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:94:export const deleteChunksExcept: StoreMember<[slug: string, keepIds: readonly number[], opts?: { sourceId?: string }], void> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:98:    await storeCall({ member: 'deleteChunksExcept', slug }, () => brain.deleteChunksExcept({ slug, keepIds: [...keepIds], sourceId: sourceId ?? 'default' }));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:101:export const countChunklessPagesWithContent: StoreMember<[opts?: { sourceId?: string }], number> = (brain, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:103:  return storeCall({ member: 'countChunklessPagesWithContent' }, () => brain.countChunklessPagesWithContent(options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:106:export const listChunklessPagesWithContent: StoreMember<[opts?: { batchSize?: number; afterPageId?: number; sourceId?: string }], ChunklessPageRow[]> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:109:    return storeCall({ member: 'listChunklessPagesWithContent' }, () => brain.listChunklessPagesWithContent(options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:114:export const readWindowChunk: StoreMember<[chunkId: number, pageId: number], WindowChunkRow | null> = async (brain, chunkId, pageId) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:116:  const row: WindowChunkRow | null = await storeCall({ member: 'readWindowChunk' }, () => brain.readWindowChunk(chunkId, pageId));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:121:export const countPageChunks: StoreMember<[pageId: number], PageChunkCounts> = async (brain, pageId) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chunk-queries.ts:123:  const counts: { total: number | string; embedded: number | string } = await storeCall({ member: 'countPageChunks' }, () => brain.countPageChunks(pageId));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:2:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:4:export const getConfig: StoreMember<[key: string], string | null> = (brain, key) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:5:  storeCall({ member: 'getConfig' }, () => brain.getConfig(key));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:7:export const setConfig: StoreMember<[key: string, value: string], void> = async (brain, key, value) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:8:  await storeCall({ member: 'setConfig' }, () => brain.setConfig(key, value));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:11:export const unsetConfig: StoreMember<[key: string], number> = (brain, key) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:12:  storeCall({ member: 'unsetConfig' }, () => brain.unsetConfig(key));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:14:export const listConfigKeys: StoreMember<[prefix: string], string[]> = (brain, prefix) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:15:  storeCall({ member: 'listConfigKeys' }, () => brain.listConfigKeys(prefix));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:17:export const getAllConfig: StoreMember<[], Record<string, string>> = (brain) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:18:  storeCall({ member: 'getAllConfig' }, () => brain.getAllConfig());
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:20:export const getConfigValues: StoreMember<[keys: readonly string[]], Array<{ key: string; value: string }>> = (brain, keys) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/config.ts:21:  storeCall({ member: 'getConfigValues' }, () => brain.getConfigValues([...keys]));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-count.ts:1:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-count.ts:3:export const countBrainLivePages: StoreMember<[], number | null> = async brain =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-count.ts:4:  storeCall({ member: 'countBrainLivePages' }, () => brain.countBrainLivePages());
+/code/garrytan/gbrain/src/core/rust-engine/store-members/access-setup-reads.ts:3:import {storeCall,type StoreMember} from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/access-setup-reads.ts:5:  return storeCall<Array<{ id: string }>>({ member }, () => brain.listAllSources(includeArchived ? { includeArchived: true } : {}));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/access-setup-reads.ts:9:  return storeCall({ member, sourceId }, () => brain.listAccessPrefixSlugs(sourceId, [prefix]));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/access-setup-reads.ts:12:export const filterUnarchivedSourceIds: StoreMember<[ids: readonly string[]], string[]> = async (brain, ids) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/access-setup-reads.ts:17:export const countPeopleFolderPages: StoreMember<[], PeopleFolderCount[]> = async (brain) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:8:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:15:const listOp = (brain: Parameters<StoreMember<[], unknown>>[0], member: string, op: string) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:16:  storeCall({ member }, () => brain.listOpCheckpointRecords(op)) as Promise<CheckpointRow[]>;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:19:export const listSourceCheckpointRecords: StoreMember<[op: string, sourceIds: readonly string[] | null], SourceCheckpointRecord<unknown>[]> = async (brain, op, sourceIds) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:26:export const insertOpCheckpointIfAbsent: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[]], boolean> = (brain, op, fingerprint, completedKeys) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:27:  storeCall({ member: 'insertOpCheckpointIfAbsent' }, () => brain.insertOpCheckpointIfAbsent(op, fingerprint, [...completedKeys])) as Promise<boolean>;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:30:export const upsertFenceTrendRunRecord: StoreMember<[op: string, fingerprint: string, record: unknown], void> = async (brain, op, fingerprint, record) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/fence-repair-records.ts:31:  await storeCall({ member: 'upsertFenceTrendRunRecord' }, () => brain.upsertFenceTrendRunRecord(op, fingerprint, record));
+/code/garrytan/gbrain/src/core/ops/links.ts:66: * tagged 'frontmatter' with no origin_page_id would be a phantom that put_page
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/cascade.rs:149:            .put_page("a", &input, &PutPageOptions::default())
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/cascade.rs:203:            .put_page("a", &input, &PutPageOptions::default())
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/cascade.rs:221:            .put_page("a", &input, &PutPageOptions::default())
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/cascade.rs:269:        store.put_page(slug, &input, &options).unwrap();
+/code/garrytan/gbrain/src/core/persistence/refresh-barrier.ts:57:const APPENDING_OPERATIONS = ['remember', 'add_timeline_entry'];
+/code/garrytan/gbrain/src/core/persistence/refresh-barrier.ts:137: * same way, except a `remember`, which ends as its `pending_import` refusal did (conflict `source_changed`, origin
+/code/garrytan/gbrain/src/core/persistence/refresh-barrier.ts:143: * the ceiling counted from its admission (holdOverdue). An expired remember says whether a sync will replay it: only one that named its entity is replayed (failed-writes.ts).
+/code/garrytan/gbrain/src/core/persistence/refresh-barrier.ts:173:      if (row.operation === 'remember') return completeWrite(tx, row, 'conflict', {}, { code: 'source_changed', detail: { origin: PENDING_IMPORT },
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-72.ts:3: * Provenance: 4163032dd5 rust-engine/store-members/{facts-purge,facts-write-path,facts-repair,facts-trust,facts-remember,facts-forget,
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-72.ts:11:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-72.ts:18:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-72.ts:22:const call = <T>(member: string, run: () => Promise<T>, ctx: { sourceId?: string; slug?: string } = {}): Promise<T> => guarded(() => storeCall({ member, ...ctx }, run));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:15:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:18:type Member<K extends keyof Part7b74DMembers> = Part7b74DMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:24:  const rows: Array<[string, string]> = await storeCall({ member: 'listSegmentedPageSlugs' }, () => brain.listSegmentedPagePairs(pages.map(([sourceId, slug]) => [sourceId, slug])));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:29:  const rows: Array<{ id: number | string; source_id: string; slug: string }> = await storeCall({ member: 'listLivePageIdsBySlugs' }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:35:  storeCall({ member: 'listLiveSlugSources', slug }, () => brain.listLiveSlugSources({ slug, sourceIds: [...sourceIds] })));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:40:  const rows: Array<{ id: number | string; compiled_truth: string }> = await storeCall({ member: 'listRetainedVersionBodies' }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:46:  const origin: { source_path: string | null } | null = await storeCall({ member: 'readPageSourcePath', sourceId, slug }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:54:    await storeCall({ member: 'readPageInlineBody' }, () => brain.readPageInlineBody(pageId));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:79:  return refusing('restoreUnwithdrawnFact', () => storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
+/code/garrytan/gbrain/src/core/rust-engine/store-members/part7b-74-d.ts:86:  return storeCall({ member: 'deleteOrphanedFenceHoldRow', sourceId: row.sourceId }, () => brain.deleteOrphanedFenceHoldRow({
+/code/garrytan/gbrain/src/core/ops/storage-manifest.ts:88:    const response = await submitPageMutation(storageDoorContext(ctx), { operation: 'put_page', params: {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:3:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:4:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:6:  storeCall({ member: 'listActiveFactsForEntity' }, () => brain.listActiveFactsForEntity({ sourceId, entitySlug, limit }));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:9:  storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:12:  const row: Record<string, unknown> | null = await storeCall({ member: 'readFactForForget' }, () => brain.readFactForForget(id));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:16:  (await storeCall({ member: 'readPageFileOrigin', sourceId, slug }, () => brain.readPageFileOrigin({ sourceId, slug, includeDeleted: opts?.includeDeleted ?? false }))) ?? null;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-cycle.ts:19:  storeCall({ member: 'maxFenceRowNum' }, () => brain.maxFenceRowNum({ sourceId, slug }));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/git-durability.ts:16:import { storeCall } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/git-durability.ts:22:  const call = <T>(run: () => Promise<T>): Promise<T> => storeCall({ member: MEMBER }, run);
+/code/garrytan/gbrain/src/core/persistence/change-reason.ts:21:export const CHANGE_REASON_OPERATIONS: readonly string[] = ['put_page', 'edit_page', 'revert_version'];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/doctor-derived.ts:11:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/doctor-derived.ts:13:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/doctor-derived.ts:27:  return (await storeCall({ member }, () => brain.listExtractRollupDays(since))) as RollupDayRow[];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/doctor-derived.ts:61:  return storeCall({ member: 'listBudgetLimitedRows' }, () => brain.listBudgetLimitedRows(opts.sourceId ?? null, opts.signature ?? null));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/doctor-derived.ts:66:  storeCall({ member: 'readBudgetHoldAge' }, () => brain.readBudgetHoldAge());
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-privacy.ts:2:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-privacy.ts:5:type Member<K extends keyof C1PrivacyMembers> = C1PrivacyMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-privacy.ts:8:  const row = await storeCall({ member: 'readLiveAccessTokenScope' }, () => brain.readLiveAccessTokenScope(id)) as Awaited<ReturnType<C1PrivacyMembers['readLiveAccessTokenScope']>>;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/c1-privacy.ts:13:  storeCall({ member: 'readLabelGuardTiers' }, () => brain.readLabelGuardTiers(pageId));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:8:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:11:export const slugsEndingIn: StoreMember<[sourceId: string, word: string], string[]> = (brain, sourceId, word) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:12:  storeCall({ member: 'slugsEndingIn', sourceId }, () => brain.slugsEndingIn(sourceId, word));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:14:export const generatedPagesIn: StoreMember<[ids: number[]], GeneratedPageRow[]> = async (brain, ids) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:15:  ids.length === 0 ? [] : storeCall({ member: 'generatedPagesIn' }, () => brain.generatedPagesIn([...ids]));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:17:export const livePageIdsAt: StoreMember<[refs: Array<{ slug: string; source_id: string }>], number[]> = async (brain, refs) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:18:  refs.length === 0 ? [] : storeCall({ member: 'livePageIdsAt' }, () => brain.livePageIdsAt(refs.map(r => ({ slug: r.slug, source_id: r.source_id }))));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:25:export const readPageTwinCandidates: StoreMember<[slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }], PageTwinRow[]> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:29:    return storeCall({ member: 'readPageTwinCandidates', slug }, () => brain.readPageTwinCandidates({
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:37:export const readPageTwinMeta: StoreMember<[ids: readonly number[]], PageTwinRow[]> = async (brain, ids) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/cli-reads-search-pages.ts:41:  return ids.length === 0 ? [] : storeCall({ member: 'readPageTwinMeta' }, () => brain.readPageTwinMeta([...ids]));
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/restore/tests.rs:70:        "principalKind": "local_cli", "principalId": "99999999-0000-4000-8000-000000000001", "requestId": id, "operation": "put_page",
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/restore/tests.rs:106:    store.put_page(slug, &input, &options).unwrap();
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/restore/tests.rs:1507:        .put_page("notes/a", &input, &Default::default())
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/restore/tests.rs:1543:    store.put_page("notes/a", &input, &opts).unwrap();
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:8:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:14:type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:45:  const row = await storeCall({ member: 'readChronicleRow', sourceId: key.sourceId }, () => brain.readChronicleRow(key)) as
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:57:  storeCall({ member: 'hasPendingAutoChronicleRow', sourceId }, () => brain.hasPendingAutoChronicleRow(sourceId, pageId, extractorVersion));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:60:  storeCall({ member: 'countRecentChronicleReservations' }, () => brain.countRecentChronicleReservations());
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:64:  storeCall({ member: 'reserveChronicleJudgeSlot', sourceId: key.sourceId }, () => brain.reserveChronicleJudgeSlot(limit, key));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:67:  await storeCall({ member: 'pruneChronicleReservations' }, () => brain.pruneChronicleReservations());
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:71:  await storeCall({ member: 'insertConfigIfAbsent' }, () => brain.insertConfigIfAbsent(key, value));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:75:  storeCall({ member: 'readPageTruthLead' }, () => brain.readPageTruthLead(pageId));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:99:    return engine._runAdmitted('chronicleStore', () => storeCall({ member: 'chronicleStore' }, () => store.brain.chronicleExecutor(op, args)));
+/code/garrytan/gbrain/rust/crates/gbrain-store/src/field_usage.rs:156:        s.put_page(slug, &input, &PutPageOptions::default())
+/code/garrytan/gbrain/src/core/rust-engine/store-members/owner-scans.ts:1:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/owner-scans.ts:2:export const listSourceLastCommits: StoreMember<[sourceIds: readonly string[]], { last_commit: string | null }[]> = async (brain, sourceIds) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/owner-scans.ts:5:    const row = await storeCall({ member: 'listSourceLastCommits', sourceId }, () => brain.getSource(sourceId)) as { last_commit?: string | null } | null;
+/code/garrytan/gbrain/src/core/persistence/ipc.ts:24:  'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
+/code/garrytan/gbrain/src/core/persistence/ipc.ts:25:  'remember', 'forget', 'extract_facts', 'get_write_request', 'list_write_requests', 'cancel_write_request',
+/code/garrytan/gbrain/src/core/persistence/ipc.ts:28:  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
+/code/garrytan/gbrain/src/core/persistence/ipc.ts:42:  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
+/code/garrytan/gbrain/src/core/persistence/ipc.ts:54:  'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page', 'remember', 'forget', 'extract_facts',
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:6:import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:12:export const addLink: StoreMember<[from: string, to: string, context?: string, linkType?: string, linkSource?: string,
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:17:    await storeCall({ member: 'addLink', slug: from }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:24:export const addLinksBatch: StoreMember<[links: LinkBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = async (brain, links, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:31:  return storeCall({ member: 'addLinksBatch' }, () => brain.addLinksBatch(links, refresh));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:34:export const removeLink: StoreMember<[from: string, to: string, linkType?: string, linkSource?: string,
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:39:    return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources, refresh }));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:88:export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:91:  return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:94:export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/links.ts:97:  return finishTemporal(await storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope)), opts);
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:5: * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:11:import { storeCall, takeOptions, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:19:export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:21:  return storeCall({ member: 'getTimelineForDate' }, () => brain.getTimelineForDate(date, options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:24:export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:26:  return storeCall({ member: 'getSince' }, () => brain.getSince(date, options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:29:export const getOnThisDay: StoreMember<[opts?: PageReadScope & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:31:  return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:34:export const getLastSeen: StoreMember<[entitySlug: string, opts?: PageReadScope & { asof?: string }], LastSeenResult> = async (brain, entitySlug, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:37:    await storeCall({ member: 'getLastSeen', slug: entitySlug }, () => brain.getLastSeen(entitySlug, options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:44:export const upsertEventProjection: StoreMember<[opts: EventProjection], { projected: boolean }> = (brain, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/timeline-queries.ts:46:  return storeCall({ member: 'upsertEventProjection' }, () => brain.upsertEventProjection(options));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/dream-cycle.ts:12:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/dream-cycle.ts:24:export const listDreamAtomPages: StoreMember<[sourceId: string], DreamCycleSql.DreamAtomPage[]> = (brain, sourceId) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/dream-cycle.ts:25:  storeCall({ member: 'listDreamAtomPages' }, () => brain.listDreamAtomPages(sourceId, atomPolicy()));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/dream-cycle.ts:27:export const listSynthesisPageBodies: StoreMember<
+/code/garrytan/gbrain/src/core/rust-engine/store-members/dream-cycle.ts:31:  storeCall({ member: 'listSynthesisPageBodies' }, () => brain.listSynthesisPageBodies(sourceId, [...slugs]));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:17:import { refuseMember, storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:30:export const listPendingTakeProposals: StoreMember<[opts: { sourceId?: string; limit: number }], TakeProposalRow[]> = async (brain, opts) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:37:  const rows = await storeCall({ member: 'listPendingTakeProposals' }, () => brain.listPendingTakeProposals(spec)) as unknown[];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:41:export const readTakeProposal: StoreMember<[id: number, sourceId?: string], TakeProposalRow | null> = async (brain, id, sourceId) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:42:  proposalRow(await storeCall({ member: 'readTakeProposal' }, () => brain.readTakeProposal(int('readTakeProposal', id), sourceId || null)));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:44:export const claimTakeProposal: StoreMember<[id: number, actedBy: string], TakeProposalClaim | null> = async (brain, id, actedBy) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:45:  claimRow(await storeCall({ member: 'claimTakeProposal' }, () => brain.claimTakeProposal(int('claimTakeProposal', id), actedBy)));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:47:export const readStrandedTakeProposalClaim: StoreMember<[id: number], TakeProposalClaim | null> = async (brain, id) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:48:  claimRow(await storeCall({ member: 'readStrandedTakeProposalClaim' }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:51:export const releaseTakeProposalClaim: StoreMember<[id: number, claimedAt: string | null], void> = async (brain, id, claimedAt) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:52:  await storeCall({ member: 'releaseTakeProposalClaim' }, () => brain.releaseTakeProposalClaim(int('releaseTakeProposalClaim', id), claimedAt));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:55:export const setTakeProposalPromotedRow: StoreMember<[id: number, rowNum: number], void> = async (brain, id, rowNum) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:56:  await storeCall({ member: 'setTakeProposalPromotedRow' }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:60:export const rejectTakeProposal: StoreMember<[id: number, actedBy: string], boolean> = async (brain, id, actedBy) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:61:  Boolean(await storeCall({ member: 'rejectTakeProposal' }, () => brain.rejectTakeProposal(int('rejectTakeProposal', id), actedBy)));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:63:export const supersedeStaleTakeProposals: StoreMember<[spec: TakeProposalSupersedeSpec], number> = async (brain, spec) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:66:  return Number(await storeCall({ member: 'supersedeStaleTakeProposals' }, () => brain.supersedeStaleTakeProposals(input)));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:69:export const takeProposalCached: StoreMember<[key: TakeProposalPageKey], boolean> = async (brain, key) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:70:  Boolean(await storeCall({ member: 'takeProposalCached' }, () => brain.takeProposalCached({
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:74:export const listRejectedTakeProposalClaims: StoreMember<[sourceId: string, pageSlug: string], string[]> = (brain, sourceId, pageSlug) =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:75:  storeCall({ member: 'listRejectedTakeProposalClaims' }, () => brain.listRejectedTakeProposalClaims(sourceId, pageSlug));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:77:export const insertTakeProposal: StoreMember<[p: TakeProposalInsert], number | null> = async (brain, p) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:85:  const id = await storeCall({ member: 'insertTakeProposal' }, () => brain.insertTakeProposal(input)) as number | null;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:89:export const listTakeProposalTombstones: StoreMember<[sourceId: string, prefix: string], TakeProposalTombstone[]> = async (brain, sourceId, prefix) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:90:  const rows = await storeCall({ member: 'listTakeProposalTombstones' }, () => brain.listTakeProposalTombstones(sourceId, prefix)) as TakeProposalTombstone[];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:95:export const deleteTakeProposalTombstones: StoreMember<[sourceId: string, prefix: string, slug?: string], string[]> = async (brain, sourceId, prefix, slug) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:96:  const slugs = await storeCall({ member: 'deleteTakeProposalTombstones' }, () => brain.deleteTakeProposalTombstones(sourceId, prefix, slug ?? null)) as string[];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:100:export const listProposeTakesCandidatePages: StoreMember<[scope: ProposeTakesCandidateScope], ProposeTakesPageRow[]> = (brain, scope) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:105:  return storeCall({ member: 'listProposeTakesCandidatePages' }, () => brain.listProposeTakesCandidatePages(spec));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:108:export const writeOpCheckpointDoc: StoreMember<[op: string, fingerprint: string, doc: unknown], void> = async (brain, op, fingerprint, doc) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:111:  await storeCall({ member: 'writeOpCheckpointDoc' }, () => brain.writeOpCheckpointDoc(op, fingerprint, stored ?? null));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:114:export const listWriteRequestsByRequestId: StoreMember<[requestId: string], WriteRequest[]> = async (brain, requestId) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/take-proposals.ts:115:  const rows = await storeCall({ member: 'listWriteRequestsByRequestId' }, () => brain.listWriteRequestsByRequestId(requestId)) as unknown[];
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:2:import { storeCall, type StoreMember } from './common.ts';
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:6:export const readOpCheckpointRecords: StoreMember<[op: string, fingerprints: readonly string[]], unknown[]> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:7:  (brain, op, fingerprints) => storeCall({ member: 'readOpCheckpointRecords' }, () => brain.readOpCheckpointRecords(op, [...fingerprints]));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:10:export const writeOpCheckpointRecords: StoreMember<[op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>], void> = async (brain, op, rows) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:11:  await storeCall({ member: 'writeOpCheckpointRecords' }, () => brain.writeOpCheckpointRecords(op, rows.map(({ fingerprint, record }) => ({ fingerprint, record }))));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:18:export const readOpCheckpointRecord: StoreMember<[op: string, fingerprint: string, opts?: { freshWithinDays?: number }], OpCheckpointRecord | null> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:19:  (brain, op, fingerprint, opts) => storeCall({ member: 'readOpCheckpointRecord' }, () =>
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:25:export const purgeStaleAppliedCaptures: StoreMember<[ttlDays: number], number> = async () => 0;
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:31:export const readOpCheckpointKeys: StoreMember<[op: string, fingerprint: string], { keys: string[]; corruptParent: boolean }> =
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:32:  (brain, op, fingerprint) => storeCall({ member: 'readOpCheckpointKeys' }, () => brain.readOpCheckpointKeys(op, fingerprint));
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:35:export const writeOpCheckpointKeys: StoreMember<[op: string, fingerprint: string, keys: string[]], void> = async (brain, op, fingerprint, keys) => {
+/code/garrytan/gbrain/src/core/rust-engine/store-members/op-checkpoint.ts:36:  await storeCall({ member: 'writeOpCheckpointKeys' }, () => brain.writeOpCheckpointKeys(op, fingerprint, keys));

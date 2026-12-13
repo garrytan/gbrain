@@ -1,0 +1,20 @@
+{
+  "schema_version": "gbrain-backup-status-v2",
+  "checked_at": "2026-12-13T11:08:33.538Z",
+  "gbrain_version": "0.60.840.0",
+  "interval_days": 30,
+  "computed_by": "serve",
+  "overall": "ok",
+  "totals": {
+    "assets": 0,
+    "no_remote": 0,
+    "unpushed": 0,
+    "failing": 0,
+    "configured_repos": 0,
+    "recoverable_repos": 0,
+    "remote_timeouts": 0,
+    "pages_at_risk": 0
+  },
+  "assets": [],
+  "recovery_scope": "Git evidence covers committed repository files only; not a full database backup. DB-only pages, facts, configuration and credentials need a separate backup and restore drill."
+}

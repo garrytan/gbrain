@@ -1,0 +1,16 @@
+{
+  "carry_head": "3c90bcfc366214c08aac1b5d9df9164089322063",
+  "composed_probe_head": "ab14d259d36cbb63b50f82ce08f4450f888024b5",
+  "snapshot": "/var/tmp/c1/050/revisions-unmasked-20261213T105206Z/source",
+  "runtime_overlays": {
+    "src/core/rust-engine/store-members/facts.ts": "9a363877553e04e92c0b0045ce271e5f5e4b3fd1e3bc9f1dcd50e45f9cc188fb",
+    "src/core/rust-engine/store-members/pool-pairs.ts": "c45fd283eddbff99c9f225b78f23b45c90b14ab3eb4dde49db24b7f6f37b599c",
+    "src/core/search/transcript-quote.ts": "e7cf52c0c46c8ed1279f70e0fd2b6d08186f8f7a0b0ae5d97c93c94f346e2ad4"
+  },
+  "addon": "/code/c1-stacktop-probe/rust/target/addon/gbrain_engine.linux-x64-glibc.node",
+  "addon_sha256": "368dcb3ba8a293691ee5117cb66a30be44aeeade80e96fdf1626ec537b841c6c",
+  "addon_source_head": "fd8d01899e9d78b0d4e6259aa6e2edb65dc467e3",
+  "addon_rust_tree": "0be659eaf426d7b50faaac9b3de3962d07f4351e",
+  "composed_rust_tree": "0be659eaf426d7b50faaac9b3de3962d07f4351e",
+  "note": "Read-only source snapshot: ab14d259 composed probe plus three runtime files changed in carry after shared 0a7fdd4e. No repository, addon, or generated-digest edits; not a seed/fingerprint validation."
+}

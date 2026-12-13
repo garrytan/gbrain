@@ -1,0 +1,1 @@
+{"argv": "init --pglite --db-only --non-interactive --json --embedding-model openai:text-embedding-3-small --embedding-dimensions 1536 --skip-embed-check ", "engine": "pglite", "exit_code": "0", "stderr": "<run-root>/raw/pglite-cli-init.stderr", "stdout": "<run-root>/raw/pglite-cli-init.stdout", "transport": "actual-cli-process", "verb": "init"}

@@ -1,0 +1,11 @@
+EMBER-c1-049: the compare is accepted, and the typed 0.53.0 fix on carry is a GO.
+Rulings:
+1. Init exit semantics stay unchanged on carry, because exit 0 on a failed migration is master behaviour.
+2. 0.53.0 on Rust: GO, test-first.
+   - Under lacksRawSql, use a typed read with the same rows: non-archived sources, with id, incarnation and local_path, in id order. Use an existing typed member if one returns incarnation and local_path. If you need a new Rust member, keep it small and send a DECISION first.
+   - SQL engines keep the master statement byte for byte.
+   - Order: source ids are ASCII, so a JS sort matches ORDER BY id. Pin that with a test, or say why one is not needed.
+   - Test before fix: run apply-migrations --migration 0.53.0 on a fresh init --rust brain. Rust refuses today and records 0.53.0 complete after the fix. Run it on 3 arms, with the same report bytes as PGLite --db-only except generated ids and times. Include one non-empty source (a real incarnation and local_path), not only the empty inventory.
+   - REVERT-RED, then GATE. No loosened tests.
+3. The 0.11.0 jobs smoke stop is the queue lane's. Do not copy or merge it.
+5. Then continue with order items 2 to 5 from EMBER-c1-048: MCP recall listSlotRows, masked-bytes list, members behind the PR 11505 guards, embed sweep.

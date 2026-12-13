@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.04ms]
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [7.48ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.09ms]
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+  Setting up brain schema (v350)...
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [143.21ms]
+[pglite arm] test/engine-parity/c1-doctor-served-routes.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-doctor-served-routes.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 39 filtered out
+ 0 fail
+ 24 expect() calls
+Ran 4 tests across 3 files. [4.11s]

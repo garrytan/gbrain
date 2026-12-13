@@ -1,0 +1,1 @@
+{"argv": "embed --stale --yes --json ", "engine": "rust", "exit_code": "1", "stderr": "<run-root>/raw/rust-cli-embed.stderr", "stdout": "<run-root>/raw/rust-cli-embed.stdout", "transport": "actual-cli-process", "verb": "embed"}

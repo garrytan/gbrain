@@ -1,0 +1,17 @@
+{
+  "fixture": "typed insertFacts only",
+  "databasePath": "/var/tmp/c1/execution-final048/homes/rust/.gbrain/brain.rust",
+  "inserted": {
+    "inserted": 2,
+    "ids": [
+      1,
+      2
+    ],
+    "warnings": [],
+    "deleted": 0
+  },
+  "expected": {
+    "readable_world": "Alice Example prefers green tea.",
+    "hidden_private": "Alice Example keeps a private tea note."
+  }
+}

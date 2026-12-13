@@ -1,0 +1,22 @@
+RULING EMBER-c1-056 (head 14e042b9be).
+A: APPROVED. The scope is the 17 routes as listed:
+- (a) for checkout_lagging and rules_regression;
+- (b) for the other 9 propagated crashers and the 6 false-ok entries (skill_conformance, memorable_relay_health, cross_modal_modality_backfill, unattended_maintenance, image_assets, local_edit_adoptions).
+This matches the EMBER-c1-055 bar. 11 crashers + 6 false-ok = 17, and soak counters is done. Nothing is dropped.
+Conditions:
+1. Write each route's test first: red, then green, then revert to red. Each (b) test must check four things:
+- the result is a warn with reason engine_capability_missing and "unknown, not zero" wording;
+- an ordinary non-capability error still fails as before;
+- independent results in the same entry (for example, the filesystem parts) stay unchanged;
+- the PGLite/Postgres SQL text is unchanged.
+2. Each (a) route must give output that is byte-identical to PGLite on the same seeded state, with no new masks. It must also include one case with real evidence (a real behind-upstream result, a real failed rule).
+3. Use no new engine member, no rust/ change and no member-access.ts edit. If any route needs one, stop and send a DECISION. Keep the shared routing and warning helpers doctor-only.
+4. Name these Rust-only output differences in the rust/README.md named-limit rows and in the PR-body inventory:
+- each capability warning lowers the doctor health score by 5;
+- report completeness is false;
+- the full doctor check count differs from PGLite.
+Also add one README row per (b) entry, and list the 99 unchanged caught entries.
+5. The final doctor proof is a fresh gbrain init --rust brain where gbrain doctor --json runs the full registry with no file-only fallback. Report its exit code and its check count compared with fresh PGLite (314), plus the list of Rust warn lines. If any entry still throws, it is a finding.
+6. Size: about 300-550 production lines (if it goes over 1K, send a DECISION). The review cap is 1 round (light change); if the change grows, 2 at most.
+The next CHECKPOINT must show a clean aggregate verify (111/0/1). If the cap trips again, report it and do not retry around it.
+No PR. No Slack. Never merge.

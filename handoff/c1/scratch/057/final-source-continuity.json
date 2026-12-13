@@ -1,0 +1,1525 @@
+{
+  "old": "16960f75734f24195749ce864f87d55f2884d991",
+  "base": "14e042b9becc2805645b8d56735c2d6373374c23",
+  "head": "a406a0de4698899103a2c807de9a94d63c86dcac",
+  "rows": [
+    {
+      "name": "retrieval_reflex_health",
+      "path": "src/commands/doctor/checks/skill-group.ts",
+      "inventory_line": 2,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRetrievalReflex",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "7f7ad3303646bc6669b042e73b5a1b9d10e65c14e84f64df78bc5f3cf029b6a3",
+        "base": "7f7ad3303646bc6669b042e73b5a1b9d10e65c14e84f64df78bc5f3cf029b6a3",
+        "head": "7f7ad3303646bc6669b042e73b5a1b9d10e65c14e84f64df78bc5f3cf029b6a3"
+      }
+    },
+    {
+      "name": "connectors",
+      "path": "src/commands/doctor/checks/local-runtime.ts",
+      "inventory_line": 10,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runConnectors",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "cbee6b92b1cbbfe23c56407b250dfe292f5fdef36740c6f8124e3b08d37789e4",
+        "base": "cbee6b92b1cbbfe23c56407b250dfe292f5fdef36740c6f8124e3b08d37789e4",
+        "head": "cbee6b92b1cbbfe23c56407b250dfe292f5fdef36740c6f8124e3b08d37789e4"
+      }
+    },
+    {
+      "name": "stub_guard_24h",
+      "path": "src/commands/doctor/checks/local-audits.ts",
+      "inventory_line": 13,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runStubGuard",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457",
+        "base": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457",
+        "head": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457"
+      }
+    },
+    {
+      "name": "malformed_path_pages",
+      "path": "src/commands/doctor/checks/local-audits.ts",
+      "inventory_line": 14,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runExtractionBacklogs",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457",
+        "base": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457",
+        "head": "8759a426227446a486907c72e2efec8cc89f2d27e81b499e17be0356a2c89457"
+      }
+    },
+    {
+      "name": "persistence_capacity",
+      "path": "src/commands/doctor/checks/ops-sections.ts",
+      "inventory_line": 29,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPersistenceCapacity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "base": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "head": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3"
+      }
+    },
+    {
+      "name": "persistence_terminal_failures",
+      "path": "src/commands/doctor/checks/ops-sections.ts",
+      "inventory_line": 30,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTerminalFailures",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "base": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "head": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3"
+      }
+    },
+    {
+      "name": "managed_sync_not_moving",
+      "path": "src/commands/doctor/checks/managed-sync-movement.ts",
+      "inventory_line": 31,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runManagedSyncMovementCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a475cf68b6dc159d1fb3fe4303b26a760a664f893e1b6977d1420f4191efce65",
+        "base": "a475cf68b6dc159d1fb3fe4303b26a760a664f893e1b6977d1420f4191efce65",
+        "head": "a475cf68b6dc159d1fb3fe4303b26a760a664f893e1b6977d1420f4191efce65"
+      }
+    },
+    {
+      "name": "managed_sync_blocked",
+      "path": "src/commands/doctor/checks/managed-sync-blocked.ts",
+      "inventory_line": 32,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runManagedSyncBlockedCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4e5573394f8c04ef53d4317c036f34035bb8716cacff1d57dce6d4f107c3ccfe",
+        "base": "4e5573394f8c04ef53d4317c036f34035bb8716cacff1d57dce6d4f107c3ccfe",
+        "head": "4e5573394f8c04ef53d4317c036f34035bb8716cacff1d57dce6d4f107c3ccfe"
+      }
+    },
+    {
+      "name": "sync_admission_restricted",
+      "path": "src/commands/doctor/checks/sync-admission.ts",
+      "inventory_line": 33,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSyncAdmissionCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "87470941dd06e7e4115362247fa25bdaae7cbe99aa8e98b0dd41cea3a25592a5",
+        "base": "87470941dd06e7e4115362247fa25bdaae7cbe99aa8e98b0dd41cea3a25592a5",
+        "head": "87470941dd06e7e4115362247fa25bdaae7cbe99aa8e98b0dd41cea3a25592a5"
+      }
+    },
+    {
+      "name": "persistence_compaction",
+      "path": "src/commands/doctor/checks/ops-sections.ts",
+      "inventory_line": 34,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPersistenceCompaction",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "base": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "head": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3"
+      }
+    },
+    {
+      "name": "serve_build_drift",
+      "path": "src/commands/doctor/checks/persistence-consumers.ts",
+      "inventory_line": 36,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runServeBuildDrift",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8",
+        "base": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8",
+        "head": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8"
+      }
+    },
+    {
+      "name": "schema_pack_consistency",
+      "path": "src/commands/doctor/checks/ops-sections.ts",
+      "inventory_line": 37,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSchemaPackConsistency",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "base": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3",
+        "head": "0f3687a113060216af4941dc9fe41163413bbbc3e604b6507cf995387783d5c3"
+      }
+    },
+    {
+      "name": "links_extraction_lag",
+      "path": "src/commands/doctor/checks/sync-search.ts",
+      "inventory_line": 39,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runLinksExtractionLag",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "base": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "head": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db"
+      }
+    },
+    {
+      "name": "pgvector",
+      "path": "src/commands/doctor/checks/schema-health.ts",
+      "inventory_line": 42,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPgvector",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0",
+        "base": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0",
+        "head": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0"
+      }
+    },
+    {
+      "name": "derived_visibility",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 43,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDerivedVisibility",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "git_index_lag",
+      "path": "src/commands/doctor/checks/git-index-lag.ts",
+      "inventory_line": 44,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGitIndexLag",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1abf246cbff5744520540f1421da52146ee3e12a2d9f73a1502e8b3cd14c22d0",
+        "base": "1abf246cbff5744520540f1421da52146ee3e12a2d9f73a1502e8b3cd14c22d0",
+        "head": "1abf246cbff5744520540f1421da52146ee3e12a2d9f73a1502e8b3cd14c22d0"
+      }
+    },
+    {
+      "name": "db_ahead_of_git",
+      "path": "src/commands/doctor/checks/db-ahead-of-git.ts",
+      "inventory_line": 45,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDbAheadOfGit",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "5bfe41b3e39cbedb04e70791d36c6285f7084037dbfe1bc526b25235108491a1",
+        "base": "5bfe41b3e39cbedb04e70791d36c6285f7084037dbfe1bc526b25235108491a1",
+        "head": "5bfe41b3e39cbedb04e70791d36c6285f7084037dbfe1bc526b25235108491a1"
+      }
+    },
+    {
+      "name": "strict_facts_outside_git",
+      "path": "src/commands/doctor/checks/strict-facts-outside-git.ts",
+      "inventory_line": 46,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runStrictFactsOutsideGit",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "aafd766b588285c4380ffffd08c7fd9a0c50c9127dbbf2bfd077da52b2e2e0ba",
+        "base": "aafd766b588285c4380ffffd08c7fd9a0c50c9127dbbf2bfd077da52b2e2e0ba",
+        "head": "aafd766b588285c4380ffffd08c7fd9a0c50c9127dbbf2bfd077da52b2e2e0ba"
+      }
+    },
+    {
+      "name": "owner_host_stale",
+      "path": "src/commands/doctor/checks/owner-host-stale.ts",
+      "inventory_line": 47,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOwnerHostStale",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "295588dbf5e7018c5c339b3052402c0bb18387c63ec30cbd3806f9513edad8df",
+        "base": "295588dbf5e7018c5c339b3052402c0bb18387c63ec30cbd3806f9513edad8df",
+        "head": "295588dbf5e7018c5c339b3052402c0bb18387c63ec30cbd3806f9513edad8df"
+      }
+    },
+    {
+      "name": "access_policy_pending",
+      "path": "src/commands/doctor/checks/folder-access.ts",
+      "inventory_line": 50,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runFolderAccess",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "309a7cfe9b1fa72d9da390d69c98c7aa6025ed3eb164716d69ed0f711705017f",
+        "base": "309a7cfe9b1fa72d9da390d69c98c7aa6025ed3eb164716d69ed0f711705017f",
+        "head": "309a7cfe9b1fa72d9da390d69c98c7aa6025ed3eb164716d69ed0f711705017f"
+      }
+    },
+    {
+      "name": "unlabeled_people_folders",
+      "path": "src/commands/doctor/checks/unlabeled-people-folders.ts",
+      "inventory_line": 51,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runUnlabeledPeopleFolders",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e8f8c892d0f1b9d77bacaf026de16ab0f915fc9692e5c86ebaa663c706fb49d3",
+        "base": "e8f8c892d0f1b9d77bacaf026de16ab0f915fc9692e5c86ebaa663c706fb49d3",
+        "head": "e8f8c892d0f1b9d77bacaf026de16ab0f915fc9692e5c86ebaa663c706fb49d3"
+      }
+    },
+    {
+      "name": "open_shared_pages",
+      "path": "src/commands/doctor/checks/open-shared-pages.ts",
+      "inventory_line": 52,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOpenSharedPages",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1aa9abd6d9ad4801d4c05d994ecba8745e30d939e00fbde907a4835099e3c884",
+        "base": "1aa9abd6d9ad4801d4c05d994ecba8745e30d939e00fbde907a4835099e3c884",
+        "head": "1aa9abd6d9ad4801d4c05d994ecba8745e30d939e00fbde907a4835099e3c884"
+      }
+    },
+    {
+      "name": "access_raw_only_rules",
+      "path": "src/commands/doctor/checks/access-lineage.ts",
+      "inventory_line": 57,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAccessLineage",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "db3e50d622b4b01fe3f75632caf64047bc63381969b83940d3dd9e964b172906",
+        "base": "db3e50d622b4b01fe3f75632caf64047bc63381969b83940d3dd9e964b172906",
+        "head": "db3e50d622b4b01fe3f75632caf64047bc63381969b83940d3dd9e964b172906"
+      }
+    },
+    {
+      "name": "access_labelled_only_members",
+      "path": "src/commands/doctor/checks/access-labelled-only.ts",
+      "inventory_line": 58,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAccessLabelledOnly",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4ec61370ba745da6606a96ea1ff4aa42e7ca89cf07643322146c1dd7a4191846",
+        "base": "4ec61370ba745da6606a96ea1ff4aa42e7ca89cf07643322146c1dd7a4191846",
+        "head": "4ec61370ba745da6606a96ea1ff4aa42e7ca89cf07643322146c1dd7a4191846"
+      }
+    },
+    {
+      "name": "access_pages_read_by_nobody",
+      "path": "src/commands/doctor/checks/access-pages-read-by-nobody.ts",
+      "inventory_line": 59,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAccessPagesReadByNobody",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a7a0456e724e5e9d1ef630ba6b5af386c2b24af12a0d9e3de18292944286ac60",
+        "base": "a7a0456e724e5e9d1ef630ba6b5af386c2b24af12a0d9e3de18292944286ac60",
+        "head": "a7a0456e724e5e9d1ef630ba6b5af386c2b24af12a0d9e3de18292944286ac60"
+      }
+    },
+    {
+      "name": "access_shared_source_unread",
+      "path": "src/commands/doctor/checks/access-reach.ts",
+      "inventory_line": 60,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAccessReach",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "cb23de3685995dab4b9eb4540ad22a1c14dd82e37101c1ccca998517236cf639",
+        "base": "cb23de3685995dab4b9eb4540ad22a1c14dd82e37101c1ccca998517236cf639",
+        "head": "cb23de3685995dab4b9eb4540ad22a1c14dd82e37101c1ccca998517236cf639"
+      }
+    },
+    {
+      "name": "attest_read_shared_scope",
+      "path": "src/commands/doctor/checks/attest-read-access.ts",
+      "inventory_line": 61,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAttestReadAccess",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a6397c67527924eedc9e2b09b3bba3d248172b6ffb8fe9ea939334e2ffb1fe5a",
+        "base": "a6397c67527924eedc9e2b09b3bba3d248172b6ffb8fe9ea939334e2ffb1fe5a",
+        "head": "a6397c67527924eedc9e2b09b3bba3d248172b6ffb8fe9ea939334e2ffb1fe5a"
+      }
+    },
+    {
+      "name": "guest_source",
+      "path": "src/commands/doctor/checks/guest-source.ts",
+      "inventory_line": 62,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGuestSource",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "c359e5328e169fa3bf849e67b181f08997e6ffb4cf5ec50ab941998198296346",
+        "base": "c359e5328e169fa3bf849e67b181f08997e6ffb4cf5ec50ab941998198296346",
+        "head": "c359e5328e169fa3bf849e67b181f08997e6ffb4cf5ec50ab941998198296346"
+      }
+    },
+    {
+      "name": "function_search_path",
+      "path": "src/commands/doctor/checks/function-search-path.ts",
+      "inventory_line": 65,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runFunctionSearchPath",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "c7a9f1bb2e0270bfe8c443f590041e3ba8351e145adcae7695dad31d379a3945",
+        "base": "c7a9f1bb2e0270bfe8c443f590041e3ba8351e145adcae7695dad31d379a3945",
+        "head": "c7a9f1bb2e0270bfe8c443f590041e3ba8351e145adcae7695dad31d379a3945"
+      }
+    },
+    {
+      "name": "guard_ledger_checks",
+      "path": "src/commands/doctor/checks/guard-ledger-checks.ts",
+      "inventory_line": 66,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGuardLedgerChecks",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a4cf08a4c05e2d2425696b8248be9fcd52508572adfcc0bc4d73778f3c5cbbfa",
+        "base": "a4cf08a4c05e2d2425696b8248be9fcd52508572adfcc0bc4d73778f3c5cbbfa",
+        "head": "a4cf08a4c05e2d2425696b8248be9fcd52508572adfcc0bc4d73778f3c5cbbfa"
+      }
+    },
+    {
+      "name": "database_encoding",
+      "path": "src/commands/doctor/checks/database-encoding.ts",
+      "inventory_line": 68,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDatabaseEncoding",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "f205e7eb88b2f5b6f2f8bc93d378a59cdce78cda89ce0bcea6aa63c9d181c748",
+        "base": "f205e7eb88b2f5b6f2f8bc93d378a59cdce78cda89ce0bcea6aa63c9d181c748",
+        "head": "f205e7eb88b2f5b6f2f8bc93d378a59cdce78cda89ce0bcea6aa63c9d181c748"
+      }
+    },
+    {
+      "name": "schema_version",
+      "path": "src/commands/doctor/checks/schema-health.ts",
+      "inventory_line": 69,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSchemaVersion",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0",
+        "base": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0",
+        "head": "3a102ddc0f20dc1546ffff033d9ed68df5545bbd08a8413170911c45fef32ff0"
+      }
+    },
+    {
+      "name": "schema_function_bodies",
+      "path": "src/commands/doctor/checks/schema-function-bodies.ts",
+      "inventory_line": 70,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSchemaFunctionBodies",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "34aebd96579eafa26b1c5a6ff86465860ff0da30f231f23c23aeee8e9e5e1ae8",
+        "base": "34aebd96579eafa26b1c5a6ff86465860ff0da30f231f23c23aeee8e9e5e1ae8",
+        "head": "34aebd96579eafa26b1c5a6ff86465860ff0da30f231f23c23aeee8e9e5e1ae8"
+      }
+    },
+    {
+      "name": "embedding_column_registry",
+      "path": "src/commands/doctor/checks/embedding-health.ts",
+      "inventory_line": 77,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runEmbeddingColumnRegistry",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "89e7713415e5378769f79bad0810448f1931fe1e8f9dce98e3e55f046661c949",
+        "base": "89e7713415e5378769f79bad0810448f1931fe1e8f9dce98e3e55f046661c949",
+        "head": "89e7713415e5378769f79bad0810448f1931fe1e8f9dce98e3e55f046661c949"
+      }
+    },
+    {
+      "name": "embedding_identity_unqualified",
+      "path": "src/commands/doctor/checks/embedding-identity.ts",
+      "inventory_line": 79,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runEmbeddingIdentity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "389b7f47d4a3da1795ccd8ddc3a2272d036f9fd0f4e5706b3abc8ca7090d0115",
+        "base": "389b7f47d4a3da1795ccd8ddc3a2272d036f9fd0f4e5706b3abc8ca7090d0115",
+        "head": "389b7f47d4a3da1795ccd8ddc3a2272d036f9fd0f4e5706b3abc8ca7090d0115"
+      }
+    },
+    {
+      "name": "graph_coverage",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 84,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGraphCoverage",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "orphan_ratio",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 85,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOrphanRatio",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "stale_mentions",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 86,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runStaleMentions",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "segmented_tiling",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 87,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSegmentedTiling",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "timeline_history",
+      "path": "src/commands/doctor/checks/graph-health.ts",
+      "inventory_line": 88,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTimelineHistory",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "base": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7",
+        "head": "e94f9effe6d93efa9c3245116fcd2d0f81cf7e5bd0a88933751ada1ae41d7ff7"
+      }
+    },
+    {
+      "name": "jsonb_integrity",
+      "path": "src/commands/doctor/checks/data-integrity.ts",
+      "inventory_line": 91,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": false,
+      "entry_identical": true,
+      "run": "runJsonbIntegrity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "c9dd5727032c7a0ce798504c2e1f6ab9832ed20368c340cf710ded1d24b67afd",
+        "base": "c9dd5727032c7a0ce798504c2e1f6ab9832ed20368c340cf710ded1d24b67afd",
+        "head": "e03a1da1cca2b5fc18249c6277f8e478d9971aaeb1b762b4b951e735e8be36e6"
+      }
+    },
+    {
+      "name": "markdown_body_completeness",
+      "path": "src/commands/doctor/checks/data-integrity.ts",
+      "inventory_line": 94,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": false,
+      "entry_identical": true,
+      "run": "runMarkdownBody",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "c9dd5727032c7a0ce798504c2e1f6ab9832ed20368c340cf710ded1d24b67afd",
+        "base": "c9dd5727032c7a0ce798504c2e1f6ab9832ed20368c340cf710ded1d24b67afd",
+        "head": "e03a1da1cca2b5fc18249c6277f8e478d9971aaeb1b762b4b951e735e8be36e6"
+      }
+    },
+    {
+      "name": "oversized_pages",
+      "path": "src/commands/doctor/checks/content-quality.ts",
+      "inventory_line": 95,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runContentSanity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f",
+        "base": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f",
+        "head": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f"
+      }
+    },
+    {
+      "name": "quarantined_pages",
+      "path": "src/commands/doctor/checks/content-quality.ts",
+      "inventory_line": 96,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runQuarantine",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f",
+        "base": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f",
+        "head": "a4e7dd3dda3d66d5226a20a206a6b84ecea568cad0e686c296eed5665c532f1f"
+      }
+    },
+    {
+      "name": "facts_extraction_health",
+      "path": "src/commands/doctor/checks/knowledge-health.ts",
+      "inventory_line": 100,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runFactsExtraction",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "base": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "head": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50"
+      }
+    },
+    {
+      "name": "effective_date_health",
+      "path": "src/commands/doctor/checks/knowledge-health.ts",
+      "inventory_line": 101,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runEffectiveDate",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "base": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "head": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50"
+      }
+    },
+    {
+      "name": "salience_health",
+      "path": "src/commands/doctor/checks/knowledge-health.ts",
+      "inventory_line": 102,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSalience",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "base": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50",
+        "head": "1ad2d9a34d2d94eb8ff594715e2226e654e405c751e62f37d7d1a6e1467f1f50"
+      }
+    },
+    {
+      "name": "queue_health",
+      "path": "src/commands/doctor/checks/queue-assets.ts",
+      "inventory_line": 103,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": false,
+      "entry_identical": true,
+      "run": "runQueueHealth",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "7e54b6faca36069c1cfd3ddbd2019e9b29ce5ffc60e6e634b754b0dabc59ed8c",
+        "base": "7e54b6faca36069c1cfd3ddbd2019e9b29ce5ffc60e6e634b754b0dabc59ed8c",
+        "head": "a297dc43fe4c1343b982197375671635e158a0ccdc72317bf48d0783e39cd39e"
+      }
+    },
+    {
+      "name": "global_maintenance_timeouts",
+      "path": "src/commands/doctor/checks/global-maintenance-timeouts.ts",
+      "inventory_line": 104,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGlobalMaintenanceTimeouts",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "ecd0f533d095a60e3a7eddd4fa06d13c56a776cff6c1e0729273d950c5d7e2b7",
+        "base": "ecd0f533d095a60e3a7eddd4fa06d13c56a776cff6c1e0729273d950c5d7e2b7",
+        "head": "ecd0f533d095a60e3a7eddd4fa06d13c56a776cff6c1e0729273d950c5d7e2b7"
+      }
+    },
+    {
+      "name": "global_maintenance_stalled",
+      "path": "src/commands/doctor/checks/global-maintenance-stalled.ts",
+      "inventory_line": 105,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGlobalMaintenanceStalled",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "b3045a0dcf0fa6a92bd9b2d0337da0ad26a8cf3a95e1bddd49a78e7f10ec30ff",
+        "base": "b3045a0dcf0fa6a92bd9b2d0337da0ad26a8cf3a95e1bddd49a78e7f10ec30ff",
+        "head": "b3045a0dcf0fa6a92bd9b2d0337da0ad26a8cf3a95e1bddd49a78e7f10ec30ff"
+      }
+    },
+    {
+      "name": "transcript_archive_freshness",
+      "path": "src/commands/doctor/checks/transcript-archive.ts",
+      "inventory_line": 107,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTranscriptArchive",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "fb66e0633ccda7dcce0764a14ffda9633f860f432b335f497d6a2fa55e920430",
+        "base": "fb66e0633ccda7dcce0764a14ffda9633f860f432b335f497d6a2fa55e920430",
+        "head": "fb66e0633ccda7dcce0764a14ffda9633f860f432b335f497d6a2fa55e920430"
+      }
+    },
+    {
+      "name": "embed_backfill_stalled",
+      "path": "src/commands/doctor/checks/embed-backfill-stalled.ts",
+      "inventory_line": 108,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runEmbedBackfillStalled",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "915739beb6e38221e182759b54b5c9122cb70a9827d58f7fbfbaf91baa345585",
+        "base": "915739beb6e38221e182759b54b5c9122cb70a9827d58f7fbfbaf91baa345585",
+        "head": "915739beb6e38221e182759b54b5c9122cb70a9827d58f7fbfbaf91baa345585"
+      }
+    },
+    {
+      "name": "connector_account_mismatch",
+      "path": "src/commands/doctor/checks/connector-account-mismatch.ts",
+      "inventory_line": 110,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runConnectorAccountMismatch",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "2964301da1fdd17fd8a46e0f1664df6c0d7dab255672842a89ed95654debe98a",
+        "base": "2964301da1fdd17fd8a46e0f1664df6c0d7dab255672842a89ed95654debe98a",
+        "head": "2964301da1fdd17fd8a46e0f1664df6c0d7dab255672842a89ed95654debe98a"
+      }
+    },
+    {
+      "name": "grant_new_ops_available",
+      "path": "src/commands/doctor/checks/grant-new-ops.ts",
+      "inventory_line": 113,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGrantNewOps",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "9feed08711d1e24849e005f9d8b2bc117ba0691944fbcc8b0dcf3093ed653c71",
+        "base": "9feed08711d1e24849e005f9d8b2bc117ba0691944fbcc8b0dcf3093ed653c71",
+        "head": "9feed08711d1e24849e005f9d8b2bc117ba0691944fbcc8b0dcf3093ed653c71"
+      }
+    },
+    {
+      "name": "image_embedding_coverage",
+      "path": "src/commands/doctor/checks/image-embedding-coverage.ts",
+      "inventory_line": 117,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runImageEmbeddingCoverage",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "33ec5252996eafe258f940d0e11bfe6e31ab53a87e814085c9e9b240233ecf4e",
+        "base": "33ec5252996eafe258f940d0e11bfe6e31ab53a87e814085c9e9b240233ecf4e",
+        "head": "33ec5252996eafe258f940d0e11bfe6e31ab53a87e814085c9e9b240233ecf4e"
+      }
+    },
+    {
+      "name": "sync_freshness",
+      "path": "src/commands/doctor/checks/sync-search.ts",
+      "inventory_line": 118,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSyncFreshness",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "base": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "head": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db"
+      }
+    },
+    {
+      "name": "unlinked_facts",
+      "path": "src/commands/doctor/checks/unlinked-facts.ts",
+      "inventory_line": 132,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runUnlinkedFacts",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "5c7f501e60defb6a7ba311069bddb279010b3cadad9dc5ebffa5ec00fc808bab",
+        "base": "5c7f501e60defb6a7ba311069bddb279010b3cadad9dc5ebffa5ec00fc808bab",
+        "head": "5c7f501e60defb6a7ba311069bddb279010b3cadad9dc5ebffa5ec00fc808bab"
+      }
+    },
+    {
+      "name": "planner_stats_stale",
+      "path": "src/commands/doctor/checks/planner-stats.ts",
+      "inventory_line": 139,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPlannerStats",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "782707362e9e5ffe3f25618f31ec6ff103ebbfd7393a96c23f03f08ad38aad63",
+        "base": "782707362e9e5ffe3f25618f31ec6ff103ebbfd7393a96c23f03f08ad38aad63",
+        "head": "782707362e9e5ffe3f25618f31ec6ff103ebbfd7393a96c23f03f08ad38aad63"
+      }
+    },
+    {
+      "name": "retrieval_feedback_health",
+      "path": "src/commands/doctor/checks/retrieval-feedback.ts",
+      "inventory_line": 140,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRetrievalFeedback",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "fcff46b09f729d7a7b67711e52ae44b7bc0b542ea911ac2709b0a587a892cc86",
+        "base": "fcff46b09f729d7a7b67711e52ae44b7bc0b542ea911ac2709b0a587a892cc86",
+        "head": "fcff46b09f729d7a7b67711e52ae44b7bc0b542ea911ac2709b0a587a892cc86"
+      }
+    },
+    {
+      "name": "transcript_secret_exposure",
+      "path": "src/commands/doctor/checks/transcript-secrets.ts",
+      "inventory_line": 141,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTranscriptSecretExposure",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "54a37807334f869c6569a079b804f6114b1d13a06d8edb3b1fe4845efb6e77df",
+        "base": "54a37807334f869c6569a079b804f6114b1d13a06d8edb3b1fe4845efb6e77df",
+        "head": "54a37807334f869c6569a079b804f6114b1d13a06d8edb3b1fe4845efb6e77df"
+      }
+    },
+    {
+      "name": "revision_backfill",
+      "path": "src/commands/doctor/checks/revision-backfill.ts",
+      "inventory_line": 142,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRevisionBackfill",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "37a781653d51de76b9e0524c58b499e94dd7cfb5e5a9127231850e1e04da4fe5",
+        "base": "37a781653d51de76b9e0524c58b499e94dd7cfb5e5a9127231850e1e04da4fe5",
+        "head": "37a781653d51de76b9e0524c58b499e94dd7cfb5e5a9127231850e1e04da4fe5"
+      }
+    },
+    {
+      "name": "trust_tiers",
+      "path": "src/commands/doctor/checks/trust-tiers.ts",
+      "inventory_line": 144,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTrustTiers",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "d587a3aa67020f8a7097127f50b7e7729e4a8f4c31ccab6b4860613a52e8d830",
+        "base": "d587a3aa67020f8a7097127f50b7e7729e4a8f4c31ccab6b4860613a52e8d830",
+        "head": "d587a3aa67020f8a7097127f50b7e7729e4a8f4c31ccab6b4860613a52e8d830"
+      }
+    },
+    {
+      "name": "provenance_stamp_drift",
+      "path": "src/commands/doctor/checks/provenance-stamp-drift.ts",
+      "inventory_line": 145,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runProvenanceStampDrift",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "e5a5f99bb3427eb124267f0a6cd6d170f84fa113a6c70a02c515897462f9d0cf",
+        "base": "e5a5f99bb3427eb124267f0a6cd6d170f84fa113a6c70a02c515897462f9d0cf",
+        "head": "e5a5f99bb3427eb124267f0a6cd6d170f84fa113a6c70a02c515897462f9d0cf"
+      }
+    },
+    {
+      "name": "trust_scan",
+      "path": "src/commands/doctor/checks/trust-scan.ts",
+      "inventory_line": 146,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTrustScan",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "eed4ce3f5022700b0edf5a98b39e461c1c7f7d52c199830c8fb3df21eb6ee95f",
+        "base": "eed4ce3f5022700b0edf5a98b39e461c1c7f7d52c199830c8fb3df21eb6ee95f",
+        "head": "eed4ce3f5022700b0edf5a98b39e461c1c7f7d52c199830c8fb3df21eb6ee95f"
+      }
+    },
+    {
+      "name": "trust_sources_unclaimed",
+      "path": "src/commands/doctor/checks/trust-sources-unclaimed.ts",
+      "inventory_line": 147,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTrustSourcesUnclaimed",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "d3b3f9917925487b74cbd16a0c060f2b7c0be5edfece3487e069cf65af6383f9",
+        "base": "d3b3f9917925487b74cbd16a0c060f2b7c0be5edfece3487e069cf65af6383f9",
+        "head": "d3b3f9917925487b74cbd16a0c060f2b7c0be5edfece3487e069cf65af6383f9"
+      }
+    },
+    {
+      "name": "trust_release_unpreviewed_fields",
+      "path": "src/commands/doctor/checks/trust-release-unpreviewed.ts",
+      "inventory_line": 148,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runTrustReleaseUnpreviewed",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "ffcce2ec93fb1ac1a08bb3c0b91511b875215496364261306f75bcbbe19e0bf5",
+        "base": "ffcce2ec93fb1ac1a08bb3c0b91511b875215496364261306f75bcbbe19e0bf5",
+        "head": "ffcce2ec93fb1ac1a08bb3c0b91511b875215496364261306f75bcbbe19e0bf5"
+      }
+    },
+    {
+      "name": "write_gate_holds_stranded",
+      "path": "src/commands/doctor/checks/write-gate-holds-stranded.ts",
+      "inventory_line": 150,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runWriteGateHoldsStranded",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0242155834e1638927011a1d8101c328d31f324d90bc58ab5e16d75a09361db5",
+        "base": "0242155834e1638927011a1d8101c328d31f324d90bc58ab5e16d75a09361db5",
+        "head": "0242155834e1638927011a1d8101c328d31f324d90bc58ab5e16d75a09361db5"
+      }
+    },
+    {
+      "name": "core_memory",
+      "path": "src/commands/doctor/checks/core-memory.ts",
+      "inventory_line": 151,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runCoreMemory",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "96431ae0bb9f992a96d729f76624c9e7154ea67cf75c0fe5f08b100bc7e72e98",
+        "base": "96431ae0bb9f992a96d729f76624c9e7154ea67cf75c0fe5f08b100bc7e72e98",
+        "head": "96431ae0bb9f992a96d729f76624c9e7154ea67cf75c0fe5f08b100bc7e72e98"
+      }
+    },
+    {
+      "name": "two_consumers_on_host",
+      "path": "src/commands/doctor/checks/persistence-consumers.ts",
+      "inventory_line": 153,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPersistenceConsumers",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8",
+        "base": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8",
+        "head": "db375beb847fd8b761ebe80faf64895192e45fd2e473ef25eefd7b0a3530f0e8"
+      }
+    },
+    {
+      "name": "runtime_build_skew",
+      "path": "src/commands/doctor/checks/runtime-build-skew.ts",
+      "inventory_line": 155,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRuntimeBuildSkew",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4ae8cef33fa4a325af57de63ac7045e1310c80583b4fd621003f1e24a61eb380",
+        "base": "4ae8cef33fa4a325af57de63ac7045e1310c80583b4fd621003f1e24a61eb380",
+        "head": "4ae8cef33fa4a325af57de63ac7045e1310c80583b4fd621003f1e24a61eb380"
+      }
+    },
+    {
+      "name": "extract_atoms_held_failed",
+      "path": "src/commands/doctor/checks/atom-holds.ts",
+      "inventory_line": 157,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runAtomHeldFailedCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4e9bc7fb63ef961b8d7d1f4f8a36da1fb4071caaaf07259b25bea31da20712c2",
+        "base": "4e9bc7fb63ef961b8d7d1f4f8a36da1fb4071caaaf07259b25bea31da20712c2",
+        "head": "4e9bc7fb63ef961b8d7d1f4f8a36da1fb4071caaaf07259b25bea31da20712c2"
+      }
+    },
+    {
+      "name": "model_batches_stuck",
+      "path": "src/commands/doctor/checks/model-batches.ts",
+      "inventory_line": 158,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runModelBatchesStuckCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "9361a63a26679e57f1b7e99dbfc0cfdc3d141ae5183e09cc013e9180a0f3922c",
+        "base": "9361a63a26679e57f1b7e99dbfc0cfdc3d141ae5183e09cc013e9180a0f3922c",
+        "head": "9361a63a26679e57f1b7e99dbfc0cfdc3d141ae5183e09cc013e9180a0f3922c"
+      }
+    },
+    {
+      "name": "extraction_input_truncated",
+      "path": "src/commands/doctor/checks/extraction-input.ts",
+      "inventory_line": 159,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runExtractionInputTruncatedCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "2615620b6d674bf9a40c7c7f19a95a448de095e4e15c3ca19a9ab69eed4b9224",
+        "base": "2615620b6d674bf9a40c7c7f19a95a448de095e4e15c3ca19a9ab69eed4b9224",
+        "head": "2615620b6d674bf9a40c7c7f19a95a448de095e4e15c3ca19a9ab69eed4b9224"
+      }
+    },
+    {
+      "name": "derivation_unpriced_model",
+      "path": "src/commands/doctor/checks/derivation-pricing.ts",
+      "inventory_line": 160,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDerivationUnpricedModelCheck",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "cd0ae8d19b11b7e8d84f1b1ee8ee76404770e508af2b4f151e78a5d8aa2490ab",
+        "base": "cd0ae8d19b11b7e8d84f1b1ee8ee76404770e508af2b4f151e78a5d8aa2490ab",
+        "head": "cd0ae8d19b11b7e8d84f1b1ee8ee76404770e508af2b4f151e78a5d8aa2490ab"
+      }
+    },
+    {
+      "name": "ghost_pages",
+      "path": "src/commands/doctor/checks/ghost-pages.ts",
+      "inventory_line": 161,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGhostPages",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "7e36de4330b59abb3cdff10f4735b1d8f3b295d3fd437094f2ec460b58574532",
+        "base": "7e36de4330b59abb3cdff10f4735b1d8f3b295d3fd437094f2ec460b58574532",
+        "head": "7e36de4330b59abb3cdff10f4735b1d8f3b295d3fd437094f2ec460b58574532"
+      }
+    },
+    {
+      "name": "origin_twins",
+      "path": "src/commands/doctor/checks/origin-twins.ts",
+      "inventory_line": 162,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOriginTwins",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "358ffd57d42159f951bf617a9616d54523ace118858b0c73327cb3c661e855dc",
+        "base": "358ffd57d42159f951bf617a9616d54523ace118858b0c73327cb3c661e855dc",
+        "head": "358ffd57d42159f951bf617a9616d54523ace118858b0c73327cb3c661e855dc"
+      }
+    },
+    {
+      "name": "slug_path_mismatch",
+      "path": "src/commands/doctor/checks/slug-path-mismatch.ts",
+      "inventory_line": 163,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSlugPathMismatch",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0b6a19507b5ec8f9a3817dacdfe6c082c398664d0d9aa0c3db97af3abea46c44",
+        "base": "0b6a19507b5ec8f9a3817dacdfe6c082c398664d0d9aa0c3db97af3abea46c44",
+        "head": "0b6a19507b5ec8f9a3817dacdfe6c082c398664d0d9aa0c3db97af3abea46c44"
+      }
+    },
+    {
+      "name": "rename_identity_downgrades",
+      "path": "src/commands/doctor/checks/rename-identity-downgrades.ts",
+      "inventory_line": 164,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRenameIdentityDowngrades",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "85fea6d1f703a363dce511745570f87221e342e8e39d0b210b03b1050c3a29b5",
+        "base": "85fea6d1f703a363dce511745570f87221e342e8e39d0b210b03b1050c3a29b5",
+        "head": "85fea6d1f703a363dce511745570f87221e342e8e39d0b210b03b1050c3a29b5"
+      }
+    },
+    {
+      "name": "legacy_slug_spellings",
+      "path": "src/commands/doctor/checks/legacy-slug-spellings.ts",
+      "inventory_line": 165,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runLegacySlugSpellings",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "a872bcbdfa809c10afcf7030b27367f15a7dbfbff16fab5e3f06682efe54aec3",
+        "base": "a872bcbdfa809c10afcf7030b27367f15a7dbfbff16fab5e3f06682efe54aec3",
+        "head": "a872bcbdfa809c10afcf7030b27367f15a7dbfbff16fab5e3f06682efe54aec3"
+      }
+    },
+    {
+      "name": "purge_parked_pages",
+      "path": "src/commands/doctor/checks/purge-parks.ts",
+      "inventory_line": 166,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPurgeParkedPages",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d",
+        "base": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d",
+        "head": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d"
+      }
+    },
+    {
+      "name": "derived_origin_parked",
+      "path": "src/commands/doctor/checks/purge-parks.ts",
+      "inventory_line": 167,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDerivedOriginParked",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d",
+        "base": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d",
+        "head": "4b09bbbdb42663903e81b4784dccd5cea364dfe9a93e3730bad652393700725d"
+      }
+    },
+    {
+      "name": "purge_mirror",
+      "path": "src/commands/doctor/checks/purge-mirror.ts",
+      "inventory_line": 168,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPurgeMirror",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "7c6f7c35e5a24da4f8182e0571e266d39bd9fe874551c1fddf376c8a1002d3b5",
+        "base": "7c6f7c35e5a24da4f8182e0571e266d39bd9fe874551c1fddf376c8a1002d3b5",
+        "head": "7c6f7c35e5a24da4f8182e0571e266d39bd9fe874551c1fddf376c8a1002d3b5"
+      }
+    },
+    {
+      "name": "derivation_purge_sweeps",
+      "path": "src/commands/doctor/checks/derivation-purge-sweeps.ts",
+      "inventory_line": 169,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDerivationPurgeSweeps",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "8ad77b7c3e92365fcf8afe6dba507b588e206b33c437d39350b9631f36795b44",
+        "base": "8ad77b7c3e92365fcf8afe6dba507b588e206b33c437d39350b9631f36795b44",
+        "head": "8ad77b7c3e92365fcf8afe6dba507b588e206b33c437d39350b9631f36795b44"
+      }
+    },
+    {
+      "name": "missing_recorded_files",
+      "path": "src/commands/doctor/checks/missing-recorded-files.ts",
+      "inventory_line": 170,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runMissingRecordedFiles",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "38b0672f62c33cbeebe82c637fd2ce2ad9e995872cbc8254df9ee76187b9ccf4",
+        "base": "38b0672f62c33cbeebe82c637fd2ce2ad9e995872cbc8254df9ee76187b9ccf4",
+        "head": "38b0672f62c33cbeebe82c637fd2ce2ad9e995872cbc8254df9ee76187b9ccf4"
+      }
+    },
+    {
+      "name": "sync_overwritten_db_edits",
+      "path": "src/commands/doctor/checks/overwritten-edits.ts",
+      "inventory_line": 172,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOverwrittenEdits",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "6f7d018aa7643d3e8b94fc369512a281a672b80dde0e8762448b215d4f041bac",
+        "base": "6f7d018aa7643d3e8b94fc369512a281a672b80dde0e8762448b215d4f041bac",
+        "head": "6f7d018aa7643d3e8b94fc369512a281a672b80dde0e8762448b215d4f041bac"
+      }
+    },
+    {
+      "name": "sync_rows_behind_checkpoint",
+      "path": "src/commands/doctor/checks/rows-behind.ts",
+      "inventory_line": 173,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runRowsBehind",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "38b87cfa929c909e696473b16c31327bf3053070fda461b5a6ae5d6e3e1be9e9",
+        "base": "38b87cfa929c909e696473b16c31327bf3053070fda461b5a6ae5d6e3e1be9e9",
+        "head": "38b87cfa929c909e696473b16c31327bf3053070fda461b5a6ae5d6e3e1be9e9"
+      }
+    },
+    {
+      "name": "person_title_duplicates",
+      "path": "src/commands/doctor/checks/entity-duplicates.ts",
+      "inventory_line": 176,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runPersonTitleDuplicates",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "base": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "head": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81"
+      }
+    },
+    {
+      "name": "entity_duplicates",
+      "path": "src/commands/doctor/checks/entity-duplicates.ts",
+      "inventory_line": 177,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runEntityDuplicates",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "base": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "head": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81"
+      }
+    },
+    {
+      "name": "dedupe_auto_links",
+      "path": "src/commands/doctor/checks/entity-duplicates.ts",
+      "inventory_line": 178,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runDedupeAutoLinks",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "base": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81",
+        "head": "d1caa00fe989f73dbd255ddacb985edad8a17db8dccf3672d365e708f0a9df81"
+      }
+    },
+    {
+      "name": "outside_content_fences",
+      "path": "src/commands/doctor/checks/outside-content-fences.ts",
+      "inventory_line": 180,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOutsideContentFences",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "cbbea8b7c14da8842d686291b6688e8902d1f3cc1f477879751c175806b416ae",
+        "base": "cbbea8b7c14da8842d686291b6688e8902d1f3cc1f477879751c175806b416ae",
+        "head": "cbbea8b7c14da8842d686291b6688e8902d1f3cc1f477879751c175806b416ae"
+      }
+    },
+    {
+      "name": "mcp_request_log_retention",
+      "path": "src/commands/doctor/checks/mcp-request-log.ts",
+      "inventory_line": 182,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runMcpRequestLogRetention",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "b42e4bb749effd947ce2c5360a2e9c7d462cc8da2588c7b1fd226a88dd6965db",
+        "base": "b42e4bb749effd947ce2c5360a2e9c7d462cc8da2588c7b1fd226a88dd6965db",
+        "head": "b42e4bb749effd947ce2c5360a2e9c7d462cc8da2588c7b1fd226a88dd6965db"
+      }
+    },
+    {
+      "name": "storage_manifest",
+      "path": "src/commands/doctor/checks/storage-manifest.ts",
+      "inventory_line": 183,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runStorageManifest",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "3f2912a079ea3bad4abbd136ca6b72081720ccdb093aab45d592a99df6d7eee4",
+        "base": "3f2912a079ea3bad4abbd136ca6b72081720ccdb093aab45d592a99df6d7eee4",
+        "head": "3f2912a079ea3bad4abbd136ca6b72081720ccdb093aab45d592a99df6d7eee4"
+      }
+    },
+    {
+      "name": "facts_undated_lines",
+      "path": "src/commands/doctor/checks/facts-pages.ts",
+      "inventory_line": 184,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runFactsPages",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "0e33620aadb1322051ca84e790b6ac997bdb2f9ff59308574af1dc7cf4176463",
+        "base": "0e33620aadb1322051ca84e790b6ac997bdb2f9ff59308574af1dc7cf4176463",
+        "head": "0e33620aadb1322051ca84e790b6ac997bdb2f9ff59308574af1dc7cf4176463"
+      }
+    },
+    {
+      "name": "secret_store",
+      "path": "src/commands/doctor/checks/secret-store.ts",
+      "inventory_line": 185,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSecretStore",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "55984097ae5cb41448168f6f0d6f930a0e327000de7a11b6d7ac59154d545926",
+        "base": "55984097ae5cb41448168f6f0d6f930a0e327000de7a11b6d7ac59154d545926",
+        "head": "55984097ae5cb41448168f6f0d6f930a0e327000de7a11b6d7ac59154d545926"
+      }
+    },
+    {
+      "name": "owner_identity",
+      "path": "src/commands/doctor/checks/owner-identity.ts",
+      "inventory_line": 186,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOwnerIdentity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "bb316dd8f603f0ad4b9d7f1a7f057eee1a860fd42c8106a04fe58b0135965d30",
+        "base": "bb316dd8f603f0ad4b9d7f1a7f057eee1a860fd42c8106a04fe58b0135965d30",
+        "head": "bb316dd8f603f0ad4b9d7f1a7f057eee1a860fd42c8106a04fe58b0135965d30"
+      }
+    },
+    {
+      "name": "fence_integrity",
+      "path": "src/commands/doctor/checks/fence-integrity.ts",
+      "inventory_line": 187,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runFenceIntegrity",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "66cae5d1ba931f9f0fa40914b2859c37b4f5f71dd7ac61e5b614007e2ad9d2d4",
+        "base": "66cae5d1ba931f9f0fa40914b2859c37b4f5f71dd7ac61e5b614007e2ad9d2d4",
+        "head": "66cae5d1ba931f9f0fa40914b2859c37b4f5f71dd7ac61e5b614007e2ad9d2d4"
+      }
+    },
+    {
+      "name": "search_mode",
+      "path": "src/commands/doctor/checks/sync-search.ts",
+      "inventory_line": 188,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runSearchMode",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "base": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "head": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db"
+      }
+    },
+    {
+      "name": "orphaned_private_queue",
+      "path": "src/commands/doctor/checks/sync-search.ts",
+      "inventory_line": 190,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runOrphanedPrivateQueue",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "base": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "head": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db"
+      }
+    },
+    {
+      "name": "graph_signals_coverage",
+      "path": "src/commands/doctor/checks/sync-search.ts",
+      "inventory_line": 192,
+      "old_to_base_file_identical": true,
+      "base_to_head_file_identical": true,
+      "entry_identical": true,
+      "run": "runGraphSignalsCoverage",
+      "entry_declaration_identical": true,
+      "file_hashes": {
+        "old": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "base": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db",
+        "head": "1b72f6bab079683b3cdd29254a01a7f8387383c1c3cad0ebb83a608fe92df8db"
+      }
+    }
+  ],
+  "shared": [
+    {
+      "path": "src/commands/doctor/checks/data-integrity.ts",
+      "changed_top_level_declarations": [
+        "runCrossModal"
+      ],
+      "unchanged_top_level_declarations": [
+        "LISTED_PAGE_LIMIT",
+        "runIntegrity",
+        "integrityEntry",
+        "runJsonbIntegrity",
+        "jsonbIntegrityEntry",
+        "runWhoknows",
+        "whoknowsEntry",
+        "crossModalEntry",
+        "runMarkdownBody",
+        "markdownBodyEntry"
+      ]
+    },
+    {
+      "path": "src/commands/doctor/checks/queue-assets.ts",
+      "changed_top_level_declarations": [
+        "runImageAssets"
+      ],
+      "unchanged_top_level_declarations": [
+        "runQueueHealth",
+        "queueHealthEntry",
+        "runIndexAudit",
+        "indexAuditEntry",
+        "imageAssetsEntry"
+      ]
+    }
+  ]
+}

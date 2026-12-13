@@ -1,0 +1,103 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+15 | const { parityTest } = parityArms(testBackends());
+16 | const ENTITY = 'people/alice-example';
+17 | const scope = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+18 | const slots = [{ source_id: 'default', entity_slug: ENTITY, dimension: 'employer' }];
+19 | const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
+20 |   throw new Error(`world slot read must complete: ${error.message}`, { cause: error });
+                 ^
+error: [rust] world slot read must complete: This brain's engine does not support listSlotRows (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-world-slot-rows.test.ts:20:13)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support listSlotRows (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=listSlotRows (world-only policy not yet ported in this slice) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuseMember (/code/garrytan/gbrain/src/core/rust-engine/store-members/common.ts:42:17)
+      at poolArgs (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:17:22)
+      at <anonymous> (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:79:22)
+      at _runAdmitted (/code/garrytan/gbrain/src/core/rust-engine.ts:540:27)
+(fail) world slot reads keep private and other-source rows hidden for an anonymous caller [172.18ms]
+15 | const { parityTest } = parityArms(testBackends());
+16 | const ENTITY = 'people/alice-example';
+17 | const scope = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+18 | const slots = [{ source_id: 'default', entity_slug: ENTITY, dimension: 'employer' }];
+19 | const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
+20 |   throw new Error(`world slot read must complete: ${error.message}`, { cause: error });
+                 ^
+error: [rust] world slot read must complete: This brain's engine does not support listSlotRows (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-world-slot-rows.test.ts:20:13)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support listSlotRows (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=listSlotRows (world-only policy not yet ported in this slice) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuseMember (/code/garrytan/gbrain/src/core/rust-engine/store-members/common.ts:42:17)
+      at poolArgs (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:17:22)
+      at <anonymous> (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:79:22)
+      at _runAdmitted (/code/garrytan/gbrain/src/core/rust-engine.ts:540:27)
+(fail) anonymous remote recall returns the same readable claim as CLI recall [228.82ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [2.67s]

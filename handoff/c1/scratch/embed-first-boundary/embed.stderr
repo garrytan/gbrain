@@ -1,0 +1,17 @@
+[consent] embed: cost cap $0.25 (the $0.00 estimate x1.5). Set your own with --max-usd <usd>.
+[AGENT]
+why: [migrations_pending] 1 upgrade migration(s) have not finished on this brain yet (0.11.0); the command ran, and gbrain apply-migrations --yes --no-autopilot-install finishes the upgrade.
+actor: agent
+next: run: gbrain apply-migrations --yes --no-autopilot-install
+[/AGENT]
+TRACE_RAW 1 executeRaw /var/tmp/c1/embed-first-boundary/embed-raw-001.sql
+Error: RAW_CALL
+    at value (/var/tmp/c1/embed-first-boundary/trace-raw.ts:18:120)
+    at countArchivedEmbeddingWork (/code/garrytan/gbrain/src/core/embedding-readiness.ts:14:30)
+    at async <anonymous> (/code/garrytan/gbrain/src/commands/embed.ts:1722:27)
+    at async embedAllStale (/code/garrytan/gbrain/src/commands/embed.ts:1728:9)
+    at async embedAll (/code/garrytan/gbrain/src/commands/embed.ts:1340:18)
+    at async withChunkStatisticsRefresh (/code/garrytan/gbrain/src/core/search/projection-statistics.ts:170:21)
+    at async <anonymous> (/code/garrytan/gbrain/src/commands/embed.ts:741:15)
+Error [engine_capability_missing]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.

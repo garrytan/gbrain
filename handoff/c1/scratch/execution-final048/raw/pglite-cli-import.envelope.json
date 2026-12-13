@@ -1,0 +1,1 @@
+{"argv": "import /var/tmp/c1/execution-final048/inputs/pages --fresh --allow-noncanonical-root --json ", "engine": "pglite", "exit_code": "0", "stderr": "/var/tmp/c1/execution-final048/raw/pglite-cli-import.stderr", "stdout": "/var/tmp/c1/execution-final048/raw/pglite-cli-import.stdout", "transport": "actual-cli-process", "verb": "import"}

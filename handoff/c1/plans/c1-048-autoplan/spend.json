@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "cap_usd": 20,
+  "spent_usd": 0,
+  "reserved": [],
+  "settled": [
+    {
+      "attempt": "c1-048-autoplan-agtpob-20261213100425-a1",
+      "usd": "unknown",
+      "reserved_usd": 5,
+      "at": "2026-12-13T10:06:29.350Z",
+      "label": "eng/native"
+    }
+  ],
+  "released": []
+}

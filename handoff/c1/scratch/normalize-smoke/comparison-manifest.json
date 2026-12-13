@@ -1,0 +1,15 @@
+{
+  "policy": "Raw bytes are authoritative. Normalized equality excludes only fields listed per artifact; time, IDs, paths and local ports never count as byte identity.",
+  "artifacts": [
+    {
+      "file": "sample.json",
+      "raw_sha256": "b2ff570c5b261555445b077f620d3f6992a2bc2e777fa44c268cfc6c0dd1dd8f",
+      "normalized_sha256": "101bb2b6c9b245cf8d26885084ef74df15fa21e4fa7da1853d9fd0877ebdc920",
+      "masked": [
+        "uuid/request id/brain id",
+        "ISO instant",
+        "local embedding port"
+      ]
+    }
+  ]
+}
