@@ -81,6 +81,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-verify-probe-facts.test.ts
+test/c1-carry-fresh-rust-setup.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -208,6 +209,7 @@ test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
 test/engine-parity/c1-carry-scoped-link-hint.test.ts
+test/engine-parity/c1-carry-setup-migration.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts
 test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-timeline-bytes.test.ts
