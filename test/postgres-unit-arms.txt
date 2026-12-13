@@ -207,6 +207,7 @@ test/engine-parity/c1-carry-readiness-probes.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
+test/engine-parity/c1-carry-scoped-link-hint.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts
 test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-timeline-bytes.test.ts
