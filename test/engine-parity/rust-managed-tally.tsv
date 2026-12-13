@@ -656,7 +656,7 @@ test/engine-parity/timeline-add.test.ts	6	0
 test/engine-parity/timeline-date-aborts-transaction.test.ts	4	0
 test/engine-parity/timeline-extreme-values.test.ts	2	0
 test/engine-parity/timeline-held-rows.test.ts	2	0
-test/engine-parity/timeline-int4-ids.test.ts	1	0
+test/engine-parity/timeline-int4-ids.test.ts	2	0
 test/engine-parity/timeline-number-kind-text.test.ts	1	0
 test/engine-parity/timeline-reads.test.ts	4	0
 test/engine-parity/timeline.test.ts	43	0
