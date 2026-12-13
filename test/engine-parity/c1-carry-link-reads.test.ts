@@ -6,7 +6,8 @@
  *  - Contract: get_links and get_backlinks answer the same rows on every arm, with their default flags, `status`,
  *    `as_of`, `link_type`, `limit` and `cursor` paging and the local `all` listing. Each read is a keyset page
  *    (LinkReadPage, link-validity.ts) in link id order, with the stored context cut at LINK_READ_CONTEXT_MAX_CHARS, and
- *    a second counting page reports how many relationships the temporal policy hid (none here). An MCP caller reads only
+ *    a second counting page reports how many relationships the temporal policy hid (none here). Each backlink row
+ *    carries its referring page's trimmed frontmatter `status` as `page_status`. An MCP caller reads only
  *    world contexts (eligibility/fence-overlay.ts worldLinkContexts): a body-excerpt link keeps its context only while
  *    its origin page shows that text, and a link from any other source keeps it. A counting page answers one row that
  *    carries only `link_total`, with no relationship columns, as engine-sql/links.ts `finishTemporal` returns it.
@@ -18,7 +19,9 @@
  *  - Regression: the Rust store member refused every keyset page ("getLinks (option page)"), so each get_links and
  *    get_backlinks call on a Rust brain refused, default flags included. With the page served, MCP reads on Rust lost
  *    every context: the world-context check reads two members the shell refused (readLinkContextMatches,
- *    readLinkContextOriginPages), and its fail-closed catch blanks every context when a read throws.
+ *    readLinkContextOriginPages), and its fail-closed catch blanks every context when a read throws. Each get_backlinks
+ *    row's page_status (the referring page's frontmatter `status`, backlinks-paged.ts withLinkPageStatus) read through
+ *    `executeRaw` under a catch, so a Rust brain dropped every page_status without a word.
  *  - Why existing coverage misses it: test/link-hidden-count-7075.test.ts and test/link-temporal-reads.test.ts run on
  *    PGLite only, and test/link-context-world-rows-2957.test.ts reads the context members on the SQL engines only.
  *  - Seam: none. Real engines, the operations through the CLI context (src/cli/main.ts makeContext) and the MCP
@@ -72,12 +75,12 @@ const LONG = 'amberline '.repeat(210).trim();
 const CUT = `${LONG.slice(0, LINK_READ_CONTEXT_MAX_CHARS - 1)}…`;
 
 async function fixture(engine: BrainEngine): Promise<void> {
-  const put = (slug: string, type: string, body: string) =>
-    engine.putPage(slug, { type: type as never, title: slug, compiled_truth: body, timeline: '' });
+  const put = (slug: string, type: string, body: string, frontmatter?: Record<string, unknown>) =>
+    engine.putPage(slug, { type: type as never, title: slug, compiled_truth: body, timeline: '', ...(frontmatter ? { frontmatter } : {}) });
   await put('people/alice-example', 'person', 'Alice works with Bob at widget-co.');
   await put('people/bob-example', 'person', 'Bob.');
   await put('companies/widget-co', 'company', 'Widget co.');
-  await put('notes/amberline', 'note', 'Amberline notes cite Bob.');
+  await put('notes/amberline', 'note', 'Amberline notes cite Bob.', { status: '  draft  ' });
   await engine.addLink('people/alice-example', 'people/bob-example', LONG, 'knows', 'manual');
   await engine.addLink('people/alice-example', 'companies/widget-co', 'Alice works with Bob', 'works_at', 'markdown');
   await engine.addLink('people/alice-example', 'notes/amberline', 'text no body shows', 'mentions', 'markdown');
@@ -163,6 +166,15 @@ describe('C1 carry: get_links and get_backlinks through the CLI and MCP', () => 
       'notes/amberline->people/bob-example:mentions',
       'companies/widget-co->people/bob-example:invested_in',
     ]);
+    // Each backlink row carries its referring page's frontmatter status (trimmed) as page_status; only the note has one.
+    const statuses = (rows: unknown) => Object.fromEntries((rows as Array<Record<string, unknown>>).map(r => [`${r.from_slug}->${r.to_slug}`, r.page_status ?? null]));
+    const noteOnly = {
+      'people/alice-example->people/bob-example': null,
+      'notes/amberline->people/bob-example': 'draft',
+      'companies/widget-co->people/bob-example': null,
+    };
+    expect(statuses(answers.cliBacklinks)).toEqual(noteOnly);
+    expect(statuses(answers.mcpBacklinks.rows)).toEqual(noteOnly);
     expect(contexts(answers.cliLinks)).toEqual({
       'people/alice-example->people/bob-example': CUT,
       'people/alice-example->companies/widget-co': 'Alice works with Bob',
