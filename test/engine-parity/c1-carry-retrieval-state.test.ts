@@ -17,11 +17,14 @@ parityTest('mention coverage reads typed source status without losing pending pa
   expect((await strict(() => readMentionCoverage(engine, ['default']))).state).toBe('disabled');
   return coverage;
 });
-parityTest('buffered access reads persist and retention pruning uses typed members', { methods: [] }, async engine => {
+parityTest('buffered access reads persist and retention pruning uses typed members', { methods: ['insertAccessReadLogRows', 'pruneAccessReadLogRows'] }, async engine => {
   __resetAccessReadLogForTests();
   try {
     recordAccessRead(engine, { member: 'alice-example', audience: null, operation: 'search', transport: 'stdio', result_code: 'ok', page_ids: [] });
     await flushAccessReadLog();
+    // Typed empty insert and repeated retention preserve the buffered caller's successful result on every arm.
+    await strict(() => engine.insertAccessReadLogRows([]));
+    await strict(() => engine.pruneAccessReadLogRows(365, 1));
     expect(droppedAccessReads()).toBe(0);
     await strict(() => pruneAccessReadLog(engine, 365, 1));
     return { dropped: droppedAccessReads() };

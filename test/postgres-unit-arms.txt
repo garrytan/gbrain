@@ -211,6 +211,7 @@ test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
 test/engine-parity/c1-carry-retrieval-state.test.ts
 test/engine-parity/c1-carry-revision-tokens.test.ts
+test/engine-parity/c1-carry-saved-facts.test.ts
 test/engine-parity/c1-carry-scoped-link-hint.test.ts
 test/engine-parity/c1-carry-setup-migration.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts

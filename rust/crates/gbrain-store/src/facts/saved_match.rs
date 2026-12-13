@@ -21,7 +21,7 @@
 //! 1-based indexes of the terms a row matches, `need` is
 //! `LEAST(4, GREATEST(LEAST(2, n), ceil(n * 0.75)))` over the `n` kept terms, and a row is kept
 //! when it matches `need` terms, or `LEAST(2, need)` when it carries the correction cue. Rows rank
-//! in two pools (cue rows below `need`, and the rest) by match count, then `valid_from` and `id`
+//! in two pools (cue rows below `need`, and the rest) by match count, then `COALESCE(valid_from, created_at)` and `id`
 //! descending; each pool keeps its first 200. The result is ordered the same way.
 //!
 //! The cue is `f.fact ~* CORRECTION_CUE` when `supersede` is on. The store implements the one cue
@@ -238,12 +238,7 @@ impl Store {
             b.matched
                 .len()
                 .cmp(&a.matched.len())
-                .then_with(|| match (a.row.valid_from(), b.row.valid_from()) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                    (Some(a), Some(b)) => b.cmp(&a),
-                })
+                .then_with(|| b.row.at_us().cmp(&a.row.at_us()))
                 .then(b.row.id.cmp(&a.row.id))
         };
         found.sort_by(order);
@@ -384,7 +379,7 @@ fn row_json(
         "kind": row.kind,
         "valid_from": row.valid_from().map(timestamptz_text),
         "source": row.source,
-        "at": row.valid_from().map(iso),
+        "at": iso(row.at_us()),
         "dimension": row.dimension,
         "source_id": row.source_id,
         "visibility": row.visibility,
