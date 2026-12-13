@@ -306,3 +306,40 @@ fn part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text() {
     let exact = Exact::with_text(crate::jsonb::order_map(value), raw);
     assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
 }
+
+/// `kept()` is Some, and carries the reserved RawValue key as data, when a frontmatter beside the
+/// key holds a number Postgres spells with digits serde would drop (`1.50`). The expected text
+/// is `SELECT '<raw>'::jsonb::text` on PostgreSQL 16. Test only: the routing code is frozen.
+#[test]
+fn part8_reserved_key_beside_lost_digits_keeps_text_directly() {
+    for (value, raw, pg) in [
+        (
+            json!({"data": {"$serde_json::private::RawValue": "0"}, "price": 1.5}),
+            r#"{"data":{"$serde_json::private::RawValue":"0"},"price":1.50}"#,
+            r#"{"data": {"$serde_json::private::RawValue": "0"}, "price": 1.50}"#,
+        ),
+        (
+            json!({"$serde_json::private::RawValue": "0", "price": 1.5}),
+            r#"{"$serde_json::private::RawValue":"0","price":1.50}"#,
+            r#"{"price": 1.50, "$serde_json::private::RawValue": "0"}"#,
+        ),
+        (
+            json!({"$serde_json::private::RawValue": {"price": 1.5}}),
+            r#"{"$serde_json::private::RawValue":{"price":1.50}}"#,
+            r#"{"$serde_json::private::RawValue": {"price": 1.50}}"#,
+        ),
+    ] {
+        let Value::Object(map) = value else {
+            unreachable!()
+        };
+        let exact = Exact::with_text(crate::jsonb::order_map(map), raw);
+        let kept = exact.kept();
+        assert!(kept.is_some(), "kept is None for {raw}");
+        assert_eq!(
+            kept.map(|k| k.text()).as_deref(),
+            Some(pg),
+            "kept text for {raw}"
+        );
+        assert_eq!(exact.pg_text(), pg, "pg_text for {raw}");
+    }
+}
