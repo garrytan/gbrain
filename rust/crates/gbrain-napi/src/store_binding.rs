@@ -18,7 +18,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::binding::{Pool, spawn};
 use crate::error::TaskError;
@@ -98,6 +98,17 @@ pub(crate) fn arg<T: DeserializeOwned + Default>(
 /// Like `arg`, for an argument that must be given.
 pub(crate) fn required<T: DeserializeOwned>(value: Value, what: &str) -> Result<T, StoreError> {
     serde_json::from_value(value).map_err(|e| StoreError::invalid(format!("{what}: {e}")))
+}
+
+/// A JSON object argument, taken as napi built it. Not decoded again: serde_json's generic Value
+/// visitor would read a nested `$serde_json::private::RawValue` key as its raw-value transport.
+pub(crate) fn required_object(value: Value, what: &str) -> Result<Map<String, Value>, StoreError> {
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(StoreError::invalid(format!(
+            "{what}: expected a JSON object"
+        ))),
+    }
 }
 
 /// Options for `Brain#open`.

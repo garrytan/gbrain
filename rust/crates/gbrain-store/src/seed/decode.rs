@@ -103,8 +103,9 @@ impl<'a> Row<'a> {
         })
     }
 
+    /// A `jsonb` or `json` read with the plain reader: every object key is data (`jsonb::plain`).
     pub fn json(&self, col: &str) -> Result<Option<Value>> {
-        self.parse(col, |t| serde_json::from_str(t).ok())
+        self.parse(col, |t| crate::jsonb::plain::from_slice(t.as_bytes()).ok())
     }
 
     /// A `jsonb` with Postgres's text kept beside the value when f64 would change its digits

@@ -12,7 +12,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
-use crate::store_binding::{Brain, arg, required};
+use crate::store_binding::{Brain, arg, required, required_object};
 
 #[napi]
 impl Brain {
@@ -51,7 +51,7 @@ impl Brain {
         patch: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.update_source_config(&id, &required(patch, "updateSourceConfig patch")?)
+            s.update_source_config(&id, &required_object(patch, "updateSourceConfig patch")?)
         })
     }
 

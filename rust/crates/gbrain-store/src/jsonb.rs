@@ -162,7 +162,66 @@ pub(crate) fn number_text(n: &serde_json::Number) -> String {
     if f == 0.0 {
         "0".to_string()
     } else {
-        format!("{f}")
+        even_tie(f, format!("{f}"))
+    }
+}
+
+/// `shortest` (Rust's shortest round-trip digits of `f`), with JavaScript's choice where two texts
+/// of that length are equally near `f`. Rust rounds that tie up; ECMAScript `Number::toString`
+/// takes the even last digit, and a JavaScript caller's number reaches Postgres as that text
+/// (`100000000000000.12`, not `.13`: the double is `100000000000000.125` exactly).
+fn even_tie(f: f64, shortest: String) -> String {
+    let Some((_, fraction)) = shortest.split_once('.') else {
+        return shortest;
+    };
+    let digits = fraction.len();
+    // f is m * 2^e exactly; with m odd and e < 0 its decimal text has exactly -e fraction digits.
+    let bits = f.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i64;
+    let fraction_bits = bits & ((1 << 52) - 1);
+    let (m, e) = if biased == 0 {
+        (fraction_bits, -1074)
+    } else {
+        (fraction_bits | (1 << 52), biased - 1075)
+    };
+    let e = e + i64::from(m.trailing_zeros());
+    // A tie: f has one more fraction digit than `shortest`, so it lies halfway between two texts.
+    if usize::try_from(-e).ok() != Some(digits + 1) {
+        return shortest;
+    }
+    let sign = if f < 0.0 { "-" } else { "" };
+    let exact = format!("{:.*}", digits + 1, f.abs());
+    let lower = &exact[..exact.len() - 1];
+    let mut upper = lower.as_bytes().to_vec();
+    let mut carry = true;
+    for d in upper.iter_mut().rev().filter(|d| **d != b'.') {
+        if *d == b'9' {
+            *d = b'0';
+        } else {
+            *d += 1;
+            carry = false;
+            break;
+        }
+    }
+    if carry {
+        upper.insert(0, b'1');
+    }
+    let upper = String::from_utf8(upper).unwrap_or_default();
+    let (lower, upper) = (format!("{sign}{lower}"), format!("{sign}{upper}"));
+    let other = match shortest {
+        ref s if *s == upper => lower,
+        ref s if *s == lower => upper,
+        _ => return shortest,
+    };
+    let even = |t: &str| {
+        t.bytes()
+            .last()
+            .is_some_and(|d| (d - b'0').is_multiple_of(2))
+    };
+    if even(&other) && other.parse::<f64>() == Ok(f) {
+        other
+    } else {
+        shortest
     }
 }
 
@@ -251,5 +310,37 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read["page"]["frontmatter"].to_string(), want);
+    }
+
+    #[test]
+    fn a_tie_between_two_shortest_texts_takes_the_even_digit_as_javascript_does() {
+        // The doubles are exactly ...0.125 and ...0.375: Rust's Display prints .13 and .38.
+        for (input, want) in [
+            ("100000000000000.12", "100000000000000.12"),
+            ("-100000000000000.12", "-100000000000000.12"),
+            ("100000000000000.38", "100000000000000.38"),
+            ("0.5", "0.5"),
+            ("1.5", "1.5"),
+            ("0.1", "0.1"),
+            ("100000000000000.13", "100000000000000.12"),
+        ] {
+            let n: serde_json::Number = serde_json::from_str(input).unwrap();
+            assert_eq!(number_text(&n), want, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_page_input_keeps_a_reserved_key_holding_an_object() {
+        let input: crate::pages::PageInput = serde_json::from_value(json!({
+            "type": "note", "title": "t", "compiled_truth": "x",
+            "frontmatter": {"zz": 1, "data": {"$serde_json::private::RawValue": {"inner": 1}}}
+        }))
+        .unwrap();
+        let frontmatter = input.frontmatter.unwrap();
+        // The caller's key order is kept: content_hash reads it.
+        assert_eq!(
+            serde_json::to_string(&frontmatter).unwrap(),
+            r#"{"zz":1,"data":{"$serde_json::private::RawValue":{"inner":1}}}"#
+        );
     }
 }

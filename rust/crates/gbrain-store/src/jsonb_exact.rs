@@ -19,10 +19,8 @@
 
 use crate::cli_reads::pg_jsonb::{self, Jsonb};
 use crate::cli_reads::pg_text::{jsonb_text, number_text};
-use serde::de::{DeserializeOwned, Error as _};
-use serde::ser::Error as _;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 use std::ops::{Deref, DerefMut};
 
@@ -222,7 +220,7 @@ impl<T: JsonbColumn> Exact<T> {
     /// The value of a column's Postgres text (`column::text`), keeping the text when the parsed
     /// value would print other digits. None for text that is not JSON of this type.
     pub(crate) fn from_pg_text(text: &str) -> Option<Self> {
-        let value = serde_json::from_str::<T>(text).ok()?.ordered();
+        let value = T::from_plain_text(text)?.ordered();
         Some(Self::with_text(value, text))
     }
 
@@ -420,24 +418,17 @@ fn same_jsonb<T: JsonbColumn>(
 }
 
 impl<T: JsonbColumn> Serialize for Exact<T> {
-    /// The value, or, while it holds a kept number, its jsonb text with the kept digits.
+    /// The value, or, while it holds a kept number, its jsonb text with the kept digits
+    /// (`jsonb::plain::ser_exact`).
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self.kept() {
-            Some(kept) => RawValue::from_string(kept.text())
-                .map_err(S::Error::custom)?
-                .serialize(s),
-            None => self.value.serialize(s),
-        }
+        crate::jsonb::plain::ser_exact(self, s)
     }
 }
 
 impl<'de, T: JsonbColumn> Deserialize<'de> for Exact<T> {
+    /// Every object key is data, `$serde_json::private::RawValue` included (`jsonb::plain::de_exact`).
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = Box::<RawValue>::deserialize(d)?;
-        let value = serde_json::from_str::<T>(raw.get())
-            .map_err(D::Error::custom)?
-            .ordered();
-        Ok(Self::with_text(value, raw.get()))
+        crate::jsonb::plain::de_exact(d)
     }
 }
 

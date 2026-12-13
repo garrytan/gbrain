@@ -138,10 +138,6 @@ pub(crate) struct PageRecord {
     pub compiled_truth: PageText,
     pub timeline: PageText,
     /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
-    #[serde(
-        deserialize_with = "crate::jsonb::plain::de_page_frontmatter",
-        serialize_with = "crate::jsonb::plain::ser_page_frontmatter"
-    )]
     pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     pub content_hash: Option<String>,
@@ -189,7 +185,7 @@ pub(crate) struct PageRecord {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::jsonb::de_opt_value"
+        deserialize_with = "crate::jsonb::plain::de_opt_value"
     )]
     pub write_origin: Option<Value>,
     /// When the page last lost version history (`pages.version_history_gap_at`): a version prune
@@ -279,6 +275,8 @@ pub struct PageInput {
     pub title: String,
     pub compiled_truth: String,
     pub timeline: Option<String>,
+    /// Plain keys (`$serde_json::private::RawValue` is data), in the caller's order.
+    #[serde(deserialize_with = "crate::jsonb::plain::de_opt_object")]
     pub frontmatter: Option<Map<String, Value>>,
     pub tags: Option<Vec<String>>,
     pub content_hash: Option<String>,
@@ -496,7 +494,7 @@ pub(crate) struct VersionRecord {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::jsonb::de_opt_value"
+        deserialize_with = "crate::jsonb::plain::de_opt_value"
     )]
     pub write_origin: Option<Value>,
     /// The reason given for the write that replaced the snapshot (`page_versions.change_reason`),

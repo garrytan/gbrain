@@ -1,4 +1,5 @@
-//! Plain JSON decoding for the page-body boundary and its stored records. In this format every
+//! Plain JSON decoding for the page-body boundary, its stored records and every `jsonb_exact::Exact`
+//! column (stored, seeded or incoming). In this format every
 //! object key is data, including `$serde_json::private::RawValue`; serde_json's generic Value
 //! visitor instead interprets that key as its private raw-value transport when raw_value is on.
 //!
@@ -72,20 +73,12 @@ pub(crate) fn de_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Erro
     Plain::deserialize(d).map(|v| super::order(v.0))
 }
 
-/// Plain object column, including nested values, in jsonb key order.
-pub(crate) fn de_map<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
-    match Plain::deserialize(d)?.0 {
-        Value::Object(map) => Ok(super::order_map(map)),
-        _ => Err(serde::de::Error::custom("expected a plain JSON object")),
-    }
-}
-
-/// Stored page frontmatter: retain Exact's raw numeric digits, but decode keys as plain data.
-/// The page record is shared by segmented and inline reads; this field is the necessary stored
-/// read dependency of SegmentedPageMeta.frontmatter, not a global Exact decoder change.
-pub(crate) fn de_page_frontmatter<'de, D: Deserializer<'de>>(
+/// A jsonb column held as [`Exact`](crate::jsonb_exact::Exact), as its own `Deserialize` reads it:
+/// the buffered text read with the plain visitor, and that text kept beside the value when the
+/// value lost digits. Every stored or incoming record with such a column reads it here.
+pub(crate) fn de_exact<'de, D: Deserializer<'de>, T: crate::jsonb_exact::JsonbColumn>(
     d: D,
-) -> Result<crate::jsonb_exact::Exact<Map<String, Value>>, D::Error> {
+) -> Result<crate::jsonb_exact::Exact<T>, D::Error> {
     // Capture the buffered text without RawValue::from_string's private-token validation:
     // that validation rejects a literal user key even though the document is valid JSON.
     struct RawText;
@@ -103,43 +96,25 @@ pub(crate) fn de_page_frontmatter<'de, D: Deserializer<'de>>(
         }
     }
     let raw = d.deserialize_newtype_struct("$serde_json::private::RawValue", RawText)?;
-    let mut decoder = serde_json::Deserializer::from_str(&raw);
-    let map = de_map(&mut decoder).map_err(serde::de::Error::custom)?;
-    decoder.end().map_err(serde::de::Error::custom)?;
-    Ok(crate::jsonb_exact::Exact::with_text(map, &raw))
+    let value = T::from_plain_text(&raw)
+        .ok_or_else(|| serde::de::Error::custom("a jsonb column is not JSON of its type"))?;
+    Ok(crate::jsonb_exact::Exact::with_text(value.ordered(), &raw))
 }
 
-/// Keep Exact's numeric text using serde's raw-text serialization protocol. Validate with
-/// the plain visitor first: RawValue::from_string rejects a user's literal reserved key.
-/// No unchecked RawValue or dependency changes are needed.
-pub(crate) fn ser_page_frontmatter<S: serde::Serializer>(
-    value: &crate::jsonb_exact::Exact<Map<String, Value>>,
+/// An [`Exact`](crate::jsonb_exact::Exact) column, as its own `Serialize` writes it: the value, or,
+/// while it keeps Postgres digits, that jsonb text through serde's raw-text protocol. The text is
+/// checked with the plain visitor first: RawValue::from_string rejects a user's literal reserved
+/// key. No unchecked RawValue or dependency changes are needed.
+pub(crate) fn ser_exact<S: serde::Serializer, T: crate::jsonb_exact::JsonbColumn>(
+    value: &crate::jsonb_exact::Exact<T>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
-    use serde::Serialize;
     use serde::ser::SerializeStruct;
-    // Without kept SQL digits, serialize the Value map directly: every key is plain data.
     let Some(kept) = value.kept() else {
-        return value.serialize(s);
+        return (**value).serialize(s);
     };
-    fn has_reserved_key(value: &Value) -> bool {
-        match value {
-            Value::Object(map) => map.iter().any(|(key, value)| {
-                key == "$serde_json::private::RawValue" || has_reserved_key(value)
-            }),
-            Value::Array(values) => values.iter().any(has_reserved_key),
-            _ => false,
-        }
-    }
-    if !value.values().any(has_reserved_key)
-        && !value.contains_key("$serde_json::private::RawValue")
-    {
-        return value.serialize(s);
-    }
     let text = kept.text();
-    let mut decoder = serde_json::Deserializer::from_str(&text);
-    de_map(&mut decoder).map_err(serde::ser::Error::custom)?;
-    decoder.end().map_err(serde::ser::Error::custom)?;
+    from_slice(text.as_bytes()).map_err(serde::ser::Error::custom)?;
     let mut raw = s.serialize_struct("$serde_json::private::RawValue", 1)?;
     raw.serialize_field("$serde_json::private::RawValue", &text)?;
     raw.end()
@@ -154,9 +129,17 @@ pub(crate) fn de_opt_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Val
 pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Map<String, Value>>, D::Error> {
+    de_opt_object(d).map(|map| map.map(super::order_map))
+}
+
+/// Optional plain JSON object in the caller's key order: an input whose key order a caller
+/// still reads (`PageInput.frontmatter` feeds `content_hash`).
+pub(crate) fn de_opt_object<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Map<String, Value>>, D::Error> {
     match Option::<Plain>::deserialize(d)? {
         None => Ok(None),
-        Some(Plain(Value::Object(map))) => Ok(Some(super::order_map(map))),
+        Some(Plain(Value::Object(map))) => Ok(Some(map)),
         Some(_) => Err(serde::de::Error::custom("expected a plain JSON object")),
     }
 }
@@ -172,13 +155,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn page_frontmatter_keeps_plain_keys_and_exact_numeric_digits() {
+    fn an_exact_column_keeps_plain_keys_and_exact_numeric_digits() {
         #[derive(Deserialize, serde::Serialize)]
         struct Row {
-            #[serde(
-                deserialize_with = "de_page_frontmatter",
-                serialize_with = "ser_page_frontmatter"
-            )]
             frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
         }
         let row: Row = serde_json::from_str(r#"{"frontmatter":{"price":1.50,"big":98765432109876543210,"data":{"$serde_json::private::RawValue":"0"}}}"#).unwrap();
@@ -197,6 +176,46 @@ mod tests {
             row.frontmatter.field_text("big").as_deref(),
             Some("98765432109876543210")
         );
+    }
+
+    #[test]
+    fn an_exact_column_with_a_first_reserved_key_round_trips_from_text_and_from_a_value() {
+        #[derive(Deserialize, serde::Serialize)]
+        struct Row {
+            column: crate::jsonb_exact::Exact<Map<String, Value>>,
+        }
+        let long = "a-key-that-is-longer-than-the-reserved-name";
+        // Without kept digits, and with kept digits (`1.50`), the reserved key first in jsonb order.
+        for text in [
+            format!(
+                r#"{{"$serde_json::private::RawValue":"hello","{long}":{{"$serde_json::private::RawValue":"0"}}}}"#
+            ),
+            format!(
+                r#"{{"$serde_json::private::RawValue":{{"$serde_json::private::RawValue":1}},"{long}":1.50}}"#
+            ),
+        ] {
+            let seeded =
+                crate::jsonb_exact::Exact::<Map<String, Value>>::from_pg_text(&text).unwrap();
+            let want = super::super::order_map(
+                from_slice(text.as_bytes())
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            assert_eq!(*seeded, want);
+            let stored = serde_json::to_vec(&Row { column: seeded }).unwrap();
+            let row: Row = serde_json::from_slice(&stored).unwrap();
+            assert_eq!(*row.column, want);
+            assert_eq!(
+                row.column.pg_text(),
+                crate::jsonb_exact::Exact::<Map<String, Value>>::from_pg_text(&text)
+                    .unwrap()
+                    .pg_text()
+            );
+            let from_value: Row = serde_json::from_value(from_slice(&stored).unwrap()).unwrap();
+            assert_eq!(*from_value.column, want);
+        }
     }
 
     #[test]
