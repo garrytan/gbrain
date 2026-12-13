@@ -443,7 +443,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "f2d02c159e5bd9262af86bdc7e0394c8c7caba5dab264928effb7b3274c3b211"],
 
-  ["store-members/vectors.ts", "36533521926c62b91804484de12bbdf7041c6b2f925e40c9b61607a3f739e1b8"],
+  ["store-members/vectors.ts", "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131"],
 
   ["store-members/versions.ts", "3810e7bb5a76d538e74936e146dc56e3fb8346c28e6bc951a94d19957da8ce26"],
 

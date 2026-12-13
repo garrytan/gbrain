@@ -1059,7 +1059,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	23	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	24	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	3	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	2	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1124,7 +1124,7 @@ listPurgeMatchCandidates	purge_plan_reads_direct	yes	1	no	yes	yes	serves
 listRequestsCarryingClaim	purge_plan_reads_direct	yes	2	no	yes	yes	serves
 writerReleaseStore	writer_release_direct	yes	11	no	yes	yes	serves
 groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
-listWriteRequestsByRequestIds	journal_group_direct	yes	4	no	yes	yes	serves
+listWriteRequestsByRequestIds	journal_group_direct	yes	6	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
 persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
@@ -1423,7 +1423,7 @@ getPage	pages	yes	123	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	562	yes	yes	yes	serves
+putPage	pages	yes	564	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1471,7 +1471,7 @@ searchKeyword	search	yes	52	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	17	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
-searchVector	search	yes	20	yes	yes	yes	serves
+searchVector	search	yes	22	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	14	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	3	no	yes	yes	serves
@@ -1486,7 +1486,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	35	yes	yes	yes	serves
-sealChunks	chunks	yes	70	no	yes	yes	serves
+sealChunks	chunks	yes	72	no	yes	yes	serves
 getChunks	chunks	yes	45	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
