@@ -153,9 +153,9 @@ fn plain_decimal(text: &str) -> String {
     let (sign, rest) = text
         .strip_prefix('-')
         .map_or(("", text), |rest| ("-", rest));
-    let (mantissa, exponent) = rest.split_once(['e', 'E']).map_or((rest, 0_i64), |(m, e)| {
-        (m, e.parse::<i64>().unwrap_or(0))
-    });
+    let (mantissa, exponent) = rest
+        .split_once(['e', 'E'])
+        .map_or((rest, 0_i64), |(m, e)| (m, e.parse::<i64>().unwrap_or(0)));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = format!("{whole}{fraction}");
     let point = whole.len() as i64 + exponent;
@@ -164,11 +164,18 @@ fn plain_decimal(text: &str) -> String {
     } else if point as usize >= digits.len() {
         format!("{digits}{}", "0".repeat(point as usize - digits.len()))
     } else {
-        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
     };
     // Leading zeros of the whole part and trailing zeros of the fraction are not digits of the number.
     let plain = if plain.contains('.') {
-        plain.trim_end_matches('0').trim_end_matches('.').to_string()
+        plain
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
     } else {
         plain
     };
@@ -273,8 +280,14 @@ mod tests {
             .collect();
         assert_eq!(differ, ['\u{85}', '\u{1680}']);
         assert!(is_pg_glibc_space('\u{1680}') && !is_pg_glibc_space('\u{85}'));
-        for c in ['\u{A0}', '\u{2007}', '\u{202F}', '\u{FEFF}', '\u{200B}', '\u{2028}', '\u{3000}'] {
-            assert_eq!(is_pg_glibc_space(c), matches!(c, '\u{2028}' | '\u{3000}'), "{c:?}");
+        for c in [
+            '\u{A0}', '\u{2007}', '\u{202F}', '\u{FEFF}', '\u{200B}', '\u{2028}', '\u{3000}',
+        ] {
+            assert_eq!(
+                is_pg_glibc_space(c),
+                matches!(c, '\u{2028}' | '\u{3000}'),
+                "{c:?}"
+            );
         }
     }
 
@@ -338,7 +351,10 @@ mod tests {
             (1.5e-7, "0.00000015"),
             (2.5e-7, "0.00000025"),
             (5e-324, &format!("0.{}5", "0".repeat(323))),
-            (1.797_693_134_862_315_7e308, &format!("17976931348623157{}", "0".repeat(292))),
+            (
+                1.797_693_134_862_315_7e308,
+                &format!("17976931348623157{}", "0".repeat(292)),
+            ),
             (0.1 + 0.2, "0.30000000000000004"),
             (123_456_789.123_456_79, "123456789.12345679"),
             (-0.5, "-0.5"),
@@ -351,7 +367,10 @@ mod tests {
             let n = serde_json::Number::from_f64(*f).unwrap();
             assert_eq!(&number_text(&n), expected, "{f:?}");
         }
-        assert_eq!(number_text(&serde_json::Number::from_f64(-0.0).unwrap()), "0");
+        assert_eq!(
+            number_text(&serde_json::Number::from_f64(-0.0).unwrap()),
+            "0"
+        );
     }
 
     #[test]

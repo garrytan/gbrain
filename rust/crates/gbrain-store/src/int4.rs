@@ -105,10 +105,16 @@ mod tests {
     fn int4_bounds_are_ids_and_one_past_them_is_22003() {
         assert_eq!(check(i64::from(i32::MAX)).unwrap(), 2_147_483_647);
         assert_eq!(check(i64::from(i32::MIN)).unwrap(), -2_147_483_648);
-        for (id, text) in [(2_147_483_648, "2147483648"), (-2_147_483_649, "-2147483649")] {
+        for (id, text) in [
+            (2_147_483_648, "2147483648"),
+            (-2_147_483_649, "-2147483649"),
+        ] {
             let e = check(id).unwrap_err();
             assert_eq!(e.code, "22003");
-            assert_eq!(e.message, format!("value \"{text}\" is out of range for type integer"));
+            assert_eq!(
+                e.message,
+                format!("value \"{text}\" is out of range for type integer")
+            );
         }
     }
 
