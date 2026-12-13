@@ -435,12 +435,16 @@ for (const backend of testBackends()) describe(`git-gap census (git-canonical G1
     expect(censusWindow(await censusGitGap(engine, 'default', { sample: 0, newest: 10 }))).toBe('4 live page(s)');
     expect((await censusGitGap(engine, 'default', { sample: 0 })).newest).toBeUndefined();
 
-    await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason)
-      SELECT 'pages', id, source_id, 'page purge' FROM pages WHERE source_id='default' AND slug='notes/a'`);
-    const sampled = await censusGitGap(engine, 'default', { sample: 0, newest: 2 });
-    expect(sampled).toMatchObject({ pages: 2, live_pages: 4, rederive_hidden: 1, states: { database_ahead: 0 } });
-    expect(censusWindow(sampled)).toContain('2 most recently changed of 3 eligible live page(s)');
-    expect(censusWindow(sampled)).toContain('1 waiting for re-derivation');
+    const hidden = String(await pageId('notes/a'));
+    await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'page purge')", [hidden]);
+    try {
+      const sampled = await censusGitGap(engine, 'default', { sample: 0, newest: 2 });
+      expect(sampled).toMatchObject({ pages: 2, live_pages: 4, rederive_hidden: 1, states: { database_ahead: 0 } });
+      expect(censusWindow(sampled)).toContain('2 most recently changed of 3 eligible live page(s)');
+      expect(censusWindow(sampled)).toContain('1 waiting for re-derivation');
+    } finally {
+      await engine.executeRaw("DELETE FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1 AND source_id='default'", [hidden]);
+    }
   });
 
   test('GBRA-541: one doctor run reads a source\'s complete newest-pages census once and never keeps a partial one', async () => {
