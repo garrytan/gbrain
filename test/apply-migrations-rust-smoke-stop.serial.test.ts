@@ -1,21 +1,21 @@
 /**
  * A fresh Rust brain finishes its setup migrations with no hand steps: `gbrain init --rust` records v0.11.0 (its
- * `gbrain jobs smoke` phase included), v0.14.0, v0.22.4 and v0.28.0 complete, and v0.53.0 partial. `gbrain
- * apply-migrations` then stops at the next real refusal: v0.53.0's content-checkpoints phase reads `sources` with
- * executeRaw (src/core/shared-skills/migration.ts), which needs the raw_sql capability. It reports no
- * owner_unavailable and stops at nothing earlier.
+ * `gbrain jobs smoke` phase included), v0.14.0, v0.22.4, v0.28.0 and v0.53.0 complete, and every other ledger row it
+ * writes complete. `gbrain apply-migrations` then exits 0: the chain has no stop left. It reports no owner_unavailable
+ * and no failed migration in any of the forms apply-migrations prints.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: the orchestration lock of a Rust brain is a file lock beside the store, so the runner does not become
  *    the store's owner, and v0.11.0's synchronous `gbrain jobs smoke` child opens the brain itself. The minion queue
- *    runs on a Rust brain through typed engine members, so that smoke passes; v0.14.0, v0.22.4 and v0.28.0 run on
- *    typed members too. The chain then stops at v0.53.0's content-checkpoints phase, which must stop there and name
- *    the raw_sql capability. When v0.53.0 is ported, move this pin to the next stop, or to all migrations applied.
- * 2. Fails when: init does not exit 0, a setup migration before v0.53.0 is not recorded complete after init,
- *    v0.11.0's smoke phase is not complete, apply-migrations exits 0, any migration before v0.53.0 fails, the smoke
- *    reports owner_unavailable, or the v0.53.0 stop is not the content-checkpoints raw_sql refusal.
+ *    runs on a Rust brain through typed engine members (the claim gate reads listUnreviewedJobs, not executeRaw), so
+ *    that smoke passes; v0.14.0, v0.22.4, v0.28.0 and v0.53.0 run on typed members too. When a later setup migration
+ *    stops on a Rust brain, move this pin to that stop.
+ * 2. Fails when: init does not exit 0, a setup migration is not recorded complete after init, any ledger row init
+ *    writes is not complete, v0.11.0's smoke phase is not complete, apply-migrations does not exit 0, any migration
+ *    fails, or the smoke reports owner_unavailable.
  * 3. Existing coverage: test/apply-migrations-orchestration-lock-rust.serial.test.ts runs the lock with a stubbed
- *    migration list; no other test runs the real migration chain on a Rust brain.
+ *    migration list; test/c1-carry-fresh-rust-setup.test.ts applies v0.53.0 alone with the first-run setup skipped; no
+ *    other test runs the real migration chain on a Rust brain.
  * 4. Seams: the real CLI entry (src/cli.ts, one child process per command) on a temp GBRAIN_HOME, without the test
  *    preload's GBRAIN_INIT_SKIP_FIRST_RUN, so init runs its first-run setup migrations as a user's would. It needs the addon
  *    `bun run rust:build` writes; it skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
@@ -37,9 +37,9 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
 }
 
 interface Run { exitCode: number; stdout: string; stderr: string }
-// A stop before v0.53.0, in each form apply-migrations prints (src/commands/apply-migrations.ts): "failed (...); the
-// chain stopped there.", "has failed phases (reported status=...)" and "reported status=failed.".
-const EARLIER_STOP = /Migration v0\.(?:[0-9]|[1-4][0-9]|5[0-2])\.\d+(?:\.\d+)? (?:failed|has failed phases|reported status=failed)/;
+// A migration stop, in each form apply-migrations prints (src/commands/apply-migrations.ts): "failed (...); the chain
+// stopped there.", "has failed phases (reported status=...)" and "reported status=failed.".
+const ANY_STOP = /Migration v\d+\.\d+\.\d+(?:\.\d+)? (?:failed|has failed phases|reported status=failed)/;
 let home = '';
 
 function env(): Record<string, string> {
@@ -66,7 +66,7 @@ describe.skipIf(!HAVE_ADDON)('apply-migrations on a fresh Rust brain', () => {
   });
   afterAll(() => { if (home) rmSync(home, { recursive: true, force: true }); });
 
-  test('init completes the setup migrations up to v0.53.0, which stops at content-checkpoints on the named raw_sql refusal', async () => {
+  test('init completes every setup migration, the jobs smoke included, and apply-migrations has no stop left', async () => {
     const init = await cli(['init', '--rust', '--no-embedding', '--non-interactive', '--json']);
     expect({ step: 'init', exitCode: init.exitCode }, init.stderr + init.stdout).toEqual({ step: 'init', exitCode: 0 });
     const ledger = join(home, '.gbrain', 'migrations', 'completed.jsonl');
@@ -79,34 +79,37 @@ describe.skipIf(!HAVE_ADDON)('apply-migrations on a fresh Rust brain', () => {
     const afterInit = readLedger();
     const applied = await cli(['apply-migrations', '--yes', '--no-autopilot-install']);
     const text = init.stdout + init.stderr + applied.stdout + applied.stderr;
-    const v0530 = latest(readLedger(), '0.53.0');
+    const afterApply = readLedger();
     expect({
       afterInit: setup(afterInit),
+      notComplete: afterInit.filter(entry => entry.status !== 'complete').map(entry => `${entry.version}:${entry.status}`),
       v0110Smoke: latest(afterInit, '0.11.0')?.phases?.find(phase => phase.name === 'smoke')?.status ?? null,
       exitCode: applied.exitCode,
-      v0530Failed: (v0530?.phases ?? []).filter(phase => phase.status === 'failed').map(phase => phase.name),
+      failedPhases: afterApply.flatMap(entry => (entry.phases ?? []).filter(phase => phase.status === 'failed')
+        .map(phase => `${entry.version}:${phase.name}`)),
       smokeFailed: /jobs smoke\)/.test(text),
-      stoppedAtV0530: /Migration v0\.53\.0 failed \(content-checkpoints: [^\n]*needs the raw_sql capability/.test(applied.stdout + applied.stderr),
       ownerUnavailable: /owner_unavailable/.test(text),
-      earlierStop: EARLIER_STOP.test(text),
+      anyStop: ANY_STOP.test(text),
     }, text.slice(0, 4000)).toEqual({
-      afterInit: { '0.11.0': 'complete', '0.14.0': 'complete', '0.22.4': 'complete', '0.28.0': 'complete', '0.53.0': 'partial' },
-      v0110Smoke: 'complete', exitCode: 1, v0530Failed: ['content-checkpoints'], smokeFailed: false,
-      stoppedAtV0530: true, ownerUnavailable: false, earlierStop: false,
+      afterInit: { '0.11.0': 'complete', '0.14.0': 'complete', '0.22.4': 'complete', '0.28.0': 'complete', '0.53.0': 'complete' },
+      notComplete: [], v0110Smoke: 'complete', exitCode: 0, failedPhases: [], smokeFailed: false,
+      ownerUnavailable: false, anyStop: false,
     });
   }, 300_000);
 });
 
-test('the earlier-stop pattern matches every stop form apply-migrations prints, and not the v0.53.0 stop', () => {
+test('the stop pattern matches every stop form apply-migrations prints, for any version, and not a success line', () => {
   const samples = [
     'Error [migration_failed]: Migration v0.14.0 failed (schema: needs the raw_sql capability); the chain stopped there.',
     'Migration v0.14.0 has failed phases (reported status=partial); recording as partial.',
     'Migration v0.14.0 reported status=failed.',
-  ];
-  expect(samples.map(line => EARLIER_STOP.test(line))).toEqual([true, true, true]);
-  expect([
     'Migration v0.53.0 failed (content-checkpoints: needs the raw_sql capability); the chain stopped there.',
-    'Migration v0.53.0 reported status=failed.',
+    'Migration v0.60.31 reported status=failed.',
+  ];
+  expect(samples.map(line => ANY_STOP.test(line))).toEqual([true, true, true, true, true]);
+  expect([
+    'Migration v0.53.0 complete.',
     'Migration v0.14.0 complete.',
-  ].map(line => EARLIER_STOP.test(line))).toEqual([false, false, false]);
+    'All migrations up to date.',
+  ].map(line => ANY_STOP.test(line))).toEqual([false, false, false]);
 });
