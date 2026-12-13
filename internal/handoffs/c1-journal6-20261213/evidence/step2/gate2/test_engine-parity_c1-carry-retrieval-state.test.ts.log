@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) mention coverage reads typed source status without losing pending pages [325.22ms]
+(pass) buffered access reads use raw SQL on SQL engines and typed members on Rust, with direct typed insert and prune parity [138.62ms]
+(pass) mention recount is conditional and covers current and outdated status rows [181.87ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [158.83ms]
+[pglite arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 70 expect() calls
+Ran 4 tests across 1 file. [5.05s]

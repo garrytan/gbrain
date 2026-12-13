@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-claim.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal write claim > claimNextWrite claims the oldest queued write of a root, stamps its preparing phase and holds back the write behind it; hasClaimableWrite follows it [375.44ms]
+(pass) engine parity: C1 journal write claim > the consumer sizes its publishers and reads a queued write as waiting: one publisher on an embedded store, the pool bound on Postgres [170.66ms]
+(pass) engine parity: C1 journal write claim > completeWrite ends the write the claim took in its own transaction and frees its counters [173.78ms]
+(pass) engine parity: C1 journal write claim > a short-lived consumer leaves a sync row to a live drain lease holder and claims it from a dead one [198.75ms]
+(pass) the Rust arm compares every C1 journal claim case, refusing none [0.15ms]
+[pglite arm] test/engine-parity/c1-journal-claim.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-claim.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-claim.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 47 expect() calls
+Ran 5 tests across 1 file. [5.52s]

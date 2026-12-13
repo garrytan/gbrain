@@ -1,0 +1,77 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-timeline-bytes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-WzGO43 strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.2,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-s6Ddfn strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-iaSF2x strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) timeline rows stringify to the same bytes: key order and stamp spelling [898.54ms]
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-yodTTc strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-NvjEtV strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0.1,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-c1-timeline-bytes-2J8GoS strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+{"status":"success","duration_s":0,"imported":1,"skipped":0,"errors":0,"chunks":2,"total_files":1,"unchanged":0,"malformed_skipped":0,"failures":[],"source_id":"default","links_created":0}
+(pass) timeline rows stringify to the same bytes on a brain whose table got event_page_id by an upgrade [528.15ms]
+(pass) the Rust arm compares the case of this file, refusing none [0.14ms]
+[pglite arm] test/engine-parity/c1-carry-timeline-bytes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-timeline-bytes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-timeline-bytes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 40 expect() calls
+Ran 3 tests across 1 file. [5.75s]

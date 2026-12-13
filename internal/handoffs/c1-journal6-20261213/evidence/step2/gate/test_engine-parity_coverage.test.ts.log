@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [851.32ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [615.03ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [29.65ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [33.85ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [23.17ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [28.53ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [38.69ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [395.52ms]
+ 99 |     const lanes = new Set(readFileSync(join(dir, '..', 'postgres-unit-arms.txt'), 'utf8').split('\n').map((l) => l.trim()));
+100 |     for (const file of files) {
+101 |       const text = readFileSync(join(dir, file), 'utf8');
+102 |       const row = `test/engine-parity/${file}`;
+103 |       expect({ file, selectsArms: text.includes('parityArms(testBackends())'), laned: lanes.has(row) })
+104 |         .toEqual({ file, selectsArms: true, laned: true });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "file": "c1-basename-index.test.ts",
+-   "laned": true,
++   "laned": false,
+    "selectsArms": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/coverage.test.ts:104:10)
+(fail) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [1.12ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.12ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.16ms]
+
+ 10 pass
+ 1 fail
+ 4031 expect() calls
+Ran 11 tests across 1 file. [2.61s]

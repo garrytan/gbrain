@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/decide/qualify-items-out-6569.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) decide qualify --items-out (#6569) > lists the wrong harmful actions by item id, 0600, no input text, same calls and same stdout [289.28ms]
+(pass) decide qualify --items-out (#6569) > an unwritable --items-out path refuses before any provider call [12.09ms]
+
+ 2 pass
+ 0 fail
+ 17 expect() calls
+Ran 2 tests across 1 file. [2.92s]

@@ -1,0 +1,297 @@
+bun test v1.4.5 (a7733435c)
+
+test/access-restricted-fact-origin-binding-gst6589.test.ts:
+  Setting up brain schema (v350)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-gst6589-writable-CPVHH6/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-gst6589-writable-CPVHH6/repo strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.2s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 254ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (pglite) > writable git: restricted cross-entity and unattributed facts stay bound to origin page and never touch open target file [4114.78ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-gst6589-mirror-hNCvZb/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-gst6589-mirror-hNCvZb/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 78ms imported=5 skipped=0 errors=0
+Source "m-pglite" is now a read-only mirror: managed sync and page writes never write files into its checkout; canonical metadata stays in the database.
+(pass) GST-6589 restricted fact origin binding (pglite) > mirror-readonly / DB-only: restricted facts stay bound to origin entity_slug with untouched mirror checkout [3045.75ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > managed mode: restricted facts publish onto the restricted origin page rather than open target or memory/unattributed [1293.73ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: managed all-skipped withdrawal replays both receipts [204.54ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: managed mixed withdrawal replays both receipts [214.19ms]
+[persistence] phase=preparation reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=841853cf-1c08-81b1-ae64-5e1d7677ea35 operation=extract_facts source=origin-f4c3641b slug=notes/direct-alice principal=local_cli elapsed_ms=84; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: managed purged refuses the entire group [154.36ms]
+[persistence] phase=publication reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=c937b43a-bc42-82ca-a950-57d5e6891680 operation=extract_facts source=origin-7a2a34a3 slug=notes/direct-alice principal=local_cli elapsed_ms=83; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: managed late purge refuses the entire group [137.95ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: managed late withdrawal refuses the entire group [127.89ms]
+[facts] sources.local_path unset for source_id=origin-0ce76f04 — falling through to DB-only inserts. Attach a working tree via `gbrain sources add origin-0ce76f04 --path <dir>` to enable system-of-record fence writes.
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: db rechecks a withdrawal at the publication transaction with 0 sibling(s) [63.59ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-nl7s03/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-nl7s03/repo strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 105ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: git rechecks a withdrawal at the publication transaction with 0 sibling(s) [308.35ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-wfqxKZ/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-wfqxKZ/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 84ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject: git rechecks a withdrawal at the publication transaction with 1 sibling(s) [247.50ms]
+[gbrain] content-sanity warn: notes/segmented-alice (1200023 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-6589 restricted fact origin binding (pglite) > segmented page: runSegmentedPipeline binds restricted cross-entity and unattributed facts to the restricted origin [903.63ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > raw-only rule (covers_derived: false): extracted facts stay on target entity unless the page has readable_by or a covering rule [125.76ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup (db): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [83.87ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-0V877P/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-0V877P/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 60ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup (git): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [224.17ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup (managed): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [374.28ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup: enforces source, entity, visibility, and attribution boundaries (no global text match) [46.98ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup: never merges across restricted origins or restricted markdown provenance [58.98ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup (db): enforces remote authorization and excludePrivate without exposing inaccessible IDs or counts [112.42ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup (managed): enforces remote authorization and excludePrivate without exposing inaccessible IDs or counts [603.40ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup: drop-only cosine match never mutates or supersedes target even when supersede is true [316.24ms]
+[persistence] phase=preparation reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=0559b1d5-15fb-8fb9-aa5e-7049f7e6e2d0 operation=extract_facts source=origin-0075f120 slug=notes/direct-alice principal=local_cli elapsed_ms=79; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-Nlzgqu/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-Nlzgqu/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 88ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject dedup: purge precedence and locked concurrent races across db, git, and managed [851.13ms]
+(pass) GST-6589 restricted fact origin binding (pglite) > original subject boundary: inverse order (restricted written before open target) keeps forget entity-scoped and prevents re-extraction resurrection [140.02ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-gst6589-writable-RWRwU6/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-gst6589-writable-RWRwU6/repo strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.2s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 185ms imported=5 skipped=0 errors=0
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+(pass) GST-6589 restricted fact origin binding (postgres) > writable git: restricted cross-entity and unattributed facts stay bound to origin page and never touch open target file [2596.69ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-gst6589-mirror-hD1K82/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-gst6589-mirror-hD1K82/repo strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 99ms imported=5 skipped=0 errors=0
+Source "m-postgres" is now a read-only mirror: managed sync and page writes never write files into its checkout; canonical metadata stays in the database.
+(pass) GST-6589 restricted fact origin binding (postgres) > mirror-readonly / DB-only: restricted facts stay bound to origin entity_slug with untouched mirror checkout [2190.66ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > managed mode: restricted facts publish onto the restricted origin page rather than open target or memory/unattributed [590.53ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: managed all-skipped withdrawal replays both receipts [143.92ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: managed mixed withdrawal replays both receipts [201.66ms]
+[persistence] phase=preparation reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=08adda9e-cb15-8f78-a672-0a8c23bb7166 operation=extract_facts source=origin-b26ca09f slug=notes/direct-alice principal=local_cli elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: managed purged refuses the entire group [106.54ms]
+[persistence] phase=publication reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=657f525a-c9b7-82cc-ab74-07d1257a1d86 operation=extract_facts source=origin-922c25f9 slug=notes/direct-alice principal=local_cli elapsed_ms=61; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: managed late purge refuses the entire group [109.41ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: managed late withdrawal refuses the entire group [121.26ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: db rechecks a withdrawal at the publication transaction with 0 sibling(s) [47.05ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-iizPpI/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-iizPpI/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 62ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: git rechecks a withdrawal at the publication transaction with 0 sibling(s) [208.02ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-VoQE9i/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-VoQE9i/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 91ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject: git rechecks a withdrawal at the publication transaction with 1 sibling(s) [232.67ms]
+[gbrain] content-sanity warn: notes/segmented-alice (1200023 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-6589 restricted fact origin binding (postgres) > segmented page: runSegmentedPipeline binds restricted cross-entity and unattributed facts to the restricted origin [635.75ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > raw-only rule (covers_derived: false): extracted facts stay on target entity unless the page has readable_by or a covering rule [94.69ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup (db): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [67.53ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-n0c5lb/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-n0c5lb/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 77ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup (git): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [243.11ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup (managed): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay [395.12ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup: enforces source, entity, visibility, and attribution boundaries (no global text match) [129.58ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup: never merges across restricted origins or restricted markdown provenance [69.48ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup (db): enforces remote authorization and excludePrivate without exposing inaccessible IDs or counts [120.03ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup (managed): enforces remote authorization and excludePrivate without exposing inaccessible IDs or counts [485.33ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup: drop-only cosine match never mutates or supersedes target even when supersede is true [74.86ms]
+[persistence] phase=preparation reason=purged_content message="purged_content: this claim was purged from this source and cannot be saved again." request_id=f8be5d32-47be-80c1-a961-855ffa7b1ace operation=extract_facts source=origin-cb8c665d slug=notes/direct-alice principal=local_cli elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-origin-ajhU2w/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-origin-ajhU2w/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=5
+Found 5 markdown files
+[import.files] start
+[import.files] 5/5 (100%) imported=5 skipped=0 errors=0
+[import.files] 5/5 (100%) done
+
+Import complete (0.1s):
+  5 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  5 chunks created
+[gbrain phase] sync.fullsync.import done 68ms imported=5 skipped=0 errors=0
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject dedup: purge precedence and locked concurrent races across db, git, and managed [605.52ms]
+(pass) GST-6589 restricted fact origin binding (postgres) > original subject boundary: inverse order (restricted written before open target) keeps forget entity-scoped and prevents re-extraction resurrection [71.26ms]
+
+ 46 pass
+ 0 fail
+ 944 expect() calls
+Ran 46 tests across 1 file. [28.30s]

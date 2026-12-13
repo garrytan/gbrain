@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-trust-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: page trust reads > timeline projection stores a live page's rows and refuses a missing page [358.82ms]
+(pass) C1 carry: page trust reads > pageAwaitsRederive is false for a live page and for a missing id [131.14ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.13ms]
+[pglite arm] test/engine-parity/c1-carry-trust-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-trust-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-trust-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 21 expect() calls
+Ran 3 tests across 1 file. [4.84s]

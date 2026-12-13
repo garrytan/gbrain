@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-remote-links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owned links: a producer reads its edges from a page and deletes only the named ones it owns [296.55ms]
+(pass) owned links: a non-bigint link or page id refuses with the Postgres message [100.54ms]
+(pass) link targets: live pages of the source among the slugs, readable and visible as the writer policy and privacy part say [255.62ms]
+(pass) effect transaction limits: the member completes inside a transaction [100.71ms]
+(pass) the Rust writer policy translation > labelled-only refuses engine_capability_missing before any store read [0.55ms]
+(pass) the Rust writer policy translation > several identities refuses engine_capability_missing before any store read [0.10ms]
+(pass) the Rust writer policy translation > no identity list refuses engine_capability_missing before any store read [0.07ms]
+(pass) the Rust writer policy translation > an invalid identity entry refuses engine_capability_missing before any store read [0.11ms]
+(pass) the Rust writer policy translation > an invalid rule id refuses engine_capability_missing before any store read [0.07ms]
+(pass) the Rust writer policy translation > an empty identity with rules refuses engine_capability_missing before any store read [0.06ms]
+(pass) the Rust writer policy translation > an empty identity as owner refuses engine_capability_missing before any store read [0.06ms]
+(pass) the Rust writer policy translation > a seeded copy refuses folder_rules_unseeded before the target read [0.39ms]
+(pass) the Rust writer policy translation > the policy sent to the store: closed owner-only for a member, off for the owner, the caller record form [1.02ms]
+(pass) the Rust writer policy translation > empty slugs and empty ids answer without a store call [0.20ms]
+(pass) the Rust writer policy translation > deleteOwnedLinks accepts only a safe integer native count [0.25ms]
+(pass) setEffectTransactionLimits: a no-op with no store call, and an ended transaction refuses engine_closed [1.14ms]
+[pglite arm] test/engine-parity/c1-remote-links.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-remote-links.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-remote-links.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 0 fail
+ 92 expect() calls
+Ran 16 tests across 1 file. [3.95s]

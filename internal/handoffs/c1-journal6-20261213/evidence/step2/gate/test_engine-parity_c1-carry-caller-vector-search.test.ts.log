@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-vector-search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: searchVector for a remote caller > searchVector keeps every page the caller may not read hidden, in the same order and with the same scores, on every arm [729.75ms]
+(pass) C1 carry: a lineage vector read for a remote member > searchVector for a member reading with lineage hides every page the member may not read, on every arm [343.28ms]
+(pass) the Rust arm compares the caller case of this file and refuses only the lineage read [0.19ms]
+[pglite arm] test/engine-parity/c1-carry-caller-vector-search.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-caller-vector-search.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-vector-search.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 75 expect() calls
+Ran 3 tests across 1 file. [5.37s]

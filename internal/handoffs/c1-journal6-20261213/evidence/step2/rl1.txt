@@ -1,0 +1,56 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-remote-links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owned links: a producer reads its edges from a page and deletes only the named ones it owns [280.97ms]
+59 |   const origin = await e.putPage('links/origin', note('Origin'));
+60 |   const badLink = await outcome(() => e.deleteOwnedLinks(origin.id, 'frontmatter', ['x1']));
+61 |   const badOrigin = await outcome(() => e.readOwnedLinks('frontmatter', 'nope'));
+62 |   const messages = { badLink: (badLink as { message: string }).message, badOrigin: (badOrigin as { message: string }).message };
+63 |   expect(messages.badLink).toContain('invalid input syntax for type bigint: "x1"');
+64 |   expect(messages.badOrigin).toContain('invalid input syntax for type bigint: "nope"');
+                                  ^
+error: [pglite] expect(received).toContain(expected)
+
+Expected to contain: "invalid input syntax for type bigint: \"nope\""
+Received: "invalid input syntax for type integer: \"nope\""
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-remote-links.test.ts:64:30)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:443:25)
+(fail) owned links: a non-bigint link or page id refuses with the Postgres message [58.81ms]
+(pass) link targets: live pages of the source among the slugs, readable and visible as the writer policy and privacy part say [238.34ms]
+(pass) effect transaction limits: the member completes inside a transaction [103.41ms]
+(pass) the Rust writer policy translation > labelled-only refuses engine_capability_missing before any store read [0.35ms]
+(pass) the Rust writer policy translation > several identities refuses engine_capability_missing before any store read [0.05ms]
+(pass) the Rust writer policy translation > no identity list refuses engine_capability_missing before any store read [0.03ms]
+(pass) the Rust writer policy translation > an invalid identity entry refuses engine_capability_missing before any store read [0.04ms]
+(pass) the Rust writer policy translation > an invalid rule id refuses engine_capability_missing before any store read [0.06ms]
+(pass) the Rust writer policy translation > an empty identity with rules refuses engine_capability_missing before any store read [0.02ms]
+(pass) the Rust writer policy translation > an empty identity as owner refuses engine_capability_missing before any store read [0.03ms]
+(pass) the Rust writer policy translation > a seeded copy refuses folder_rules_unseeded before the target read [0.20ms]
+(pass) the Rust writer policy translation > the policy sent to the store: closed owner-only for a member, off for the owner, the caller record form [0.58ms]
+(pass) the Rust writer policy translation > empty slugs and empty ids answer without a store call [0.15ms]
+(pass) the Rust writer policy translation > deleteOwnedLinks accepts only a safe integer native count [0.22ms]
+177 | test.skipIf(!rustOn)('Rust: setEffectTransactionLimits on an ended transaction refuses store_closed', async () => {
+178 |   const arm = arms().find(a => a.backend === ('rust' as ParityBackend))!;
+179 |   await resetArm(arm);
+180 |   let held: BrainEngine | null = null;
+181 |   await arm.engine.transaction(async tx => { held = tx; });
+182 |   expect(await outcome(() => held!.setEffectTransactionLimits())).toMatchObject({ code: 'store_closed' });
+                                                                        ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-remote-links.test.ts:182:67)
+(fail) Rust: setEffectTransactionLimits on an ended transaction refuses store_closed [28.41ms]
+[pglite arm] test/engine-parity/c1-remote-links.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-remote-links.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-remote-links.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 2 fail
+ 81 expect() calls
+Ran 16 tests across 1 file. [3.90s]

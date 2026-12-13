@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/release-restamp.test.ts:
+(pass) release:restamp end to end > collision-heavy branch: concurrent CHANGELOG entry, colliding version and migration, finishes within 5 minutes [1752.12ms]
+(pass) release:restamp end to end > repeated restamp after master moves again renumbers and re-stamps once more [1905.84ms]
+(pass) release:restamp end to end > a migration squash-merged to master at the same path is published: never renumbered [1499.92ms]
+(pass) release:restamp end to end > a branch copy of a migration master published under another number stops before touching anything [676.57ms]
+(pass) release:restamp end to end > a cherry-picked master migration stays put while the branch migration it collides with moves [1582.18ms]
+(pass) release:restamp end to end > a decoy integer equal to the old number is never rewritten and does not stop the run [1260.75ms]
+(pass) release:restamp end to end > leftover references stop the run, are listed, and --continue resumes once they are edited [2007.93ms]
+(pass) release:restamp end to end > a genuine conflict stops with the file list; --continue writes the merge commit after it is resolved [1206.11ms]
+(pass) release:restamp end to end > --continue refuses a hand resolution that puts a master-edited published migration back to the branch text [652.81ms]
+(pass) release:restamp end to end > --abort returns to the pre-run commit [739.82ms]
+(pass) release:restamp end to end > refuses a dirty tree and reports an unreachable remote with the next step [226.09ms]
+(pass) release:restamp end to end > --dry-run prints every planned edit and changes nothing [651.83ms]
+(pass) release:restamp end to end > an [Unreleased] branch entry is stamped to the target version; --dry-run runs the same rebuild [974.47ms]
+(pass) release:restamp end to end > --no-commit leaves the restamp edits staged on top of the merge commit [1207.36ms]
+(pass) release:restamp end to end > a branch without its CHANGELOG entry stops at the drift check until one is written [1554.65ms]
+(pass) release:restamp end to end > an edit to a published migration stops: published migrations are never renumbered or edited [767.52ms]
+(pass) release:restamp helpers > version: master MAJOR.MINOR.(PATCH+1).0 [1.13ms]
+(pass) release:restamp helpers > version-only conflict hunks resolve; real edits stay conflicted [0.28ms]
+(pass) release:restamp helpers > renumbering changes only the export name and the version literal [0.76ms]
+(pass) release:restamp helpers > leftover scan lists reference shapes, skips decoys, generated files and the renamed constant lines [0.16ms]
+(pass) release:restamp helpers > CHANGELOG rebuild keeps master entries and is idempotent [0.13ms]
+(pass) release:restamp helpers > CHANGELOG rebuild stamps an [Unreleased] entry without rewriting version mentions in its body [0.10ms]
+(pass) release:restamp helpers > every required row of the CLAUDE.md "Version locations" table is restamped [0.27ms]
+(pass) release:restamp helpers > every docs anchor restamp prints resolves [1.15ms]
+(pass) release-restamp --stamp-only > moves every STAMPS file and the plugin, plugin-variants and template stamp lines, nothing else [3.60ms]
+(pass) release-restamp --stamp-only > refuses a version that is not four-part and a missing argument [2.98ms]
+(pass) release:unstamp and merge: direct > a stamped branch with one CHANGELOG entry and one appended row converts in one commit after the merge [1029.08ms]
+(pass) release:unstamp and merge: direct > a branch that also edits a released CHANGELOG section is refused before any merge [533.59ms]
+(pass) release:unstamp and merge: direct > refuses a branch with no entry, a function row, a row without an id and a non-append notice edit [2498.13ms]
+(pass) release:unstamp and merge: direct > refuses a changelog fragment the branch already had, before touching a stamp [773.91ms]
+(pass) release:unstamp and merge: direct > refuses a changelog fragment for this slug that master brings in, and keeps master's text [940.49ms]
+(pass) release:unstamp and merge: direct > a published migration that only master changed after the merge base does not refuse the branch [710.37ms]
+(pass) release:unstamp and merge: direct > plain restamp is refused when origin/master says merge: direct [656.70ms]
+
+ 33 pass
+ 0 fail
+ 212 expect() calls
+Ran 33 tests across 1 file. [26.16s]

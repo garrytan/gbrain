@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-timeline-refresh.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline refresh preserves raw follower effects and sampled-write family [17.41ms]
+(pass) refresh differential pglite: exact preimage protects changed other-page and event rows [250.53ms]
+(pass) refresh pipeline pglite: synchronous send after inserts and loud native failure [92.14ms]
+(pass) refresh differential postgres: exact preimage protects changed other-page and event rows [120.56ms]
+(pass) refresh pipeline postgres: synchronous send after inserts and loud native failure [24.82ms]
+(pass) refresh differential rust: exact preimage protects changed other-page and event rows [20.32ms]
+(pass) refresh pipeline rust: synchronous send after inserts and loud native failure [15.94ms]
+[pglite arm] test/engine-parity/c1-timeline-refresh.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-refresh.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-refresh.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 55 expect() calls
+Ran 7 tests across 1 file. [4.24s]

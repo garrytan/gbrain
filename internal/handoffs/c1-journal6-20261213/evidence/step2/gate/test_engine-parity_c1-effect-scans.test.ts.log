@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-scans.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 effect worker scans > listEffectRecoveries lists due recoveries on owned worktrees in id order, after the cursor, within the limit [397.36ms]
+(pass) engine parity: C1 effect worker scans > listGatedMirrorRequests lists each owned request whose parked mirror waits only on the gate [348.44ms]
+(pass) the Rust arm compares every C1 effect scan case, refusing none [0.17ms]
+236 |       try { await resumeGatedMirrors(engine, HOST); return 'resolved'; } catch (error) {
+237 |         const e = error as { code?: unknown; reason?: unknown; detail?: unknown; envelope?: { code?: unknown; detail?: { reason?: unknown; detail?: unknown } } };
+238 |         return { code: e.code ?? e.envelope?.code, reason: e.reason ?? e.envelope?.detail?.reason, detail: e.detail ?? e.envelope?.detail?.detail };
+239 |       }
+240 |     };
+241 |     expect(await shown()).toEqual(refusal);
+                                ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "code": "engine_capability_missing",
+-   "detail": "member=executeRaw capability=raw_sql outcome=none written=nothing",
+-   "reason": "raw_sql",
+- }
++ "resolved"
+
+- Expected  - 5
++ Received  + 1
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-scans.test.ts:241:27)
+(fail) resumeGatedMirrors on Rust > a parked gated mirror is found, and its requeue refuses exactly, twice [45.08ms]
+[pglite arm] test/engine-parity/c1-effect-scans.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-scans.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-scans.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 1 fail
+ 44 expect() calls
+Ran 4 tests across 1 file. [5.24s]

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/check-module-size.test.ts:
+(pass) check-module-size.sh rule-by-rule failing sides > rule 2: stale ceiling after a shrink fails with the exact lower-to value [6.55ms]
+(pass) check-module-size.sh rule-by-rule failing sides > rule 2 slack: within the slack window passes [5.04ms]
+(pass) check-module-size.sh rule-by-rule failing sides > rule 3: a TSV row for a deleted file fails with remove-the-row [3.40ms]
+(pass) check-module-size.sh rule-by-rule failing sides > rule 4: an unlisted src file over the cap fails; under the cap passes [10.29ms]
+(pass) check-module-size.sh rule-by-rule failing sides > unknown policy fails loudly instead of skipping the row [3.54ms]
+(pass) check-module-size.sh rule-by-rule failing sides > region-exempt: a spoof-named const (MIGRATIONS_ANYTHING) does not open the region [3.54ms]
+(pass) check-module-size.sh rule-by-rule failing sides > region-exempt: an unclosed MIGRATIONS region fails loudly instead of exempting the file tail [4.06ms]
+(pass) check-module-size.sh rule-by-rule failing sides > all violations are accumulated, not first-fail [6.86ms]
+
+ 8 pass
+ 0 fail
+ 20 expect() calls
+Ran 8 tests across 1 file. [176.00ms]

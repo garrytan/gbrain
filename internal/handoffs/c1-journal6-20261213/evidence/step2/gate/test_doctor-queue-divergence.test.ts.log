@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-queue-divergence.test.ts:
+  Setting up brain schema (v350)...
+(pass) queue_health — DIVERGENT queue type detection > flags a type whose intake structurally exceeds drain while a real backlog waits [113.24ms]
+(pass) queue_health — waiting-TTL cancellation visibility > surfaces waiting_ttl_expired cancellations from the last 24h with the TTL tuning hint [68.94ms]
+(pass) queue_health — waiting-TTL cancellation visibility > ignores TTL cancellations older than the 24h window [71.71ms]
+(pass) queue_health — healthy queue stays quiet > neither the DIVERGENT nor the waiting-TTL string appears on a healthy seed [68.64ms]
+(pass) queue_health — unreadable worker registry > reports liveness unknown instead of erroring or advising a worker start [60.09ms]
+(pass) queue_health — unreadable worker registry > carries the registry errno and path in details and the message [56.48ms]
+(pass) queue_health — unreadable worker registry > withholds the registry path from a remote caller; the local caller keeps it [61.52ms]
+[doctor.db_checks] start
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=doctor)
+[doctor.db_checks] done
+(pass) malformed_path_pages discovery check (buildChecks seam) > warns naming the count + slug when a page is backed by a bracketed filename [4478.19ms]
+[doctor.db_checks] start
+[doctor.db_checks] done
+(pass) malformed_path_pages discovery check (buildChecks seam) > clean DB → the check does not fire (absence is the ok state) [1144.74ms]
+(pass) queue_health — prompt_too_long deaths are attributed per dream phase (#6303) > patterns deaths get patterns advice, never the synthesize budget knob [75.54ms]
+(pass) queue_health — prompt_too_long deaths are attributed per dream phase (#6303) > synthesize and other deaths keep their own lines [57.15ms]
+
+ 11 pass
+ 0 fail
+ 38 expect() calls
+Ran 11 tests across 1 file. [9.83s]

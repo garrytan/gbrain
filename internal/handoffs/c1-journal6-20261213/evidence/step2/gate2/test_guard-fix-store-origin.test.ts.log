@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/guard-fix-store-origin.test.ts:
+(pass) store origin tracking preserves frozen error identity, prototype, every own descriptor and message [0.63ms]
+
+ 1 pass
+ 0 fail
+ 22 expect() calls
+Ran 1 test across 1 file. [116.00ms]

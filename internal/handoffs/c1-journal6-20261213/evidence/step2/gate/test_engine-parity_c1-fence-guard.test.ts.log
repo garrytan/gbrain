@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fence-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fence guard pglite: transaction read-own-writes and kept filter preserve guard outcome [182.44ms]
+(pass) guard rows pglite: full ordered inline/member JSON over rank, extractor, open and source cases [101.51ms]
+(pass) fence guard postgres: transaction read-own-writes and kept filter preserve guard outcome [68.40ms]
+(pass) guard rows postgres: full ordered inline/member JSON over rank, extractor, open and source cases [30.52ms]
+(pass) fence guard rust: transaction read-own-writes and kept filter preserve guard outcome [40.52ms]
+(pass) guard rows rust: full ordered inline/member JSON over rank, extractor, open and source cases [42.92ms]
+(pass) held proposals pglite: pending rejected undone guard widening but accepted does not [89.43ms]
+(pass) guard transaction capture pglite: real transaction handle, no checkout and no timeout [83.48ms]
+(pass) guard shadow pglite: raw and typed SELECT have equal follower effects and loud store failure [98.17ms]
+(pass) held proposals postgres: pending rejected undone guard widening but accepted does not [49.90ms]
+(pass) guard transaction capture postgres: real transaction handle, no checkout and no timeout [20.67ms]
+(pass) guard shadow postgres: raw and typed SELECT have equal follower effects and loud store failure [14.43ms]
+(pass) held proposals rust: pending rejected undone guard widening but accepted does not [31.26ms]
+(pass) guard transaction capture rust: real transaction handle, no checkout and no timeout [33.09ms]
+(pass) guard shadow rust: raw and typed SELECT have equal follower effects and loud store failure [28.21ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Postgres inline and typed fence SELECT lock exactly the selected facts, not proposal or unselected rows [1447.27ms]
+[pglite arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fence-guard.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 0 fail
+ 117 expect() calls
+Ran 16 tests across 1 file. [6.88s]

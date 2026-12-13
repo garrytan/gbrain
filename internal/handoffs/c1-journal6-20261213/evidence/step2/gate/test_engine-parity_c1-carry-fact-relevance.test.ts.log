@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-fact-relevance.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: fact pool > collectFactCandidates pools the keyword and unbacked-key facts the same way on every arm [315.92ms]
+(pass) C1 carry: fact pool > a fact holding every searched word is pooled ahead of a partial match that ranks higher [183.84ms]
+(pass) C1 carry: fact pool > collectFactCandidates reads the named entity page facts the same way on every arm [166.03ms]
+(pass) C1 carry: fact pool > the pool carries the slot value and reads under the grep filter on every arm [185.59ms]
+(pass) C1 carry: fact pool > matchUnbackedKey finds the one unbacked name key under the pool filters on every arm [207.12ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.21ms]
+[pglite arm] test/engine-parity/c1-carry-fact-relevance.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-fact-relevance.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-fact-relevance.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 54 expect() calls
+Ran 6 tests across 1 file. [4.94s]

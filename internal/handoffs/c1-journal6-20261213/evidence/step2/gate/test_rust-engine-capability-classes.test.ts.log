@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-capability-classes.test.ts:
+(pass) the Rust engine capability floor > every member class is `implemented` or a known capability name [1.69ms]
+(pass) the Rust engine capability floor > every `implemented` member exists at runtime, apart from the documented exceptions [0.34ms]
+(pass) the Rust engine capability floor > a capability-classified member with no store member refuses naming that exact capability [1.56ms]
+(pass) the Rust engine capability floor > a reported capability has every member served, so `contradictions` reports once its set closes [5.12ms]
+(pass) the Rust engine capability floor > every part 7b member names the capability it belongs to, so a refusal from its adapter names a real capability [0.77ms]
+
+ 5 pass
+ 0 fail
+ 2816 expect() calls
+Ran 5 tests across 1 file. [480.00ms]

@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline-insert.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) typed canonical timeline insert: body order, ON CONFLICT DO NOTHING, rollback and arm parity [276.97ms]
+(pass) canonical timeline insert SQL pglite: typed member sends the frozen statement and parameters, and its rows match the raw statement [146.93ms]
+(pass) canonical timeline insert SQL postgres: typed member sends the frozen statement and parameters, and its rows match the raw statement [58.76ms]
+(pass) held-removal re-projection inserts the body row through the typed member on every arm [136.17ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) MCP put_page of pages with dated bullets commits and stores the same timeline rows on every arm [1509.70ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 56 expect() calls
+Ran 5 tests across 1 file. [6.44s]

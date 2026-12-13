@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-journal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 carry journal members > insertPublicationEffects inserts in queue order, skips a gated effect while auto-linking is off and keeps a kind already queued [294.53ms]
+(pass) engine parity: C1 carry journal members > completeEffectRow commits a claimed effect with its outcome once, leaves the other effect queued, and the effect guard finds no owner [137.33ms]
+(pass) engine parity: C1 carry journal members > setWriteContext sets a coordinated write context and nests a second one inside it [151.08ms]
+(pass) engine parity: C1 carry journal members > the publication journal store reads nothing on a brain with no worktree, records a running request's recovery and stamps its publication start [147.62ms]
+[pglite arm] test/engine-parity/c1-carry-journal.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-journal.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-journal.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 40 expect() calls
+Ran 4 tests across 1 file. [4.80s]

@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-writer-eligibility.test.ts:
+  Setting up brain schema (v350)...
+(pass) writer observations > a brain with no shadow wrapper gets no row (the observer exists only inside the wrapper) [117.10ms]
+(pass) writer observations > ten committed writes from one process give one row; a rolled-back transaction gives none [117.09ms]
+(pass) writer observations > a committed transaction notes once; reads never note [85.12ms]
+(pass) writer observations > writes are noted when shadow is on but the brain is unseeded or the child is disabled (no follow, inactive sink) [79.32ms]
+(pass) writer observations > the refresh interval throttles writes, and the next interval refreshes last_seen [62.93ms]
+(pass) writer observations > a disconnect right after the first write still lands the row (background-work drain) [60.10ms]
+(pass) writer observations > a lost observation leaves a fault with its code only, and the coverage source counts it [56.96ms]
+(pass) writer observations > a stopped shadow neither notes nor repairs hooks, and a process notes again once shadow mode is on [54.21ms]
+(pass) writer observations > a failed note is retried by the next write, and a failed hook repair is recorded without stopping the note [53.15ms]
+(pass) writer observations > which calls note: raw writes and ignored members that write (locks, logs) do; raw reads, a rejected write and a throwing observer never change the call [53.19ms]
+(pass) writer observations > every ignored member that writes the database is an ignored member [47.01ms]
+(pass) writer observations > a write that a caught inner rollback undid does not make the outer transaction a writer; an inner commit does [62.06ms]
+(pass) writer observations > the observer identity names connections the way the pools do [73.16ms]
+(pass) coverage source (plan as written) > follower misses and repairs made with an invalid watermark count; clean passes and old passes do not [53.12ms]
+(pass) coverage source (plan as written) > a record that parses to a non-object, and a record file that cannot be read, count as incomplete evidence [56.26ms]
+(pass) coverage source (plan as written) > a record that parses but lacks its time, or carries counts of the wrong type, is incomplete evidence and counts [66.76ms]
+(pass) coverage source (plan as written) > a torn record is incomplete evidence and counts [67.27ms]
+(pass) eligibility builder > one host: writer_hosts_7d 1 and unknown 0; a second host is counted [69.52ms]
+(pass) eligibility builder > no engine: the writer fields are left out, never zero [63.34ms]
+(pass) eligibility builder > a failed SELECT leaves the writer fields out and names the failure by code, never message or SQL [56.03ms]
+(pass) eligibility builder > malformed counts from the SELECT leave the writer fields out and name writer_evidence_malformed [58.02ms]
+(pass) eligibility builder > a mounted brain is a team brain; an unresolvable brain is never called personal [53.19ms]
+(pass) eligibility builder > the window binds to the evidence epoch, not to the latest start: a restart does not move it [58.11ms]
+(pass) eligibility builder > window: the later of shadow start and 7 days ago, minus the refresh slack [66.98ms]
+(pass) eligibility builder > a host whose last write is inside the slack still counts, and drops out after it [72.05ms]
+(pass) eligibility builder > preview_target: release targets only; musl, unknown libc and other targets are false [72.16ms]
+(pass) start plan > declares the observation write and no longer says it never writes the brain database [71.33ms]
+(pass) status --json > never opens the database: it exits 0 with team_brain and preview_target and no writer fields [65.88ms]
+
+ 28 pass
+ 0 fail
+ 110 expect() calls
+Ran 28 tests across 1 file. [4.61s]

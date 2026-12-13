@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.80ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.43ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.48ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [1000.69ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.20ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [4.37ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.86ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [1.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.59ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.67ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [1.45ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [1.47ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [3.62ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [7.88ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [6.23ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [1.18ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [8.27ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.64ms]
+
+ 22 pass
+ 0 fail
+ 64 expect() calls
+Ran 22 tests across 1 file. [3.68s]

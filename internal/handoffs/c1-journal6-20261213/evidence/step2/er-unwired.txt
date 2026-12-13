@@ -1,0 +1,140 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a request reads back by journal id and by client request id, every column, and a second principal makes the id ambiguous [193.59ms]
+30 |   const message = messageOf(error);
+31 |   if (code === 'internal_error') {
+32 |     throw new Error(`a panic-derived internal_error is not an input rejection: ${message}`, { cause: error });
+33 |   }
+34 |   if (code === 'engine_capability_missing' || message.includes(REFUSAL_MARK)) {
+35 |     throw new Error(`${REFUSAL_MARK}: ${message}`, { cause: error });
+                   ^
+error: [rust] typed refusal is a parity failure: This brain's engine does not support readSourceRequestById yet (it needs the persistence_journal capability), so nothing ran. (the case had caught 3 typed refusal(s) before this)
+      at rejectionOf (/code/wt-c1-journal/test/helpers/parity-rejections.ts:35:15)
+      at settleRejectionExact (/code/wt-c1-journal/test/helpers/parity-rejections.ts:67:33)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:104:21)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:113:27)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readSourceRequestById yet (it needs the persistence_journal capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readSourceRequestById capability=persistence_journal outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "persistence_journal",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/wt-c1-journal/src/core/ops/contract.ts:206:13)
+      at refuse (/code/wt-c1-journal/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:336:64)
+      at settleRejectionExact (/code/wt-c1-journal/test/helpers/parity-rejections.ts:65:19)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:104:21)
+      at map (1:11)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:113:41)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) a request id is read as the ::uuid cast reads it: other spellings match, a non-uuid refuses 22P02 with the Postgres message [124.70ms]
+(pass) the effects a retry tracks: parked Git, failed links and source_changed embedding, parked embedding, and a failed Git code only when named [216.46ms]
+(pass) the effect row a retry locks reads back whole inside a transaction; a missing id is null; an id the bigint cast refuses refuses the same [206.47ms]
+(pass) the effect row lock inside a read-only transaction refuses 25006, as SELECT FOR UPDATE does, for a present and a missing row [196.63ms]
+183 |     const byInternal = await outcome(() => retryParkedEffects(e, 'default', client(3), true, { internalId: c }));
+184 |     const dry = await outcome(() => retryParkedEffects(e, 'default', client(1), true));
+185 |     const real = await outcome(() => retryParkedEffects(e, 'default', client(1), false, { internalId: a }));
+186 |     const after = (await e.readRequestEffects(a)).map(effectFacts);
+187 |     expect({ none: none.ok && (none as { value: unknown }).value, unknown: unknown.ok && (unknown as { value: unknown }).value, byInternal: byInternal.ok && (byInternal as { value: unknown }).value })
+188 |       .toEqual({ none: null, unknown: null, byInternal: null });
+             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "byInternal": null,
+-   "none": null,
+-   "unknown": null,
++   "byInternal": false,
++   "none": false,
++   "unknown": false,
+  }
+
+- Expected  - 3
++ Received  + 3
+ (the case had caught 5 typed refusal(s) before this)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:188:8)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) retry-effects on every arm: no tracked effect returns null, a dry run previews each tracked effect, and a writer the brain no longer authorizes is refused [199.11ms]
+194 |   { methods: ['readSourceRequestById', 'listRetryTrackedEffects', 'lockEffectRow'] }, async (e, b) => {
+195 |     const { a } = await fixture(e);
+196 |     setEngineHostId(e, HOST);
+197 |     const result = await retryParkedEffects(e, 'default', client(1), false, { internalId: a, ownerHost: true }).catch((error: { code?: string; message: string }) => {
+198 |       // The Rust arm's stop, pinned: the requeue UPDATE is raw SQL the store does not serve. Every read before it was served.
+199 |       if (b === 'rust') expect({ code: error.code, message: error.message }).toEqual({ code: 'engine_capability_missing', message: RUST_REQUEUE_STOP });
+                                                                                   ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "code": "engine_capability_missing",
+-   "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++   "message": "This brain's engine does not support readSourceRequestById yet (it needs the persistence_journal capability), so nothing ran.",
+  }
+
+- Expected  - 1
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:199:78)
+(fail) a real retry under the owner host requeues the parked Git effect; the Rust arm stops at the requeue write, which it does not serve [178.27ms]
+205 |   });
+206 | 
+207 | test('the Rust arm compares or stops each case of this file, diverging on none', () => {
+208 |   if (!rustArmRequested()) return;
+209 |   const tally = rustArmTally('test/engine-parity/c1-effect-retry.test.ts');
+210 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 6,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 4,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:210:90)
+(fail) the Rust arm compares or stops each case of this file, diverging on none [0.16ms]
+[pglite arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-retry.test.ts: 0 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 4 fail
+ 70 expect() calls
+Ran 8 tests across 1 file. [4.50s]

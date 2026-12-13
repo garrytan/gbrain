@@ -1,0 +1,76 @@
+bun test v1.4.5 (a7733435c)
+
+test/postgres-rls-scope-inventory.test.ts:
+FAIL: golden /code/wt-c1-journal/test/fixtures/goldens/rls-scope-inventory.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -4634,10 +4634,11 @@
+          "listRequestsHoldingStagings": "none",
+          "listRequestsRecordingReasons": "none",
+          "listReservationsAfter": "none",
+          "listRestatedPrivateCopies": "none",
+          "listRestrictedIdentityMembers": "none",
++         "listRetryTrackedEffects": "none",
+          "listRevivalPages": "none",
+          "listSegmentChunkRows": "none",
+          "listSegmentedPageBodies": "none",
+          "listSegmentedPages": "none",
+          "listSegmentedStaleRows": "none",
+@@ -4651,10 +4652,11 @@
+          "listSourceCheckpointRecords": "none",
+          "listSourceIds": "none",
+          "listSourceLastCommits": "none",
+          "listSourceLocalPaths": "none",
+          "listSourceRecords": "none",
++         "listSourceRequestsByRequestId": "none",
+          "listSourceRoutingRows": "none",
+          "listStagingPartEdges": "none",
+          "listStagingsHoldingClaim": "none",
+          "listStaleChunkVectors": "none",
+          "listStaleChunks": "direct",
+@@ -4697,10 +4699,11 @@
+          "lockAccessPolicy": "none",
+          "lockActiveAccessTokens": "none",
+          "lockDreamMapConfigRow": "none",
+          "lockEffectClaimRow": "none",
+          "lockEffectGuard": "none",
++         "lockEffectRow": "none",
+          "lockEmbeddingSwitch": "none",
+          "lockGenerationKey": "none",
+          "lockGitHoldSummary": "none",
+          "lockLegacyAccessTokens": "none",
+          "lockLivePagesByKey": "none",
+@@ -5011,10 +5014,11 @@
+          "readSourceMaxPageId": "none",
+          "readSourceMembership": "none",
+          "readSourceMovementRows": "none",
+          "readSourcePurgeEpoch": "none",
+          "readSourcePurgeFlags": "none",
++         "readSourceRequestById": "none",
+          "readSourceRow": "none",
+          "readSourceState": "none",
+          "readSourceWriteRow": "none",
+          "readStoredBodyBytes": "none",
+          "readStoredConfigValue": "none",
+
+- Expected  - 0
++ Received  + 4
+
+      at expectGolden (/code/wt-c1-journal/test/helpers/golden.ts:151:16)
+      at <anonymous> (/code/wt-c1-journal/test/postgres-rls-scope-inventory.test.ts:219:5)
+(fail) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [406.65ms]
+
+ 0 pass
+ 1 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [943.00ms]

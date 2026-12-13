@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-limits.test.ts:
+(pass) the owner queue cap > a call past maxQueued is refused with owner_busy queue_full and never runs; a cancelled call frees its slot [141.87ms]
+(pass) the owner queue slot and bytes of a call that ends without running > a queued call whose deadline passes while queued gives back its queue slot and its bytes exactly once [204.45ms]
+(pass) the owner queue slot and bytes of a call that ends without running > a queued call whose client disconnects gives back its queue slot and its bytes exactly once [103.13ms]
+(pass) the owner queue slot and bytes of a call that ends without running > a queued call whose server closes gives back its queue slot and its bytes exactly once [55.14ms]
+(pass) the owner in-flight byte cap > a call whose frame would pass maxInflightBytes is refused with owner_busy inflight_bytes; bytes come back when a call settles [78.46ms]
+(pass) the owner byte budget of a running call that is timed out or cancelled > a running call that times out while its work ignores the abort keeps its bytes: owner_busy until the work settles, then admitted [329.30ms]
+(pass) the owner byte budget of a running call that is timed out or cancelled > a running call that is cancelled while its work ignores the abort keeps its bytes: owner_busy until the work settles, then admitted [152.86ms]
+(pass) the owner queue and byte limits are shared by every connection > two clients that each hold one waiting call fill a queue of 2: the next call is refused queue_full, and is admitted once the other client leaves [103.04ms]
+(pass) the owner queue and byte limits are shared by every connection > two clients that each send one large frame go over a budget of 1000 bytes together: the second is refused inflight_bytes, and is admitted once the first client leaves [80.11ms]
+(pass) the owner connection cap > a connection past maxConnections gets owner_busy connections and is closed; the client connect rejects with it [54.99ms]
+(pass) the owner connection cap > a refused peer that keeps its half open is cut off after the drain period [1544.50ms]
+(pass) the owner connection cap > refused peers that never close are held only up to OWNER_IPC_REFUSED_LIMIT: the next is dropped at once with no frame, and every held one is cut off after the drain period [1632.13ms]
+(pass) a peer refused for its hello version > holds no connection slot and is cut off after the drain period, so a right-version client still connects [1603.56ms]
+(pass) owner_busy is registered, retryable, with every reason the owner gives [0.15ms]
+
+ 14 pass
+ 0 fail
+ 92 expect() calls
+Ran 14 tests across 1 file. [6.39s]

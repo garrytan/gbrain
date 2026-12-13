@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-release.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal claim release > a claim goes back to queued under its token, charged or not; a wrong, missing or stale token changes nothing [304.17ms]
+(pass) engine parity: C1 journal claim release > an id or token that is not a uuid refuses as master does, and inside a transaction undoes the release before it [146.88ms]
+(pass) engine parity: C1 journal claim release > the shadow follows a release as master's shadow does: an unmapped write that clears the follower's reads [127.16ms]
+(pass) the Rust arm compares every claim release case [0.19ms]
+[pglite arm] test/engine-parity/c1-journal-release.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-release.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-release.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 46 expect() calls
+Ran 4 tests across 1 file. [4.96s]

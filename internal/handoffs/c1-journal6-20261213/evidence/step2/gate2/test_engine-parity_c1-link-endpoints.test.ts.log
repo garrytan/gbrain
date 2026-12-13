@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-link-endpoints.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) link endpoint read pglite: source precedence, explicit foreign, deletion and UTC revision fields [174.48ms]
+(pass) link endpoint shadow pglite: the new member has exactly the raw SELECT follower effect [55.84ms]
+(pass) link endpoint read postgres: source precedence, explicit foreign, deletion and UTC revision fields [84.29ms]
+(pass) link endpoint shadow postgres: the new member has exactly the raw SELECT follower effect [12.36ms]
+(pass) link endpoint read rust: source precedence, explicit foreign, deletion and UTC revision fields [50.03ms]
+(pass) link endpoint shadow rust: the new member has exactly the raw SELECT follower effect [26.86ms]
+(pass) automatic link preparation pglite: stale endpoint fence on every engine [131.50ms]
+(pass) automatic link preparation postgres: stale endpoint fence on every engine [62.48ms]
+(pass) automatic link preparation rust: stale endpoint fence on every engine [51.26ms]
+(pass) endpoint SQL pglite: facade sends the unchanged statement and all three parameters [48.37ms]
+(pass) endpoint SQL postgres: facade sends the unchanged statement and all three parameters [32.49ms]
+(pass) endpoint capture fence pglite: captured foreign revision rejects a stale link installation [108.39ms]
+(pass) endpoint capture fence postgres: captured foreign revision rejects a stale link installation [42.88ms]
+(pass) endpoint capture fence rust: captured foreign revision rejects a stale link installation [35.67ms]
+[pglite arm] test/engine-parity/c1-link-endpoints.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-link-endpoints.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-link-endpoints.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 58 expect() calls
+Ran 14 tests across 1 file. [5.25s]

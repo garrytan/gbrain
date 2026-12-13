@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/raw-sql-skip.test.ts:
+  Setting up brain schema (v350)...
+(pass) lacksRawSql > is true only for a capability set without raw_sql [0.59ms]
+(pass) startup persistence reads on an engine without raw SQL > the graduation connect row reads as no row [0.27ms]
+(pass) startup persistence reads on an engine without raw SQL > retired managed-marker cleanup has nothing to clean [0.68ms]
+(pass) startup persistence reads on an engine without raw SQL > the segmented-gate writer evidence is empty [0.25ms]
+(pass) startup persistence reads on an engine without raw SQL > control: PGLite runs the same reads through executeRaw [10.84ms]
+(pass) planner statistics on an engine without raw SQL > the planner-stats state reads as unavailable, and nothing is analyzed [1.22ms]
+(pass) planner statistics on an engine without raw SQL > the projection statistics refresh succeeds with nothing to analyze and prints no warning [0.32ms]
+(pass) planner statistics on an engine without raw SQL > control: PGLite reads its planner state and analyzes [148.92ms]
+
+ 8 pass
+ 0 fail
+ 26 expect() calls
+Ran 8 tests across 1 file. [2.98s]

@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-shadow-privacy.test.ts:
+(pass) shadow privacy guard > link endpoints: a federated grant covers the from, to and origin sources of every link row [0.62ms]
+(pass) shadow privacy guard > link endpoints: a single source scopes the side the primary scopes (getLinks from, getBacklinks to) [0.10ms]
+(pass) shadow privacy guard > positional fact scope: listFactsByEntity takes its source as the first argument [0.08ms]
+(pass) shadow privacy guard > positional scope: findByTitleFuzzy and resolveSlugWithAlias name their sources by position [0.07ms]
+(pass) shadow privacy guard > empty sourceIds names no scope: the primary and Rust both read the call as unscoped [0.21ms]
+(pass) shadow privacy guard > sourceId '__none__' allows nothing: any Rust row, in any source column, is a privacy divergence [0.18ms]
+(pass) shadow privacy guard > excludePrivate: a Rust page the call asked to hide as private is a divergence [0.26ms]
+(pass) shadow privacy guard > excludePrivate: an access or confidentiality alias is private when visibility is unset, unless the primary returned the page too [0.13ms]
+(pass) shadow privacy guard > the alias table the classifier reads is the primary's own [0.31ms]
+(pass) shadow privacy guard > a row inside the requested scope and the old single-source check still behave as before [0.18ms]
+(pass) shadow privacy guard in the child > link endpoint: the child records privacy_diverged, writes the pause fault and asks the parent to pause [7.85ms]
+(pass) shadow privacy guard in the child > positional fact scope: the child records privacy_diverged, writes the pause fault and asks the parent to pause [0.90ms]
+(pass) shadow privacy guard in the child > sourceId '__none__': the child records privacy_diverged, writes the pause fault and asks the parent to pause [0.82ms]
+(pass) shadow privacy guard in the child > sourceId '__none__' read by position: the child records privacy_diverged, writes the pause fault and asks the parent to pause [0.79ms]
+(pass) shadow privacy guard in the child > excludePrivate: the child records privacy_diverged, writes the pause fault and asks the parent to pause [0.77ms]
+
+ 15 pass
+ 0 fail
+ 84 expect() calls
+Ran 15 tests across 1 file. [494.00ms]

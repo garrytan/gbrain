@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-backlink-counts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: getBacklinkCounts for a remote caller > getBacklinkCounts counts no linking page the caller may not read and counts 0 for a target it may not read, on every arm [554.52ms]
+(pass) C1 carry: a lineage backlink count for a remote member > getBacklinkCounts for a member reading with lineage counts no page the member may not read, on every arm [286.30ms]
+(pass) the Rust arm compares the caller case of this file and refuses only the lineage read [0.12ms]
+[pglite arm] test/engine-parity/c1-carry-caller-backlink-counts.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-caller-backlink-counts.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-backlink-counts.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 18 expect() calls
+Ran 3 tests across 1 file. [5.31s]

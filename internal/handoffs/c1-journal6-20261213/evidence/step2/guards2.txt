@@ -1,0 +1,173 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-sql-sql-text.test.ts:
+FAIL: golden /code/wt-c1-journal/test/fixtures/goldens/sql-text/_classification.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -54,10 +54,11 @@
+        "out-of-scope:decide-proposals (born in engine-sql/decide-proposals.ts; pinned by test/engine-parity/decide-proposals.test.ts)": 16,
+        "out-of-scope:decide-store (born in engine-sql/decide-store.ts; pinned by test/engine-parity/decide-store.test.ts)": 20,
+        "out-of-scope:doctor-derived (readExtractKindRollup7d, born in engine-sql/doctor-derived.ts; pinned by test/engine-parity/extract-bookkeeping.test.ts and test/extract-explain.test.ts)": 3,
+        "out-of-scope:doctor-search (countAtomExtractionBacklog, born in engine-sql/atom-backlog.ts; pinned by test/engine-parity/doctor-search.test.ts and test/doctor-search-sql.test.ts)": 1,
+        "out-of-scope:dream-verdicts": 3,
++       "out-of-scope:effect-retry (retry-effects request and effect reads, master text moved from persistence/effect-retry.ts into engine-sql/effect-retry.ts; pinned by test/engine-parity/c1-effect-retry.test.ts)": 4,
+        "out-of-scope:embed-stale-work (born in engine-sql/embed-stale-work.ts and engine-sql/embedding-provenance.ts; pinned by test/embed-stale-sql-pin.test.ts)": 4,
+        "out-of-scope:embedding-catalog (born in engine-sql/embedding-catalog.ts; pinned by test/engine-parity/embedding-catalog.test.ts)": 1,
+        "out-of-scope:embedding-install (born in engine-sql/embedding-install.ts; pinned by test/engine-parity/embedding-install.test.ts and test/persistence-embedding-effects.test.ts)": 4,
+        "out-of-scope:entity-reads (born in engine-sql/entity-reads.ts; pinned by test/engine-parity/entity-reads.test.ts)": 2,
+        "out-of-scope:eval-capture": 6,
+@@ -1256,10 +1257,11 @@
+        "listRestorableGenerationRows": "out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)",
+        "listRestoreCoverageEvents": "out-of-scope:belief-purge-mirror (member=listRestoreCoverageEvents; SQL=src/core/engine-sql/part7b-7375-r.ts; parity=test/engine-parity/part7b-7375-r.test.ts; exact master SQL/binds pinned by test/part7b-7375-r-master-sql-pin.test.ts)",
+        "listRestrictedIdentityMembers": "out-of-scope:identity-decisions (duplicate people PR 2, born in engine-sql/identity-decisions.ts; pinned by test/engine-parity/pages.test.ts and test/entity-dedupe-decisions.test.ts)",
+        "listRetainedVersionBodies": "out-of-scope:part7b-74-d (typed read of retained version bodies of a page; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)",
+        "listRetiredFenceItems": "out-of-scope:part7b-72-caller-raw-sql (7.2 fence, trust-tier and fact-text reads moved from their callers with master SQL and binds; pinned by test/part7b-72-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-72-a.test.ts and part7b-72-b.test.ts)",
++       "listRetryTrackedEffects": "out-of-scope:effect-retry (retry-effects request and effect reads, master text moved from persistence/effect-retry.ts into engine-sql/effect-retry.ts; pinned by test/engine-parity/c1-effect-retry.test.ts)",
+        "listRevivalPages": "out-of-scope:part5 ../engine-sql/write-guards (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listSegmentChunkRows": "out-of-scope:part5 ../engine-sql/segmented-writes (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listSegmentedLabelPages": "out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)",
+        "listSegmentedPageBodies": "out-of-scope:facts-purge-sites (the purge, held-move and receipt statements of engine-sql/facts-purge.ts; pinned by test/facts-purge-sites-sql-pin.test.ts and test/engine-parity/facts-purge-sites.test.ts)",
+        "listSegmentedPageSlugs": "out-of-scope:part7b-74-d (typed read of live segmented pages among named pairs; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)",
+@@ -1287,10 +1289,11 @@
+        "listSourceLocalPaths": "sources",
+        "listSourceOAuthClients": "out-of-scope:source-delete (member=listSourceOAuthClients; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)",
+        "listSourcePathPages": "out-of-scope:sources (member=listSourcePathPages; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)",
+        "listSourcePathRows": "out-of-scope:sources (member=listSourcePathRows; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)",
+        "listSourceRecords": "out-of-scope:cli-import-reads (born in engine-sql/cli-reads-import.ts; pinned by test/engine-parity/cli-reads-import.test.ts)",
++       "listSourceRequestsByRequestId": "out-of-scope:effect-retry (retry-effects request and effect reads, master text moved from persistence/effect-retry.ts into engine-sql/effect-retry.ts; pinned by test/engine-parity/c1-effect-retry.test.ts)",
+        "listSourceRoutingRows": "sources",
+        "listSplitFactsPages": "out-of-scope:repair-fence-scans (member=listSplitFactsPages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)",
+        "listStagingPartEdges": "out-of-scope:part5 ../engine-sql/facts-purge (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listStagingsHoldingClaim": "out-of-scope:part5 ../engine-sql/facts-purge (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listStaleChunkVectors": "out-of-scope:projection-rebuild (born in engine-sql/projection-rebuild.ts; pinned by test/engine-parity/forget-rebuild.test.ts, test/engine-parity/projection-rebuild-steps.test.ts, test/engine-parity/chunk-input-hashes.test.ts and test/projection-rebuild-sql-pin.test.ts)",
+@@ -1376,10 +1379,11 @@
+        "lockAllSourceRows": "out-of-scope:sources (member=lockAllSourceRows; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220; invariant=test/part6-source-lock-invariant.test.ts)",
+        "lockApprovedFacts": "out-of-scope:exact21-caller-raw-sql (Exact-21 7a members with no prior contract, installed through the Part 7 facts facade; exact master SQL/binds pinned by test/part7-exact21-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7-exact21.test.ts)",
+        "lockDreamMapConfigRow": "out-of-scope:part5 ../engine-sql/dream-cycle (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "lockEffectClaimRow": "out-of-scope:embedding-install (born in engine-sql/embedding-install.ts; pinned by test/engine-parity/embedding-install.test.ts and test/persistence-embedding-effects.test.ts)",
+        "lockEffectGuard": "out-of-scope:persistence-effect-worker (born in engine-sql/persistence-effect-worker.ts; pinned by test/engine-parity/persistence.test.ts)",
++       "lockEffectRow": "out-of-scope:effect-retry (retry-effects request and effect reads, master text moved from persistence/effect-retry.ts into engine-sql/effect-retry.ts; pinned by test/engine-parity/c1-effect-retry.test.ts)",
+        "lockEmbeddingSwitch": "out-of-scope:embedding-install (born in engine-sql/embedding-install.ts; pinned by test/engine-parity/embedding-install.test.ts and test/persistence-embedding-effects.test.ts)",
+        "lockFactEmbeddingConfig": "out-of-scope:part7b-71b-embed-raw-sql (the fact embedding backfill's oversized read and config lock moved from their caller with master SQL and binds; pinned by test/part7b-71b-embed-sql-pin.test.ts; behavior exercised by test/engine-parity/part7-seeded-embedding-withdrawal.test.ts)",
+        "lockFactRows": "out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)",
+        "lockGenerationKey": "out-of-scope:part5 ../engine-sql/fence-holds (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "lockGitHoldSummary": "out-of-scope:part5 ../engine-sql/sync-hold-store (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+@@ -1837,10 +1841,11 @@
+        "readSourceMaxPageId": "out-of-scope:sync-routing (named sync and import reads, plus minion admission; pinned by test/engine-parity/sync-routing-*-direct.test.ts)",
+        "readSourceMembership": "out-of-scope:persistence-journal (born in engine-sql/persistence-journal.ts, persistence-claims.ts and persistence-housekeeping.ts; pinned by test/engine-parity/persistence.test.ts and test/persistence-journal-statements.test.ts)",
+        "readSourceMovementRows": "out-of-scope:c1-journal (typed engine member family of the C1 journal cut; the SQL lives in engine-sql/notifier.ts, persistence-effect-worker.ts, doctor-persistence.ts, applied-watermark-reads.ts, sync-hold-reads.ts, persistence-housekeeping.ts and doctor-checkpoints.ts and is pinned by test/engine-parity/c1-journal-*.test.ts)",
+        "readSourcePurgeEpoch": "out-of-scope:caller-raw-sql (statements callers ran through executeRaw, now typed members; pinned byte-identical by test/engine-sql-caller-raw-sql-pins.test.ts)",
+        "readSourcePurgeFlags": "out-of-scope:trust-withdrawals (born in engine-sql/trust-withdrawals.ts; pinned by test/engine-parity/trust-withdrawals.test.ts and test/engine-parity/fact-purge-ledger.test.ts)",
++       "readSourceRequestById": "out-of-scope:effect-retry (retry-effects request and effect reads, master text moved from persistence/effect-retry.ts into engine-sql/effect-retry.ts; pinned by test/engine-parity/c1-effect-retry.test.ts)",
+        "readSourceRow": "sources",
+        "readSourceState": "out-of-scope:write-misc (born in engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)",
+        "readSourceWriteRow": "out-of-scope:part5 ../engine-sql/memory-mutation-reads (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "readSourcesNotReadable": "out-of-scope:sources (member=readSourcesNotReadable; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part8-83-served.test.ts; exact master SQL/binds pinned by test/part8-83-master-sql-pin.test.ts)",
+        "readStaleFactEmbeddingCensus": "out-of-scope:own33-caller-raw-sql (Own-33 33 caller conversions plus readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch support reads; exact master SQL/binds pinned by test/part7-facts-master-sql-pin.test.ts and test/part7-repair33-master-sql.test.ts; behavior exercised by test/engine-parity/part7-facts21.test.ts and test/engine-parity/part7-repair33.test.ts)",
+
+- Expected  - 0
++ Received  + 5
+
+      at expectGolden (/code/wt-c1-journal/test/helpers/golden.ts:151:16)
+      at <anonymous> (/code/wt-c1-journal/test/engine-sql-sql-text.test.ts:45:5)
+(fail) EO8 classification > every PostgresEngine prototype member is classified exactly once [7.75ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [1.99ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [44.01ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [37.06ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [2.04ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [3.65ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [1.77ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.78ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [16.93ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [9.37ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [5.51ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [4.20ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [3.11ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [8.65ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [27.45ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.30ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.12ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.32ms]
+503 |     // Two-direction diff for actionable failure output:
+504 |     //  - newlyUncovered: add a real test, or allowlist + smoke it here.
+505 |     //  - nowCovered: coverage landed elsewhere — SHRINK the UNCALLED list.
+506 |     const newlyUncovered = unreferenced.filter((n) => !UNCALLED.includes(n));
+507 |     const nowCovered = UNCALLED.filter((n) => !unreferenced.includes(n));
+508 |     expect({ newlyUncovered, nowCovered }).toEqual({ newlyUncovered: [], nowCovered: [] });
+                                                 ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "newlyUncovered": [],
++   "newlyUncovered": [
++     "readSourceRequestById",
++     "listSourceRequestsByRequestId",
++     "listRetryTrackedEffects",
++   ],
+    "nowCovered": [],
+  }
+
+- Expected  - 1
++ Received  + 5
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-surface-coverage.test.ts:508:44)
+(fail) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [831.00ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.10ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [2.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.60ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.80ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.39ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.55ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.96ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.60ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [0.95ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.75ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.79ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.44ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.91ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [7.20ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.55ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [1.05ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [18.82ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.09ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.10ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.42ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.07ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.13ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.16ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.05ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.26ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.05ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.04ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.28ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.52ms]
+
+2 tests failed:
+(fail) EO8 classification > every PostgresEngine prototype member is classified exactly once [7.75ms]
+(fail) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [831.00ms]
+
+ 52 pass
+ 2 fail
+ 1464 expect() calls
+Ran 54 tests across 3 files. [3.17s]

@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/supervisor-wedge.test.ts:
+  Setting up brain schema (v350)...
+[supervisor 23:37:32] health_warn reason=restarting_wedged_worker waiting_claimable=5 minutes_since_completion=20 consecutive_wedged_checks=3 queue=default
+(pass) issue #1801 — supervisor wedge decision logic > restarts a wedged worker after wedgeRestartChecks consecutive checks [92.23ms]
+(pass) issue #1801 — supervisor wedge decision logic > never escalates when a job holds a live lock (active_healthy > 0) [51.78ms]
+(pass) issue #1801 — supervisor wedge decision logic > suppresses restart during the startup grace window (Codex #9/#10) [66.69ms]
+(pass) issue #1801 — supervisor wedge decision logic > wedgeRestartMinutes <= 0 disables the watchdog [55.56ms]
+(pass) issue #1801 — supervisor wedge decision logic > inBackoff suppresses escalation (respawn window) [54.51ms]
+[supervisor 23:37:33] health_warn reason=restarting_wedged_worker waiting_claimable=5 minutes_since_completion=20 consecutive_wedged_checks=3 queue=default
+(pass) issue #1801 — supervisor wedge decision logic > resets the counter when the wedge clears [68.83ms]
+[supervisor 23:37:33] health_warn reason=restarting_wedged_worker waiting_claimable=5 minutes_since_completion=20 consecutive_wedged_checks=1 queue=default
+[supervisor 23:37:33] health_warn reason=restarting_wedged_worker waiting_claimable=5 minutes_since_completion=20 consecutive_wedged_checks=1 queue=default
+[supervisor 23:37:33] health_warn reason=wedge_restart_loop count=2 window_ms=1800000 waiting_claimable=5 queue=default
+(pass) issue #1801 — supervisor wedge decision logic > loop budget (>=) stops restarting and emits wedge_restart_loop ONCE (Codex #13 + loop-spam fix) [65.58ms]
+[supervisor 23:37:33] health_warn reason=restarting_wedged_worker waiting_claimable=3 minutes_since_completion=null consecutive_wedged_checks=3 queue=default
+(pass) issue #1801 — supervisor wedge decision logic > null last_completed_claimable wedges only after the startup grace [62.21ms]
+(pass) issue #1801 — queryWedgeSignals SQL semantics (PGLite) > scopes claimable by name, counts due-delayed, excludes not-due-delayed (Codex #5/#7) [73.15ms]
+(pass) issue #1801 — queryWedgeSignals SQL semantics (PGLite) > expired-lock active row counts as stalled, NOT active_healthy (Codex #6) [71.48ms]
+(pass) issue #1801 — queryWedgeSignals SQL semantics (PGLite) > live-lock active row counts as active_healthy [74.97ms]
+(pass) issue #1801 — queryWedgeSignals SQL semantics (PGLite) > is queue-scoped — other queues do not bleed in [61.74ms]
+
+ 12 pass
+ 0 fail
+ 22 expect() calls
+Ran 12 tests across 1 file. [3.96s]

@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-put-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds reads only the principal rows under the ids [292.56ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds reads every uuid spelling Postgres accepts and refuses text that is not one [108.88ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds refuses a NUL byte in the principal or an id with 22021, before any uuid check [111.31ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > a put_pages poll and a resized replay read the batch of their own caller only [193.62ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource reads the source row and its guest row as the admission statement does [147.35ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource returns config kind and role with the stored number's digits [127.58ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource refuses a source id with a NUL byte with 22021 [115.86ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > the knowledge guard reads the shared skillpack table and roots, and refuses a skills/ write in a pack source [161.84ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > admitBatch admits a page group once, replays it, and refuses a lifecycle id, a changed intent or a replaced source [204.42ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > the consumer heartbeat a write starts renews and stops without a failure [142.44ms]
+(pass) the Rust arm compares every C1 put_pages journal case, refusing none [0.14ms]
+[pglite arm] test/engine-parity/c1-journal-put-pages.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-put-pages.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-put-pages.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 164 expect() calls
+Ran 11 tests across 1 file. [6.26s]

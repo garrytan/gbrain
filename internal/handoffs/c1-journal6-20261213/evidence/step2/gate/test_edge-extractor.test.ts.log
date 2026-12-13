@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/edge-extractor.test.ts:
+(pass) Layer 5 (A1) — TypeScript call extraction > captures direct function calls [111.17ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > captures method calls (member expression) [1.91ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > N13-8: an untyped member call is flagged memberCall; bare and typed calls are not [1.71ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > all edges typed as calls [0.49ms]
+(pass) Layer 5 (A1) — Python call extraction > captures direct calls [2.98ms]
+(pass) Layer 5 (A1) — Python call extraction > captures method calls on self [0.71ms]
+(pass) Layer 5 (A1) — Ruby call extraction > captures method calls [7.49ms]
+(pass) Layer 5 (A1) — Go call extraction > captures function calls [3.01ms]
+(pass) Layer 5 (A1) — Rust call extraction > captures function calls [3.03ms]
+(pass) Layer 5 (A1) — Java method invocation > captures method calls [2.77ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures bare function calls [12.83ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures navigation-expression method calls (receiver.method) [0.90ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures calls on chained receivers [0.54ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > all edges typed as calls [0.56ms]
+(pass) #3602 — C# invocation extraction > captures bare method invocations [8.14ms]
+(pass) #3602 — C# invocation extraction > captures member-access invocations (obj.Method()) [0.65ms]
+(pass) #3602 — C# invocation extraction > all C# edges typed as calls [0.51ms]
+(pass) Layer 5 (A1) — findChunkForOffset mapping > finds innermost chunk for a given offset [0.27ms]
+(pass) Layer 5 (A1) — findChunkForOffset mapping > returns null when no chunk contains the offset [0.06ms]
+(pass) Layer 5 (A1) — unknown language ships zero edges > unsupported language returns empty edge list without throwing [1.11ms]
+
+ 20 pass
+ 0 fail
+ 24 expect() calls
+Ran 20 tests across 1 file. [285.00ms]

@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-publication-locks.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal publication checks and locks > the recovery recheck sees another request's or an effect's recovery; the locks return the row and the stamp marks it [317.89ms]
+(pass) engine parity: C1 journal publication checks and locks > a member that refuses inside the publication transaction aborts it: same code and message, the request still running, the stamp undone [144.58ms]
+(pass) engine parity: C1 journal publication checks and locks > the shadow follows the members as master's shadow followed its raw statements [160.16ms]
+(pass) the SQL arms send master's statements > each member sends the text coordinator.ts sent, with its parameters, on the handle it is called on [101.97ms]
+(pass) the Rust arm compares every publication check and lock case [0.14ms]
+[pglite arm] test/engine-parity/c1-journal-publication-locks.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-publication-locks.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-publication-locks.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 60 expect() calls
+Ran 5 tests across 1 file. [5.33s]

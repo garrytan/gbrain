@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/access-enforcement-doctor.test.ts:
+  Setting up brain schema (v350)...
+(pass) member-access doctor checks (pglite, repo-less) > a brain with no member restriction is not applicable for every check [103.33ms]
+(pass) member-access doctor checks (pglite, repo-less) > each check finds its case [175.76ms]
+
+ 2 pass
+ 0 fail
+ 15 expect() calls
+Ran 2 tests across 1 file. [3.45s]

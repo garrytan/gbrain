@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-link-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) C1 carry: get_links and get_backlinks through the CLI and MCP > get_links and get_backlinks answer the same rows, pages, contexts and hidden counts on every arm [1646.05ms]
+(pass) C1 carry: get_links and get_backlinks through the CLI and MCP > a counting keyset page answers one row carrying only link_total, on every arm [261.65ms]
+(pass) C1 carry: get_backlinks options the store does not serve > get_backlinks type and group: page answer on the SQL arms and end on the raw_sql refusal on Rust [315.19ms]
+(pass) lineage get_backlinks refuses before the page_status read on Rust [307.48ms]
+(pass) the Rust arm compares the served cases of this file and refuses only the unserved backlinks options [0.15ms]
+[pglite arm] test/engine-parity/c1-carry-link-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-link-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-link-reads.test.ts: 2 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 83 expect() calls
+Ran 5 tests across 1 file. [6.88s]

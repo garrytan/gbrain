@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/keyword-visibility.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: excludePrivate and the safe-chunk fence on keyword search > searchKeyword and searchKeywordChunks drop hidden and fence-short pages before they rank and limit [996.04ms]
+(pass) engine parity: excludePrivate and the safe-chunk fence on keyword search > countKeywordPages and searchKeywordPages count and page only the pages the scope keeps [554.27ms]
+(pass) engine parity: excludePrivate and the safe-chunk fence on keyword search > searchTitles under the safe-chunk fence matches titles only and drops hidden pages, on the strict and the OR attempts [675.10ms]
+(pass) engine parity: excludePrivate and the safe-chunk fence on keyword search > every keyword member drops pages below the trust floor and flagged pages before it ranks, limits or counts [698.00ms]
+(pass) engine parity: excludePrivate on keyword search for a caller with a reader identity and a private-readable grant > every keyword member under excludePrivate applies a caller's reader identity and private-readable grant [711.62ms]
+(pass) engine parity: excludePrivate on keyword search for a remote caller on a brain with no member restriction > every keyword member under excludePrivate serves an unrestricted remote caller, with and without a private-readable grant [780.38ms]
+(pass) engine parity: owner-only sources on excludePrivate keyword search > every keyword member under excludePrivate hides every page while a source is owner-only (closed form) and only owner-only pages and their concepts at schema 320 (fn form) [867.49ms]
+[pglite arm] test/engine-parity/keyword-visibility.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/keyword-visibility.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/keyword-visibility.test.ts: 0 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 114 expect() calls
+Ran 7 tests across 1 file. [9.74s]

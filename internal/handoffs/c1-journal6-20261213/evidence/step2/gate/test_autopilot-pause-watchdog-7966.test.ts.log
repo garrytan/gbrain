@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/autopilot-pause-watchdog-7966.test.ts:
+  Setting up brain schema (v350)...
+[worker] pause marker present — not claiming new jobs until it clears.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > operator pause: waiting jobs and no progress are not a stall [518.35ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > cooperative pause: waiting jobs and no progress are not a stall [503.47ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > both markers: waiting jobs and no progress are not a stall [504.27ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+[worker] pause marker cleared — resuming job claims.
+[health] Possible stall: 5 waiting job(s) for registered handlers, 0 in-flight, 0m since last completion
+[health] Worker stalled for 0+ minutes with 5 waiting job(s). Emitting 'unhealthy' for process-manager restart.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > a long pause does not trip the watchdog right after resume, and a real stall afterwards still does [2494.78ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > removing one of two markers keeps the hold [561.55ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+[health] DB probe failed (1/3): connection terminated unexpectedly; no direct lane available to disambiguate pool starvation from a dead server
+[health] DB probe failed (2/3): connection terminated unexpectedly; no direct lane available to disambiguate pool starvation from a dead server
+[health] DB probe failed (3/3): connection terminated unexpectedly; no direct lane available to disambiguate pool starvation from a dead server
+[health] DB probe failed 3 consecutive times (verdict: unknown). Emitting 'unhealthy' for process-manager restart.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > a dead database is still reported while paused [104.56ms]
+[worker] pause marker present — not claiming new jobs until it clears.
+Minion worker stopped.
+(pass) worker watchdog under an autopilot pause (#7966) > the watchdog reads the markers and leaves them in place [213.65ms]
+(pass) doctor wedged_queue under an autopilot pause (#7966) > an operator pause reports the held queue as a warning that names the resume, never a restart [7.73ms]
+(pass) doctor wedged_queue under an autopilot pause (#7966) > a cooperative (migrate) pause reports the hold without a restart either [8.76ms]
+(pass) doctor wedged_queue under an autopilot pause (#7966) > without a pause the wedged queue still fails with the restart advice [5.92ms]
+
+ 10 pass
+ 0 fail
+ 17 expect() calls
+Ran 10 tests across 1 file. [8.72s]

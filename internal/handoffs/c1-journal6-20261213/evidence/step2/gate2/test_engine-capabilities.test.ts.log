@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-capabilities.test.ts:
+(pass) engine capabilities > PGLite reports every shared capability, raw_sql and single_owner, and no Postgres administration [0.39ms]
+(pass) engine capabilities > Postgres reports every shared capability, raw_sql and postgres_admin, and is not single-owner [0.09ms]
+(pass) engine capabilities > a transaction clone reports the same set as its engine [0.04ms]
+(pass) engine capabilities > each engine gets its own set: changing one never changes another [0.05ms]
+(pass) engine capabilities > an unlisted operation, command, phase or handler needs raw_sql [0.07ms]
+(pass) engine capabilities > every row in the table names known capabilities, and both SQL engines can run every name [0.11ms]
+(pass) engine capabilities > an engine without raw SQL is refused an unlisted operation, naming raw_sql [0.04ms]
+(pass) engine capabilities > lacksRawSql distinguishes engine sets from dialect flags and callable SQL proxy properties [0.23ms]
+(pass) engine capabilities > lacksRawSql permits guarded SQL on a real PGLite executor transaction [1396.81ms]
+
+ 9 pass
+ 0 fail
+ 102 expect() calls
+Ran 9 tests across 1 file. [1.66s]

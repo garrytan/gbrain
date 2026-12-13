@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-pass-capacity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: effect pass capacity > one pass per step: clamp, shared recovery budget, writer pool, Git group, skipped-target cap, recovery bytes [3863.73ms]
+(pass) the Rust arm stops the pass-capacity case on its typed refusal, comparing none yet [0.14ms]
+(pass) effect pass capacity on Rust > the pass refuses at its entry before any storage call or clamp (pinned until the links worker is served) [27.79ms]
+[pglite arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 8 expect() calls
+Ran 3 tests across 1 file. [8.38s]

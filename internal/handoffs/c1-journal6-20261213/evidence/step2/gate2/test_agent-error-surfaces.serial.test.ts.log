@@ -1,0 +1,66 @@
+bun test v1.4.5 (a7733435c)
+
+test/agent-error-surfaces.serial.test.ts:
+  Setting up brain schema (v350)...
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > StructuredAgentError [135.92ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > GBrainError [24.90ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > PhaseError (legacy object) [16.43ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > AIConfigError [15.23ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > CredentialError [15.31ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > RemoteMcpError (relayed) [14.40ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > GBRAIN_DB_ACCESS [13.99ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > F0 refresh refusal [12.27ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > no_pricing [15.31ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > SourceTargetError [11.82ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > unknown throw [13.89ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) every error family survives MCP, CLI human, CLI --json and the thin client > unknown throw over HTTP: the redaction pass strips the local path, PID and key name on every remote surface [14.88ms]
+(pass) OperationError (REAL: a missing page) on every surface > CLI human and --json [1284.32ms]
+[gbrain-serve] dispatch op=get_page args_sha256=c82008d495ce2ec0
+(pass) OperationError (REAL: a missing page) on every surface > real stdio serve (SDK client) and serve-http [1453.61ms]
+(pass) OperationError (REAL: a missing page) on every surface > real thin-client CLI against a real `gbrain serve --http` (human and --json) [3710.21ms]
+(pass) REAL CLI triggers for the other families > StructuredAgentError: code-def keeps its nested legacy error and gains code + fix [782.60ms]
+(pass) REAL CLI triggers for the other families > GBrainError: mounts add with an invalid engine → config_error (human and --json) [237.18ms]
+(pass) REAL CLI triggers for the other families > GBRAIN_DB_ACCESS: a closed database port classifies with the db-repair fix (human and --json) [733.78ms]
+(pass) REAL CLI triggers for the other families > F0 refresh refusal: the legacy refusal keys stay and the v1 siblings ride beside them (human and --json) [1994.32ms]
+(pass) REAL CLI triggers for the other families > RemoteMcpError: a thin client whose host is down names the remote doctor (human and --json) [541.48ms]
+(pass) REAL CLI triggers for the other families > SourceTargetError: GBRAIN_SOURCE naming no source is a caller mistake with a sources-list fix, not internal_error [2764.21ms]
+(pass) REAL CLI triggers for the other families > --brain naming no mount: a suggestion and a mounts-list fix (human and --json) [562.19ms]
+[gbrain-serve] dispatch op=get_job_stats args_sha256=44136fa355b3678a
+(pass) withRelationGuard (REAL: the job table is gone) > gbrain call, the stdio serve and serve-http all carry error, code and the diagnostic fix [2844.12ms]
+[gbrain-serve] dispatch op=get_brain_identity args_sha256=44136fa355b3678a
+(pass) a real OperationError built with opError round-trips the thin client unchanged > frozen legacy pair over HTTP: error keeps the legacy value, code is canonical [17.61ms]
+[gbrain-serve] dispatch op=remember args_sha256=f69af7b9d8f97ece
+[gbrain-serve] dispatch op=remember args_sha256=a241ee83adf05300
+[gbrain-serve] dispatch op=remember args_sha256=29dea64ca2781af8
+(pass) #8621: a partly failed remember batch over HTTP and the thin client > is an MCP error whose body keeps every item receipt; the thin client returns it for the CLI to render [422.47ms]
+
+ 25 pass
+ 0 fail
+ 281 expect() calls
+Ran 25 tests across 1 file. [25.18s]

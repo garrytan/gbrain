@@ -1,0 +1,257 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -27,11 +27,11 @@
+          "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "error_code": null,
+          "error_detail": null,
+          "error_message": null,
+          "execution_token": null,
+-         "id": "0a9af3d3-b66e-4455-a2eb-9da901933edf",
++         "id": "c58bd66f-6b96-4c6e-9c83-facf715f265f",
+          "intent": {
+            "kind": "put_page",
+          },
+          "intent_bytes": 100,
+          "next_attempt_at": null,
+@@ -48,11 +48,11 @@
+          "recovery_bytes": 0,
+          "request_id": "c0490000-0000-4000-8000-000000000011",
+          "sequence": 1,
+          "slug": "notes/retry",
+          "source_id": "default",
+-         "source_incarnation": "5899dde0-1a12-4fe2-aba3-8d2aa77a349f",
++         "source_incarnation": "1711bb44-1354-4d45-8467-99e42e4d60e3",
+          "state": "queued",
+          "target_kind": "page",
+          "terminal_reservation": 4096,
+          "topology_generation": null,
+          "transient_interruptions": 0,
+@@ -84,11 +84,11 @@
+        "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "error_code": null,
+        "error_detail": null,
+        "error_message": null,
+        "execution_token": null,
+-       "id": "0a9af3d3-b66e-4455-a2eb-9da901933edf",
++       "id": "c58bd66f-6b96-4c6e-9c83-facf715f265f",
+        "intent": {
+          "kind": "put_page",
+        },
+        "intent_bytes": 100,
+        "next_attempt_at": null,
+@@ -105,11 +105,11 @@
+        "recovery_bytes": 0,
+        "request_id": "c0490000-0000-4000-8000-000000000011",
+        "sequence": 1,
+        "slug": "notes/retry",
+        "source_id": "default",
+-       "source_incarnation": "5899dde0-1a12-4fe2-aba3-8d2aa77a349f",
++       "source_incarnation": "1711bb44-1354-4d45-8467-99e42e4d60e3",
+        "state": "queued",
+        "target_kind": "page",
+        "terminal_reservation": 4096,
+        "topology_generation": null,
+        "transient_interruptions": 0,
+
+- Expected  - 4
++ Received  + 4
+
+      at checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) a request reads back by journal id and by client request id, every column, and a second principal makes the id ambiguous [201.45ms]
+94 |   for (const call of [() => e.readSourceRequestById('default', 'not-a-uuid'), () => e.listSourceRequestsByRequestId('default', 'not-a-uuid')]) {
+95 |     const error = await call().then(() => null, (err: Error) => err);
+96 |     expect(error).not.toBeNull();
+97 |     refusals.push(error!.message.includes('invalid input syntax for type uuid: "not-a-uuid"'));
+98 |   }
+99 |   expect(refusals).toEqual([true, true]);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+-   true,
+-   true,
++   false,
++   false,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:99:20)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) a request id that is not a uuid refuses with the uuid message [90.87ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -102,15 +102,15 @@
+          "id": "2",
+          "kind": "embedding",
+          "next_attempt_at": "Date",
+          "outcome": null,
+          "recovery": null,
+-         "recovery_bytes": 0,
+-         "request_id": "a536bb80-2d32-4488-8925-34c7c0dfc820",
++         "recovery_bytes": "0",
++         "request_id": "5afbcde3-dca5-49b0-95bd-d8b37adae867",
+          "revision": null,
+          "source_id": "default",
+-         "source_incarnation": "e486af0e-51b1-4271-93ee-e76b0abe9915",
++         "source_incarnation": "e8480235-447e-424e-a218-3b9f365e0c92",
+          "state": "failed",
+          "updated_at": "Date",
+          "worktree_id": null,
+        },
+        {
+@@ -131,15 +131,15 @@
+          "id": "1",
+          "kind": "git",
+          "next_attempt_at": "Date",
+          "outcome": null,
+          "recovery": null,
+-         "recovery_bytes": 0,
+-         "request_id": "a536bb80-2d32-4488-8925-34c7c0dfc820",
++         "recovery_bytes": "0",
++         "request_id": "5afbcde3-dca5-49b0-95bd-d8b37adae867",
+          "revision": null,
+          "source_id": "default",
+-         "source_incarnation": "e486af0e-51b1-4271-93ee-e76b0abe9915",
++         "source_incarnation": "e8480235-447e-424e-a218-3b9f365e0c92",
+          "state": "failed",
+          "updated_at": "Date",
+          "worktree_id": null,
+        },
+        {
+@@ -152,15 +152,15 @@
+          "id": "3",
+          "kind": "links",
+          "next_attempt_at": "Date",
+          "outcome": null,
+          "recovery": null,
+-         "recovery_bytes": 0,
+-         "request_id": "a536bb80-2d32-4488-8925-34c7c0dfc820",
++         "recovery_bytes": "0",
++         "request_id": "5afbcde3-dca5-49b0-95bd-d8b37adae867",
+          "revision": null,
+          "source_id": "default",
+-         "source_incarnation": "e486af0e-51b1-4271-93ee-e76b0abe9915",
++         "source_incarnation": "e8480235-447e-424e-a218-3b9f365e0c92",
+          "state": "failed",
+          "updated_at": "Date",
+          "worktree_id": null,
+        },
+      ],
+
+- Expected  - 9
++ Received  + 9
+
+      at checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) the effects a retry tracks: parked Git, failed links and source_changed embedding, parked embedding, and a failed Git code only when named [194.72ms]
+127 |     expect(String(locked!.id)).toBe(String(tracked!.id));
+128 |     expect(effectFacts(locked as never)).toEqual(effectFacts(tracked as never));
+129 |     const missing = await e.transaction(tx => tx.lockEffectRow('987654321'));
+130 |     const bad = await e.transaction(tx => tx.lockEffectRow('x')).then(() => null, (err: Error) => err.message);
+131 |     expect(missing).toBeNull();
+132 |     expect(bad).toContain('invalid input syntax for type bigint: "x"');
+                      ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "invalid input syntax for type bigint: \"x\""
+Received: "effect id is not a bigint: \"x\""
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:132:17)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) the effect row a retry locks reads back whole inside a transaction; a missing id is null and a non-bigint id refuses [196.49ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -94,11 +94,11 @@
+              "--request-id",
+              "c0490000-0000-4000-8000-000000000001",
+              "--admin-intent",
+              "writer_retry_effects",
+              "--expected-state",
+-             "73e161093d3e4338af24fbcccf61e7d5cc511599e236dba417847457a1564961",
++             "583f4e4d782fc6fd3f9f5f7d2259cb9265d22852888bd547658dcc72a95ac736",
+            ],
+            "ask_user": true,
+            "consent": [],
+            "requires_exclusive": false,
+            "user_message": "Request c0490000-0000-4000-8000-000000000001's original writer is no longer authorized (Missing durable write authority.), so its parked effect cannot retry under that writer and the Git backup of notes/retry is incomplete. Approve one more Git attempt for notes/retry under this brain owner's authority? It mirrors content the database already committed.",
+@@ -130,11 +130,11 @@
+                "--request-id",
+                "c0490000-0000-4000-8000-000000000001",
+                "--admin-intent",
+                "writer_retry_effects",
+                "--expected-state",
+-               "73e161093d3e4338af24fbcccf61e7d5cc511599e236dba417847457a1564961",
++               "583f4e4d782fc6fd3f9f5f7d2259cb9265d22852888bd547658dcc72a95ac736",
+              ],
+              "ask_user": true,
+              "consent": [],
+              "requires_exclusive": false,
+              "user_message": "Request c0490000-0000-4000-8000-000000000001's original writer is no longer authorized (Missing durable write authority.), so its parked effect cannot retry under that writer and the Git backup of notes/retry is incomplete. Approve one more Git attempt for notes/retry under this brain owner's authority? It mirrors content the database already committed.",
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) retry-effects on every arm: no tracked effect returns null, a dry run previews each tracked effect, and a real retry queues them [209.47ms]
+150 |   });
+151 | 
+152 | test('the Rust arm compares or stops each case of this file, diverging on none', () => {
+153 |   if (!rustArmRequested()) return;
+154 |   const tally = rustArmTally('test/engine-parity/c1-effect-retry.test.ts');
+155 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 5,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:155:90)
+(fail) the Rust arm compares or stops each case of this file, diverging on none [0.22ms]
+[pglite arm] test/engine-parity/c1-effect-retry.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-retry.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-retry.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 6 fail
+ 76 expect() calls
+Ran 6 tests across 1 file. [4.06s]

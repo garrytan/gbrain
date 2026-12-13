@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/typed-preparation-read-abort.test.ts:
+(pass) a typed preparation read stalled on its connection ends at the clock's abort and discards the connection [22.75ms]
+(pass) a group's shared source read goes out once for every member, without a member's deadline or signal [0.61ms]
+
+ 2 pass
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [587.00ms]

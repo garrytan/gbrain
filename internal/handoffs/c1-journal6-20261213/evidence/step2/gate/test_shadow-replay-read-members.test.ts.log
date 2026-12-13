@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-replay-read-members.test.ts:
+(pass) the read-back sweep skips every member the capture calls a read > hasNonOwnerAccessHolder is a read, not a page write [0.55ms]
+(pass) the read-back sweep skips every member the capture calls a read > every engine member the capture classifies as a read is skipped [1.71ms]
+(pass) the read-back sweep skips every member the capture calls a read > a page write is still read back [0.14ms]
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [112.00ms]

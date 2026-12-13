@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-privacy-pin.test.ts:
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the rendering is the one the store implements (digest) [2.19ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the rendering reads the tables, functions and frontmatter keys privacy.rs knows [1.22ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the privacy aliases are the same keys and values on both sides [0.41ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the edge whitespace is the same set on both sides [0.31ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the owner-only source flag and kinds are the ones privacy.rs reads [0.11ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > a fact read is hidden by the owner-only rule the way privacy.rs applies it [0.44ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the flags the member sends follow the rendering (honorAliases, entityPrivacy, ownerOnly) [0.80ms]
+(pass) the no-caller page policy PGLite renders, against privacy.rs > the store reads the lineage form under both member names (the trunk's fn and master's lineage) [0.12ms]
+
+ 8 pass
+ 0 fail
+ 39 expect() calls
+Ran 8 tests across 1 file. [164.00ms]

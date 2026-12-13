@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/hybrid-arm-rethrow.test.ts:
+[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): provider_error
+[gbrain] searchTitles arm failed (fail-open, title candidates skipped): provider_error
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with a DB-access-class error → rethrows the keyword error (identity) [13.51ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > keyword arm access-fails but titles SUCCEEDS with zero rows → NO rethrow (DB proven alive) [9.14ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > titles arm access-fails but keyword SUCCEEDS with zero rows → NO rethrow (symmetric) [1.00ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with NON-access errors → fail-open preserved, no rethrow [1.08ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > keyword arm failure → keyword_arm_failed; title arm failure → title_arm_failed [1.90ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > a Postgres statement timeout (SQLSTATE 57014) is stamped reason timeout, not provider_error (#6495) [1.92ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > healthy arms stamp neither stage [1.04ms]
+(pass) a refused lexical option reaches the caller > a refused keyword arm rethrows the refusal (identity), not an empty result [0.68ms]
+(pass) a refused lexical option reaches the caller > a refused title arm rethrows the refusal (identity), not an empty result [0.62ms]
+(pass) a refused lexical option reaches the caller > the envelope form of the refusal is rethrown too [0.78ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > sqlEngineKind returns for pglite and postgres and refuses anything else [0.22ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > outside the Rust engine only sqlEngineKind calls capabilityMissing [109.82ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > the MCP remote-caller refusal never fires on PGLite or Postgres [0.52ms]
+
+ 13 pass
+ 0 fail
+ 25 expect() calls
+Ran 13 tests across 1 file. [391.00ms]

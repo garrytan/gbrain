@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/typed-preparation-reads-deadline-postgres.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) typed preparation reads keep the preparation deadline (Postgres) > without a deadline the seal-state read answers as before [1.75ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > managed sync (engineReads): an expired budget refuses the seal-state read before it is sent [0.77ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > managed sync (engineReads): a lock-blocked seal-state read ends at the budget and leaves nothing on the server [521.98ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: an expired budget refuses the seal-state read before it is sent [0.20ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: a lock-blocked seal-state read ends at the budget and leaves nothing on the server [517.02ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > managed sync (engineReads): an expired budget refuses the busy-rows read before it is sent [0.33ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > managed sync (engineReads): a lock-blocked busy-rows read ends at the budget and leaves nothing on the server [520.55ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: an expired budget refuses the busy-rows read before it is sent [0.20ms]
+(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: a lock-blocked busy-rows read ends at the budget and leaves nothing on the server [521.40ms]
+
+ 9 pass
+ 0 fail
+ 28 expect() calls
+Ran 9 tests across 1 file. [3.72s]

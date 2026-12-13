@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-reads2.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) c1 carry parity: more reads > readPageAliasRows reads a page set's alias rows by source, slug, alias, origin; readPageTitle reads live and deleted titles [332.24ms]
+(pass) c1 carry parity: more reads > readRowTrustRows reads the tier and origin each fact, take and timeline write stamped; an unknown id reads none [229.12ms]
+(pass) c1 carry parity: more reads > listGuestSourceIds keeps the named sources whose config says guest, each once [105.89ms]
+(pass) c1 carry parity: more reads > listLiveChunksByIds keeps the live chunks a caller's policy admits [292.07ms]
+(pass) c1 carry parity: more reads > readFenceOverlayRows reads the page tier, each row's newest fact and, with hideHeld, a narrower stored fact, in incoming order [386.35ms]
+(pass) c1 carry parity: more reads > readWriteVisibilityProbe says what the empty identity could open and which sources are owner-only [264.21ms]
+(pass) c1 carry parity: more reads > readSegmentedGateEvidence groups admitted requests and importers in the window with their segment-reader mark [145.91ms]
+(pass) c1 carry parity: more reads > findTopologyChanges finds the request id a lifecycle change of the same writer used, and none for another writer [131.52ms]
+(pass) c1 carry parity: more reads > readSourceState, getWorktreeBinding and listSharedSkillPackRoots read a source, its binding and its pack roots on one host [162.62ms]
+[pglite arm] test/engine-parity/c1-carry-reads2.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-reads2.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-reads2.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 159 expect() calls
+Ran 9 tests across 1 file. [6.43s]

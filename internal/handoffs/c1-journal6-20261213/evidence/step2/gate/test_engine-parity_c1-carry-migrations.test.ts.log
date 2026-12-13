@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-migrations.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: migration reads > v0.22.4 audit walks live sources with a path, and one named source even when archived [224.79ms]
+(pass) [postgres] the v0.22.4 audit keeps the old source order, live and pre-v34 statements both [15.36ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.16ms]
+[pglite arm] test/engine-parity/c1-carry-migrations.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-migrations.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-migrations.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 22 expect() calls
+Ran 3 tests across 1 file. [4.33s]

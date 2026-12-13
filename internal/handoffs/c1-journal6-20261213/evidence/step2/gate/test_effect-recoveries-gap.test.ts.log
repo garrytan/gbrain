@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/effect-recoveries-gap.test.ts:
+(pass) the recovery caller reads through the typed member, never raw SQL, and keeps its cursor [0.77ms]
+(pass) a refusal of the typed recovery scan surfaces as-is, never as an empty scan [0.32ms]
+(pass) the native unmodeled recovery-worktree error maps to the exact typed member refusal [0.33ms]
+
+ 3 pass
+ 0 fail
+ 5 expect() calls
+Ran 3 tests across 1 file. [118.00ms]

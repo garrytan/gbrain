@@ -1,0 +1,103 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a request reads back by journal id and by client request id, every column, and a second principal makes the id ambiguous [200.35ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "bad": [
+        {
+          "code": "22P02",
+          "message": "invalid input syntax for type uuid: "not-a-uuid"",
+        },
+        {
+          "code": "22P02",
+          "message": "invalid input syntax for type uuid: "not-a-uuid"",
+        },
+        {
+          "code": "22P02",
+          "message": "invalid input syntax for type uuid: "not-a-uuid"",
+        },
+        {
+          "code": "22P02",
+-         "message": "invalid input syntax for type uuid: "b332d921-c87f-466e-a43d-5e3beafae0490"",
++         "message": "invalid input syntax for type uuid: "93725f93-705d-4a19-9afd-1e29a5378c3d0"",
+        },
+      ],
+      "byClient": [
+        {
+          "value": "row",
+        },
+        {
+          "value": "row",
+        },
+      ],
+      "byId": [
+        {
+          "value": "row",
+        },
+        {
+          "value": "row",
+        },
+        {
+          "value": "row",
+        },
+      ],
+      "tracked": {
+        "value": "row",
+      },
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) a request id is read as the ::uuid cast reads it: other spellings match, a non-uuid refuses 22P02 with the Postgres message [128.63ms]
+(pass) the effects a retry tracks: parked Git, failed links and source_changed embedding, parked embedding, and a failed Git code only when named [207.07ms]
+(pass) the effect row a retry locks reads back whole inside a transaction; a missing id is null; an id the bigint cast refuses refuses the same [200.66ms]
+(pass) the effect row lock inside a read-only transaction refuses 25006, as SELECT FOR UPDATE does, for a present and a missing row [179.77ms]
+(pass) retry-effects on every arm: no tracked effect returns null, a dry run previews each tracked effect, and a real retry queues them [196.85ms]
+(pass) a real retry under the owner host requeues the parked Git effect; the Rust arm stops at the requeue write, which it does not serve [206.77ms]
+197 |   });
+198 | 
+199 | test('the Rust arm compares or stops each case of this file, diverging on none', () => {
+200 |   if (!rustArmRequested()) return;
+201 |   const tally = rustArmTally('test/engine-parity/c1-effect-retry.test.ts');
+202 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 6,
++   "compared": 5,
+    "diverged": 0,
+    "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:202:90)
+(fail) the Rust arm compares or stops each case of this file, diverging on none [0.18ms]
+[pglite arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-retry.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 2 fail
+ 102 expect() calls
+Ran 8 tests across 1 file. [4.54s]

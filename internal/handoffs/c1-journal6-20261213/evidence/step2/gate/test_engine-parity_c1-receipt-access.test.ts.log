@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-receipt-access.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) receipt access pglite > a current stdio grant intersects ceilings; a missing, revoked or wrong-lane writer refuses [112.71ms]
+(pass) receipt access pglite > all current grant denials keep the same code, message and suggestion, including cancellation locks [73.28ms]
+(pass) receipt access pglite > both SQL engines send all three original authorization statements byte-exact, plain and FOR SHARE [47.02ms]
+(pass) receipt access pglite > local receipt projection omits the credential and sees its transaction; shadow effect equals the old SELECT [59.50ms]
+(pass) receipt access postgres > a current stdio grant intersects ceilings; a missing, revoked or wrong-lane writer refuses [50.58ms]
+(pass) receipt access postgres > all current grant denials keep the same code, message and suggestion, including cancellation locks [22.83ms]
+(pass) receipt access postgres > both SQL engines send all three original authorization statements byte-exact, plain and FOR SHARE [15.47ms]
+(pass) receipt access postgres > local receipt projection omits the credential and sees its transaction; shadow effect equals the old SELECT [15.60ms]
+(pass) receipt access rust > a current stdio grant intersects ceilings; a missing, revoked or wrong-lane writer refuses [38.54ms]
+(pass) receipt access rust > all current grant denials keep the same code, message and suggestion, including cancellation locks [56.44ms]
+(pass) receipt access rust > both SQL engines send all three original authorization statements byte-exact, plain and FOR SHARE [0.04ms]
+(pass) receipt access rust > local receipt projection omits the credential and sees its transaction; shadow effect equals the old SELECT [32.82ms]
+(pass) receipt local-writer SQL keeps the original projection, parameter and optional share lock byte-for-byte [0.24ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) receipt authorization keeps the same Postgres row-lock wait as its raw SELECT [1115.94ms]
+[pglite arm] test/engine-parity/c1-receipt-access.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-receipt-access.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-receipt-access.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 158 expect() calls
+Ran 14 tests across 1 file. [5.16s]

@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/cli-socket-context.test.ts:
+  Setting up brain schema (v350)...
+(pass) cliRequestContext mirrors makeContext > registered-path tier (implicit, federated set) [137.03ms]
+(pass) cliRequestContext mirrors makeContext > caller GBRAIN_SOURCE tier, not the serve's [79.65ms]
+(pass) cliRequestContext mirrors makeContext > a serve-side timeout answers a retryable timeout error (no cold rerun) while the work keeps the request active until it settles [113.15ms]
+(pass) cliRequestContext mirrors makeContext > explicit --source [58.16ms]
+
+ 4 pass
+ 0 fail
+ 12 expect() calls
+Ran 4 tests across 1 file. [3.33s]

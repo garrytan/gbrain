@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-journal-bookkeeping-delegates.test.ts:
+  Setting up brain schema (v350)...
+(pass) PGLite delegates of the journal bookkeeping members > the cases cover exactly the listed members [0.46ms]
+(pass) PGLite delegates of the journal bookkeeping members > declarePersistence sends only the statements its census names, and writes only the tables the follower publishes for it [0.79ms]
+(pass) PGLite delegates of the journal bookkeeping members > lockPersistenceCounters sends only the statements its census names, and writes only the tables the follower publishes for it [0.44ms]
+(pass) PGLite delegates of the journal bookkeeping members > completeWriteRow sends only the statements its census names, and writes only the tables the follower publishes for it [3.51ms]
+(pass) PGLite delegates of the journal bookkeeping members > insertPublicationEffects sends only the statements its census names, and writes only the tables the follower publishes for it [0.45ms]
+(pass) PGLite delegates of the journal bookkeeping members > completeEffectRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.47ms]
+(pass) PGLite delegates of the journal bookkeeping members > setEffectTransactionLimits sends only the statements its census names, and writes only the tables the follower publishes for it [0.08ms]
+(pass) PGLite delegates of the journal bookkeeping members > lockEffectGuard sends only the statements its census names, and writes only the tables the follower publishes for it [0.14ms]
+(pass) PGLite delegates of the journal bookkeeping members > lockEffectClaimRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.08ms]
+(pass) PGLite delegates of the journal bookkeeping members > the recorder sees a statement a delegate adds, and the census check rejects it [3.31ms]
+(pass) PostgresEngine.onCheckout > sends no statement and touches no connection; the listener is registered and the unsubscribe removes it [94.66ms]
+
+ 11 pass
+ 0 fail
+ 183 expect() calls
+Ran 11 tests across 1 file. [2.90s]

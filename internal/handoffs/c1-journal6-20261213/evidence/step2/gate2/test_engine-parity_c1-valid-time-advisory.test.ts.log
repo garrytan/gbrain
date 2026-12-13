@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-valid-time-advisory.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) valid-time exact stored row sees an uncommitted write, exact spelling and source isolation [299.72ms]
+(pass) valid-time advisory exact output and noop no-call pglite [176.68ms]
+(pass) valid-time advisory exact output and noop no-call postgres [68.02ms]
+(pass) valid-time advisory exact output and noop no-call rust [64.07ms]
+(pass) valid-time stored reader preserves segmented null text and content hash without hydration [221.71ms]
+(pass) valid-time stored reader ignores withdrawal and purge overlays [155.89ms]
+(pass) valid-time reader keeps SQL row shape and sends exact statement on transaction executor [0.49ms]
+(pass) segmented advisory compares stored hashes rather than absent inline text [0.34ms]
+[pglite arm] test/engine-parity/c1-valid-time-advisory.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-valid-time-advisory.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-valid-time-advisory.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 101 expect() calls
+Ran 8 tests across 1 file. [5.47s]

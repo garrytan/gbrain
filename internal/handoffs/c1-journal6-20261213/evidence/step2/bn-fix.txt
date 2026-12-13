@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-basename-index.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) basename index pglite: served slug set equals the raw SQL set and resolves a bare wikilink [178.53ms]
+(pass) basename index pglite: refusals and store failures reach the caller, other errors stay fail-open [77.22ms]
+(pass) basename index postgres: served slug set equals the raw SQL set and resolves a bare wikilink [90.31ms]
+(pass) basename index postgres: refusals and store failures reach the caller, other errors stay fail-open [41.20ms]
+(pass) basename index rust: served slug set equals the raw SQL set and resolves a bare wikilink [51.78ms]
+(pass) basename index rust: refusals and store failures reach the caller, other errors stay fail-open [47.61ms]
+(pass) basename index: every arm builds the same slug set and index [0.11ms]
+[pglite arm] test/engine-parity/c1-basename-index.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-basename-index.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-basename-index.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 35 expect() calls
+Ran 7 tests across 1 file. [3.65s]

@@ -1,0 +1,405 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-read-signals.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-b56f5441bae34e8c...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-b56f5441bae34e8c strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.2s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 194ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-81f5673329e14c90...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-81f5673329e14c90 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 91ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) the held-page read joins each hold to its page by key, not by a text cast of every page id [676.90ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-985d04dd09ea4365...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-985d04dd09ea4365 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 63ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) notes/a.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-240b05cac5614b6a...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-240b05cac5614b6a strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 56ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+[sync.imports] 1/1 (100%) notes/a.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) get_page carries file_held with the path for local callers and without it for remote ones; it clears once the file imports [820.28ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-03fe069f5e3545b3...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-03fe069f5e3545b3 strategy=markdown
+[gbrain phase] import.collect_files done 5ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 76ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-4b527d77719d420b...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-4b527d77719d420b strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) search marks hits of held pages stale, reports held_files per source and emits the held_files notice [502.91ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-7704c96ec1b44f4b...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-7704c96ec1b44f4b strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 52ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-b4597386b7b64f04...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-b4597386b7b64f04 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 41ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) a remote search payload carries counts and flags, never paths, and names the host operator command [456.62ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-a635f5736f7c4cec...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-a635f5736f7c4cec strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 41ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-d3ed023d1c1645b1...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-d3ed023d1c1645b1 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 64ms imported=2 skipped=0 errors=0
+(pass) a clean source adds no held_files, no notice and no stale hit, with one summary read [266.58ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-cb11118033bc4968...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-cb11118033bc4968 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 50ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 6 file(s), concurrency 1
+[sync.imports] 6/6 (100%) notes/extra-0.md
+[sync.imports] 6/6 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /var/tmp/gbrain-held-reads-RO6dzx/hr-3e658d28e171489d...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/var/tmp/gbrain-held-reads-RO6dzx/hr-3e658d28e171489d strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+  Held notes/new.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+  Held notes/a.md (invalid_frontmatter/needs_interpretation): not imported, the sync continues.
+[sync.imports] 2/2 (100%) notes/a.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 6 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+[sync.imports] 6/6 (100%) notes/extra-0.md
+[sync.imports] 6/6 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) reads cost one indexed hold lookup and one summary read per request, never one per hit [1045.29ms]
+
+ 6 pass
+ 0 fail
+ 102 expect() calls
+Ran 6 tests across 1 file. [8.22s]

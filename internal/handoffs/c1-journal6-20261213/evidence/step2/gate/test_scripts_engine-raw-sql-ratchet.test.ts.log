@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/engine-raw-sql-ratchet.test.ts:
+(pass) check-engine-raw-sql-ratchet.ts: what counts > executeRaw, executeRawDirect and executeRawJsonb count on any receiver [6.67ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > literal bracket-access calls count like the dot spelling [1.79ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > an executeRaw tag counts once, as execute_raw [0.56ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > SQL tagged templates count; non-SQL templates and comments do not [1.10ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > driver_call: unsafe always, query and exec only with SQL text [1.40ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > concatenated, interpolated and wrapped SQL still counts; non-SQL text does not [1.57ms]
+(pass) check-engine-raw-sql-ratchet.ts: what counts > the engines are out of scope; everything else under src/ is in [0.11ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a matching baseline passes and engine files are never counted [149.51ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a rise above the row fails with the fix [150.44ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a new file with no row fails [184.13ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a stale row fails, and --prune lowers it without raising anything [490.05ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > --prune never adds a row for a rise [348.88ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a missing baseline fails closed [144.89ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > duplicate and malformed rows fail [146.37ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > rows with a bad count, the wrong column count or an empty path are malformed [1103.55ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a raised row with a note passes; --prune keeps the note; an empty note is malformed [431.50ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > a rise names both ways out: a typed method, or a raised row with a note [138.10ms]
+(pass) check-engine-raw-sql-ratchet.ts: shrink-only baseline > --print emits the current rows in the baseline format [137.74ms]
+(pass) check-engine-kind-branches.ts > counts two-way comparisons and switch cases on engine-kind names only [2.01ms]
+(pass) check-engine-kind-branches.ts > bracket access, backtick literals and wrapped subjects count too [0.64ms]
+(pass) check-engine-kind-branches.ts > an exhaustive switch whose default asserts never does not count; an incomplete one does [7.79ms]
+(pass) check-engine-kind-branches.ts > a new branch outside the engines fails; inside the engines it is ignored [135.95ms]
+(pass) check-engine-kind-branches.ts > a matching baseline passes [139.94ms]
+
+ 23 pass
+ 0 fail
+ 85 expect() calls
+Ran 23 tests across 1 file. [4.00s]

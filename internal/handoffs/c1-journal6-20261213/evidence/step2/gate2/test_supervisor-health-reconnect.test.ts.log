@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/supervisor-health-reconnect.test.ts:
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+(pass) supervisor DB health failures > the first two failures emit health_error only and never reconnect [5.38ms]
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_connection_degraded consecutive_failures=3 error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_reconnected queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_connection_degraded consecutive_failures=3 error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_reconnected queue=default
+(pass) supervisor DB health failures > the third consecutive failure emits db_connection_degraded, reconnects, then resets the counter [4.29ms]
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_connection_degraded consecutive_failures=3 error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_reconnected queue=default
+(pass) supervisor DB health failures > a successful health query between failures restarts the three-strike count [2.01ms]
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=connection terminated queue=default
+[supervisor 23:49:57] health_warn reason=db_connection_degraded consecutive_failures=3 error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=reconnect failed: pool refused reconnect_failed=true queue=default
+[supervisor 23:49:57] health_warn reason=db_connection_degraded consecutive_failures=4 error=connection terminated queue=default
+[supervisor 23:49:57] health_error error=reconnect failed: pool refused reconnect_failed=true queue=default
+(pass) supervisor DB health failures > a failed reconnect keeps the counter, so every later failing tick degrades and reconnects again [1.28ms]
+(pass) supervisor DB health failures > a failure that lands after stop began is not reported and does not reconnect [1.18ms]
+(pass) supervisor DB health failures > a failure that lands after the owner became configuration-blocked is not reported and does not reconnect [5.26ms]
+
+ 6 pass
+ 0 fail
+ 18 expect() calls
+Ran 6 tests across 1 file. [679.00ms]

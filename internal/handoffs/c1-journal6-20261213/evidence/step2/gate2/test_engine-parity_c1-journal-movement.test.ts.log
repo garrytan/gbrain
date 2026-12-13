@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-movement.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal source movement > the movement bindings list each bound source in id order with its worktree owner [226.87ms]
+(pass) engine parity: C1 journal source movement > the per-binding movement rows give the managed-sync watermark, the running head and the hold summary [193.46ms]
+(pass) engine parity: C1 journal source movement > the live pass rows are each source's pass row at its current incarnation [158.77ms]
+(pass) engine parity: C1 journal source movement > the backlog headers are the unfinished managed-sync cursors of registered sources at their incarnation [146.72ms]
+(pass) engine parity: C1 journal source movement > the checkout bindings are each bound source's worktree path on the host, and its HEAD is read there [193.33ms]
+(pass) engine parity: C1 journal source movement > the live sync job is the active sync job with a live lock that names the source, or drains its checkout [142.83ms]
+(pass) the movement binding read is the statement sync-movement.ts ran [0.12ms]
+(pass) the per-binding movement statements are the ones sync-movement.ts ran [0.05ms]
+(pass) the live pass row read is the statement readLivePassRows ran [0.18ms]
+(pass) the backlog header read is the statement readManagedSyncBacklog ran [0.15ms]
+(pass) the checkout binding read is the statement readCheckoutHeads ran [0.12ms]
+(pass) the live sync job read is the statement liveSyncJob ran [0.03ms]
+(pass) the Rust arm compares every C1 journal movement case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/c1-journal-movement.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-movement.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-movement.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 77 expect() calls
+Ran 13 tests across 1 file. [5.57s]

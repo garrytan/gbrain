@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-sources-not-readable.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the empty-scope check for a remote caller with readers > readSourcesNotReadable counts the pages the caller reads, on every arm [548.44ms]
+(pass) C1 carry: the empty-scope check for a remote caller with readers > readSourcesNotReadable counts no folder-ruled page, on every arm [403.53ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.19ms]
+[pglite arm] test/engine-parity/c1-carry-sources-not-readable.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-sources-not-readable.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-sources-not-readable.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 21 expect() calls
+Ran 3 tests across 1 file. [5.48s]

@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-housekeeping.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal receipt housekeeping > the receipt target is the stored whole number, the default when unset, and refused when malformed [232.50ms]
+(pass) engine parity: C1 journal receipt housekeeping > receipt housekeeping keeps receipts under an explicit retention, a target of 0 and a budget within the target [171.27ms]
+(pass) engine parity: C1 journal receipt housekeeping > the compacted-reservation sweep walks the journal in sequence order and then records done [169.12ms]
+(pass) engine parity: C1 journal receipt housekeeping > the reservation window lists 11 requests in numeric sequence order [198.17ms]
+(pass) the Rust arm compares every C1 journal housekeeping case, refusing none [0.19ms]
+[pglite arm] test/engine-parity/c1-journal-housekeeping.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-housekeeping.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-housekeeping.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 56 expect() calls
+Ran 5 tests across 1 file. [5.30s]

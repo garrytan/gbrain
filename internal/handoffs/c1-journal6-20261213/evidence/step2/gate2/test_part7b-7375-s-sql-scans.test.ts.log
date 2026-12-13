@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7b-7375-s-sql-scans.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listOriginTwinGroups lists each origin two live pages record, by origin, bounded by the limit [89.05ms]
+(pass) listAccessReaderDrift lists the pages whose stored readers differ from their frontmatter, by id, after a cursor [35.26ms]
+
+ 2 pass
+ 0 fail
+ 9 expect() calls
+Ran 2 tests across 1 file. [1.73s]

@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a request reads back by journal id and by client request id, every column, and a second principal makes the id ambiguous [202.29ms]
+(pass) a request id is read as the ::uuid cast reads it: other spellings match, a non-uuid refuses 22P02 with the Postgres message [130.60ms]
+(pass) the effects a retry tracks: parked Git, failed links and source_changed embedding, parked embedding, and a failed Git code only when named [220.08ms]
+(pass) the effect row a retry locks reads back whole inside a transaction; a missing id is null; an id the bigint cast refuses refuses the same [188.39ms]
+(pass) the effect row lock inside a read-only transaction refuses 25006, as SELECT FOR UPDATE does, for a present and a missing row [182.47ms]
+(pass) retry-effects on every arm: no tracked effect returns null, a dry run previews each tracked effect, and a writer the brain no longer authorizes is refused [204.64ms]
+(pass) a real retry under the owner host requeues the parked Git effect; the Rust arm stops at the requeue write, which it does not serve [192.76ms]
+(pass) the Rust arm compares or stops each case of this file, diverging on none [0.08ms]
+[pglite arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-retry.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-retry.test.ts: 6 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 110 expect() calls
+Ran 8 tests across 1 file. [4.52s]

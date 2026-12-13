@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-driver-accessor-guard.test.ts:
+(pass) driver accessors inside shadowed transactions > every driver accessor reachable from a transaction callback in src/ is a reviewed exception [16915.94ms]
+(pass) driver-accessor scan catches each escape form > the fixture type-checks, so every call and cast resolves as it would in src/ [110.75ms]
+(pass) driver-accessor scan catches each escape form > castInCallback is caught [0.10ms]
+(pass) driver-accessor scan catches each escape form > doubleCast is caught [0.04ms]
+(pass) driver-accessor scan catches each escape form > anyElement is caught [0.05ms]
+(pass) driver-accessor scan catches each escape form > destructured is caught [0.02ms]
+(pass) driver-accessor scan catches each escape form > aliased is caught [0.02ms]
+(pass) driver-accessor scan catches each escape form > castHelper is caught [0.04ms]
+(pass) driver-accessor scan catches each escape form > exprOnlyHelper is caught [0.03ms]
+(pass) driver-accessor scan catches each escape form > Helper.run is caught [0.02ms]
+(pass) driver-accessor scan catches each escape form > namedWork is caught [0.01ms]
+(pass) driver-accessor scan catches each escape form > directTx is caught [0.01ms]
+(pass) driver-accessor scan catches each escape form > typedField is caught [0.03ms]
+(pass) driver-accessor scan catches each escape form > pgliteDb is caught [0.01ms]
+(pass) driver-accessor scan catches each escape form > nestedTx is caught [0.01ms]
+(pass) driver-accessor scan catches each escape form > viaWrapper is caught [0.03ms]
+(pass) driver-accessor scan catches each escape form > viaWrapperOfWrapper is caught [0.06ms]
+(pass) driver-accessor scan catches each escape form > outsideTx is not reported [0.05ms]
+(pass) driver-accessor scan catches each escape form > statementText is not reported [0.01ms]
+(pass) driver-accessor scan catches each escape form > throughTheInterface is not reported [0.01ms]
+(pass) driver-accessor scan catches each escape form > notAnEngine is not reported [0.01ms]
+(pass) driver-accessor scan catches each escape form > PostgresEngine.executeRaw is not reported [0.01ms]
+(pass) driver-accessor scan catches each escape form > PGLiteEngine.executeRaw is not reported [0.01ms]
+(pass) driver-accessor scan catches each escape form > a helper site names the transaction it is reached from [0.12ms]
+
+ 24 pass
+ 0 fail
+ 27 expect() calls
+Ran 24 tests across 1 file. [17.50s]

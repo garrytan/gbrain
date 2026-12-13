@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+191 |   { methods: ['readSourceRequestById', 'listRetryTrackedEffects', 'lockEffectRow'] }, async (e, b) => {
+192 |     const { a } = await fixture(e);
+193 |     setEngineHostId(e, HOST);
+194 |     const result = await retryParkedEffects(e, 'default', client(1), false, { internalId: a, ownerHost: true }).catch((error: { code?: string; message: string }) => {
+195 |       // The Rust arm's stop, pinned: the requeue UPDATE is raw SQL the store does not serve. Every read before it was served.
+196 |       if (b === 'rust') expect({ code: error.code, message: error.message }).toEqual({ code: 'engine_capability_missing', message: RUST_REQUEUE_STOP });
+                                                                                   ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "code": "engine_capability_missing",
+-   "message": "TBD",
++   "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  }
+
+- Expected  - 1
++ Received  + 1
+ (the case had caught 2 typed refusal(s) before this)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-retry.test.ts:196:78)
+(fail) a real retry under the owner host requeues the parked Git effect; the Rust arm stops at the requeue write, which it does not serve [309.48ms]
+[pglite arm] test/engine-parity/c1-effect-retry.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-retry.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-retry.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [3.53s]

@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/capability-refusal-passthrough.test.ts:
+  Setting up brain schema (v350)...
+(pass) the graduation connect gate > an engine without raw SQL reads as no custody row and never calls executeRaw [188.85ms]
+(pass) the graduation connect gate > an engine with raw SQL still reads the table, so its failures still throw [88.29ms]
+(pass) query (hybrid search lexical arms) > a refused keyword arm refuses the search [129.45ms]
+(pass) query (hybrid search lexical arms) > a refused title arm refuses the search [118.20ms]
+[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): provider_error
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) query (hybrid search lexical arms) > any other keyword-arm failure still fails open [134.64ms]
+(pass) entity > a refused alias lookup refuses the card instead of printing found:false [95.81ms]
+(pass) entity > a refused exact-match read refuses the card [95.45ms]
+(pass) entity > a refused text-mention probe refuses a miss instead of printing unread: read_failed [103.70ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) entity > any other alias failure still degrades to the exact-match arm [145.92ms]
+(pass) whoknows > a refused pack read refuses the command instead of printing [] [87.98ms]
+(pass) whoknows > a refused salience read refuses the ranking [115.41ms]
+(pass) whoknows > any other salience failure still ranks without it [118.99ms]
+(pass) extract --json > a refusal prints as the JSON refusal document with its code [79.30ms]
+(pass) extract --json > any other failure keeps the plain message and exit 1 [73.97ms]
+
+ 14 pass
+ 0 fail
+ 23 expect() calls
+Ran 14 tests across 1 file. [4.56s]

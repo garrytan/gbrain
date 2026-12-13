@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/queue-probe-cancellation.test.ts:
+(pass) queryWedgeSignals signal threading (issue #6) > forwards opts.signal to executeRaw [0.76ms]
+(pass) probeQueueState cancellation (issue #6) > timeout aborts the per-probe signal so the losing query is cancelled [50.59ms]
+(pass) probeQueueState cancellation (issue #6) > fast probe: signal delivered but never aborted; result returned [0.91ms]
+(pass) probeQueueState cancellation (issue #6) > probe throw still collapses to {probe_failed: true} (fail-open contract) [0.15ms]
+
+ 4 pass
+ 0 fail
+ 11 expect() calls
+Ran 4 tests across 1 file. [692.00ms]

@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-coverage-master-sql-pin.test.ts:
+  Setting up brain schema (v350)...
+(pass) readHeldCoverage keeps its master statement and bind vector for each scope [4.90ms]
+
+ 1 pass
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [2.85s]

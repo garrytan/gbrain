@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-doctor-soak.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) doctor counters preserve nonzero multi-day totals and operation/window isolation [213.07ms]
+(pass) doctor counters distinguish absent days from malformed stored counter values [132.42ms]
+(pass) doctor counters preserve null first-record errors instead of reporting zero [105.81ms]
+(pass) doctor counters preserve empty checkpoint-array errors instead of reporting zero [112.79ms]
+(pass) doctor counter Rust cases complete comparisons without refused or diverged cases [0.16ms]
+[pglite arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-doctor-soak.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 62 expect() calls
+Ran 5 tests across 1 file. [4.87s]

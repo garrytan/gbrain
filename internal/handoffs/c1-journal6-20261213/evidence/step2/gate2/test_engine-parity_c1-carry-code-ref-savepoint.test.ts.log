@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-code-ref-savepoint.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a refused store call inside the code-reference savepoint rolls back the savepoint alone; the rows end the same [501.44ms]
+(pass) a plain import writes both doc-to-code edges on every arm, and no store call refuses [272.88ms]
+(pass) a missing code page and a code page in another source get no edge; the same-source code page gets both [319.69ms]
+(pass) a soft-deleted code page in the same source still gets both edges, as the statement resolves it [297.77ms]
+(pass) a re-import keeps one edge per pair and takes the new context [389.00ms]
+(pass) the Rust arm compares every case of this file [0.13ms]
+[pglite arm] test/engine-parity/c1-carry-code-ref-savepoint.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-code-ref-savepoint.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-code-ref-savepoint.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 78 expect() calls
+Ran 6 tests across 1 file. [6.33s]

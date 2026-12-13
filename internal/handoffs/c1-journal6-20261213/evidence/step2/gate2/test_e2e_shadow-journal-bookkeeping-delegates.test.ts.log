@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/shadow-journal-bookkeeping-delegates.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Postgres delegates of the journal bookkeeping members > the cases cover exactly the listed members [0.49ms]
+(pass) Postgres delegates of the journal bookkeeping members > declarePersistence sends only the statements its census names, and writes only the tables the follower publishes for it [0.93ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockPersistenceCounters sends only the statements its census names, and writes only the tables the follower publishes for it [0.44ms]
+(pass) Postgres delegates of the journal bookkeeping members > completeWriteRow sends only the statements its census names, and writes only the tables the follower publishes for it [4.42ms]
+(pass) Postgres delegates of the journal bookkeeping members > insertPublicationEffects sends only the statements its census names, and writes only the tables the follower publishes for it [0.46ms]
+(pass) Postgres delegates of the journal bookkeeping members > completeEffectRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.49ms]
+(pass) Postgres delegates of the journal bookkeeping members > setEffectTransactionLimits sends only the statements its census names, and writes only the tables the follower publishes for it [0.10ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockEffectGuard sends only the statements its census names, and writes only the tables the follower publishes for it [0.13ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockEffectClaimRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.10ms]
+(pass) Postgres delegates of the journal bookkeeping members > the recorder sees a statement a delegate adds, in and out of a transaction, and the census check rejects it [4.07ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) PostgresEngine.onCheckout on a connected engine > registers a listener, sends no statement, and the unsubscribe removes the listener [150.04ms]
+
+ 11 pass
+ 0 fail
+ 182 expect() calls
+Ran 11 tests across 1 file. [3.41s]

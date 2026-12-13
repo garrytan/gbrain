@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-public-effect-receipts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) public effect receipt pglite: queued, settled, unknown and shadow SELECT effects [119.53ms]
+(pass) public effect receipt postgres: queued, settled, unknown and shadow SELECT effects [64.20ms]
+(pass) public effect receipt rust: queued, settled, unknown and shadow SELECT effects [34.45ms]
+(pass) public and Git receipt SQL retain their exact old statements and request parameter [0.41ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) verified stdio remember receipt pglite: a committed write polls through the operation dispatcher [484.74ms]
+(pass) verified stdio remember receipt postgres: a committed write polls through the operation dispatcher [187.80ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) verified stdio remember receipt rust: a committed write polls through the operation dispatcher [77.24ms]
+(pass) public receipt states pglite: every public kind and Git outcome retains its JSON bytes [99.73ms]
+(pass) receipt SQL pglite: the actual facade preserves default, public and Git statement bytes [45.78ms]
+(pass) public receipt states postgres: every public kind and Git outcome retains its JSON bytes [38.77ms]
+(pass) receipt SQL postgres: the actual facade preserves default, public and Git statement bytes [13.37ms]
+(pass) public receipt states rust: every public kind and Git outcome retains its JSON bytes [105.95ms]
+(pass) receipt SQL rust: the actual facade preserves default, public and Git statement bytes [0.04ms]
+(pass) recovering receipt pglite: native-return seam and SQL stored recovery [55.58ms]
+(pass) recovering receipt postgres: native-return seam and SQL stored recovery [17.89ms]
+(pass) recovering receipt rust: native-return seam and SQL stored recovery [32.69ms]
+[pglite arm] test/engine-parity/c1-public-effect-receipts.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-public-effect-receipts.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-public-effect-receipts.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 0 fail
+ 152 expect() calls
+Ran 16 tests across 1 file. [4.88s]

@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/supervisor-configuration-blocked.test.ts:
+(pass) configuration-blocked worker ownership > real spawn keeps the owner handoff through hostile-cwd quarantine without restoring untrusted values [660.27ms]
+(pass) configuration-blocked worker ownership > unpublished readiness is bounded independently of health, retries softly, and stops at hard equality [1108.27ms]
+(pass) configuration-blocked worker ownership > a confirmed ready worker survives the startup deadline and blocked state has no retry timestamp [845.92ms]
+(pass) configuration-blocked worker ownership > autopilot status binds processing state to the live lock holder PID [3.07ms]
+(pass) configuration-blocked worker ownership > startup timeout also reaps an unready direct worker without tini [324.21ms]
+(pass) configuration-blocked worker ownership > managed spawns leave GBRAIN_SUPERVISED to the owner and always hand off the status channel [78.92ms]
+(pass) configuration-blocked worker ownership > without tini, killing the owner process group also kills its managed worker [592.98ms]
+[health] Worker readiness status could not be published; no jobs were admitted. Inspect the owner runtime directory and restart its owner.
+[health] Worker readiness status could not be published; no jobs were admitted. Inspect the owner runtime directory and restart its owner.
+(pass) configuration-blocked worker ownership > unwritable managed status fails publication before admission and follows ordinary bounded retry [1085.12ms]
+(pass) configuration-blocked worker ownership > authenticated startup phases and bounded retry timestamps survive offline status reads [3.02ms]
+(pass) configuration-blocked worker ownership > publication rejects absent channels, retired generations, and another bound worker PID [2.58ms]
+(pass) configuration-blocked worker ownership > retirement after atomic publication but before its return fails the generation recheck [1.54ms]
+[health] Worker readiness status could not be published; no jobs were admitted. Inspect the owner runtime directory and restart its owner.
+(pass) configuration-blocked worker ownership > an old worker resumed by the timeout signal cannot publish ready or admit during the kill grace [1042.62ms]
+(pass) configuration-blocked worker ownership > supervisor survives Restart=always, retains singleton and recovers only after explicit restart [1859.85ms]
+(pass) configuration-blocked worker ownership > autopilot survives Restart=always, retains singleton and recovers only after explicit restart [1926.28ms]
+(pass) configuration-blocked worker ownership > exit 16 blocks once before hard threshold, recovery and backoff [10.14ms]
+(pass) configuration-blocked worker ownership > runtime handoff latches during drain and wins over a later clean exit [386.77ms]
+(pass) configuration-blocked worker ownership > stale child token cannot make a new runtime ready or blocked; restart resets observation [2.08ms]
+(pass) configuration-blocked worker ownership > block while beforeSpawn is suspended prevents spawn on its continuation [2.28ms]
+(pass) configuration-blocked worker ownership > configuration block cancels an already pending watchdog backoff [101.61ms]
+(pass) configuration-blocked worker ownership > autopilot blocks dispatch continuations and reconnect but still permits engine shutdown [1.49ms]
+(pass) configuration-blocked worker ownership > standalone suppresses an in-flight health failure and failed lock refresh while blocked [3.50ms]
+[supervisor 23:50:02] shutting_down reason=supervisor_lock_lost exit_code=4
+(pass) configuration-blocked worker ownership > configuration reported during maintenance shutdown keeps the owner and singleton alive [2.48ms]
+
+ 22 pass
+ 0 fail
+ 116 expect() calls
+Ran 22 tests across 1 file. [10.72s]

@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fact-projection.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fact projection pglite: same-transaction candidate visibility and retiring/kept outcome [159.32ms]
+(pass) fact candidates pglite: SQL inline/member differential matrix and transaction read handle [106.76ms]
+(pass) fact projection postgres: same-transaction candidate visibility and retiring/kept outcome [94.86ms]
+(pass) fact candidates postgres: SQL inline/member differential matrix and transaction read handle [29.35ms]
+(pass) fact projection rust: same-transaction candidate visibility and retiring/kept outcome [43.10ms]
+(pass) fact candidates rust: SQL inline/member differential matrix and transaction read handle [37.92ms]
+(pass) fact transaction capture pglite: candidate read stays on the writing transaction and adds no timeout [80.47ms]
+(pass) fact read shadow pglite: same follower effects and loud native store failures [97.79ms]
+(pass) fact transaction capture postgres: candidate read stays on the writing transaction and adds no timeout [24.74ms]
+(pass) fact read shadow postgres: same follower effects and loud native store failures [13.99ms]
+(pass) fact transaction capture rust: candidate read stays on the writing transaction and adds no timeout [31.96ms]
+(pass) fact read shadow rust: same follower effects and loud native store failures [27.99ms]
+(pass) fact SQL ties pglite: frozen inline and member preserve full lifecycle preimages in row/id order [95.27ms]
+(pass) fact SQL ties postgres: frozen inline and member preserve full lifecycle preimages in row/id order [25.76ms]
+[pglite arm] test/engine-parity/c1-fact-projection.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fact-projection.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fact-projection.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 79 expect() calls
+Ran 14 tests across 1 file. [5.54s]

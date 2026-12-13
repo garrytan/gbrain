@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-entity-anchor.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: entity anchor named entity > namedEntity finds the same entity page for each query shape on every arm [317.20ms]
+(pass) C1 carry: entity anchor named entity > listPagesTitledIn returns the same titled pages in source and slug order on every arm [184.29ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.21ms]
+[pglite arm] test/engine-parity/c1-carry-entity-anchor.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-entity-anchor.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-entity-anchor.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 21 expect() calls
+Ran 3 tests across 1 file. [4.72s]

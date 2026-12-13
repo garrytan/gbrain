@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-shell.test.ts:
+(pass) openRustEngine > returns a Rust engine that keeps the verified addon and store path and reports what the store serves [1.20ms]
+(pass) openRustEngine > every member the store does not serve refuses engine_capability_missing naming its capability, writing nothing [3.13ms]
+(pass) openRustEngine > a served member before connect refuses engine_closed, and after disconnect too [7.59ms]
+(pass) openRustEngine > every member class is the lifecycle or a named engine capability [0.63ms]
+(pass) openRustEngine > connect, reconnect and disconnect run the lifecycle; disconnect runs every registered stop once [2.07ms]
+(pass) openRustEngine > a disconnect that comes while connect is still opening wins: the opened store is closed and the engine stays disconnected [1.97ms]
+(pass) openRustEngine > a disconnect abandons a pending open at once, even while a stop hook is still running [1.34ms]
+(pass) openRustEngine > connects that overlap open the store once [1.10ms]
+(pass) openRustEngine > a failed open rejects every overlapping connect and the next connect tries again [1.56ms]
+(pass) openRustEngine > an early client call ends when the open fails, and the owner role is given up [22.00ms]
+(pass) openRustEngine > an early client call ends when the open is abandoned, and the owner role is given up [14.64ms]
+(pass) openRustEngine > a disconnect during a pending open keeps the owner lock until the open has settled [52.22ms]
+(pass) openRustEngine > a store close that rejects still releases the owner lock, and disconnect rethrows the close error [1.98ms]
+(pass) openRustEngine > a client promoted to owner whose store open fails ends disconnected, gives up the owner role and lock, and an explicit reconnect succeeds [16.42ms]
+(pass) openRustEngine > a call made while disconnect runs after the owner went away does not take the brain over [313.84ms]
+(pass) openRustEngine > a partial or unknown outcome says what may have been written [0.18ms]
+(pass) Rust kind on SQL-only paths > engine_capability_missing is registered with every engine capability as a reason [0.10ms]
+(pass) Rust kind on SQL-only paths > sqlEngineKind and stageBatchBytes refuse a Rust brain instead of treating it as Postgres [0.25ms]
+
+ 18 pass
+ 0 fail
+ 3066 expect() calls
+Ran 18 tests across 1 file. [1011.00ms]

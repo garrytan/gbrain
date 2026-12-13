@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-take-delete.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) canonical take delete preserves raw followerEffect and writeFamily/tally for empty and non-empty deletes [23.71ms]
+(pass) canonical take delete returns the raw empty rows and keeps other pages and unselected rows [316.80ms]
+(pass) canonical take native adapter accepts only null and reports storage failures loudly [0.61ms]
+(pass) take delete transaction executor and synchronous pipeline pglite [78.97ms]
+(pass) take delete transaction executor and synchronous pipeline postgres [24.22ms]
+(pass) take delete transaction executor and synchronous pipeline rust [34.27ms]
+(pass) take cascade differential pglite: evidence horizon vector and owner-only mark survive by relation [259.23ms]
+(pass) take cascade differential postgres: evidence horizon vector and owner-only mark survive by relation [89.22ms]
+(pass) take cascade differential rust: evidence horizon vector and owner-only mark survive by relation [78.17ms]
+(pass) canonical projection pglite: held makes no delete call, parsed deletion follows checkTakes synchronously [189.92ms]
+(pass) canonical projection postgres: held makes no delete call, parsed deletion follows checkTakes synchronously [70.98ms]
+[pglite arm] test/engine-parity/c1-canonical-take-delete.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-take-delete.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-take-delete.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 109 expect() calls
+Ran 11 tests across 1 file. [5.95s]

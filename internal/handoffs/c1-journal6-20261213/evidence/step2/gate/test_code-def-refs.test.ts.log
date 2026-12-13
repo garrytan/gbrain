@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/code-def-refs.test.ts:
+  Setting up brain schema (v350)...
+(pass) findCodeDef > finds the definition of an interface [6.64ms]
+(pass) findCodeDef > finds a function definition [4.61ms]
+(pass) findCodeDef > returns empty for unknown symbol [2.47ms]
+(pass) findCodeDef > language filter narrows to typescript only [2.87ms]
+(pass) findCodeDef > language filter with non-matching language returns empty [4.80ms]
+(pass) findCodeDef > resolves a decorated python function definition (#3821) [2.14ms]
+(pass) findCodeDef > resolves a decorated python class definition (#3821) [2.10ms]
+(pass) findCodeRefs > finds multiple usage sites across files [3.32ms]
+(pass) findCodeRefs > ranks by slug + line number (deterministic) [2.42ms]
+(pass) findCodeRefs > empty query returns empty (no crash on empty ILIKE) [2.01ms]
+(pass) findCodeRefs > limit caps result count [2.15ms]
+(pass) findCodeRefs > results include snippets for agent consumption [2.24ms]
+(pass) findCodeDef — DEF_TYPES fallthrough residual (#3789) > Java record declaration is a definition [1.66ms]
+(pass) findCodeDef — DEF_TYPES fallthrough residual (#3789) > Kotlin top-level property declaration is a definition [2.01ms]
+(pass) findCodeDef — DEF_TYPES fallthrough residual (#3789) > every audited fallthrough spelling is in DEF_TYPES [0.16ms]
+(pass) probeFilteredSymbolTypes (#3789) > returns the allowlist-filtered symbol types for a name [3.56ms]
+(pass) probeFilteredSymbolTypes (#3789) > returns empty for a truly absent symbol [1.93ms]
+(pass) probeFilteredSymbolTypes (#3789) > language filter applies to the probe [2.13ms]
+
+ 18 pass
+ 0 fail
+ 97 expect() calls
+Ran 18 tests across 1 file. [3.26s]

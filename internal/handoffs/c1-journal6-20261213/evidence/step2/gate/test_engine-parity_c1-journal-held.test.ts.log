@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-held.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 journal held-file coverage > the held coverage rows are the unarchived sources whose current summary counts a held file, in id order [255.05ms]
+(pass) the held coverage read is the statement readHeldCoverage ran [0.16ms]
+(pass) the Rust arm compares every C1 journal held-coverage case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/c1-journal-held.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-journal-held.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-held.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 15 expect() calls
+Ran 3 tests across 1 file. [5.00s]

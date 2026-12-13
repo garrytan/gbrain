@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/repair-identity-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) repair preview identity reads > captured-facts: a refused readRepairBrainId refuses the preview and saves no approval set [91.03ms]
+(pass) repair preview identity reads > captured-facts: a plain readRepairBrainId failure still previews as the host brain, like a missing row [53.60ms]
+(pass) repair preview identity reads > captured-facts: the empty-approval check of an apply refuses on a refused readRepairBrainId [48.22ms]
+(pass) repair preview identity reads > agent-session-facts: a refused readRepairBrainId refuses the preview and saves no approval set [51.83ms]
+(pass) repair preview identity reads > agent-session-facts: a plain readRepairBrainId failure still previews as the host brain, like a missing row [58.59ms]
+(pass) repair preview identity reads > agent-session-facts: the empty-approval check of an apply refuses on a refused readRepairBrainId [62.53ms]
+(pass) repair preview identity reads > redacted-facts: a refused readPersistenceBrainId refuses the preview and saves no approval set [53.09ms]
+(pass) repair preview identity reads > redacted-facts: a plain readPersistenceBrainId failure still previews as the host brain, like a missing row [54.88ms]
+(pass) repair preview identity reads > redacted-facts: the empty-approval check of an apply refuses on a refused readPersistenceBrainId [52.66ms]
+(pass) repair preview identity reads > an empty preview hashes the host brain when no brain id row exists [69.49ms]
+(pass) repair preview identity reads > resolveRepairScope refuses on a refused readPersistenceBrainId and reads a plain failure as the host brain [59.74ms]
+(pass) the extract phase relationship sweep > a refused staleLinkRelationshipKeys refuses the sweep [143.68ms]
+(pass) the extract phase relationship sweep > a plain staleLinkRelationshipKeys failure is still a relationship_sweep_error detail [94.87ms]
+(pass) the extract phase relationship sweep > a refused readLinkRelationshipEvidence refuses the sweep [83.94ms]
+(pass) the extract phase relationship sweep > a plain readLinkRelationshipEvidence failure is still a relationship_sweep_error detail [79.38ms]
+(pass) the extract phase relationship sweep > a refused writeLinkRelationshipState refuses the sweep [105.48ms]
+(pass) the extract phase relationship sweep > a plain writeLinkRelationshipState failure is still a relationship_sweep_error detail [88.80ms]
+
+ 17 pass
+ 0 fail
+ 43 expect() calls
+Ran 17 tests across 1 file. [4.00s]

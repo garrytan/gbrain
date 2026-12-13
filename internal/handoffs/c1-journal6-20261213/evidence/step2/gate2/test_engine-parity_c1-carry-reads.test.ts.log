@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) c1 carry parity: reads and seals > resolveCaseSensitiveAliases returns the case-sensitive derived rows of the asked sources, by source, slug, alias [297.84ms]
+(pass) c1 carry parity: reads and seals > hasNotifierCoverage is false on a fresh brain and true once a source has a coverage record [114.61ms]
+(pass) c1 carry parity: reads and seals > hasUnsealedPages finds a page sealed below the chunker fence until a seal at the fence, under the type and prefix filters [168.65ms]
+(pass) c1 carry parity: reads and seals > readCycleLocks reads a lease by id, by ids, the stale ones and all of them [131.29ms]
+(pass) c1 carry parity: reads and seals > ownerOnlyMarkTriggers reports no missing trigger and open lineage on a fresh brain, read and ensured [123.74ms]
+(pass) c1 carry parity: reads and seals > hasExtractedEvents is true only for an extracted chronicle row of the page that carries event hashes [182.88ms]
+(pass) c1 carry parity: reads and seals > listHeldFenceCells names each held cell once, by row number, restatement and cut claim [144.12ms]
+[pglite arm] test/engine-parity/c1-carry-reads.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-reads.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-reads.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 88 expect() calls
+Ran 7 tests across 1 file. [5.46s]

@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/privacy-boundary-fuzz.test.ts:
+(pass) privacy boundary fuzz — publish surface (makeShareable + runPublish) > arbitrary randomized brain pages never leak private frontmatter, fences, comments, citations, cross-links, confirmation codes, or timelines [40.24ms]
+(pass) privacy boundary fuzz — publish surface (makeShareable + runPublish) > wrapped or unclosed frontmatter fails closed on randomized keys and never publishes [6.76ms]
+(pass) privacy boundary fuzz — publish surface (makeShareable + runPublish) > runPublish (--markdown, cleartext HTML, --password HTML) strips all private fields and encrypts plaintext [295.90ms]
+  Setting up brain schema (v350)...
+[export.pages] start
+[export.pages] 10/11 (90%)
+[export.pages] 11/11 (100%)
+[export.pages] 11/11 (100%) done
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+[orphans.scan] start
+[orphans.scan] done
+(pass) privacy boundary fuzz — search, graph, export & MCP non-owner surfaces > seed 20261203: zero private, restricted, owner-only, or soft-deleted leakage across search, graph, export & MCP for non-owners [7784.33ms]
+[export.pages] start
+[export.pages] 10/11 (90%)
+[export.pages] 11/11 (100%)
+[export.pages] 11/11 (100%) done
+[orphans.scan] start
+[orphans.scan] done
+(pass) privacy boundary fuzz — search, graph, export & MCP non-owner surfaces > seed 20261204: zero private, restricted, owner-only, or soft-deleted leakage across search, graph, export & MCP for non-owners [7541.00ms]
+[export.pages] start
+[export.pages] 10/11 (90%)
+[export.pages] 11/11 (100%)
+[export.pages] 11/11 (100%) done
+[orphans.scan] start
+[orphans.scan] done
+(pass) privacy boundary fuzz — search, graph, export & MCP non-owner surfaces > seed 20261205: zero private, restricted, owner-only, or soft-deleted leakage across search, graph, export & MCP for non-owners [7363.13ms]
+[export.pages] start
+[export.pages] 10/11 (90%)
+[export.pages] 11/11 (100%)
+[export.pages] 11/11 (100%) done
+[orphans.scan] start
+[orphans.scan] done
+(pass) privacy boundary fuzz — search, graph, export & MCP non-owner surfaces > seed 20261206: zero private, restricted, owner-only, or soft-deleted leakage across search, graph, export & MCP for non-owners [6512.15ms]
+(pass) privacy boundary fuzz — search, graph, export & MCP non-owner surfaces > regression anchors: dangling diary ontology_dimensions and multi-source deleted+live get_versions [502.41ms]
+
+ 8 pass
+ 0 fail
+ 572 expect() calls
+Ran 8 tests across 1 file. [33.05s]

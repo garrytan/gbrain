@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-scans.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: C1 effect worker scans > listEffectRecoveries lists due recoveries on owned worktrees in id order, after the cursor, within the limit [367.36ms]
+(pass) engine parity: C1 effect worker scans > listGatedMirrorRequests lists each owned request whose parked mirror waits only on the gate [350.94ms]
+(pass) the Rust arm compares every C1 effect scan case, refusing none [0.21ms]
+(pass) resumeGatedMirrors on Rust > a parked gated mirror is found; an owner refusal leaves it parked, a capability refusal in its retry surfaces exactly, twice [47.42ms]
+[pglite arm] test/engine-parity/c1-effect-scans.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-scans.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-scans.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 50 expect() calls
+Ran 4 tests across 1 file. [5.31s]

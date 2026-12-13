@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/trust-channel-writes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) channel tier rules (pure) > remote and local agent verbs are agent_written; tool_output lowers; connectors are external; owner and derived intents are left to their preparer [0.56ms]
+(pass) channel tier rules (pure) > frontmatter markers only lower; sources set-trust never exceeds operator_curated; connector sources are external [0.32ms]
+(pass) channel tiers on journaled writes > agent page writes are agent_written and stamp the lower-only marker; tool_output lowers to external_untrusted [875.40ms]
+(pass) channel tiers on journaled writes > content_origin is off the starter schema but a starter caller that passes it is honored (dispatch) [92.58ms]
+(pass) channel tiers on journaled writes > an unknown content_origin is invalid_params listing the accepted values, on remember and put_page [13.95ms]
+(pass) channel tiers on journaled writes > remember: the fact is agent_written (external with tool_output); a fence append keeps the owner page tier (ENG-1) [2095.19ms]
+(pass) channel tiers on journaled writes > content_origin user_said: stored in write_origin, tier stays agent_written, labeled "you told your agent" with the confirm command; a flagged one stays unconfirmed [999.61ms]
+(pass) channel tiers on journaled writes > #6550: an agent edit of an unclassified legacy page stamps the writer tier, and the round trip after backfill files no lower_page [625.69ms]
+[import] WARNING: notes/legacy-c shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-d shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-a shares content_hash with notes/legacy-c (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-c shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-d shares content_hash with notes/legacy-a (2f363743) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/legacy-a shares content_hash with notes/legacy-c (2f363743) but not its frontmatter.id. Indexing both.
+(pass) channel tiers on journaled writes > #6550 repair: a marker stamped before the fix files a spurious lower_page; the approved repair stops it and leaves unnamed and deliberate markers alone [1835.60ms]
+(pass) channel tiers on journaled writes > CEO-12: an agent rewrite of an owner page lowers it and files one lower_page proposal that later edits fold into [465.59ms]
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: people/carol-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: people/carol-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) owner-source sync tiers and the git round trip (CEO-21) > owner sync is operator_curated (or the source default); an agent write-through stamps the marker that survives owner edits until the owner deletes it [4338.43ms]
+(pass) gbrain sources set-trust > stores a default at or below operator_curated, refuses user_confirmed, clears [5.15ms]
+[gbrain] write gate: instruction-like content (override, standing_instruction, exfiltration); tier external_untrusted, detector v2: inbox/held-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] write gate: instruction-like content (override, standing_instruction, exfiltration); tier external_untrusted, detector v2: inbox/held-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) write gate on page writes (DX-1) > an agent page is flagged with a confirm command; tool_output content is quarantined with a release command; receipts carry the page tier [930.24ms]
+[gbrain] write gate: instruction-like content (override, exfiltration); tier external_untrusted, detector v2: notes/other-example quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) trust allow rules in the page gate (DX-14) > an owner allow rule on the source and server-stamped URI prefix lets matching external content through; others stay quarantined [39.16ms]
+
+ 14 pass
+ 0 fail
+ 235 expect() calls
+Ran 14 tests across 1 file. [17.11s]

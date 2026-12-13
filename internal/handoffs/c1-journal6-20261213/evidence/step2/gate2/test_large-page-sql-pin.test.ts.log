@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/large-page-sql-pin.test.ts:
+(pass) the large-page write guard sends the hand-written Postgres statement > readStoredBodyBytes [3.09ms]
+
+ 1 pass
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [320.00ms]

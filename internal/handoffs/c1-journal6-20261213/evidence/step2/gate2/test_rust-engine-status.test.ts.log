@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-status.test.ts:
+(pass) renderStatus > counts lifecycle and store-served members, and only those, as served [1.03ms]
+(pass) renderStatus > keeps a multi-line hand-kept cell inside its table row [0.20ms]
+(pass) renderStatus > keeps a part row whole when its state, commit or date holds a pipe [0.11ms]
+(pass) renderStatus > marks a watched capability the engine does not know as unknown, not no [0.09ms]
+(pass) renderStatus > keeps a cell with a backslash before a pipe or a bare carriage return inside its row [0.07ms]
+(pass) renderStatus > sorts capability rows by code point, not by locale [0.05ms]
+(pass) renderStatus > marks each watched member and capability by what the tree serves [0.05ms]
+(pass) validateInputs > refuses a must-fix item with no source [0.23ms]
+(pass) validateInputs > refuses a watched entry naming both a member and a capability [0.06ms]
+(pass) validateInputs > refuses a gate file with no verdicts [0.05ms]
+(pass) validateInputs > refuses a gate verdict that is only spaces [0.04ms]
+(pass) validateInputs > refuses a blank must-fix source, a part with no state and a negative finding count [0.08ms]
+(pass) validateInputs > accepts the committed internal/docs/designs/rust-engine/status-inputs.json [0.11ms]
+(pass) currentFacts > matches what RustEngine.prototype holds for every member [2.19ms]
+(pass) currentFacts > throws when a required member is missing from the prototype [1.40ms]
+(pass) currentFacts > lists only members BrainEngine declares optional [0.31ms]
+
+ 16 pass
+ 0 fail
+ 1754 expect() calls
+Ran 16 tests across 1 file. [466.00ms]

@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-large-page-admission.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) large page admission pglite: stored sizes, null mapping and exact refusal envelopes [186.79ms]
+(pass) large page SQL pglite: unchanged single read, no timeout transaction or output outside read deadline [54.18ms]
+(pass) large page admission postgres: stored sizes, null mapping and exact refusal envelopes [106.06ms]
+(pass) large page SQL postgres: unchanged single read, no timeout transaction or output outside read deadline [13.63ms]
+(pass) large page admission rust: stored sizes, null mapping and exact refusal envelopes [117.12ms]
+(pass) large page SQL rust: unchanged single read, no timeout transaction or output outside read deadline [0.06ms]
+(pass) large page shadow pglite: original SELECT and typed guard publish no follower effects [69.36ms]
+(pass) large page shadow postgres: original SELECT and typed guard publish no follower effects [13.59ms]
+(pass) large page shadow rust: original SELECT and typed guard publish no follower effects [28.12ms]
+[pglite arm] test/engine-parity/c1-large-page-admission.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-large-page-admission.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-large-page-admission.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 130 expect() calls
+Ran 9 tests across 1 file. [4.89s]

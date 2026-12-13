@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/edge-extractor.test.ts:
+(pass) Layer 5 (A1) — TypeScript call extraction > captures direct function calls [96.89ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > captures method calls (member expression) [1.69ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > N13-8: an untyped member call is flagged memberCall; bare and typed calls are not [1.76ms]
+(pass) Layer 5 (A1) — TypeScript call extraction > all edges typed as calls [0.47ms]
+(pass) Layer 5 (A1) — Python call extraction > captures direct calls [2.46ms]
+(pass) Layer 5 (A1) — Python call extraction > captures method calls on self [0.74ms]
+(pass) Layer 5 (A1) — Ruby call extraction > captures method calls [7.83ms]
+(pass) Layer 5 (A1) — Go call extraction > captures function calls [2.28ms]
+(pass) Layer 5 (A1) — Rust call extraction > captures function calls [3.44ms]
+(pass) Layer 5 (A1) — Java method invocation > captures method calls [2.04ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures bare function calls [12.28ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures navigation-expression method calls (receiver.method) [0.88ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > captures calls on chained receivers [0.54ms]
+(pass) Layer 5 (A1) — Kotlin call extraction > all edges typed as calls [0.46ms]
+(pass) #3602 — C# invocation extraction > captures bare method invocations [8.00ms]
+(pass) #3602 — C# invocation extraction > captures member-access invocations (obj.Method()) [0.68ms]
+(pass) #3602 — C# invocation extraction > all C# edges typed as calls [0.58ms]
+(pass) Layer 5 (A1) — findChunkForOffset mapping > finds innermost chunk for a given offset [0.25ms]
+(pass) Layer 5 (A1) — findChunkForOffset mapping > returns null when no chunk contains the offset [0.04ms]
+(pass) Layer 5 (A1) — unknown language ships zero edges > unsupported language returns empty edge list without throwing [0.78ms]
+
+ 20 pass
+ 0 fail
+ 24 expect() calls
+Ran 20 tests across 1 file. [261.00ms]

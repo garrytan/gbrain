@@ -1,0 +1,67 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-remote-links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) owned links: a producer reads its edges from a page and deletes only the named ones it owns [264.29ms]
+62 | parityTest('owned links: a non-bigint link or page id refuses with the Postgres message', { methods: ['readOwnedLinks', 'deleteOwnedLinks'] }, async (e, backend) => {
+63 |   const origin = await e.putPage('links/origin', note('Origin'));
+64 |   const badLink = await outcome(() => e.deleteOwnedLinks(origin.id, 'frontmatter', ['x1']));
+65 |   const badOrigin = await outcome(() => e.readOwnedLinks('frontmatter', 'nope'));
+66 |   const message = (v: unknown) => String((v as { message?: string }).message);
+67 |   expect(message(badLink)).toContain('invalid input syntax for type bigint: "x1"');
+                                ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "invalid input syntax for type bigint: \"x1\""
+Received: "This brain's engine does not support deleteOwnedLinks yet (it needs the persistence_journal capability), so nothing ran."
+ (the case had caught 2 typed refusal(s) before this)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-remote-links.test.ts:67:28)
+      at async checkRustArm (/code/wt-c1-journal/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:426:19)
+(fail) owned links: a non-bigint link or page id refuses with the Postgres message [86.75ms]
+(pass) link targets: live pages of the source among the slugs, readable and visible as the writer policy and privacy part say [215.12ms]
+(pass) effect transaction limits: the member completes inside a transaction [87.96ms]
+(pass) the Rust writer policy translation > labelled-only refuses engine_capability_missing before any store read [0.43ms]
+(pass) the Rust writer policy translation > several identities refuses engine_capability_missing before any store read [0.04ms]
+(pass) the Rust writer policy translation > no identity list refuses engine_capability_missing before any store read [0.05ms]
+(pass) the Rust writer policy translation > an invalid identity entry refuses engine_capability_missing before any store read [0.03ms]
+(pass) the Rust writer policy translation > an invalid rule id refuses engine_capability_missing before any store read [0.06ms]
+(pass) the Rust writer policy translation > an empty identity with rules refuses engine_capability_missing before any store read [0.03ms]
+(pass) the Rust writer policy translation > an empty identity as owner refuses engine_capability_missing before any store read [0.02ms]
+(pass) the Rust writer policy translation > a seeded copy refuses folder_rules_unseeded before the target read [0.27ms]
+(pass) the Rust writer policy translation > the policy sent to the store: closed owner-only for a member, off for the owner, the caller record form [0.89ms]
+(pass) the Rust writer policy translation > empty slugs and empty ids answer without a store call [0.16ms]
+(pass) the Rust writer policy translation > deleteOwnedLinks accepts only a safe integer native count [0.20ms]
+(pass) setEffectTransactionLimits: a no-op with no store call, and an ended transaction refuses engine_closed [0.31ms]
+189 | 
+190 | // The four members must be served by the Rust store: a typed refusal on any of them fails here, not only in the cases.
+191 | test('the Rust arm compares every parity case of this file, refusing none', () => {
+192 |   if (!rustArmRequested()) return;
+193 |   const tally = rustArmTally('test/engine-parity/c1-remote-links.test.ts');
+194 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 4,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 0,
++   "refused": 3,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-remote-links.test.ts:194:90)
+(fail) the Rust arm compares every parity case of this file, refusing none [1.16ms]
+[pglite arm] test/engine-parity/c1-remote-links.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-remote-links.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-remote-links.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 15 pass
+ 2 fail
+ 72 expect() calls
+Ran 17 tests across 1 file. [3.85s]

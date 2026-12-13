@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-page-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: page reads for a remote caller with readers > resolveAliases, searchKeyword and searchTitles keep every page the caller may not read hidden, on every arm [954.20ms]
+(pass) C1 carry: a lineage read for a remote member > resolveAliases for a member reading with lineage hides every page the member may not read, on every arm [395.55ms]
+(pass) C1 carry: a lineage read for a remote member > searchKeyword for a member reading with lineage hides every page the member may not read, on every arm [352.10ms]
+(pass) C1 carry: a lineage read for a remote member > searchTitles for a member reading with lineage hides every page the member may not read, on every arm [308.24ms]
+(pass) the Rust arm compares every caller case of this file and refuses only the lineage reads [0.17ms]
+[pglite arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 1 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 176 expect() calls
+Ran 5 tests across 1 file. [6.42s]

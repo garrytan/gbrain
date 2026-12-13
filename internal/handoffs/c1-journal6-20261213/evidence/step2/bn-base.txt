@@ -1,0 +1,106 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-basename-index.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) basename index pglite: served slug set equals the raw SQL set and resolves a bare wikilink [169.68ms]
+58 |   test(`basename index ${backend}: refusals and store failures reach the caller, other errors stay fail-open`, async () => {
+59 |     const arm = armOf(backend); await resetArm(arm); const engine = arm.engine;
+60 |     await seed(engine, backend);
+61 |     const refusal = capability();
+62 |     const refused = makeResolver(engine, { mode: 'live', sourceId: 'default', basenameIndex: async () => { throw refusal; } });
+63 |     await expect(refused.resolveBasenameMatches!('struktura')).rejects.toBe(refusal);
+                                                                            ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/wt-base/test/engine-parity/c1-basename-index.test.ts:63:72)
+(fail) basename index pglite: refusals and store failures reach the caller, other errors stay fail-open [70.88ms]
+(pass) basename index postgres: served slug set equals the raw SQL set and resolves a bare wikilink [95.94ms]
+58 |   test(`basename index ${backend}: refusals and store failures reach the caller, other errors stay fail-open`, async () => {
+59 |     const arm = armOf(backend); await resetArm(arm); const engine = arm.engine;
+60 |     await seed(engine, backend);
+61 |     const refusal = capability();
+62 |     const refused = makeResolver(engine, { mode: 'live', sourceId: 'default', basenameIndex: async () => { throw refusal; } });
+63 |     await expect(refused.resolveBasenameMatches!('struktura')).rejects.toBe(refusal);
+                                                                            ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/wt-base/test/engine-parity/c1-basename-index.test.ts:63:72)
+(fail) basename index postgres: refusals and store failures reach the caller, other errors stay fail-open [47.64ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/wt-base/src/core/ops/contract.ts:206:13)
+      at refuse (/var/tmp/wt-base/src/core/rust-engine.ts:913:29)
+      at refreshSourceSlugIndex (/var/tmp/wt-base/src/core/persistence/links-preparation.ts:52:30)
+(fail) basename index rust: served slug set equals the raw SQL set and resolves a bare wikilink [24.37ms]
+58 |   test(`basename index ${backend}: refusals and store failures reach the caller, other errors stay fail-open`, async () => {
+59 |     const arm = armOf(backend); await resetArm(arm); const engine = arm.engine;
+60 |     await seed(engine, backend);
+61 |     const refusal = capability();
+62 |     const refused = makeResolver(engine, { mode: 'live', sourceId: 'default', basenameIndex: async () => { throw refusal; } });
+63 |     await expect(refused.resolveBasenameMatches!('struktura')).rejects.toBe(refusal);
+                                                                            ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/wt-base/test/engine-parity/c1-basename-index.test.ts:63:72)
+(fail) basename index rust: refusals and store failures reach the caller, other errors stay fail-open [18.95ms]
+83 |   }, 60_000);
+84 | }
+85 | 
+86 | test('basename index: every arm builds the same slug set and index', () => {
+87 |   const runs = Object.entries(observed);
+88 |   expect(runs.length).toBe(backends.length);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: 3
+Received: 2
+
+      at <anonymous> (/var/tmp/wt-base/test/engine-parity/c1-basename-index.test.ts:88:23)
+(fail) basename index: every arm builds the same slug set and index [0.13ms]
+[pglite arm] test/engine-parity/c1-basename-index.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-basename-index.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-basename-index.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 5 fail
+ 14 expect() calls
+Ran 7 tests across 1 file. [3.59s]

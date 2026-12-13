@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/c1-take-match-deadline-postgres.test.ts:
+(todo) NAMED LIMIT #11727: pre-transaction typed early 55P03 differs from raw; keep preparation raw: expired and real 55P03 lock timeout have the same diagnosis
+
+ 0 pass
+ 1 todo
+ 0 fail
+Ran 1 test across 1 file. [499.00ms]
