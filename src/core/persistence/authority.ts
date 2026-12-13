@@ -7,7 +7,7 @@ import { NO_SOURCES } from '../source-id.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow, tokenGrantRowSelect, type TokenGrantRow } from '../grants/model.ts';
-import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
+import { readLocalWriter, currentVerifiedLocalWriter, insertPendingRegistration, pendingWriterRow, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
 import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
@@ -103,13 +103,18 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */
 /** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
-export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
+export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'insertLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
 function localWriterRow(engine: AuthorityEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
   const key = `local-writer:${id}`;
-  return transactionMemo(engine, lock ? [`${key}:share`] : [key, `${key}:share`],
-    () => engine.readLocalWriterRow(id, { lock }).then(row => row ? [row] : []));
+  // LW-1: the locked read of an admission transaction inserts a pending first registration (identity.ts); an unlocked
+  // pre-admission read answers with the row that registration will insert.
+  return transactionMemo(engine, lock ? [`${key}:share`] : [key, `${key}:share`], async () => {
+    const row = lock ? await insertPendingRegistration(engine, id) ?? await engine.readLocalWriterRow(id, { lock })
+      : await engine.readLocalWriterRow(id) ?? pendingWriterRow(engine, id);
+    return row ? [row] : [];
+  });
 }
 /**
  * The authorization's plain local writer read (`readLocalWriterRow` without a lock), answered once per shared view like

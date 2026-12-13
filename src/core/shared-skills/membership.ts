@@ -7,7 +7,7 @@ import type { Principal } from '../persistence/model.ts';
 import { harnessAdapter } from '../harness/registry.ts';
 import { listSharedSkills } from './catalog.ts';
 import { memberAuthority } from './membership-authority.ts';
-import { initializeLocalPersistence } from '../persistence/page-mutations.ts';
+import { initializeLocalPersistence, insertPendingLocalWriter } from '../persistence/page-mutations.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { authorizeSkillRead, publicationEnabled, readSharedSkillPolicy } from './policy.ts';
@@ -192,6 +192,7 @@ export async function joinBrain(ctx: OperationContext, params: { adapter: string
   await initializeLocalPersistence(ctx);
   return ctx.engine.transaction(async engine => {
     const tx = { ...ctx, engine };
+    await insertPendingLocalWriter(tx);
     const authority = await memberAuthority(tx, 'join_brain');
     const brainId = await engine.lockSharedSkillBrainId();
     if (!brainId) fail('catalog_unavailable', 'Persistent brain identity is unavailable.',

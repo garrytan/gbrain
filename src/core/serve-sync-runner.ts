@@ -384,7 +384,8 @@ async function startVerifiedDelegatedSync(
     return { ok: false, protocol: 2, jobId: job.id, error: e instanceof OperationError ? e.code : 'permission_denied', ...(envelope ? { refusal: envelope } : {}) };
   };
   let verified: Awaited<ReturnType<typeof verifyLocalWriter>>;
-  try { verified = await verifyLocalWriter(engine, registration); }
+  // LW-1: a registration sent by another process verifies against a stored writer row only, never a pending one.
+  try { verified = await verifyLocalWriter(engine, registration, false, true); }
   catch (e) { return refuse(e); }
   if (verified.remote || verified.principal.kind !== 'local_cli') {
     return refuse(trustedCliRequired('Serve-delegated managed sync requires this host\'s trusted CLI registration; a stdio writer registration cannot run it.'));
@@ -442,7 +443,7 @@ async function startVerifiedDelegatedSync(
           scheduleDeferredSyncEmbeds(engine, sourceId);
         }
         job.state = 'done';
-      }));
+      }), { persisted: true });
     } catch (e) {
       hooks.fail(e);
     } finally {

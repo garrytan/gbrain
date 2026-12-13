@@ -32,6 +32,11 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { randomUUID } from 'node:crypto';
+import { joinBrain } from '../src/core/shared-skills/membership.ts';
+import { verifyLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { startDelegatedSync } from '../src/core/serve-sync-runner.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
@@ -100,6 +105,52 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
       const blockers = await restoreBlockers('after');
       expect(blockers.filter(b => b.includes('archived_authority'))).toEqual([]);
     }, 120_000);
+
+    // EMBER-c1-083 B: list and revoke run on the served typed members (listLocalWriters, revokeLocalWriterRow).
+    withAddon('auth local-writer list and revoke run on the Rust brain, and a revoked writer is never replaced', async () => {
+      const list = async () => {
+        const out = await cli(['auth', 'local-writer', 'list', '--json']);
+        expect({ code: out.code, err: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, err: '' });
+        return json(out.stdout) as { writers: Array<{ id: string; lane: string; revoked_at: string | null }>; next: string | null };
+      };
+      expect(await list()).toEqual({ writers: [], next: null });
+      const register = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
+      expect({ code: register.code, err: register.code === 0 ? '' : register.stderr }).toEqual({ code: 0, err: '' });
+      const { id } = json(register.stdout) as { id: string };
+      const listed = await list();
+      expect(listed.writers.map(w => ({ id: w.id, lane: w.lane, revoked: w.revoked_at !== null }))).toEqual([{ id, lane: 'cli', revoked: false }]);
+      expect(listed.next).toBeNull();
+      const revoke = await cli(['auth', 'local-writer', 'revoke', id, '--json']);
+      expect({ code: revoke.code, err: revoke.code === 0 ? '' : revoke.stderr }).toEqual({ code: 0, err: '' });
+      expect(json(revoke.stdout)).toEqual({ id, revoked: true });
+      const again = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
+      expect({ code: again.code, denied: again.stderr.includes('permission_denied') }).toEqual({ code: 1, denied: true });
+      expect((await list()).writers.map(w => ({ id: w.id, revoked: w.revoked_at !== null }))).toEqual([{ id, revoked: true }]);
+    }, 120_000);
+
+    // Review round 2: the Rust transaction clone must find the pending registration its engine recorded. join_brain still
+    // stops later on Rust (readSharedSkillPolicy needs raw SQL); the claim is that the writer step passes and the refusal
+    // leaves no writer, where a lost pending registration refused writer_registration_required.
+    withAddon('a first local join_brain on a fresh Rust brain passes the writer step and its refusal registers no writer', async () => {
+      const own = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-rjoin-'));
+      const saved = home;
+      home = own;
+      try {
+        const init = await cli(['init', '--rust', '--non-interactive', '--json']);
+        expect({ code: init.code, err: init.code === 0 ? '' : init.stderr }).toEqual({ code: 0, err: '' });
+        const config = JSON.parse(readFileSync(join(own, '.gbrain/config.json'), 'utf8'));
+        await withEnv({ HOME: own, GBRAIN_HOME: undefined, GBRAIN_RUST_ENGINE_ADDON: BUILT, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          const engine = await createEngine(config) as BrainEngine;
+          await engine.connect(config);
+          try {
+            const joined = joinBrain({ ...sqlCtx(engine), config: { ...config, mcp: { publish_skills: true } } } as OperationContext,
+              { adapter: 'generic', follow_policy: { approved: true } });
+            await expect(joined).rejects.toMatchObject({ code: 'engine_capability_missing', detail: expect.stringContaining('member=executeRaw') });
+            expect(await engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+          } finally { await disposePersistenceConsumer(engine); await engine.disconnect(); }
+        });
+      } finally { home = saved; rmSync(own, { recursive: true, force: true }); }
+    }, 120_000);
   });
 
   // The registration path is shared: the same refused put on PGLite, and on Postgres when DATABASE_URL names one.
@@ -137,5 +188,135 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
         expect(await engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
         expect(await engine.getPage('notes/refused', { sourceId: 'default' })).toBeNull();
       }), 60_000);
+
+    // The admission transaction inserts the first registration; a refusal later in that transaction rolls it back.
+    for (const [write, call, code] of WRITES) test(`a ${write} that the store refuses inside its admission transaction leaves zero local writers`, () => withEnv(
+      { GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined },
+      async () => {
+        expect(await engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        await expect(call(sqlCtx(refusingStore(engine, sql => sql.includes(REQUEST_INSERT))))).rejects.toMatchObject({ code, message: expect.stringContaining('raw_sql capability') });
+        expect(await engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        expect(await engine.executeRaw('SELECT count(*)::int AS n FROM persistence_requests')).toEqual([{ n: 0 }]);
+      }), 60_000);
+
+    test('two first writes at once register exactly one writer and both pages land', () => withEnv(
+      { GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined },
+      async () => {
+        expect(await engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        const settled = await Promise.allSettled(['notes/first-a', 'notes/first-b'].map(slug =>
+          operationsByName['put_page']!.handler(sqlCtx(engine), { slug, content: PAGE.replace('Refused note', slug) })));
+        expect(settled.map(result => result.status === 'fulfilled' ? 'fulfilled' : (result.reason as { code?: string }).code)).toEqual(['fulfilled', 'fulfilled']);
+        const writers = await engine.listLocalWriters({ before: null, limit: 100 });
+        expect(writers.map(row => ({ lane: row.lane, revoked: row.revoked_at !== null }))).toEqual([{ lane: 'cli', revoked: false }]);
+        for (const slug of ['notes/first-a', 'notes/first-b']) expect((await engine.getPage(slug, { sourceId: 'default' }))?.slug).toBe(slug);
+      }), 120_000);
+
+    test('a revoked writer is never silently replaced by the next write', () => withEnv(
+      { GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined },
+      async () => {
+        const [writer] = await engine.listLocalWriters({ before: null, limit: 100 });
+        expect(await engine.revokeLocalWriterRow(writer!.id)).toBe(true);
+        await expect(operationsByName['put_page']!.handler(sqlCtx(engine), { slug: 'notes/after-revoke', content: PAGE }))
+          .rejects.toMatchObject({ code: 'permission_denied' });
+        const after = await engine.listLocalWriters({ before: null, limit: 100 });
+        expect(after.map(row => ({ id: row.id, revoked: row.revoked_at !== null }))).toEqual([{ id: writer!.id, revoked: true }]);
+        expect(await engine.getPage('notes/after-revoke', { sourceId: 'default' })).toBeNull();
+      }), 60_000);
+
+    test('a first local join_brain registers exactly one writer, and a refusal inside it registers none', async () => {
+      const fresh = await open();
+      const freshDir = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-join-'));
+      try {
+        await withEnv({ GBRAIN_HOME: freshDir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          const joinFrom = (e: BrainEngine) => joinBrain({ ...sqlCtx(e), config: { engine: 'pglite', mcp: { publish_skills: true } } } as OperationContext,
+            { adapter: 'generic', follow_policy: { approved: true } });
+          await expect(joinFrom(refusingStore(fresh.engine, () => false, ['enrollSharedSkillMember']))).rejects.toMatchObject({ code: 'engine_capability_missing' });
+          expect(await fresh.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+          expect((await joinFrom(fresh.engine)).status).toBe('catalog_visible');
+          expect((await fresh.engine.listLocalWriters({ before: null, limit: 100 })).map(w => w.lane)).toEqual(['cli']);
+        });
+      } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(freshDir, { recursive: true, force: true }); }
+    }, 120_000);
+
+    test('a pending credential of one brain verifies on no other brain, nor over owner IPC before its row exists', async () => {
+      const [a, b] = [await open(), await open()];
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-two-'));
+      try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          await expect(operationsByName['put_page']!.handler(sqlCtx(refusingStore(a.engine, sql => sql.includes(REQUEST_INSERT))), { slug: 'notes/a', content: PAGE }))
+            .rejects.toMatchObject({ code: 'engine_capability_missing' });
+          const local = JSON.parse(readFileSync(join(home, '.gbrain', 'persistence', `${await a.engine.readPersistenceBrainId()}.cli.json`), 'utf8')) as LocalRegistration;
+          await expect(verifyLocalWriter(b.engine, local)).rejects.toMatchObject({ code: 'permission_denied' });
+          await expect(withVerifiedLocalRegistration(a.engine, local, async () => 'ran', { persisted: true })).rejects.toMatchObject({ code: 'permission_denied' });
+          // Serve-delegated sync takes a registration from another process: a pending-only credential is refused there too.
+          const start = await startDelegatedSync(a.engine, { sourceId: 'default', noPull: true, timeoutSeconds: 60 }, randomUUID(), { registration: local });
+          expect({ ok: start.ok, error: start.error }).toEqual({ ok: false, error: 'permission_denied' });
+          expect(await b.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        });
+      } finally {
+        for (const brain of [a, b]) { await disposePersistenceConsumer(brain.engine); await brain.close(); }
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test('after a refused first write, explicit registration in the same process registers the writer', async () => {
+      const fresh = await open();
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-reg-'));
+      try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          await expect(operationsByName['put_page']!.handler(sqlCtx(refusingStore(fresh.engine, sql => sql.includes(REQUEST_INSERT))), { slug: 'notes/r', content: PAGE }))
+            .rejects.toMatchObject({ code: 'engine_capability_missing' });
+          const registered = await runPersistenceAdministration(fresh.engine, 'local_writer_register', { lane: 'cli' });
+          expect(registered).toMatchObject({ registered: true, lane: 'cli' });
+          expect((await fresh.engine.listLocalWriters({ before: null, limit: 100 })).map(w => w.id)).toEqual([registered.id as string]);
+          await operationsByName['put_page']!.handler(sqlCtx(fresh.engine), { slug: 'notes/r', content: PAGE });
+          expect((await fresh.engine.listLocalWriters({ before: null, limit: 100 })).map(w => w.id)).toEqual([registered.id as string]);
+        });
+      } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(home, { recursive: true, force: true }); }
+    }, 120_000);
+
+    test('read-only operations on a fresh brain register nothing', async () => {
+      const fresh = await open();
+      const freshDir = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-ro-'));
+      try {
+        await withEnv({ GBRAIN_HOME: freshDir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          const ctx = sqlCtx(fresh.engine);
+          await expect(operationsByName['get_page']!.handler(ctx, { slug: 'notes/missing' })).rejects.toMatchObject({ code: 'page_not_found' });
+          await operationsByName['list_pages']!.handler(ctx, {});
+          await operationsByName['search']!.handler(ctx, { query: 'anything' });
+          await operationsByName['get_timeline']!.handler(ctx, { slug: 'notes/missing' }).catch(() => undefined);
+          expect(await fresh.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        });
+      } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(freshDir, { recursive: true, force: true }); }
+    }, 120_000);
   });
 });
+
+/** The statement that records an admitted request (persistence/journal.ts), inside the admission transaction. */
+const REQUEST_INSERT = 'INSERT INTO persistence_requests';
+/** The write paths that call initializeLocalPersistence and admit through the journal, as the operation handlers run them. */
+/** The refusal code each surface reports (memory verbs report a store refusal as `unavailable`, persistence/verb-errors.ts). */
+const WRITES: Array<[string, (ctx: OperationContext) => Promise<unknown>, string]> = [
+  ['put_page', ctx => operationsByName['put_page']!.handler(ctx, { slug: 'notes/refused-in-tx', content: PAGE }), 'engine_capability_missing'],
+  ['put_pages', ctx => operationsByName['put_pages']!.handler(ctx, { request_id: randomUUID(), pages: [{ slug: 'notes/batch-a', content: PAGE }, { slug: 'notes/batch-b', content: PAGE }] }), 'engine_capability_missing'],
+  ['remember', ctx => operationsByName['remember']!.handler(ctx, { fact: 'Alice example prefers tea', provenance: 'notes', entity: 'people/alice-example', source_id: 'default', request_id: randomUUID() }), 'unavailable'],
+];
+function sqlCtx(engine: BrainEngine): OperationContext {
+  return { engine, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as unknown as OperationContext;
+}
+/**
+ * Test-only refusing store: a Proxy whose executeRaw refuses the statements `refuse` matches, as a Rust brain refuses a
+ * raw statement it does not serve. Transactions opened through it hand their callback the same Proxy over the
+ * transaction handle, so a refusal can land inside the admission transaction. No product code is changed.
+ */
+function refusingStore(engine: BrainEngine, refuse: (sql: string) => boolean, methods: string[] = []): BrainEngine {
+  return new Proxy(engine, { get(target, key) {
+    if (typeof key === 'string' && methods.includes(key)) return () => Promise.reject(capabilityMissing('raw_sql', key));
+    if (key === 'executeRaw') return (sql: string, params?: unknown[]) => refuse(sql)
+      ? Promise.reject(capabilityMissing('raw_sql', 'executeRaw'))
+      : target.executeRaw(sql, params);
+    if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) =>
+      (target.transaction as (...a: unknown[]) => Promise<unknown>)((tx: BrainEngine) => fn(refusingStore(tx, refuse, methods)), ...rest);
+    const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+  } }) as unknown as BrainEngine;
+}

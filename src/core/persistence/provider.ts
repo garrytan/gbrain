@@ -52,6 +52,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
   const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
   startPersistenceConsumer(engine, config);
   const projectionStatus = startProjectionStatusCache(engine);
+  // LW-1: IPC registrations verify against a stored writer row only, never this process's pending registration.
   return { brainId: brain.brain_id, projectionStatus: () => projectionStatus.read(), dispatch: request => withVerifiedLocalRegistration(engine, request.registration, async verified => {
     assertPersistenceAccepting(engine);
     if (request.brain_id !== brain.brain_id) {
@@ -138,11 +139,11 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     if (isWriteErrorCode(body.write_error)) error.writeError = body.write_error;
     if (body.protocol_version === 1) error.protocolVersion = 1;
     throw error;
-  }), administer: request => withVerifiedLocalRegistration(engine, request.registration, async verified => {
+  }, { persisted: true }), administer: request => withVerifiedLocalRegistration(engine, request.registration, async verified => {
     assertPersistenceAccepting(engine);
     if (request.brain_id !== brain.brain_id || verified.remote || verified.principal.kind !== 'local_cli') {
       throw trustedCliRequired('Local administration requires this brain’s current trusted CLI registration.');
     }
     return runPersistenceAdministration(engine, request.operation, request.params, config);
-  }) };
+  }, { persisted: true }) };
 }
