@@ -1,5 +1,5 @@
 /** Alias preparation must retain source/live filtering and must not hide store refusals. */
-import { expect, test } from 'bun:test';
+import { expect, test, afterAll } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parityArms, createSource } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -7,6 +7,8 @@ import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import type { Invalidation } from '../../src/shadow/invalidations.ts';
 import { followerEffect } from './shadow-follower-effect.ts';
+import { resetGateway } from '../../src/core/ai/gateway.ts';
+afterAll(() => resetGateway());
 const { arms, resetArm } = parityArms(testBackends());
 const read = (engine: BrainEngine, targets: string[]) => engine.readLiveSlugAliases('default', targets);
 for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) {

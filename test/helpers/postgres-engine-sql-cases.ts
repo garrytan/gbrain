@@ -1846,6 +1846,7 @@ export const SQL_CASES: SqlCase[] = [
   ...variants('lockSourceRow', [['default', (e) => e.lockSourceRow(SRC)]]),
   ...variants('readSourceRow', [['default', (e) => e.readSourceRow(SRC)]]),
   // ── pages ──
+  ...variants('readValidTimeAdvisoryRow', [['default', (e) => e.readValidTimeAdvisoryRow(SRC, SLUG)]]),
   ...variants('getPage', [
     ['default', (e) => e.getPage(SLUG)],
     ['sourceId', (e) => e.getPage(SLUG, { sourceId: SRC })],

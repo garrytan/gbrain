@@ -4242,6 +4242,19 @@
           }
         ]
       },
+      "readValidTimeAdvisoryRow": {
+        "default": [
+          {
+            "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "refreshPageBody": {
         "default": [
           {

@@ -1369,8 +1369,9 @@ export async function refreshPageOrigin(exec: SqlExecutor, slug: string, opts: {
 
 /** Exact stored columns for the publication transaction's valid-time comparison, without read overlays. */
 export type ValidTimeAdvisoryRow = { frontmatter: unknown; compiled_truth: string | null; timeline: string | null; body_storage: string | null; content_hash: string | null };
-export const VALID_TIME_ADVISORY_ROW_SQL = 'SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL';
 export async function readValidTimeAdvisoryRow(sql: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<ValidTimeAdvisoryRow | null> {
-  const [row] = await sql.executeRaw<ValidTimeAdvisoryRow>(VALID_TIME_ADVISORY_ROW_SQL, [sourceId, slug]);
+  const statement = `SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages
+      WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`;
+  const [row] = await sql.executeRaw<ValidTimeAdvisoryRow>(statement, [sourceId, slug]);
   return row ?? null;
 }

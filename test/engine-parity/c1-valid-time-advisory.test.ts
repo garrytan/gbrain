@@ -113,13 +113,16 @@ parityTest('valid-time stored reader ignores withdrawal and purge overlays', {
 });
 
 test('valid-time reader keeps SQL row shape and sends exact statement on transaction executor', async () => {
-  const { VALID_TIME_ADVISORY_ROW_SQL, readValidTimeAdvisoryRow } = await import('../../src/core/engine-sql/pages.ts');
-  expect(VALID_TIME_ADVISORY_ROW_SQL).toBe('SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL');
+  const { readValidTimeAdvisoryRow } = await import('../../src/core/engine-sql/pages.ts');
+  const expectedSql = `SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages
+      WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`;
   for (const frontmatter of [{ valid_from: '2026-01-01' }, '{"valid_from":"2026-01-01"}']) {
     const row = { frontmatter, compiled_truth: 'Raw', timeline: null, body_storage: 'inline', content_hash: null };
     const calls: unknown[] = [];
     expect(await readValidTimeAdvisoryRow({ executeRaw: async (...args: unknown[]) => { calls.push(args); return [row]; } } as never, 's', 'Exact')).toBe(row);
-    expect(calls).toEqual([[VALID_TIME_ADVISORY_ROW_SQL, ['s', 'Exact']]]);
+    expect(calls).toHaveLength(1);
+    expect((calls[0] as unknown[])[0]).toBe(expectedSql);
+    expect((calls[0] as unknown[])[1]).toEqual(['s', 'Exact']);
   }
   expect(await readValidTimeAdvisoryRow({ executeRaw: async () => [] } as never, 's', 'none')).toBeNull();
 });
