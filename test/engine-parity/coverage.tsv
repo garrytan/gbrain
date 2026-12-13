@@ -1529,8 +1529,8 @@ replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
-getLinks	links	yes	18	yes	yes	yes	serves
-getBacklinks	links	yes	10	yes	yes	yes	serves
+getLinks	links	yes	19	yes	yes	yes	serves
+getBacklinks	links	yes	11	yes	yes	yes	serves
 listLinkSources	links	yes	1	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	5	no	yes	yes	serves
 traverseGraph	links	yes	4	yes	yes	yes	serves
