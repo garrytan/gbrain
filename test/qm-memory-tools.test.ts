@@ -105,6 +105,21 @@ describe('memory_recall text bounds (pure)', () => {
     expect(plainFactText('#1 priority is the harbor')).toBe('#1 priority is the harbor');
   });
 
+  test('spaced Markdown thematic breaks including tabs are stripped while inline, mixed, and too-short markers stay intact', () => {
+    for (const rule of ['- - -', '* * *', '_ _ _', '-\t-\t-', '*\t*\t*', '_\t_\t_', '  - \t - \t -  ', '-- -', '===']) {
+      expect(plainFactText(rule)).toBe('');
+      expect(plainFactText('before\n' + rule + '\nafter')).toBe('before after');
+    }
+    expect(plainFactText('a\u2028-\t-\t-\u0085b')).toBe('a b');
+    for (const kept of ['harbor - - - ledger', '- - - harbor', 'harbor - - -', '--', '- -', '* *', '_ _', '==', '- * -', '= = =']) {
+      expect(plainFactText(kept)).toBe(kept);
+    }
+    expect(plainFactText('-\t-')).toBe('- -');
+    expect(plainFactText('---' + ' '.repeat(50_000) + 'x')).toBe('--- x');
+    expect(plainFactText('- '.repeat(25_000) + 'x')).toBe('- '.repeat(25_000) + 'x');
+    expect(plainFactText('- '.repeat(25_000) + '-')).toBe('');
+  });
+
   test('every Unicode line break and control character becomes a space, so one fact is always one line', () => {
     const breaks = ['\u0085', '\u2028', '\u2029', '\u001b[31m', '\u0007', '\u009b', '\r', '\u000b', '\u000c', '\u007f', '\u0000'];
     for (const b of breaks) {
