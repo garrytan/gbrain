@@ -169,7 +169,8 @@ fn the_scan_runs_once_so_a_flag_unset_by_hand_stays_unset() {
 
 // An open whose scan cannot write: a record file that takes no write after it opens (a full disk,
 // or a file that turned read-only under the process). The open goes on, and the process treats
-// the brain as flagged when the scan found a reader page or could not finish its read.
+// the brain as flagged when the scan found a reader page. A scan that cannot read the page records
+// refuses the open.
 
 /// Record access that reads `inner` and refuses every write, as a file that takes no writes does.
 struct NoWrites(Arc<dyn Kv>);

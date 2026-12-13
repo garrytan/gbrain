@@ -17,7 +17,8 @@
 //!   brain written by a build before the hook. It runs once per brain; a fresh brain records it
 //!   as done when it is created. When the scan cannot write (a full disk, a record file that
 //!   takes no writes), the open goes on and that process reads the flag as `'1'` if the brain
-//!   holds a reader page, or if the scan could not finish its read (`Store::flag_assumed`).
+//!   holds a reader page (`Store::flag_assumed`). When the scan cannot read the page records, the
+//!   open is refused with that read's error.
 //!
 //! The trigger fires only when an UPDATE names the frontmatter column. The store sets the flag
 //! on every write of a page that has `readable_by`. The flag is sticky, so the two differ only
@@ -92,8 +93,9 @@ pub(crate) fn record_scan_done(tx: &mut dyn KvWrite) -> Result<()> {
 ///
 /// Returns whether this process must treat the brain as flagged without a stored flag: the scan
 /// could not write (a full disk, a record file that takes no writes), and a read of the snapshot
-/// found a reader page or could not finish. The open goes on in both cases; nothing is stored, so
-/// the next open that can write runs the scan again.
+/// found a reader page. The open goes on then; nothing is stored, so the next open that can write
+/// runs the scan again. When the snapshot read fails too, the open is refused with its error: a
+/// brain whose page records do not read is not opened with the flag guessed.
 pub(crate) fn scan_at_open(kv: &dyn Kv) -> Result<bool> {
     let done = keys::meta(SCAN_DONE);
     let snapshot = kv.snapshot()?;
@@ -102,7 +104,7 @@ pub(crate) fn scan_at_open(kv: &dyn Kv) -> Result<bool> {
     }
     match scan_and_record(kv, &done) {
         Ok(()) => Ok(false),
-        Err(_) => Ok(names_readers(&*snapshot).unwrap_or(true)),
+        Err(_) => names_readers(&*snapshot),
     }
 }
 
