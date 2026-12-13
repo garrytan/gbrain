@@ -17,6 +17,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { lacksRawSql } from './engine-capabilities.ts';
+import { capabilityMissing } from './rust-engine/errors.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { ownerIdentity } from './identity/owner.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
@@ -60,7 +61,11 @@ async function readUniqueOwnerAliases(
   targetSlugs: string[],
   ownerSourceId: string | null = null,
 ): Promise<string[]> {
-  if (targetSlugs.length === 0 || lacksRawSql(engine) || typeof engine.executeRaw !== 'function') return [];
+  if (targetSlugs.length === 0 || typeof engine.executeRaw !== 'function') return [];
+  // The alias rows (the owner page's frontmatter and page_aliases, and every other live page that claims the same name) have
+  // no typed read, so a brain that refuses raw SQL (the Rust engine) cannot say which aliases are the owner's alone. It refuses
+  // by name; answering without them would drop the owner's takes held under an alias from every local scorecard with no error.
+  if (lacksRawSql(engine)) throw capabilityMissing('raw_sql', "the owner's alias holders (the owner page's unique aliases, which read raw SQL)");
   try {
     const sourceFilter = ownerSourceId ? ' AND p.source_id = $2' : '';
     const candidateParams: unknown[] = ownerSourceId ? [targetSlugs, ownerSourceId] : [targetSlugs];
@@ -204,7 +209,8 @@ export async function resolveOwnerHolders(
   let ownerEntitySourceId: string | null = null;
   let ownerMember: string | null = null;
 
-  if (!lacksRawSql(engine) && typeof engine.executeRaw === 'function') {
+  // The owner identity is typed reads on every engine; only the person-page lookup below is raw SQL.
+  if (typeof engine.executeRaw === 'function') {
     try {
       const identity = await ownerIdentity(engine);
       const idMember = identity.member;
@@ -214,6 +220,7 @@ export async function resolveOwnerHolders(
         idEntitySlug = identity.entity.slug;
         idEntitySourceId = identity.entity.source_id ?? null;
       } else if (idMember) {
+        if (lacksRawSql(engine)) throw capabilityMissing('raw_sql', "the owner's person page lookup for owner holders (it reads raw SQL)");
         const candidateSlug = `people/${idMember}`;
         const personRows = await engine.executeRaw<{ slug: string; source_id: string }>(
           `SELECT p.slug, p.source_id
