@@ -87,13 +87,24 @@ async function wideSource(id: string, dbOnly: boolean, db = engine) {
     SELECT $1, 'wide/missing-' || i, 'note', 'Missing' FROM generate_series(1, $2::int) i ORDER BY i`, [id, wideRows]);
 }
 
-async function duringBatch<T>(db: ScanEngine, dbOnly: boolean, run: () => Promise<T>, onTimer?: () => void) {
-  const start = dbOnly ? 0 : SYNC_GHOST_CHECK_LIMIT;
+async function duringBatch<T>(
+  db: ScanEngine,
+  range: { start: number; count: number; stepClockMs?: number },
+  run: () => Promise<T>,
+  onTimer?: () => void,
+) {
+  const { start, count, stepClockMs } = range;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let current = -1;
   let firedAt = -1;
+  const origNow = performance.now.bind(performance);
+  let extraMs = 0;
+  if (stepClockMs !== undefined) {
+    performance.now = () => origNow() + extraMs;
+  }
   db.onRow = index => {
     current = index;
+    if (stepClockMs !== undefined && index >= start) extraMs += stepClockMs;
     if (index === start + 1) timer = setTimeout(() => {
       firedAt = current;
       onTimer?.();
@@ -102,25 +113,40 @@ async function duringBatch<T>(db: ScanEngine, dbOnly: boolean, run: () => Promis
   try {
     const result = await run();
     expect(firedAt).toBeGreaterThan(start);
-    expect(firedAt).toBeLessThan(start + wideRows - 1);
+    expect(firedAt).toBeLessThan(start + count - 1);
     if (onTimer) expect(current).toBe(firedAt);
     return result;
   } finally {
+    performance.now = origNow;
     clearTimeout(timer);
     db.onRow = undefined;
   }
 }
 
+test('timers run during consecutive pre-cap confirmations without resetting the slice clock on confirm()', async () => {
+  const id = 'timer-pre-cap-confirm';
+  const { root } = await source(id, 0);
+  mkdirSync(join(root, 'wide'));
+  for (let i = 0; i < 60; i++) writeFileSync(join(root, `wide/other-${i}.md`), '');
+  await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title)
+    SELECT $1, 'wide/missing-' || i, 'note', 'Missing' FROM generate_series(1, 25) i ORDER BY i`, [id]);
+  const scan = await duringBatch(engine, { start: 0, count: 25, stepClockMs: 2 }, () => scanGhostSource(engine, id,
+    { candidateLimit: SYNC_GHOST_CHECK_LIMIT, yieldSliceMs: 10 }));
+  expect(scan).toMatchObject({ status: 'known', inspected: 25, candidates: 25, truncated: false });
+  expect(scan.ghosts).toHaveLength(25);
+});
+
 for (const dbOnly of [false, true]) {
   const kind = dbOnly ? 'db-only' : 'post-cap';
+  const start = dbOnly ? 0 : SYNC_GHOST_CHECK_LIMIT;
   test(`timers run inside a single ${kind} batch for direct and background scans`, async () => {
     const id = `timer-${kind}`;
     await wideSource(id, dbOnly);
-    const scan = await duringBatch(engine, dbOnly, () => scanGhostSource(engine, id,
+    const scan = await duringBatch(engine, { start, count: wideRows }, () => scanGhostSource(engine, id,
       { candidateLimit: SYNC_GHOST_CHECK_LIMIT, yieldSliceMs: 1 }));
     const total = wideRows + (dbOnly ? 0 : SYNC_GHOST_CHECK_LIMIT);
     expect(scan).toMatchObject({ status: 'known', inspected: total, candidates: dbOnly ? 0 : total, truncated: !dbOnly });
-    const saved = await duringBatch(engine, dbOnly, () => report(id));
+    const saved = await duringBatch(engine, { start, count: wideRows, stepClockMs: 2 }, () => report(id));
     if (dbOnly) expect(saved).toBeNull();
     else expect(saved).toMatchObject({ count: 50, truncated: true });
   });
@@ -130,7 +156,7 @@ for (const dbOnly of [false, true]) {
     await wideSource(id, dbOnly);
     const controller = new AbortController();
     const reason = new Error('cancel scan');
-    await duringBatch(engine, dbOnly, async () => {
+    await duringBatch(engine, { start, count: wideRows }, async () => {
       await expect(scanGhostSource(engine, id, { candidateLimit: SYNC_GHOST_CHECK_LIMIT, yieldSliceMs: 1, signal: controller.signal }))
         .rejects.toBe(reason);
     }, () => controller.abort(reason));
@@ -163,7 +189,7 @@ test('a disconnect during the background row loop aborts without writing a parti
     await db.initSchema();
     await wideSource(id, false, db);
     let disconnect: Promise<void> | undefined;
-    await duringBatch(db, false, async () => {
+    await duringBatch(db, { start: SYNC_GHOST_CHECK_LIMIT, count: wideRows, stepClockMs: 2 }, async () => {
       await countSyncGhosts(db, id);
       await settleSyncGhostScans(db);
       await disconnect;
