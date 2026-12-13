@@ -591,8 +591,9 @@ fn normal_slug(slug: &str) -> String {
     unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
+/// `isBlankBody` (src/core/utils.ts:206-208): JavaScript `body.trim() === ''`, not `str::trim`.
 fn blank(text: &str) -> bool {
-    text.trim().is_empty()
+    crate::pg_input::js_trim(text).is_empty()
 }
 
 /// `sanitizeText`: a NUL byte cannot be stored in text.

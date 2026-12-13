@@ -35,6 +35,28 @@ pub(crate) fn reject_nul<'a>(items: impl IntoIterator<Item = &'a str>) -> Result
     items.into_iter().try_for_each(|item| no_nul_pg(&[item]))
 }
 
+/// JavaScript `String.prototype.trim`, which the SQL engines apply to a text before Postgres sees
+/// it: WhiteSpace plus LineTerminator. This keeps U+FEFF out of the result and leaves U+0085 in,
+/// which is the opposite of `str::trim`.
+pub(crate) fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000D}'
+                | '\u{0020}'
+                | '\u{00A0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+        )
+    })
+}
+
 /// Whether a `jsonb` parameter holds a NUL byte in a string or an object key (Postgres cannot store the `\u0000` it becomes,
 /// SQLSTATE 22P05).
 pub(crate) fn json_holds_nul(v: &serde_json::Value) -> bool {

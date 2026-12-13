@@ -48,6 +48,7 @@ use crate::links::{LinkBatchInput, LinkRecord, delete_link, in_links, out_links,
 use crate::pages::{
     PageRecord, all_pages, clean, find_in_scope, next_id, read_page, read_page_by_id,
 };
+use crate::pg_input::js_trim;
 use crate::sources::read_source;
 use crate::trust::{TrustPolicy, TrustTier};
 use crate::wanted_links::{WantedLinkRowInput, WantedLinkRowsReplacement, replace_rows_in};
@@ -696,27 +697,6 @@ fn row_identity(row: &LinkBatchInput) -> Identity {
         row.link_source.clone().unwrap_or_else(|| "markdown".into()),
         row.origin_slug.clone(),
     )
-}
-
-/// JavaScript `String.prototype.trim`: WhiteSpace plus LineTerminator. This keeps U+FEFF out of
-/// the result and leaves U+0085 in, which is the opposite of `str::trim`.
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\u{0009}'..='\u{000D}'
-                | '\u{0020}'
-                | '\u{00A0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-        )
-    })
 }
 
 /// `value.trim().toLowerCase()` as JavaScript computes it.
