@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-take-routing.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+{"backend":"pglite","observations":[{"phase":"before","pageTransaction":false,"text":"SELECT k.row_num FROM takes k\n    JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num\n    WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3","params":[1,"[]",50]},{"phase":"transaction","pageTransaction":true,"text":"SELECT k.row_num FROM takes k\n    JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num\n    WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3","params":[1,"[]",50]}]}
+(pass) routing pglite [99.21ms]
+{"backend":"postgres","observations":[{"phase":"before","pageTransaction":false,"text":"SELECT k.row_num FROM takes k\n    JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num\n    WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3","params":[1,"[]",50]},{"phase":"transaction","pageTransaction":true,"text":"SELECT k.row_num FROM takes k\n    JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num\n    WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3","params":[1,"[]",50]}]}
+(pass) routing postgres [52.43ms]
+[pglite arm] : 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [4.19s]
+rc=0

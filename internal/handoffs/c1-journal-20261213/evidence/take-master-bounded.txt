@@ -1,0 +1,65 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-bounded-read-session.test.ts:
+  Setting up brain schema (v350)...
+(pass) a session runs its bounded reads in one transaction; unbounded statements and reads after it closed take the engine's path [1.45ms]
+(pass) the bound in force is set again once it differs from a read's own bound by more than the slack [0.24ms]
+(pass) a failed read rolls the transaction back, the reads it aborted run again, and the next read opens a new transaction [0.42ms]
+(pass) a screen inside a waiver run's session joins it: one transaction for both, reads named as prepared statements [0.30ms]
+(pass) PGLite, or a pool with no long-hold capacity, gets the engine itself; an error from inside the session passes through [0.15ms]
+(pass) on Postgres: one backend and one transaction per session, each statement bounded; a lock-held read ends at its bound with nothing left running [0.21ms]
+(pass) a full re-sync's waiver screens run their bounded reads on the waiver run's session, not one bounded transaction per read [1342.74ms]
+
+test/persistence-bounded-reads.test.ts:
+(pass) a raw statement runs with the remaining budget and the clock's signal; a caller's signal keeps it unbounded [0.46ms]
+(pass) a read issued after the deadline is refused before it is sent: the deadline, never a fast read that finished inside the 1 ms floor [9.23ms]
+(pass) without a deadline, or on PGLite, the view is the engine itself [0.07ms]
+(pass) a statement the server ends at the bound is the member's preparation_deadline; the signal's reason once it aborted; other errors pass through [0.35ms]
+(pass) a group's shared read answers a bounded read once, with the member's bound and signal dropped [0.54ms]
+(pass) a typed preparation read runs under the clock's deadline in every preparer view and names itself on the claim stamp; other members stay the engine's [0.49ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+23 | describe('the confirming read for each forwarded write', () => {
+24 |   // Value: protects=a new write routed over the owner socket gets a named confirming read; fails_when=a forwarded
+25 |   // write has no entry, or a read or unknown member has one; why_new=the table is new; seam=none; no_claim=the read
+26 |   // finds every row the write changed
+27 |   test('every forwarded write has an entry, and no read or unknown member has one', () => {
+28 |     expect(writes.filter(member => !(member in OWNER_IPC_CONFIRMING_READS))).toEqual([]);
+                                                                                  ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "deleteCanonicalTimelineRows",
++   "refreshCanonicalTimelineDetails",
++ ]
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-owner-ipc-confirming-reads.test.ts:28:78)
+(fail) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.33ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.58ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.09ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.05ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.12ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.43ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.07ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.05ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.24ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.10ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.06ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.28ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.05ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.04ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.09ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.51ms]
+
+1 tests failed:
+(fail) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.33ms]
+
+ 29 pass
+ 1 fail
+ 1367 expect() calls
+Ran 30 tests across 3 files. [3.58s]

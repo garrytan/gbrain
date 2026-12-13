@@ -1,0 +1,78 @@
+bun test v1.4.5 (a7733435c)
+
+test/repair-timeline-comments.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) preview counts junk rows and bullets; apply cleans them; a second apply is a no-op [908.87ms]
+
+test/part7-repair33-caller-bytes.test.ts:
+(pass) every converted master caller reaches its typed member instead of retaining its converted raw write [0.48ms]
+(pass) impact caller preserves master default bytes before the typed call [0.36ms]
+(pass) impact caller retains its best-effort user-visible write error [0.18ms]
+(pass) agent-session caller sends reattribution before take retirement and preserves typed ids [0.25ms]
+(pass) restore-source caller computes federation before invoking its typed write [0.50ms]
+(pass) fence-attempt caller inserts first state raw then delegates versioned replacement [0.84ms]
+(pass) access repair apply invokes the typed derivation member with its planned page id [0.13ms]
+(pass) reason-purge caller scans its prepared Git range then sends the typed tombstone rows [19.72ms]
+(pass) captured-facts prepared caller applies exactly its typed expiry payload [0.44ms]
+(pass) ontology repair apply carries its fenced snapshot into the typed restore member [0.63ms]
+(pass) timeline repair apply locks its scoped page then rewrites the exact typed row [0.33ms]
+(pass) facts-rehome repair rechecks the candidate then invokes its typed move [0.59ms]
+(pass) purge replay caller preserves the recorded request and hash in its typed replay write [1.93ms]
+
+test/engine-parity/timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) chronicle session-zone restoration preserves SQL output and served Rust UTC parity [309.37ms]
+(pass) master timeline contract: stored day near midnight [192.02ms]
+(pass) master timeline contract: ISO weeks across DST [219.33ms]
+(pass) master timeline contract: UTC event text and ordering [184.74ms]
+(pass) master timeline contract: since date and event kind [170.66ms]
+(pass) master timeline contract: Feb 29 anniversaries [190.75ms]
+(pass) master timeline contract: last seen matching and day math [204.66ms]
+(pass) master timeline contract: UTC current date defaults [170.03ms]
+(pass) master timeline contract: date maps and millisecond precision [240.17ms]
+(pass) master timeline contract: batch dates and atomic rejection [223.24ms]
+(pass) Rust timeline uses UTC only; non-UTC session zones refuse [29.23ms]
+(pass) Rust connect refuses an explicit non-UTC timezone instead of ignoring it [36.37ms]
+(pass) engine parity: timeline entries > addTimelineEntry inserts, dedups on (date, summary) and reports whether a row was written [127.32ms]
+(pass) engine parity: timeline entries > getTimeline orders newest first and applies limit and the after/before window [146.69ms]
+(pass) engine parity: timeline entries > addTimelineEntriesBatch counts inserted rows, drops missing pages and replays as no-ops [146.84ms]
+(pass) engine parity: timeline entries > removeTimelineRows deletes only the rows that still match field for field, never an event projection or another page, and reports each deleted date [186.48ms]
+(pass) engine parity: timeline entries > removeTimelineRows reads dates as dates and keeps the page order of the deleted rows [125.27ms]
+(pass) engine parity: timeline entries > updateTimelineDetails rewrites a detail only while the stored one is still the preimage, on the page own rows [166.60ms]
+(pass) engine parity: chronicle reads and event projection > upsertEventProjection updates in place on the same (event, date) and refuses missing pages [143.41ms]
+(pass) engine parity: chronicle reads and event projection > getTimelineForDate returns one day or its ISO week, ordered by event effective_date [172.39ms]
+(pass) engine parity: chronicle reads and event projection > getSince filters by lower-bound date and event kind [174.07ms]
+(pass) engine parity: chronicle reads and event projection > getOnThisDay returns the same month-day from prior years only [129.56ms]
+(pass) engine parity: chronicle reads and event projection > getLastSeen finds an entity via its own page or an event who, bounded by asof [182.42ms]
+(pass) engine parity: ontology > mergeOntologyFact inserts, dedups, corroborates and forward-supersedes; getOntology reads asof [140.93ms]
+(pass) engine parity: ontology > novel dimensions quarantine; includeQuarantined and visibility filters change what getOntology returns [120.36ms]
+(pass) engine parity: ontology > findOntologyConflicts surfaces a backdated disagreement but not a forward supersession [135.49ms]
+(pass) engine parity: ontology > discoverOntologyDimensions rolls up entities and observations per dimension [138.85ms]
+(pass) engine parity: ontology > getOntology and findOntologyConflicts drop rows whose provenance or entity page excludePrivate hides [367.29ms]
+[pglite arm] test/engine-parity/timeline.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/timeline.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/timeline.test.ts: 15 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-carry-purge.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: purge and timeline members > the fact and take tombstone writers store once per key, and the purge flags and belief-event check see only their source [258.07ms]
+(pass) C1 carry: purge and timeline members > listPurgeProbeItems names the source rows that carry a needle in link context, timeline text and raw data, and none for a miss [195.21ms]
+(pass) C1 carry: purge and timeline members > listStoredTimelineRowsOrdered reads the page own rows by date then id, and removeTimelineRows deletes only the rows that still match [140.60ms]
+(pass) C1 carry: purge and timeline members > lockSourceRow answers the source row inside a transaction, and null for an unknown source [96.45ms]
+[pglite arm] test/engine-parity/c1-carry-purge.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-purge.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-purge.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/e2e/repair-timeline-comments.test.ts:
+
+ 46 pass
+ 0 fail
+ 529 expect() calls
+Ran 46 tests across 5 files. [17.20s]
+rc=0

@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [19.32ms]
+(pass) canonical timeline pglite: full preimage, event and held protections in existing write transaction [233.29ms]
+(pass) canonical timeline postgres: full preimage, event and held protections in existing write transaction [122.74ms]
+(pass) canonical timeline rust: full preimage, event and held protections in existing write transaction [41.12ms]
+(pass) timeline pipeline pglite: synchronous submission preserves delete insert refresh order [90.60ms]
+65 |     finally{brain.deleteTimelineRows=native;}
+66 |     brain.deleteTimelineRows=()=>{throw Object.assign(new Error('timeline store failed'),{code:'store_io'});};try{await expect((tx as Lane).deleteCanonicalTimelineRows(pageId,json)).rejects.toMatchObject({code:'rust_store_unreadable'});}finally{brain.deleteTimelineRows=native;}return;
+67 |    }
+68 |    const descriptor=Object.getOwnPropertyDescriptor(tx,'engineSql');const base=(tx as any).engineSql;const auto=Object.getOwnPropertyDescriptor(tx,'autocommitSql');
+69 |    Object.defineProperty(tx,'engineSql',{configurable:true,get:()=>new Proxy(base,{get(obj,key){if(key==='executeRaw')return(text:string,params:unknown[])=>{seen.push({text,params});return obj.executeRaw(text,params);};const v=Reflect.get(obj,key);return typeof v==='function'?v.bind(obj):v;}})});
+70 |    Object.defineProperty(tx,'autocommitSql',{configurable:true,get(){throw new Error('new checkout forbidden');}});
+                                                                                    ^
+error: new checkout forbidden
+      at get (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:70:80)
+      at <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:2028:151)
+      at whenNotAborted (/code/garrytan/gbrain/src/core/postgres-engine.ts:415:102)
+      at <anonymous> (/code/garrytan/gbrain/src/core/page-state/transactions.ts:478:77)
+      at map (1:11)
+      at pipelined (/code/garrytan/gbrain/src/core/page-state/transactions.ts:478:50)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:71:14)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) timeline pipeline postgres: synchronous submission preserves delete insert refresh order [26.37ms]
+(pass) timeline pipeline rust: synchronous submission preserves delete insert refresh order [32.71ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 1 fail
+ 38 expect() calls
+Ran 7 tests across 1 file. [4.96s]
+rc=1

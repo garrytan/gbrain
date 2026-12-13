@@ -1,0 +1,83 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-take-match.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take match pglite: rows order limit null fields and page/source isolation in caller transaction [141.94ms]
+(pass) canonical transaction pglite: typed collision read is first synchronous pipeline statement [66.88ms]
+(pass) take match postgres: rows order limit null fields and page/source isolation in caller transaction [86.97ms]
+(pass) canonical transaction postgres: typed collision read is first synchronous pipeline statement [31.83ms]
+(pass) take match rust: rows order limit null fields and page/source isolation in caller transaction [42.99ms]
+(pass) canonical transaction rust: typed collision read is first synchronous pipeline statement [30.00ms]
+(pass) refresh adapter rejects a non-null native unit answer through existing store_corrupt mapping [0.48ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null},{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null}]
+(pass) Postgres transaction lock_timeout raw and typed errors stay byte-identical [4168.37ms]
+(pass) SQL capture pglite: transaction-bound match sends first exact statement without checkout [68.20ms]
+(pass) SQL capture postgres: transaction-bound match sends first exact statement without checkout [45.34ms]
+(pass) take match shadow read has the same empty follower effect as the inline SELECT [17.82ms]
+(pass) clean collision pglite: raw and typed canonical refusal envelopes are identical [100.56ms]
+(pass) clean collision postgres: raw and typed canonical refusal envelopes are identical [39.63ms]
+69 |  }
+70 |  expect(envelopes[1]).toEqual(envelopes[0]);
+71 | },60000);
+72 | test('canonical take SQL re-export stays identical and pre-transaction read stays raw',async()=>{
+73 |  const before=await import('../../src/core/persistence/canonical-projections.ts');const shared=await import('../../src/core/engine-sql/takes.ts');expect(before.TAKE_COLLISIONS_SQL).toBe(TAKE_COLLISIONS_SQL);expect(shared.TAKE_COLLISIONS_SQL).toBe(TAKE_COLLISIONS_SQL);
+74 |  const source=await Bun.file(new URL('../../src/core/persistence/canonical-projections.ts',import.meta.url)).text();expect(source).toContain('if (prior && projectFences) await refuseCollisions(engine, prior.page.id)');expect(source).toContain('await db.executeRaw<{ row_num: number }>(TAKE_COLLISIONS_SQL');expect(source.indexOf('() => pipelined(tx, [checkTakes,')).toBeGreaterThan(0);
+                                                                                                                                                                                                                                                                                                                                                                                   ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: -1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:74:367)
+(fail) canonical take SQL re-export stays identical and pre-transaction read stays raw [0.91ms]
+[pglite arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-take-match.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-take-match-deadline.test.ts:
+(todo) NAMED LIMIT: pre-transaction typed early 55P03 differs from raw; keep preparation raw: expired and real 55P03 lock timeout have the same diagnosis
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live aliases pglite: live canonical, deleted canonical, shadowed alias and foreign isolation [207.55ms]
+(pass) alias shadow pglite: master raw SELECT has the same follower effect [52.83ms]
+(pass) live aliases postgres: live canonical, deleted canonical, shadowed alias and foreign isolation [145.70ms]
+(pass) alias shadow postgres: master raw SELECT has the same follower effect [15.16ms]
+(pass) live aliases rust: live canonical, deleted canonical, shadowed alias and foreign isolation [71.12ms]
+(pass) alias shadow rust: master raw SELECT has the same follower effect [25.94ms]
+(pass) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [95.55ms]
+(pass) qualified alias preparation pglite: foreign target resolves through the real preparer [80.19ms]
+(pass) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [52.60ms]
+(pass) qualified alias preparation postgres: foreign target resolves through the real preparer [63.10ms]
+(pass) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [41.47ms]
+(pass) qualified alias preparation rust: foreign target resolves through the real preparer [44.05ms]
+(pass) lane-only alias read has an explicit SELECT-only follower declaration [0.12ms]
+(pass) alias SQL pglite: actual facade preserves exact text and caller dedup parameters [44.70ms]
+(pass) alias SQL postgres: actual facade preserves exact text and caller dedup parameters [22.30ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=c0480000-0000-4000-8000-000000000299 operation=put_page source=default slug=notes/alias-body principal=local_stdio elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(pass) Rust MCP put_page body and links poll names the next publication blocker [256.02ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+1 tests todo:
+(todo) NAMED LIMIT: pre-transaction typed early 55P03 differs from raw; keep preparation raw: expired and real 55P03 lock timeout have the same diagnosis
+
+
+1 tests failed:
+(fail) canonical take SQL re-export stays identical and pre-transaction read stays raw [0.91ms]
+
+ 29 pass
+ 1 todo
+ 1 fail
+ 139 expect() calls
+Ran 31 tests across 3 files. [13.48s]
+rc=1

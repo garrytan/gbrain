@@ -1,0 +1,61 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-take-match.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+15 |   const arm=arms().find(a=>a.backend===backend)!;await resetArm(arm);await createSource(arm.engine,arm.backend,'foreign');
+16 |   await arm.engine.transaction(async tx=>{
+17 |    expect(viewedEngine(tx)).toBe(tx);const{id}=await seed(tx);await tx.putPage('notes/takes',{type:'note',title:'Foreign',compiled_truth:'Foreign.',timeline:''},{sourceId:'foreign'});
+18 |    const foreign=(await tx.readPageSnapshot('notes/takes',{sourceId:'foreign'}))!.page.id;await tx.addTakesBatch([{page_id:foreign,row_num:2,claim:'foreign',kind:'take',holder:'brain'}]);
+19 |    for(const [rows,limit,want]of [[[],5,[]],[[{row_num:1,claim:'one',kind:'take',holder:'brain'}],5,[]],[[{row_num:3,claim:'changed',kind:'take',holder:'brain'},{row_num:1,claim:'changed',kind:'take',holder:'brain'},{row_num:2,claim:'other',kind:'take',holder:'brain'}],5,[1,3]],[[{row_num:3,claim:null,kind:null,holder:null},{row_num:1,claim:null,kind:null,holder:null}],1,[1]],[[{row_num:1,claim:'changed',kind:'take',holder:'brain'}],0,[]]]as const){
+20 |     const actual=await tx.matchTakeRows(id,rows as never,limit);expect(actual).toEqual([...want]);if(backend!=='rust')expect(actual).toEqual(await legacyTakeCollisions(tx,id,rows as unknown as unknown[],limit));
+                                                                                                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+    1,
+-   3,
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:20:134)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/pglite-engine.ts:1360:20)
+      at async <anonymous> (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-HDIMFN25.js:8:1746)
+(fail) take match pglite: rows order limit null fields and page/source isolation in caller transaction [151.03ms]
+15 |   const arm=arms().find(a=>a.backend===backend)!;await resetArm(arm);await createSource(arm.engine,arm.backend,'foreign');
+16 |   await arm.engine.transaction(async tx=>{
+17 |    expect(viewedEngine(tx)).toBe(tx);const{id}=await seed(tx);await tx.putPage('notes/takes',{type:'note',title:'Foreign',compiled_truth:'Foreign.',timeline:''},{sourceId:'foreign'});
+18 |    const foreign=(await tx.readPageSnapshot('notes/takes',{sourceId:'foreign'}))!.page.id;await tx.addTakesBatch([{page_id:foreign,row_num:2,claim:'foreign',kind:'take',holder:'brain'}]);
+19 |    for(const [rows,limit,want]of [[[],5,[]],[[{row_num:1,claim:'one',kind:'take',holder:'brain'}],5,[]],[[{row_num:3,claim:'changed',kind:'take',holder:'brain'},{row_num:1,claim:'changed',kind:'take',holder:'brain'},{row_num:2,claim:'other',kind:'take',holder:'brain'}],5,[1,3]],[[{row_num:3,claim:null,kind:null,holder:null},{row_num:1,claim:null,kind:null,holder:null}],1,[1]],[[{row_num:1,claim:'changed',kind:'take',holder:'brain'}],0,[]]]as const){
+20 |     const actual=await tx.matchTakeRows(id,rows as never,limit);expect(actual).toEqual([...want]);if(backend!=='rust')expect(actual).toEqual(await legacyTakeCollisions(tx,id,rows as unknown as unknown[],limit));
+                                                                                                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+    1,
+-   3,
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:20:134)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) take match postgres: rows order limit null fields and page/source isolation in caller transaction [75.55ms]
+(pass) take match rust: rows order limit null fields and page/source isolation in caller transaction [41.43ms]
+(pass) take match shadow read has the same empty follower effect as the inline SELECT [17.10ms]
+[pglite arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-take-match.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 9 filtered out
+ 2 fail
+ 27 expect() calls
+Ran 4 tests across 1 file. [4.31s]
+rc=1

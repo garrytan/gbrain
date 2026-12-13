@@ -1,0 +1,148 @@
+{
+ "results": {
+  "a": "inserted",
+  "b": "OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  "c": {
+   "batch_request_id": "704aa553-f26e-488e-9237-8e1b35cd90f2",
+   "source_id": "default",
+   "state": "failed",
+   "terminal": true,
+   "counts": {
+    "total": 1,
+    "committed": 0,
+    "pending": 0,
+    "failed": 1
+   },
+   "next": {
+    "action": "fix_pages",
+    "why": "1 page(s) did not commit. Each carries its own error with what to change. Resubmit only those pages, corrected, in a new put_pages call with a new request_id; committed pages are done."
+   },
+   "links": {
+    "state": "inline",
+    "why": "Trusted local writes build their links during publication."
+   },
+   "pages": [
+    {
+     "index": 0,
+     "slug": "notes/census-example",
+     "request_id": "cc154bd3-c1d9-53bd-9c46-10b81b936760",
+     "state": "failed",
+     "error": {
+      "error": "engine_capability_missing",
+      "code": "engine_capability_missing",
+      "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      "suggestion": "The put_page write (request_id cc154bd3-c1d9-53bd-9c46-10b81b936760) ended failed with engine_capability_missing; it will not publish. Read the receipt and the current state before deciding to submit again; a new attempt needs a new request_id.",
+      "write_request": {
+       "request_id": "cc154bd3-c1d9-53bd-9c46-10b81b936760",
+       "state": "failed",
+       "retry_after_ms": null,
+       "outcome": {},
+       "created_at": "2026-12-13T13:48:17.149Z",
+       "updated_at": "2026-12-13T13:48:17.203Z"
+      },
+      "write_error": "storage_error"
+     }
+    }
+   ]
+  }
+ },
+ "sites": [
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/page-body/projection.ts:235:29",
+   "count": 4,
+   "phases": [
+    "remember-1",
+    "remember-supersede",
+    "put_pages",
+    "idle"
+   ],
+   "sql": "SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j",
+   "at": [
+    "src/core/page-body/projection.ts:235:29",
+    "src/core/persistence/consumer.ts:122:9"
+   ]
+  },
+  {
+   "member": "executeRawDirect",
+   "key": "executeRawDirect src/core/persistence/journal.ts:873:29",
+   "count": 2,
+   "phases": [
+    "remember-1",
+    "put_pages"
+   ],
+   "sql": "UPDATE persistence_requests SET claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),claim_phase=COALESCE",
+   "at": [
+    "src/core/persistence/journal.ts:873:29",
+    "src/core/persistence/claim-lease.ts:108:9",
+    "src/core/persistence/consumer.ts:1260:13"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/worktree-refresh.ts:1243:29",
+   "count": 1,
+   "phases": [
+    "remember-supersede"
+   ],
+   "sql": "SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f JOIN persistenc",
+   "at": [
+    "src/core/persistence/worktree-refresh.ts:1243:29",
+    "src/core/persistence/topology-recovery.ts:223:9"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/forget-prepare.ts:111:31",
+   "count": 1,
+   "phases": [
+    "remember-supersede"
+   ],
+   "sql": "SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts WHERE id=$1 AND source_id=$2 AND ($3::boolean=false OR v",
+   "at": [
+    "src/core/persistence/forget-prepare.ts:111:31",
+    "src/core/persistence/memory-mutations.ts:264:14"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/journal.ts:1224:30",
+   "count": 1,
+   "phases": [
+    "put_pages"
+   ],
+   "sql": "SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present",
+   "at": [
+    "src/core/persistence/journal.ts:1224:30",
+    "src/core/persistence/consumer.ts:727:44"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/memory-proposals.ts:193:28",
+   "count": 1,
+   "phases": [
+    "put_pages"
+   ],
+   "sql": "UPDATE memory_proposals SET state='expired', reason=$1, decided_by='gbrain:expiry', decided_at=now(), updated_at=now() WHERE state='awaiting",
+   "at": [
+    "src/core/persistence/memory-proposals.ts:193:28"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/page-state/transactions.ts:475:50",
+   "count": 1,
+   "phases": [
+    "put_pages"
+   ],
+   "sql": "DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])",
+   "at": [
+    "src/core/page-state/transactions.ts:475:50",
+    "src/core/persistence/canonical-projections.ts:818:26",
+    "src/core/persistence/canonical-projections.ts:846:13",
+    "src/core/persistence/page-prepare.ts:1407:87"
+   ]
+  }
+ ]
+}

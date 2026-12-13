@@ -1,0 +1,35 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+$ bun scripts/regen-all.ts --check
+STALE shadow adapter digests (check: bun scripts/build-adapter-digests.ts --check)
+  | src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts
+STALE Rust engine status page (internal/docs/designs/rust-engine/status.md) (check: bun scripts/build-rust-engine-status.ts --check)
+  | internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+regen:all --check: 2 generated artifact(s) stale: shadow adapter digests, Rust engine status page (internal/docs/designs/rust-engine/status.md)
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (4994 sites in 1116 files: execute_raw 4786, sql_template 187, driver_call 21)
+$ bun scripts/check-engine-sql-ratchet.ts
+check-engine-sql-ratchet: ok (54 baseline methods, 15 migrated domains)
+$ bun scripts/check-engine-kind-branches.ts
+check-engine-kind-branches: ok (384 sites in 222 files: kind_compare 384, kind_case 0)
+$ bash scripts/check-module-size.sh
+FAIL: src/core/engine.ts is 3702 lines, over its 3701 ceiling.
+Why:  growing a size-ratcheted module is a conscious, reviewer-visible decision.
+Fix:  move new logic into a sibling module (preferred), or raise the ceiling to
+      3702 in scripts/module-size-limits.tsv in this same commit. Engine methods, BrainEngine
+      signatures, CLI help lines and interface fields cannot move: raise it.
+See:  CONTRIBUTING.md#where-does-my-change-go
+FAIL: src/core/pglite-engine.ts is 3553 lines, over its 3552 ceiling.
+Why:  growing a size-ratcheted module is a conscious, reviewer-visible decision.
+Fix:  move new logic into a sibling module (preferred), or raise the ceiling to
+      3553 in scripts/module-size-limits.tsv in this same commit. Engine methods, BrainEngine
+      signatures, CLI help lines and interface fields cannot move: raise it.
+See:  CONTRIBUTING.md#where-does-my-change-go
+error: script "check:module-size" exited with code 1
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 4.1s)
+$ bun scripts/check-silent-read-catches.ts
+check-silent-read-catches: ok (2252 sites in 1732 files: catch_empty 1239, promise_catch_empty 443, capability_refusal_swallowed 570)

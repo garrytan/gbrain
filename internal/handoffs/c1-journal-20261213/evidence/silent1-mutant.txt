@@ -1,0 +1,58 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+58 |       calls.length=0;await prepareAutomaticLinks(engine,'notes/plain',{...page,compiled_truth:'No references.'},'default');expect(calls).toEqual([]);
+59 |       engine.readLiveSlugAliases=async()=>{throw Object.assign(new Error('relation "slug_aliases" does not exist'),{code:'42P01'});};
+60 |       expect((await prepareAutomaticLinks(engine,'notes/origin',page,'default')).pageKeys).toContainEqual({sourceId:'default',slug:'notes/target'});
+61 |       const capability=Object.assign(new Error('raw_sql unavailable'),{code:'engine_capability_missing'});
+62 |       engine.readLiveSlugAliases=async()=>{throw capability;};
+63 |       await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(capability);
+                                                                                             ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-live-slug-aliases.test.ts:63:89)
+(fail) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [158.63ms]
+58 |       calls.length=0;await prepareAutomaticLinks(engine,'notes/plain',{...page,compiled_truth:'No references.'},'default');expect(calls).toEqual([]);
+59 |       engine.readLiveSlugAliases=async()=>{throw Object.assign(new Error('relation "slug_aliases" does not exist'),{code:'42P01'});};
+60 |       expect((await prepareAutomaticLinks(engine,'notes/origin',page,'default')).pageKeys).toContainEqual({sourceId:'default',slug:'notes/target'});
+61 |       const capability=Object.assign(new Error('raw_sql unavailable'),{code:'engine_capability_missing'});
+62 |       engine.readLiveSlugAliases=async()=>{throw capability;};
+63 |       await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(capability);
+                                                                                             ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-live-slug-aliases.test.ts:63:89)
+(fail) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [92.86ms]
+58 |       calls.length=0;await prepareAutomaticLinks(engine,'notes/plain',{...page,compiled_truth:'No references.'},'default');expect(calls).toEqual([]);
+59 |       engine.readLiveSlugAliases=async()=>{throw Object.assign(new Error('relation "slug_aliases" does not exist'),{code:'42P01'});};
+60 |       expect((await prepareAutomaticLinks(engine,'notes/origin',page,'default')).pageKeys).toContainEqual({sourceId:'default',slug:'notes/target'});
+61 |       const capability=Object.assign(new Error('raw_sql unavailable'),{code:'engine_capability_missing'});
+62 |       engine.readLiveSlugAliases=async()=>{throw capability;};
+63 |       await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(capability);
+                                                                                             ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-live-slug-aliases.test.ts:63:89)
+(fail) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [41.68ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 13 filtered out
+ 3 fail
+ 9 expect() calls
+Ran 3 tests across 1 file. [4.37s]
+rc=1

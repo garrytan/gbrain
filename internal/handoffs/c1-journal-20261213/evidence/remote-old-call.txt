@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-old-call.test.ts:
+  Setting up brain schema (v350)...
+OLD_CALL [{"member":"executeRaw","remote":true}]
+Minion worker stopped.
+(pass) a locally queued job: the model-chosen write is remote, the job's own write is not > a subagent put_page tool call is refused before any write reaches the owner; the job's own putPage still reaches it [145.66ms]
+
+ 1 pass
+ 9 filtered out
+ 0 fail
+ 8 expect() calls
+Ran 1 test across 1 file. [2.97s]

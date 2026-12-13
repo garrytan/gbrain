@@ -1,0 +1,57 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [4.07ms]
+44 |    expect(deleted).toEqual([{date:'2025-01-01',removed:true},{date:'2025-01-04',removed:false}]);
+45 |    expect((await tx.listStoredTimelineRowsOrdered(pageId)).map(r=>r.summary)).toEqual(['held','changed']);
+46 |    expect((await tx.listStoredTimelineRowsOrdered(otherId)).map(r=>r.summary)).toEqual(['other']);
+47 |    expect((await tx.getTimeline(slug)).some(r=>r.summary==='event')).toBe(true);return deleted;
+48 |   });
+49 |   if(backend!=='rust'){const raw=await run(legacyCanonicalDelete);await resetArm(arm);expect(await run((tx,id,json)=>(tx as Lane).deleteCanonicalTimelineRows(id,json))).toEqual(raw);}
+                                                                                                                                       ^
+TypeError: tx.deleteCanonicalTimelineRows is not a function. (In 'tx.deleteCanonicalTimelineRows(id, json)', 'tx.deleteCanonicalTimelineRows' is undefined)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:49:131)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:43:66)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/pglite-engine.ts:1360:20)
+      at async <anonymous> (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-HDIMFN25.js:8:1746)
+(fail) canonical timeline pglite: full preimage, event and held protections in existing write transaction [216.14ms]
+44 |    expect(deleted).toEqual([{date:'2025-01-01',removed:true},{date:'2025-01-04',removed:false}]);
+45 |    expect((await tx.listStoredTimelineRowsOrdered(pageId)).map(r=>r.summary)).toEqual(['held','changed']);
+46 |    expect((await tx.listStoredTimelineRowsOrdered(otherId)).map(r=>r.summary)).toEqual(['other']);
+47 |    expect((await tx.getTimeline(slug)).some(r=>r.summary==='event')).toBe(true);return deleted;
+48 |   });
+49 |   if(backend!=='rust'){const raw=await run(legacyCanonicalDelete);await resetArm(arm);expect(await run((tx,id,json)=>(tx as Lane).deleteCanonicalTimelineRows(id,json))).toEqual(raw);}
+                                                                                                                                       ^
+TypeError: tx.deleteCanonicalTimelineRows is not a function. (In 'tx.deleteCanonicalTimelineRows(id, json)', 'tx.deleteCanonicalTimelineRows' is undefined)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:49:131)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:43:66)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) canonical timeline postgres: full preimage, event and held protections in existing write transaction [116.79ms]
+45 |    expect((await tx.listStoredTimelineRowsOrdered(pageId)).map(r=>r.summary)).toEqual(['held','changed']);
+46 |    expect((await tx.listStoredTimelineRowsOrdered(otherId)).map(r=>r.summary)).toEqual(['other']);
+47 |    expect((await tx.getTimeline(slug)).some(r=>r.summary==='event')).toBe(true);return deleted;
+48 |   });
+49 |   if(backend!=='rust'){const raw=await run(legacyCanonicalDelete);await resetArm(arm);expect(await run((tx,id,json)=>(tx as Lane).deleteCanonicalTimelineRows(id,json))).toEqual(raw);}
+50 |   else await run((tx,id,json)=>(tx as Lane).deleteCanonicalTimelineRows(id,json));
+                                                 ^
+TypeError: tx.deleteCanonicalTimelineRows is not a function. (In 'tx.deleteCanonicalTimelineRows(id, json)', 'tx.deleteCanonicalTimelineRows' is undefined)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:50:45)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:43:66)
+      at async withHeldPageKeys (/code/garrytan/gbrain/src/core/page-state/guards.ts:123:24)
+      at async _openGatedTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:727:31)
+      at async _openTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:665:25)
+(fail) canonical timeline rust: full preimage, event and held protections in existing write transaction [46.85ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 3 fail
+ 15 expect() calls
+Ran 4 tests across 1 file. [4.51s]
+rc=1

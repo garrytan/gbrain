@@ -1,0 +1,15 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+$ bun scripts/regen-all.ts --check
+regen:all --check: all 26 generated artifacts fresh.
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (4993 sites in 1116 files: execute_raw 4785, sql_template 187, driver_call 21)
+$ bun scripts/check-engine-sql-ratchet.ts
+check-engine-sql-ratchet: ok (54 baseline methods, 15 migrated domains)
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+$ bun scripts/check-silent-read-catches.ts
+check-silent-read-catches: ok (2252 sites in 1732 files: catch_empty 1239, promise_catch_empty 443, capability_refusal_swallowed 570)
+$ bun scripts/check-engine-kind-branches.ts
+check-engine-kind-branches: ok (384 sites in 222 files: kind_compare 384, kind_case 0)
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 4.5s)

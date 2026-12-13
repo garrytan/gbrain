@@ -1,0 +1,65 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [17.69ms]
+(pass) canonical timeline pglite: full preimage, event and held protections in existing write transaction [228.25ms]
+(pass) canonical timeline postgres: full preimage, event and held protections in existing write transaction [117.75ms]
+(pass) canonical timeline rust: full preimage, event and held protections in existing write transaction [38.88ms]
+(pass) timeline pipeline pglite: synchronous submission preserves delete insert refresh order [75.42ms]
+(pass) timeline pipeline postgres: synchronous submission preserves delete insert refresh order [29.55ms]
+(pass) timeline pipeline rust: synchronous submission preserves delete insert refresh order [32.63ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live aliases pglite: live canonical, deleted canonical, shadowed alias and foreign isolation [220.39ms]
+(pass) alias shadow pglite: master raw SELECT has the same follower effect [52.13ms]
+(pass) live aliases postgres: live canonical, deleted canonical, shadowed alias and foreign isolation [145.44ms]
+(pass) alias shadow postgres: master raw SELECT has the same follower effect [16.08ms]
+(pass) live aliases rust: live canonical, deleted canonical, shadowed alias and foreign isolation [70.01ms]
+(pass) alias shadow rust: master raw SELECT has the same follower effect [26.63ms]
+(pass) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [100.90ms]
+(pass) qualified alias preparation pglite: foreign target resolves through the real preparer [85.77ms]
+(pass) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [56.75ms]
+(pass) qualified alias preparation postgres: foreign target resolves through the real preparer [41.50ms]
+(pass) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [41.16ms]
+(pass) qualified alias preparation rust: foreign target resolves through the real preparer [43.15ms]
+(pass) lane-only alias read has an explicit SELECT-only follower declaration [0.12ms]
+(pass) alias SQL pglite: actual facade preserves exact text and caller dedup parameters [49.90ms]
+(pass) alias SQL postgres: actual facade preserves exact text and caller dedup parameters [40.56ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=c0480000-0000-4000-8000-000000000299 operation=put_page source=default slug=notes/alias-body principal=local_stdio elapsed_ms=77; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+124 |     const write=await dispatchToolCall(engine,'put_page',{request_id:id,slug:'notes/alias-body',content:'---\ntype: note\ntitle: Alias body\n---\nSee [[notes/target]].'},opts);
+125 |     const poll=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
+126 |     expect(write.isError).toBe(true);
+127 |     const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');
+128 |     expect(refused.write_request.state).toBe('failed');expect(refused.write_request.request_id).toBe(id);
+129 |     expect(sites.some(stack=>stack.includes('canonical-projections.ts:818'))).toBe(true);
+                                                                                    ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-live-slug-aliases.test.ts:129:79)
+(fail) Rust MCP put_page body and links poll names the next publication blocker [195.98ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) Rust MCP put_page body and links poll names the next publication blocker [195.98ms]
+
+ 22 pass
+ 1 fail
+ 99 expect() calls
+Ran 23 tests across 2 files. [9.29s]
+rc=1

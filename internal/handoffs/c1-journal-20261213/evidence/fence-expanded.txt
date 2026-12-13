@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fence-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fence guard pglite: transaction read-own-writes and kept filter preserve guard outcome [122.15ms]
+(pass) guard rows pglite: full ordered inline/member JSON over rank, extractor, open and source cases [79.84ms]
+(pass) fence guard postgres: transaction read-own-writes and kept filter preserve guard outcome [74.37ms]
+(pass) guard rows postgres: full ordered inline/member JSON over rank, extractor, open and source cases [31.20ms]
+(pass) fence guard rust: transaction read-own-writes and kept filter preserve guard outcome [39.12ms]
+(pass) guard rows rust: full ordered inline/member JSON over rank, extractor, open and source cases [34.66ms]
+(pass) held proposals pglite: pending rejected undone guard widening but accepted does not [68.19ms]
+(pass) guard transaction capture pglite: real transaction handle, no checkout and no timeout [54.05ms]
+(pass) guard shadow pglite: raw and typed SELECT have equal follower effects and loud store failure [59.75ms]
+(pass) held proposals postgres: pending rejected undone guard widening but accepted does not [27.24ms]
+(pass) guard transaction capture postgres: real transaction handle, no checkout and no timeout [21.11ms]
+(pass) guard shadow postgres: raw and typed SELECT have equal follower effects and loud store failure [15.58ms]
+(pass) held proposals rust: pending rejected undone guard widening but accepted does not [31.81ms]
+(pass) guard transaction capture rust: real transaction handle, no checkout and no timeout [30.40ms]
+(pass) guard shadow rust: raw and typed SELECT have equal follower effects and loud store failure [26.94ms]
+[pglite arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fence-guard.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 15 pass
+ 0 fail
+ 102 expect() calls
+Ran 15 tests across 1 file. [4.74s]
+rc=0

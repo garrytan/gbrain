@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [19.15ms]
+(pass) canonical timeline pglite: full preimage, event and held protections in existing write transaction [235.86ms]
+(pass) canonical timeline postgres: full preimage, event and held protections in existing write transaction [116.58ms]
+(pass) canonical timeline rust: full preimage, event and held protections in existing write transaction [41.62ms]
+(pass) timeline pipeline pglite: synchronous submission preserves delete insert refresh order [86.72ms]
+(pass) timeline pipeline postgres: synchronous submission preserves delete insert refresh order [31.85ms]
+(pass) timeline pipeline rust: synchronous submission preserves delete insert refresh order [34.19ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 41 expect() calls
+Ran 7 tests across 1 file. [4.78s]
+rc=0

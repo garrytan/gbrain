@@ -1,0 +1,4 @@
+PREGATE: fail
+PREGATE_DETAIL: gstack-pregate: literals: 1 test location(s) still carry an old literal; fix: update each listed test to the new value (nightly- and Heavy-only files included), keep the old constant, or, when the old value is the test's input on purpose, mark that line with `// pregate-literal: NAME=<old value> <reason>` (PREGATE_LITERALS)
+PREGATE_DETAIL: gstack-pregate: lanes: 6931 of 6946 local test file(s) passed in the --from-run run; local lane exited 1 (? failed of ? ran; 15 files; pipefail); fix: read /home/ubuntu/.gstack/projects/garrytan-gbrain/pregate/runs/20261213T125148Z-263634-2da7/lanes/lanes.log, fix the in-branch failure, rerun gstack-pregate --stage tests (PREGATE_LANE_FAILED)
+STOP: pregate fail: fix what PREGATE_DETAIL names (gstack-pregate --allow-repo-commands), then rerun --tests-only

@@ -1,0 +1,4 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+src/core/rust-engine/store-members/c1-carry-purge.ts(70,3): error TS2322: Type 'Promise<{} | unknown[] | undefined>' is not assignable to type 'Promise<unknown[]>'.
+  Type '{} | unknown[] | undefined' is not assignable to type 'unknown[]'.
+    Type 'undefined' is not assignable to type 'unknown[]'.

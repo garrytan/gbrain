@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-take-match-deadline.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+expired [{"name":"PreparationDeadlineError","code":"preparation_deadline","sqlstate":null,"diagnosis":"preparation_deadline"},{"name":"PreparationDeadlineError","code":"preparation_deadline","sqlstate":null,"diagnosis":"preparation_deadline"}]
+lock_timeout [{"name":"PreparationDeadlineError","code":"preparation_deadline","sqlstate":"55P03","diagnosis":"preparation_deadline"},{"name":"PostgresError","code":"55P03","sqlstate":null,"diagnosis":null}]
+17 |   const describe=(e:any)=>({name:e?.constructor.name,code:e?.code,sqlstate:e?.sqlstate??null,diagnosis:preparationAbortReason(e)});
+18 |   const expired=[];for(const typed of [false,true]){const deadline=Date.now()-100;const db=boundedReads(engine,startClaimPhase(deadline-100,undefined,100));expired.push(describe(await withReadDeadline(deadline,()=>run(db,typed)).then(()=>null,e=>e)));}
+19 |   console.log('expired '+JSON.stringify(expired));expect(expired[1]).toEqual(expired[0]);expect(expired[0]!.code).toBe('preparation_deadline');
+20 |   holder=postgres(fixture.databaseUrl,{max:1,prepare:false});const acquired=Promise.withResolvers<void>(),released=Promise.withResolvers<void>();release=()=>released.resolve();locked=holder.begin(async sql=>{await sql.unsafe('LOCK TABLE takes IN ACCESS EXCLUSIVE MODE');acquired.resolve();await released.promise;});await acquired.promise;
+21 |   const errors=[];for(const typed of [false,true]){const deadline=Date.now()+5000;const db=boundedReads(engine,startClaimPhase(Date.now(),undefined,5000));errors.push(describe(await withReadDeadline(deadline,()=>run(db,typed)).then(()=>null,e=>e)));}
+22 |   console.log('lock_timeout '+JSON.stringify(errors));expect(errors[1]).toEqual(errors[0]);expect(errors[0]).toMatchObject({code:'preparation_deadline',sqlstate:'55P03',diagnosis:'preparation_deadline'});
+                                                                             ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "code": "preparation_deadline",
+-   "diagnosis": "preparation_deadline",
+-   "name": "PreparationDeadlineError",
+-   "sqlstate": "55P03",
++   "code": "55P03",
++   "diagnosis": null,
++   "name": "PostgresError",
++   "sqlstate": null,
+  }
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match-deadline.test.ts:22:73)
+(fail) take collision deadline parity: expired and real 55P03 lock timeout have the same diagnosis [2115.31ms]
+
+ 0 pass
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [2.53s]
+rc=1
