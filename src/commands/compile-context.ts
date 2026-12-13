@@ -27,6 +27,7 @@
  * 2 error (usage, config, read failure, damaged markers).
  */
 
+import { withEngineScope } from '../core/engine-scope.ts';
 import { existsSync, readFileSync } from 'fs';
 import { join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
@@ -501,7 +502,7 @@ export async function runCompileContext(
 
     // Single read-only repeatable-read snapshot closes multi-read TOCTOU races;
     // transaction commits before any filesystem, git, or registry I/O.
-    const { snapshot, priorWithdrawalDrifted } = await engine.transaction(async (tx) => {
+    const { snapshot, priorWithdrawalDrifted } = await withEngineScope(engine, () => engine.transaction(async (tx) => {
       await tx.beginSnapshotRead({ readOnly: true });
       const snap = await compileContextInSnapshot(tx, {
         target: flags.target,
@@ -541,7 +542,7 @@ export async function runCompileContext(
         drifted = isWithdrawal;
       }
       return { snapshot: snap, priorWithdrawalDrifted: drifted };
-    });
+    }));
 
     const { text, meta } = snapshot;
 

@@ -21,6 +21,7 @@
 import { readPressureGate } from '../core/context/pressure.ts';
 import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
 import { loadConfig } from '../core/config.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -91,6 +92,11 @@ const RESOLVE_IPC_REBIND_JITTER_MS = 5_000;
 
 function defaultRebindDelayMs(): number {
   return RESOLVE_IPC_REBIND_INTERVAL_MS + Math.floor(Math.random() * RESOLVE_IPC_REBIND_JITTER_MS);
+}
+
+/** Runs an IPC handler in its engine's scope, so a non-owner read renders the owner-only test by the engine's recorded schema version, not the `closed` form that hides every row. */
+function scopedContextPack<A extends unknown[], R>(engine: BrainEngine, handler: (...args: A) => R): (...args: A) => R {
+  return (...args) => withEngineScope(engine, () => handler(...args));
 }
 
 /**
@@ -304,19 +310,19 @@ export async function bindResolveIpcForServe(
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: async (req) => ({
+      turn_context: (req) => withEngineScope(engine, async () => ({
         ...await turnContextWithBrief(engine, defaultSource, req),
         // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
         pressure: await readPressureGate(engine, typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true),
-      }),
+      })),
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
       // the runtime owns entity merge, banking, the since-cursor, and the
       // complete-pack-only monotonic cursor advance.
-      context_pack: makeContextPackIpcHandler(engine, defaultSource, {
+      context_pack: scopedContextPack(engine, makeContextPackIpcHandler(engine, defaultSource, {
         ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
         deadlineMs: contextPackBudgetMs,
-      }),
+      })),
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.
