@@ -1371,6 +1371,7 @@ export class PGLiteEngine implements BrainEngine {
   async getPage(slug: string, opts?: PageSnapshotOptions): Promise<Page | null> {
     return (await this.readPageSnapshot(slug, opts))?.page ?? null;
   }
+  readValidTimeAdvisoryRow(source: string, slug: string) { return pagesImpl.readValidTimeAdvisoryRow(this.engineSql, source, slug); }
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
     return readCanonicalPageSnapshot(this.executeRaw.bind(this), slug, opts);
   }

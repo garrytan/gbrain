@@ -1159,6 +1159,7 @@ export class PostgresEngine implements BrainEngine {
     return (await this.readPageSnapshot(slug, opts))?.page ?? null;
   }
 
+  readValidTimeAdvisoryRow(source: string, slug: string) { return whenNotAborted(() => pagesImpl.readValidTimeAdvisoryRow(this.engineSql, source, slug)); }
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
     // #6276: the remote alias-resolving read's visibility subplans cross the JIT thresholds on larger brains; run it with JIT off.
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx =>

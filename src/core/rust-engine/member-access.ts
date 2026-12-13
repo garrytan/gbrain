@@ -224,6 +224,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listQuarantinedSlugs',
   'readReasonPurgeTombstones',
   'readSyncDispatchRow',
+  'readValidTimeAdvisoryRow',
   'readStoredPageHead',
   'readPageDatabaseOnlyReason',
   'readSourceMaxPageId',

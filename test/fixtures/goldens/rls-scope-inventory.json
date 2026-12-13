@@ -5021,6 +5021,7 @@
         "readTrustScanCeilings": "none",
         "readTrustScanCursor": "none",
         "readUnembeddedPageSummary": "none",
+        "readValidTimeAdvisoryRow": "none",
         "readWedgeSignals": "none",
         "readWindowChunk": "none",
         "readWithdrawalDiscovery": "none",

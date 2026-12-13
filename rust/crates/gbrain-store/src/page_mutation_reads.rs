@@ -75,6 +75,19 @@ impl Store {
         })))
     }
 
+    /// The five live stored columns used by the publication transaction's valid-time advisory, without overlays.
+    pub fn read_valid_time_advisory_row(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
+        let read = self.read()?;
+        let Some(record) = read_page(&*read, source_id, slug)? else { return Ok(None); };
+        if record.deleted_at_us.is_some() { return Ok(None); }
+        let (body_storage, _) = crate::page_body::body_storage_columns(&*read, record.id)?;
+        Ok(Some(json!({
+            "frontmatter": crate::jsonb::order_map((*record.frontmatter).clone()),
+            "compiled_truth": record.compiled_truth, "timeline": record.timeline,
+            "body_storage": body_storage, "content_hash": record.content_hash,
+        })))
+    }
+
     /// `readMemberPageReadable(sourceId, slug, policy)`: none when the source holds no row at the slug (a
     /// soft-deleted row is a row); else whether `policy` (the member's read policy with the privacy part) admits it.
     pub fn read_member_page_readable(
