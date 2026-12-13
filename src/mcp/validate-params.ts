@@ -46,6 +46,22 @@ function describeAnyOf(branches: readonly ParamDef[]): string {
   ).join(' or ');
 }
 
+/** A string the database cannot hold: U+0000, or (in a write) half a surrogate pair. Looks inside arrays and objects, iteratively so deep nesting cannot exhaust the stack. */
+function unstorableText(value: unknown, write: boolean): boolean {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item === 'string') {
+      if (item.includes(String.fromCharCode(0)) || (write && !item.isWellFormed())) return true;
+    } else if (Array.isArray(item)) {
+      for (const child of item) pending.push(child);
+    } else if (typeof item === 'object' && item !== null) {
+      for (const [k, v] of Object.entries(item)) pending.push(k, v);
+    }
+  }
+  return false;
+}
+
 /** Validate required params exist and have the expected type. Returns the first failure, or null. */
 export function findInvalidParam(op: Operation, params: Record<string, unknown>): ParamValidationFailure | null {
   for (const [key, def] of Object.entries(op.params)) {
@@ -55,6 +71,7 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
     }
     if (params[key] !== undefined && params[key] !== null) {
       const val = params[key];
+      if (unstorableText(val, op.mutating !== false)) return fail(`Parameter "${key}" holds a NUL byte (U+0000) or half a surrogate pair, which cannot be stored. Remove it and call again.`);
       if (def.anyOf?.length) {
         if (!matchesParamBranch(def, val)) return fail(`Parameter "${key}" must be ${describeAnyOf(def.anyOf)}`);
         continue;
