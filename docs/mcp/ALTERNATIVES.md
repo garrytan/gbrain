@@ -66,6 +66,24 @@ ngrok http 8787 --url your-brain.ngrok.app
 See the [ngrok-tunnel recipe](../../recipes/ngrok-tunnel.md) for full setup
 including auth token configuration and fixed domain setup.
 
+## noBGP (alternative, private)
+
+[noBGP](https://www.nobgp.com) joins your machines to a private overlay network
+as named nodes. A client node reaches the brain at `http://brain-host:3131/mcp`;
+the brain host's noBGP agent delivers that traffic to loopback, so
+`gbrain serve --http` keeps its default `127.0.0.1` bind and no port is opened.
+Clients use bearer tokens (OAuth discovery needs an HTTPS front). Use it when
+your machines, or an agent's own cloud box, already run the noBGP agent.
+
+```bash
+gbrain auth create my-laptop --scopes read,write   # PGLite: mint before the service runs
+gbrain mcp expose --no-tailscale --yes             # user service on 127.0.0.1:3131
+# on the client node:
+gbrain connect http://brain-host:3131/mcp --token gbrain_xxx
+```
+
+See the [nobgp-private-mcp recipe](../../recipes/nobgp-private-mcp.md).
+
 ## Fly.io / Railway (always-on)
 
 For production deployments that need to run 24/7 without your machine:
@@ -79,17 +97,17 @@ the platform's secret store ([DEPLOY.md](DEPLOY.md#oauth-21-setup)).
 
 ## Comparison
 
-| | Tailscale | ngrok | Fly.io/Railway |
-|--|---|---|---|
-| Cost | Free | $8/mo (Hobby) | $5-10/mo |
-| Fixed URL | Yes | Yes (Hobby) | Yes |
-| Private by default | Yes (tailnet-only; Funnel is opt-in) | No (always public) | No (always public) |
-| Works when laptop is off | No | No | Yes |
-| Keeps the server running | Yes (`gbrain mcp expose` installs a user service) | You manage it | Platform supervisor |
-| Cold start | None | None | None |
-| Timeout limits | None | None | None |
-| Full remote operation surface (100+ ops, minus `localOnly`) | Yes | Yes | Yes |
-| Setup time | 5 min (one command) | 5 min | 15 min |
+| | Tailscale | ngrok | noBGP | Fly.io/Railway |
+|--|---|---|---|---|
+| Cost | Free | $8/mo (Hobby) | Free tier | $5-10/mo |
+| Fixed URL | Yes | Yes (Hobby) | Yes (node name) | Yes |
+| Private by default | Yes (tailnet-only; Funnel is opt-in) | No (always public) | Yes (network-only) | No (always public) |
+| Works when laptop is off | No | No | No | Yes |
+| Keeps the server running | Yes (`gbrain mcp expose` installs a user service) | You manage it | Yes (`gbrain mcp expose --no-tailscale`) | Platform supervisor |
+| Cold start | None | None | None | None |
+| Timeout limits | None | None | None | None |
+| Full remote operation surface (100+ ops, minus `localOnly`) | Yes | Yes | Yes | Yes |
+| Setup time | 5 min (one command) | 5 min | 10 min | 15 min |
 
 **Note:** `gbrain serve --http` is the built-in HTTP transport. OAuth 2.1 plus
 bearer auth against the `access_tokens` table, default-deny CORS, two-bucket rate

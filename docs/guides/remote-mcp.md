@@ -568,6 +568,14 @@ The [ngrok-tunnel recipe](../../recipes/ngrok-tunnel.md) covers the auth
 token and fixed domain; [ALTERNATIVES.md](../mcp/ALTERNATIVES.md) compares
 the options.
 
+**noBGP.** If your machines (or an agent's own cloud box) run the
+[noBGP](https://www.nobgp.com) agent, peers reach the server by node name at
+`http://brain-host:3131/mcp`, and noBGP delivers the traffic to loopback, so the
+default `127.0.0.1` bind stays and nothing is published to the internet. Pair it
+with `gbrain mcp expose --no-tailscale` and a bearer token; the
+[nobgp-private-mcp recipe](../../recipes/nobgp-private-mcp.md) has the steps.
+Connectors that run in a vendor's cloud still need `--funnel` or gbrain.io.
+
 **Cloud hosts (Fly.io, Railway, your own VM).** For a brain that must answer
 while your laptop is closed, run `gbrain serve --http` on the host with a
 Postgres engine and a real HTTPS front, and set `GBRAIN_ADMIN_BOOTSTRAP_TOKEN`
