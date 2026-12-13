@@ -408,7 +408,7 @@ export async function disablePersonalSource(
       throw opError(
         'skill_personal_source_unavailable',
         `Source "${sourceId}" is not an owner-only personal skills source. Nothing was changed.`,
-        'Choose a dedicated personal skills source or omit --revoke-source to disable follow on this machine only.',
+        'Choose a dedicated personal skills source or disable follow on this machine without revoking the host policy.',
       );
     }
     writeSkillFollowConfig(home, { enabled: false });
