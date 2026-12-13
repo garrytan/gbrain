@@ -89,7 +89,7 @@ fn days_before(env: &dyn Env, days: f64) -> i64 {
 /// The resumable-op checkpoints of `op_checkpoint.rs` share the row shape and the key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct HousekeepingRow {
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     pub(crate) completed_keys: Value,
     pub(crate) updated_at_us: i64,
 }

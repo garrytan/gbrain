@@ -213,13 +213,13 @@ pub(crate) struct RequestRecord {
     pub(crate) page_id: Option<u64>,
     pub(crate) slug: String,
     pub(crate) digest: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     pub(crate) intent: Value,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     pub(crate) authority: Value,
     pub(crate) sequence: u64,
     pub(crate) state: String,
-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
     pub(crate) outcome: Option<Value>,
     #[serde(default)]
     pub(crate) error_code: Option<String>,
@@ -233,7 +233,11 @@ pub(crate) struct RequestRecord {
     pub(crate) completed_at_us: Option<i64>,
     /// The `persistence_requests` columns the native journal does not keep, stored by the
     /// TypeScript journal members (`persistence.rs`). Empty for a natively admitted request.
-    #[serde(default, flatten)]
+    #[serde(
+        default,
+        flatten,
+        deserialize_with = "crate::jsonb::plain::de_record_map"
+    )]
     pub(crate) extra: Map<String, Value>,
 }
 

@@ -1,4 +1,4 @@
-//! Plain JSON decoding for the page-body boundary and its stored records. In this format every
+//! Plain JSON decoding for the page-body boundary and the stored records Part 8 reads. In this format every
 //! object key is data, including `$serde_json::private::RawValue`; serde_json's generic Value
 //! visitor instead interprets that key as its private raw-value transport when raw_value is on.
 //!
@@ -158,6 +158,21 @@ pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
         None => Ok(None),
         Some(Plain(Value::Object(map))) => Ok(Some(super::order_map(map))),
         Some(_) => Err(serde::de::Error::custom("expected a plain JSON object")),
+    }
+}
+
+/// A whole stored record as plain JSON, keeping its stored key order.
+pub(crate) fn from_slice(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice::<Plain>(bytes).map(|v| v.0)
+}
+
+/// A flattened record remainder as plain JSON, keeping its stored key order.
+pub(crate) fn de_record_map<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Map<String, Value>, D::Error> {
+    match Plain::deserialize(d)?.0 {
+        Value::Object(map) => Ok(map),
+        _ => Err(serde::de::Error::custom("expected a plain JSON object")),
     }
 }
 

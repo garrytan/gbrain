@@ -594,7 +594,7 @@ fn text_columns(
         }
         return (out, None);
     }
-    let (mut out, record) = match serde_json::from_slice::<Value>(value) {
+    let (mut out, record) = match crate::jsonb::plain::from_slice(value) {
         Ok(Value::Object(map)) => {
             let mut out = Vec::new();
             // The record as jsonb, read from its JSON text only when a number field needs it.
