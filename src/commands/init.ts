@@ -1870,13 +1870,7 @@ NOTES
     In a directory with 1000+ .md files it prints a suggestion to use
     \`gbrain init --supabase\` (faster search at scale) but still proceeds
     with PGLite.
-  - Existing config is preserved unless --force is passed.
-  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and
-    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,
-    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer
-    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the
-    secret in command arguments or shell history; init does not save a matching env
-    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
+  - Existing config is preserved unless --force is passed.\n  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and\n    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,\n    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer\n    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the\n    secret in command arguments or shell history; init does not save a matching env\n    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
 `.trim());
 }
 
