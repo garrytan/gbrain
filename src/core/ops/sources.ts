@@ -12,6 +12,7 @@ import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
 import { resolveAuthCapabilities } from '../harness/capabilities.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 // --- v0.28: whoami + sources management ---
 
@@ -173,6 +174,7 @@ const sources_add: Operation = {
   mutating: true,
   scope: 'sources_admin',
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'sources_add', 'Use sources_list to see the registered sources without adding one.');
     const { addSource, SourceOpError } = await import('../sources-ops.ts');
     if(ctx.remote!==false&&await (await import('../persistence/ownership.ts')).managedPersistenceEnabled(ctx.engine))
       throw managedLifecycleRefusal(ctx, ['sources', 'add', ...sourceIdArg(p.id), ...(typeof p.url === 'string' && /^https:\/\/\S+$/.test(p.url) ? ['--url', p.url] : [])]);

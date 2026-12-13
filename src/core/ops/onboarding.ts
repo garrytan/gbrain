@@ -7,6 +7,7 @@
  * The CLI front door is `gbrain onboarding status|off` (src/commands/onboarding.ts); these ops are hidden there.
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 /** True when the caller is the bound install's owner (see the header). */
 export async function callerIsInstallOwner(ctx: OperationContext): Promise<boolean> {
@@ -73,6 +74,7 @@ const onboarding_off: Operation = {
   annotations: { destructiveHint: true, idempotentHint: true },
   cliHints: { name: 'onboarding-off', hidden: true },
   handler: async (ctx) => {
+    refuseUnsupportedPreview(ctx, 'onboarding_off', 'Use onboarding_status to see the first-session suggestion without changing it.');
     if (!await callerIsInstallOwner(ctx)) {
       throw opError('onboarding_owner_only', 'Only the owner of this install can turn the first-session suggestion off, and this connection is not bound to the owner, so nothing changed.',
         'Ask the brain owner to run gbrain onboarding off on the brain host.', { why: 'The suggestion is the owner\'s; a member-bound connection reads it but never changes it.' });

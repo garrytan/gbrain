@@ -7,6 +7,7 @@ import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { NOTICE_CODES } from '../error-registry.ts';
 import { MUTEABLE_ASK_CODES, setNoticeMuted } from '../notice-ledger.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 const MUTEABLE = Object.entries(NOTICE_CODES)
   .filter(([c, e]) => e.kind === 'coaching' || e.kind === 'info' || MUTEABLE_ASK_CODES.has(c)).map(([c]) => c).sort();
@@ -23,6 +24,7 @@ const mute_notice: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'mute_notice', 'Call mute_notice without dry_run to mute or unmute; it changes only which notices this client is shown.');
     const code = String(p.code ?? '');
     if (!MUTEABLE.includes(code)) {
       throw opError('invalid_params', `Notice ${code || '(empty)'} cannot be muted.`,

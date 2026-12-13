@@ -37,6 +37,7 @@ import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal
 import { assertCallerInTeam, assertTeamPlacement } from '../household/team.ts';
 import { refreshAtRiskCandidates } from '../household/at-risk.ts';
 import { TEAM_ID_RE } from '../household/record.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 /** Records one household_due call reads at most; past it the answer is partial with no counts. */
 export const HOUSEHOLD_SCAN_CAP = 2_000;
@@ -406,6 +407,7 @@ const household_add: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'household_add', 'Use household_due with include: all to see the current household records.');
     const kind = p.kind as HouseholdKind;
     if (!HOUSEHOLD_KINDS.includes(kind)) throw invalidParam(ctx, 'household_add', 'kind', 'household_add: unknown kind.', { choices: HOUSEHOLD_KINDS });
     const title = capText(p.title);
@@ -565,6 +567,7 @@ const household_mark: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'household_mark', 'Use household_due with include: all to see the current household records.');
     const event = p.event as HouseholdEvent;
     if (!HOUSEHOLD_EVENTS.includes(event)) throw invalidParam(ctx, 'household_mark', 'event', 'household_mark: unknown event.', { choices: HOUSEHOLD_EVENTS });
     const slug = typeof p.slug === 'string' ? p.slug.trim().toLowerCase().replace(/\.md$/, '') : '';
@@ -618,6 +621,7 @@ const household_replace: Operation = {
   localOnly: true,
   cliOnly: { argv: ['gbrain', 'household', 'replace'] },
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'household_replace', 'Use household_due with include: all to see the current household records.');
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
     const sourceId = pageMutationSource(ctx, p, 'household_replace');
     const about = (listParam(p.about) ?? []).map(s => s.trim().toLowerCase().replace(/\.md$/, ''));

@@ -5,6 +5,7 @@
  * registrations pin, not in STARTER_OPS; `gbrain questions <verb>` is the CLI.
  */
 import type { Operation, ParamDef } from './contract.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 const EXEMPT = { exempt: 'owner-private pinned-question receipts: every questions_* op refuses callers that cannot read private pages' };
 const ID: ParamDef = { type: 'string', required: true, description: 'Source-qualified id from questions_list, e.g. default:questions/<slug>.' };
@@ -34,7 +35,10 @@ const questions_pin: Operation = {
   scope: 'write',
   outputRedaction: EXEMPT,
   annotations: { title: 'questions_pin', destructiveHint: false, idempotentHint: true },
-  handler: async (ctx, p) => (await import('../questions/service.ts')).pinQuestion(ctx, p),
+  handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'questions_pin', 'Use questions_list to see the pinned questions without pinning one.');
+    return (await import('../questions/service.ts')).pinQuestion(ctx, p);
+  },
 };
 
 const questions_list: Operation = {
@@ -81,7 +85,10 @@ const questions_refresh: Operation = {
   scope: 'write',
   outputRedaction: EXEMPT,
   annotations: { title: 'questions_refresh', destructiveHint: false },
-  handler: async (ctx, p) => (await import('../questions/service.ts')).refreshQuestion(ctx, p),
+  handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'questions_refresh', 'Use questions_status to read the stored answer without refreshing it.');
+    return (await import('../questions/service.ts')).refreshQuestion(ctx, p);
+  },
 };
 
 const questions_unpin: Operation = {
@@ -94,7 +101,10 @@ const questions_unpin: Operation = {
   scope: 'write',
   outputRedaction: EXEMPT,
   annotations: { title: 'questions_unpin', destructiveHint: true, idempotentHint: true },
-  handler: async (ctx, p) => (await import('../questions/service.ts')).unpinQuestion(ctx, p),
+  handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'questions_unpin', 'Use questions_list to see the pinned questions without unpinning one.');
+    return (await import('../questions/service.ts')).unpinQuestion(ctx, p);
+  },
 };
 
 export const questionsOperations: Operation[] = [questions_pin, questions_list, questions_status, questions_refresh, questions_unpin];

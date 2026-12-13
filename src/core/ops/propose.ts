@@ -14,6 +14,7 @@ import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
 import { StructuredAgentError } from '../errors.ts';
 import { GBrainError } from '../types.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
+import { refuseUnsupportedPreview } from './preview-refusal.ts';
 
 /**
  * The owner's own unnarrowed view: the install's owner, and for a remote call no audience it speaks for, no attested
@@ -97,6 +98,7 @@ const propose_decide: Operation = {
   annotations: { destructiveHint: false, idempotentHint: true },
   cliHints: { name: 'propose-decide', hidden: true },
   handler: async (ctx, p) => {
+    refuseUnsupportedPreview(ctx, 'propose_decide', 'Use propose_jobs to see the open offers without recording an answer.');
     await requireOwner(ctx, 'answer');
     const { isProposeSignal } = await import('../onboard/propose.ts');
     const days = p.days;
