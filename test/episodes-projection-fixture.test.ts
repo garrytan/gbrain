@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import type { OracleApplicabilityStatus } from './helpers/episode-oracle.ts';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { projectEpisodes } from '../src/core/episodes/projection.ts';
@@ -38,7 +39,7 @@ interface ExpectedDoc {
         >;
         conclusions: {
           targets: { target_id: string; disputed: boolean }[];
-          claims: { event_id: string; claim_state: string; applicability_status: string }[];
+          claims: { event_id: string; claim_state: string; applicability_status: OracleApplicabilityStatus }[];
         };
       };
     }
@@ -139,7 +140,7 @@ describe('projectEpisodes parity against synthetic fixture expected.json oracle'
 
       for (const claim of sc.expected.conclusions.claims) {
         const item = timeline.items.find((i) => i.event_id === claim.event_id)!;
-        const expectedApp = claim.applicability_status === 'active' ? 'applicable' : claim.applicability_status;
+        const expectedApp = ({ active: 'applicable', expired: 'expired', unspecified: 'unknown' } as const)[claim.applicability_status];
         expect(item.applicability_status).toBe(expectedApp);
         if (claim.claim_state === 'disputed') {
           expect(item.disputed).toBe(true);
