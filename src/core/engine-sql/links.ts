@@ -165,6 +165,27 @@ export async function addLink(
 export interface CodeReference { codeSlug: string; path: string; line?: number }
 
 /**
+ * The edges addCodeReferenceLinks writes for `refs`, in write order: per reference the page→code `documents` edge
+ * (context `cited at <path>:<line>`, or the path) and the code→page `documented_by` edge (context the path); a
+ * repeated edge keeps its last occurrence. Shared with the typed path of engines without raw SQL
+ * (code-reference-links.ts).
+ */
+export function codeReferenceEdges(slug: string, refs: CodeReference[]): Array<{ from_slug: string; to_slug: string; link_type: string; context: string }> {
+  const edges = new Map<string, { from_slug: string; to_slug: string; link_type: string; context: string }>();
+  for (const ref of refs) {
+    for (const [from, to, linkType, context] of [
+      [slug, ref.codeSlug, 'documents', ref.line ? `cited at ${ref.path}:${ref.line}` : ref.path],
+      [ref.codeSlug, slug, 'documented_by', ref.path],
+    ] as const) {
+      const key = JSON.stringify([from, to, linkType]);
+      edges.delete(key);
+      edges.set(key, { from_slug: from, to_slug: to, link_type: linkType, context: sanitizeForJsonb(context) });
+    }
+  }
+  return [...edges.values()];
+}
+
+/**
  * The doc↔impl edges for every code path one markdown page cites, in one
  * statement (#6712 L6; the import paths wrote two savepointed addLink calls per
  * reference). Each reference writes what the addLink pair wrote: page→code
@@ -178,19 +199,9 @@ export interface CodeReference { codeSlug: string; path: string; line?: number }
  * written (inserted or updated).
  */
 export async function addCodeReferenceLinks(exec: Pick<SqlExecutor, 'executeRaw'>, slug: string, sourceId: string, refs: CodeReference[]): Promise<number> {
-  const edges = new Map<string, { from_slug: string; to_slug: string; link_type: string; context: string }>();
-  for (const ref of refs) {
-    for (const [from, to, linkType, context] of [
-      [slug, ref.codeSlug, 'documents', ref.line ? `cited at ${ref.path}:${ref.line}` : ref.path],
-      [ref.codeSlug, slug, 'documented_by', ref.path],
-    ] as const) {
-      const key = JSON.stringify([from, to, linkType]);
-      edges.delete(key);
-      edges.set(key, { from_slug: from, to_slug: to, link_type: linkType, context: sanitizeForJsonb(context) });
-    }
-  }
-  if (!edges.size) return 0;
-  const rows = [...edges.values()].map((edge, ord) => ({ ...edge, ord }));
+  const edges = codeReferenceEdges(slug, refs);
+  if (!edges.length) return 0;
+  const rows = edges.map((edge, ord) => ({ ...edge, ord }));
   const written = await executeRawJsonb<RelationshipKey>(exec,
     `WITH v AS (
        SELECT * FROM jsonb_to_recordset(($3::jsonb)->'rows') AS v(ord int, from_slug text, to_slug text, link_type text, context text)
