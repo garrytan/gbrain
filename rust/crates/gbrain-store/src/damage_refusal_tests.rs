@@ -1,6 +1,7 @@
 //! Damage-only cases (issue 11110 item 5): a brain directory damaged in a way no build writes is refused with a clear
 //! error, and the refusal writes nothing. Each case is a brain this build made, damaged by hand while it is closed.
 //! The record file with two commit sequences is tested in `redb_kv.rs`, beside the helper that writes the old key.
+//! Item 2's last case is here too: a `FORMAT` file beside a record file that holds no format record.
 
 use crate::format::{FORMAT_FILE, RECORDS_FILE};
 use crate::kv::Kv;
@@ -146,4 +147,63 @@ fn a_format_symlink_to_a_missing_file_is_refused_before_any_write() {
         "the refused open created a record file"
     );
     clean(&dir);
+}
+
+/// Item 2, last case: a store gets its format record before `FORMAT` is written, so a `FORMAT` file beside a record file
+/// that holds no format record (some records but not that one, an empty file, or no file) is a damaged store or a
+/// partial restore. A plain open refuses it with `store_corrupt` before it opens the record file for writing: it does
+/// not set the records up as a new brain, the record file and `FORMAT` keep every byte, and no record file is created.
+#[test]
+fn a_format_file_beside_records_with_no_format_record_is_refused_before_any_write() {
+    let dir = brain_at("format-without-record", crate::format::FORMAT_VERSION);
+    let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    store.write(|tx| tx.delete(&keys::meta("format"))).unwrap();
+    drop(store);
+    assert!(
+        crate::redb_kv::peek(&dir.join(RECORDS_FILE), &keys::meta("format")).is_none(),
+        "the fixture's records hold no format record"
+    );
+    let empty = fresh_dir("format-with-empty-records");
+    fs::create_dir_all(&empty).unwrap();
+    fs::copy(dir.join(FORMAT_FILE), empty.join(FORMAT_FILE)).unwrap();
+    fs::write(empty.join(RECORDS_FILE), b"").unwrap();
+    let missing = fresh_dir("format-without-records");
+    fs::create_dir_all(&missing).unwrap();
+    fs::copy(dir.join(FORMAT_FILE), missing.join(FORMAT_FILE)).unwrap();
+    for (case, dir) in [
+        ("no format record", &dir),
+        ("empty record file", &empty),
+        ("no record file", &missing),
+    ] {
+        let record_file = fs::read(dir.join(RECORDS_FILE)).ok();
+        let format_file = fs::read(dir.join(FORMAT_FILE)).unwrap();
+        let err = Store::open_dir(dir, OpenOptions::default())
+            .err()
+            .unwrap_or_else(|| {
+                panic!("{case}: a FORMAT beside records with no format record must be refused")
+            });
+        assert_eq!(
+            err.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            err.message
+        );
+        assert!(
+            fs::read(dir.join(RECORDS_FILE)).ok() == record_file,
+            "{case}: the refused open changed or created the record file"
+        );
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            format_file,
+            "{case}: the refused open changed FORMAT"
+        );
+        assert!(
+            err.message.contains("no format record"),
+            "{case}: {}",
+            err.message
+        );
+    }
+    for dir in [&dir, &empty, &missing] {
+        clean(dir);
+    }
 }
