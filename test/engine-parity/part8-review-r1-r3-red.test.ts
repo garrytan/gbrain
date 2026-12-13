@@ -113,7 +113,7 @@ describe('engine parity: part 8 review items R1-R3 (red)', () => {
       { methods: ['transaction', 'applyTransactionSettings', 'putPage', 'getPage', 'createVersion', 'getVersions', 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
         const set = await writeWithOrigin(engine, originText(depth, key));
         const written = await readPage(engine, 'notes/r1');
-        const version = await valueOf(async () => depthOf((await engine.createVersion('notes/r1')).write_origin));
+        const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
         const listed = await readPage(engine, 'notes/r1');
         await engine.reconnect();
         const reopened = await readPage(engine, 'notes/r1');
