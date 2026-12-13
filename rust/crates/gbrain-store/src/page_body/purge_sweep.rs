@@ -400,6 +400,46 @@ mod tests {
         (out, read_count())
     }
 
+    /// Issue 11110 item 3: inside an explicit transaction, the claim sweep's walk over the text keys copies keys, not the
+    /// text values it walks past. Each text the sweep keeps is read once, by its own lookup.
+    #[test]
+    fn a_claim_sweep_in_a_transaction_walks_the_keys_without_copying_text_values() {
+        const TEXTS: usize = 64;
+        let store = crate::test_support::store();
+        let inputs: Vec<crate::page_body::SegmentTextInput> = (0..TEXTS)
+            .map(|i| {
+                let body = format!("text {i:03} {}\n", "x".repeat(32 * 1024));
+                crate::page_body::SegmentTextInput {
+                    sha256: to_hex(&Sha256::digest(body.as_bytes())),
+                    body: to_hex(body.as_bytes()),
+                    line_count: 1,
+                }
+            })
+            .collect();
+        let stored_bytes: usize = inputs.iter().map(|t| t.body.len()).sum();
+        store
+            .stage_segment_texts("default", &inputs, &Default::default())
+            .unwrap();
+        let tx = store.begin_transaction(false).unwrap();
+        crate::transactions::SCAN_VALUE_BYTES.with(|n| n.set(0));
+        probe::TEXTS_READ.with(|n| n.set(0));
+        let out = tx
+            .sweep_page_texts_for_claims("default", "", &["no such claim".to_string()], i64::MAX)
+            .unwrap();
+        let copied = crate::transactions::SCAN_VALUE_BYTES.with(|n| n.get());
+        tx.rollback_transaction().unwrap();
+        assert_eq!(out["deleted"], json!([]));
+        assert_eq!(
+            read_count(),
+            TEXTS,
+            "the sweep reads each of the {TEXTS} texts once"
+        );
+        assert!(
+            copied < 32 * 1024,
+            "the key walk copied {copied} value bytes; the {TEXTS} texts hold {stored_bytes}"
+        );
+    }
+
     #[test]
     fn a_claim_sweep_chunk_reads_its_rows_not_the_whole_source() {
         let store = crate::test_support::store();

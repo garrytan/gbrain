@@ -225,6 +225,8 @@ type FallibleKeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<
 thread_local! {
     /// Test probe: the most bytes one batch of a merged scan copied on this thread.
     static MAX_BATCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test probe: the value bytes merged scans copied on this thread, in all.
+    pub(crate) static SCAN_VALUE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -637,6 +639,8 @@ fn scan_unlocked(
             full = batch.len() >= SCAN_BATCH || bytes >= SCAN_BATCH_BYTES;
             #[cfg(test)]
             MAX_BATCH_BYTES.with(|m| m.set(m.get().max(bytes)));
+            #[cfg(test)]
+            SCAN_VALUE_BYTES.with(|n| n.set(n.get() + v.len()));
             !full
         })?;
         let Some((last, _)) = batch.last() else {
