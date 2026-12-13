@@ -25,6 +25,7 @@ import { withEnv } from './helpers/with-env.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
+import type { ManagedRunGate } from '../src/core/engine-swap/plan.ts';
 import { compareRelationDigests, primaryRelationDigest, SwapVerifyError, type Rpc } from '../src/core/engine-swap/verify.ts';
 import { graduationFenceStatus, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { openReadSource, type ReadSource } from '../src/shadow/read-pool.ts';
@@ -35,6 +36,7 @@ const URL_ = process.env.DATABASE_URL;
 const d = URL_ ? describe : describe.skip;
 const RUN = '00000000-0000-4000-8000-000000000a02';
 const RUN_FOREIGN = '00000000-0000-4000-8000-000000000a03';
+const RUN_RACE = '00000000-0000-4000-8000-000000000a04';
 const CONFIG = { engine: 'postgres' } as unknown as GBrainConfig;
 const READY_AT = new Date('2026-12-01T00:00:00Z');
 const PLAN = { relations: [{ relation: 'part_parent', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] } as unknown as SeedPlan;
@@ -153,6 +155,26 @@ d('a swap of a Postgres brain whose partitioned table has a leaf in another sche
     expect(await graduationFenceStatus(engine)).toMatchObject({ unfenced: [] });
     await engine.executeRaw(`DO $drop$ DECLARE r record; BEGIN FOR r IN SELECT c.oid, c.relname FROM pg_class c JOIN pg_trigger t ON t.tgrelid = c.oid
       WHERE t.tgname = 'gbrain_graduation_fence' LOOP EXECUTE format('DROP TRIGGER gbrain_graduation_fence ON %I', r.relname); END LOOP; END $drop$`);
+  }, 60_000);
+
+  test('a leaf attached after the gate passes and before the fence installs gets the typed refusal, not a plain Error', async () => {
+    // The race: the run's gate saw no blocker, then a leaf the fence cannot cover was attached before the install.
+    const attachAfterGate: ManagedRunGate = async (_engine, phase) => {
+      if (phase !== 'before_drain') return;
+      await engine.executeRaw(`CREATE SCHEMA fl_race`);
+      await engine.executeRaw(`CREATE TABLE fl_race.fl_leaf_race PARTITION OF fl_parent FOR VALUES FROM (20) TO (30)`);
+    };
+    try {
+      const failure = await fencePrimary(engine, RUN_RACE, { hostId: '00000000-0000-4000-8000-0000000000b4', config: CONFIG, gate: attachAfterGate })
+        .then(() => null, e => e as Error);
+      expect(failure).toMatchObject({ code: 'engine_swap_refused', reason: 'unsupported_partition_layout' });
+      expect((failure as Error).message).toContain('fl_race.fl_leaf_race');
+      expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+      const [row] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM persistence_graduation');
+      expect(row!.n).toBe(0);
+    } finally {
+      await engine.executeRaw(`DROP SCHEMA IF EXISTS fl_race CASCADE`);
+    }
   }, 60_000);
 
   describe('with fl_other.fl_leaf_away attached to fl_parent', () => {
