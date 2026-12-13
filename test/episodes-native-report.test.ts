@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { withEnv } from './helpers/with-env.ts';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { projectEpisodes } from '../src/core/episodes/projection.ts';
 import { tmpdir } from 'node:os';
@@ -65,9 +66,12 @@ function makeJob(
   };
 }
 
+let engine: PGLiteEngine;
+beforeAll(() => { engine = new PGLiteEngine(); });
+afterAll(async () => { await engine.disconnect(); });
+
 test('real Bun JUnit A->B->C + decoys + paired recipe through public CLI and scheduled maintenance', async () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-ep-native-'));
-  const prevHome = process.env.GBRAIN_HOME;
   try {
     expect((await runCli(home, ['init', '--pglite', '--no-embedding'])).exitCode).toBe(0);
     const dbPath = join(home, '.gbrain', 'brain.pglite');
@@ -125,9 +129,7 @@ test('real Bun JUnit A->B->C + decoys + paired recipe through public CLI and sch
     expect((await emitReport('r-none', xmlFail, makeJob({ release_order: 8, run_id: 'r8', session_id: 's8', commit: COMMIT_C }, { recipe: { ...noReasonRecipe, experiment_id: 'exp2' } }))).emitted).toBe(4);
 
     // Actual scheduled maintenance sync (archive off, daily upkeep not due -> real episodes_sync, no mocks)
-    process.env.GBRAIN_HOME = home;
-    const engine = new PGLiteEngine();
-    try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
       await engine.connect({ database_url: '', database_path: dbPath });
       const now = new Date();
       await engine.setConfig('transcripts.archive.enabled', 'false');
@@ -186,16 +188,13 @@ test('real Bun JUnit A->B->C + decoys + paired recipe through public CLI and sch
       const history = projectEpisodes(stored, { source_id: 'build', project: 'demo', view: 'timeline' }, now.toISOString());
       expect(history.items.find(r => r.event_id === attWith.event_id)?.reason_evidence).toBe('stated');
       expect(history.items.find(r => r.event_id === attNone.event_id)?.reason_evidence).toBe('unknown');
-    } finally {
-      await engine.disconnect();
-    }
+    });
+    await engine.disconnect();
 
     const status = await runCli(home, ['episodes', 'status', '--source', 'build', '--project', 'demo', '--json']);
     expect(status.exitCode).toBe(0);
     expect((JSON.parse(status.stdout) as { count: number }).count).toBe(21);
   } finally {
-    if (prevHome === undefined) delete process.env.GBRAIN_HOME;
-    else process.env.GBRAIN_HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
   }
 }, 90000);

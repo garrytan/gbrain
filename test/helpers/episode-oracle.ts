@@ -276,7 +276,7 @@ export interface OracleSkillsResult {
 
 export interface OracleFailureTuple {
   key_kind: 'test' | 'experiment';
-  key: string;
+  subject_id: string;
   variant: string | null;
   tool: string;
   error_code: string;
@@ -582,7 +582,7 @@ export function failureTupleOf(event: OracleEvent): OracleFailureTuple | null {
   if (!keyKind || !key) return null;
   return {
     key_kind: keyKind,
-    key,
+    subject_id: key,
     variant: event.variant ?? null,
     tool: event.tool,
     error_code: event.error_code,
@@ -593,7 +593,7 @@ export function failureTupleOf(event: OracleEvent): OracleFailureTuple | null {
 function sameTuple(a: OracleFailureTuple, b: OracleFailureTuple): boolean {
   return (
     a.key_kind === b.key_kind &&
-    a.key === b.key &&
+    a.subject_id === b.subject_id &&
     a.variant === b.variant &&
     a.tool === b.tool &&
     a.error_code === b.error_code &&

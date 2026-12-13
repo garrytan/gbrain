@@ -20,7 +20,7 @@ function junitObs(overrides: Partial<EpisodeObservation> & { event_id: string })
     run_id: 'id-run-a',
     tool: 'junit',
     error_code: 'test_failed',
-    test_id: 'suite/auth::token-refresh',
+    test_id: 'suite/cache::eviction',
     variant: 'linux-x64',
     cited_event_ids: [],
     unknown_fields: [],

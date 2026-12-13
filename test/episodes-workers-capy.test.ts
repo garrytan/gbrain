@@ -6,6 +6,9 @@ import { opaqueId } from '../src/core/episodes/identity.ts';
 import type { EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
 import { readWorker } from '../src/core/episodes/workers.ts';
 
+const PARENT_THREAD = 'jam_01ROOT';
+const MESSAGE_THREAD = 'jam_01THREAD';
+
 const dirs: string[] = [];
 function makeDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-ep-capy-'));
@@ -54,8 +57,8 @@ function makeReq(path: string, overrides: Partial<EpisodeRead> = {}): EpisodeRea
 function makeSubagent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'sub_01A',
-    threadId: 'jam_01ROOT',
-    parentId: 'jam_01ROOT',
+    threadId: PARENT_THREAD,
+    parentId: PARENT_THREAD,
     subagentPath: '1',
     taskPath: '1',
     projectId: 'proj_01DEMO',
@@ -104,7 +107,7 @@ describe('Capy native worker export adapter', () => {
       page1,
       JSON.stringify({
         items: [
-          makeSubagent({ id: 'sub_01A', parentId: 'jam_01ROOT', subagentPath: '1', taskPath: '1', status: 'working' }),
+          makeSubagent({ id: 'sub_01A', parentId: PARENT_THREAD, subagentPath: '1', taskPath: '1', status: 'working' }),
           makeSubagent({
             id: 'sub_01B',
             parentId: 'sub_01A',
@@ -137,7 +140,7 @@ describe('Capy native worker export adapter', () => {
           principal: 'operator-a',
           path: dir,
           project_id: 'proj_01DEMO',
-          session_key: 'jam_01ROOT',
+          session_key: PARENT_THREAD,
           run_id: pinnedRootRun,
           session_id: pinnedSession,
         },
@@ -178,7 +181,7 @@ describe('Capy native worker export adapter', () => {
         items: [
           makeSubagent({
             id: 'sub_01A',
-            parentId: 'jam_01ROOT',
+            parentId: PARENT_THREAD,
             status: 'done',
             updatedAt: '2026-12-01T10:05:00.000Z',
           }),
@@ -206,7 +209,7 @@ describe('Capy native worker export adapter', () => {
           principal: 'operator-a',
           path: dir,
           project_id: 'proj_01DEMO',
-          session_key: 'jam_01ROOT',
+          session_key: PARENT_THREAD,
           run_id: pinnedRootRun,
           session_id: pinnedSession,
         },
@@ -231,7 +234,7 @@ describe('Capy native worker export adapter', () => {
           principal: 'operator-a',
           path: dir,
           project_id: 'proj_01DEMO',
-          session_key: 'jam_01ROOT',
+          session_key: PARENT_THREAD,
           run_id: pinnedRootRun,
           session_id: pinnedSession,
         },
@@ -266,7 +269,7 @@ describe('Capy native worker export adapter', () => {
             source: 'user',
             text: 'CANARY_HUMAN_PROMPT',
             authorName: 'CANARY_HUMAN_NAME',
-            clientKey: 'CANARY_CLIENT_KEY',
+            clientKey: 'CANARY',
             createdAt: '2026-12-01T11:00:00.000Z',
           },
           {
@@ -340,7 +343,7 @@ describe('Capy native worker export adapter', () => {
           producer: 'capy-prod',
           principal: 'operator-a',
           path: file,
-          session_key: 'jam_01THREAD',
+          session_key: MESSAGE_THREAD,
         },
       }),
     );

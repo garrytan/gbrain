@@ -34,7 +34,7 @@ function mockEngine(values: Record<string, string | null> | 'throws'): BrainEngi
 
 function eligibleAuth(over: Partial<AuthInfo> = {}): AuthInfo {
   return {
-    token: 'tok-synthetic',
+    token: 'demo',
     clientId: 'client-ep-1',
     clientName: 'Synthetic Episode Reader',
     principal: { kind: 'oauth_client', id: 'client-ep-1' },

@@ -391,7 +391,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -746,7 +746,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -1262,7 +1262,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -1786,7 +1786,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -2354,7 +2354,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -2439,7 +2439,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",
@@ -2875,7 +2875,7 @@
             "status": "ok",
             "tuple": {
               "key_kind": "test",
-              "key": "suite-core-alpha",
+              "subject_id": "suite-core-alpha",
               "variant": "variant-default",
               "tool": "test-runner",
               "error_code": "exit-nonzero",

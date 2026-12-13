@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { episodeEngine } from './helpers/episode-engine.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,14 +10,12 @@ import { eventBase } from '../src/core/episodes/identity.ts';
 import type { EpisodeRead, EpisodePolicy } from '../src/core/episodes/types.ts';
 import { episodeTransaction } from '../src/core/engine-sql/episodes.ts';
 
+const current = episodeEngine();
+
 test('native directory enrollment fences undated snapshots and advances both streams under quota', async () => {
-  const engine = new PGLiteEngine();
+  const engine = current();
   const home = mkdtempSync(join(tmpdir(), 'episode-exports-'));
-  const previous = process.env.GBRAIN_HOME;
-  process.env.GBRAIN_HOME = home;
-  try {
-    await engine.connect({});
-    await engine.initSchema();
+  await withEnv({ GBRAIN_HOME: home }, async () => {
     const scope = { source_id: 'default', tenant: 'lab', project: 'demo', room: 'dev' };
     const inputs = (['agentrun', 'capy'] as const).map(origin => ({
       id: origin, origin, producer: origin, principal: origin, path: join(home, origin),
@@ -44,19 +43,12 @@ test('native directory enrollment fences undated snapshots and advances both str
     expect(JSON.stringify(rows)).not.toContain('CANARY_EXTERNAL');
     expect(await syncEpisodes(engine, 'default', 'demo')).toMatchObject({ code: 'episodes_limit', effects: 'none' });
     expect((await episodeStatus(engine, scope)).count).toBe(2);
-  } finally {
-    await engine.disconnect();
-    if (previous === undefined) delete process.env.GBRAIN_HOME;
-    else process.env.GBRAIN_HOME = previous;
-    rmSync(home, { recursive: true, force: true });
-  }
+  }).finally(() => rmSync(home, { recursive: true, force: true }));
 }, 60000);
 
 test('publication resumes only the original release and cannot purge a changed generation', async () => {
-  const engine = new PGLiteEngine();
-  try {
-    await engine.connect({ database_url: '' });
-    await engine.initSchema();
+  const engine = current();
+  {
     const scope = { source_id: 'default', tenant: 'lab', project: 'demo', room: 'dev' };
     const input = { id: 'main', origin: 'portable' as const, principal: 'job', producer: 'ci' };
     const policy: EpisodePolicy = { ...scope, inputs: [input], dictionary: [], readers: [] };
@@ -77,17 +69,13 @@ test('publication resumes only the original release and cannot purge a changed g
     expect((await episodeStatus(engine, scope)).count).toBe(101);
     await expect(purgeEpisodes(engine, scope, preview.token!)).rejects.toThrow('episodes_confirmation');
     expect((await importFixture(engine, fixture)).inserted).toBe(0);
-  } finally { await engine.disconnect(); }
+  }
 }, 60000);
 
 test('live starts at enrollment, bounded history preview cannot write, maintenance drains and a disabled stream stays silent', async () => {
-  const engine = new PGLiteEngine();
+  const engine = current();
   const home = mkdtempSync(join(tmpdir(), 'episodes-sync-'));
-  const previous = process.env.GBRAIN_HOME;
-  process.env.GBRAIN_HOME = home;
-  try {
-    await engine.connect({ database_url: '' });
-    await engine.initSchema();
+  await withEnv({ GBRAIN_HOME: home }, async () => {
     const scope = { source_id: 'default', tenant: 'lab', project: 'demo', room: 'dev' };
     const input = { id: 'main', origin: 'portable' as const, principal: 'job', producer: 'ci', path: join(home, 'events.jsonl') };
     const policy: EpisodePolicy = { ...scope, inputs: [input], dictionary: [], readers: [] };
@@ -115,10 +103,5 @@ test('live starts at enrollment, bounded history preview cannot write, maintenan
     await stopEpisodes(engine, scope, 'disabled');
     expect(await episodesDue(engine, new Date())).toBe(false);
     await expect(syncEpisodes(engine, scope.source_id, scope.project)).rejects.toThrow('episodes_disabled');
-  } finally {
-    await engine.disconnect();
-    if (previous === undefined) delete process.env.GBRAIN_HOME;
-    else process.env.GBRAIN_HOME = previous;
-    rmSync(home, { recursive: true, force: true });
-  }
+  }).finally(() => rmSync(home, { recursive: true, force: true }));
 }, 60000);

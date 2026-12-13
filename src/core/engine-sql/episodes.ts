@@ -5,6 +5,7 @@ import type { EpisodeObservation, EpisodeScope } from '../episodes/types.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { topologyPrincipal, lockTopologyPrincipal } from '../persistence/topology-locks.ts';
 import { assertNoSourceCleanupClaimForEnableInTx } from './episode-removal.ts';
+import { renderFragment, sqlFragment } from './fragment.ts';
 
 export interface EpisodeProgress {
   cursor: Record<string, unknown>;
@@ -58,11 +59,11 @@ export class EpisodeStore {
   }
 
   async enrollment(source: string, lock: 'read' | 'write' | 'purge' = 'read'): Promise<EpisodeEnrollment | null> {
-    const [row] = await this.db.executeRaw<EpisodeEnrollment>(
-      `SELECT s.id AS source_id, e.*, clock_timestamp() AS clock
+    const mode = lock === 'read' ? sqlFragment`FOR SHARE OF s,e` : sqlFragment`FOR UPDATE OF s,e`;
+    const { text, params } = renderFragment(sqlFragment`SELECT s.id AS source_id, e.*, clock_timestamp() AS clock
        FROM sources s JOIN episode_enrollments e ON s.incarnation=e.source_incarnation
-       WHERE s.id=$1 AND (NOT s.archived OR $2)
-       ${lock === 'read' ? 'FOR SHARE OF s,e' : 'FOR UPDATE OF s,e'}`, [source, lock === 'purge']);
+       WHERE s.id=${source} AND (NOT s.archived OR ${lock === 'purge'}) ${mode}`);
+    const [row] = await this.db.executeRaw<EpisodeEnrollment>(text, params);
     return row ? { ...row, revision: Number(row.revision), removal_epoch: Number(row.removal_epoch), clock: new Date(row.clock).toISOString() } : null;
   }
 

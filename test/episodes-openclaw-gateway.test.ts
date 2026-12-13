@@ -15,6 +15,9 @@ import {
   type GatewayTransport,
 } from '../src/core/transcripts/openclaw-gateway.ts';
 
+const ROOT_SESSION = 'agent:dev:root-session';
+const UNRELATED_SESSION = 'agent:dev:other-session';
+
 const SCOPE: EpisodeScope = {
   source_id: 'eng',
   tenant: 'lab',
@@ -38,7 +41,7 @@ function makeGwReq(overrides: Partial<EpisodeRead> = {}): EpisodeRead {
       origin: 'openclaw-gateway',
       producer: 'openclaw-prod-a',
       principal: 'alice-example',
-      session_key: 'agent:dev:root-session',
+      session_key: ROOT_SESSION,
       ...overrides.input,
     },
     cursor: overrides.cursor ?? {},
@@ -68,7 +71,7 @@ function auditEvent(overrides: Record<string, unknown>): Record<string, unknown>
     redaction: { mode: 'metadata' },
     agentId: 'dev',
     runId: 'run-raw-1',
-    sessionKey: 'agent:dev:root-session',
+    sessionKey: ROOT_SESSION,
     sessionId: 'sess-phys-1',
     ...overrides,
   };
@@ -121,7 +124,7 @@ describe('openclaw-gateway episode reader', () => {
               auditEvent({
                 eventType: 'tool_action', eventId: 'e-other-sess', sequence: 13, sourceSequence: 13,
                 occurredAt: Date.parse('2026-12-10T10:00:30.000Z'), status: 'succeeded',
-                sessionKey: 'agent:dev:other-session', toolCallId: 'tc-x', toolName: 'search_brain',
+                sessionKey: UNRELATED_SESSION, toolCallId: 'tc-x', toolName: 'search_brain',
               }),
             ],
           };
@@ -161,9 +164,9 @@ describe('openclaw-gateway episode reader', () => {
 
     // 2 pages agent_run + 1 page tool_action + 1 page sessions.list = 4 RPC slices
     expect(sliceCount).toBe(4);
-    expect(calls[0]!.params).toMatchObject({ sessionKey: 'agent:dev:root-session', kind: 'agent_run', after: Date.parse(SINCE), before: Date.parse(UNTIL) });
-    expect(calls[1]!.params).toMatchObject({ sessionKey: 'agent:dev:root-session', kind: 'agent_run', after: Date.parse(SINCE), before: Date.parse(UNTIL), cursor: 'page-2-token' });
-    expect(calls[2]!.params).toMatchObject({ sessionKey: 'agent:dev:root-session', kind: 'tool_action', after: Date.parse(SINCE), before: Date.parse(UNTIL) });
+    expect(calls[0]!.params).toMatchObject({ sessionKey: ROOT_SESSION, kind: 'agent_run', after: Date.parse(SINCE), before: Date.parse(UNTIL) });
+    expect(calls[1]!.params).toMatchObject({ sessionKey: ROOT_SESSION, kind: 'agent_run', after: Date.parse(SINCE), before: Date.parse(UNTIL), cursor: 'page-2-token' });
+    expect(calls[2]!.params).toMatchObject({ sessionKey: ROOT_SESSION, kind: 'tool_action', after: Date.parse(SINCE), before: Date.parse(UNTIL) });
 
     expect(allEvents).toHaveLength(4);
     const runFail = allEvents[0]!;
@@ -198,7 +201,7 @@ describe('openclaw-gateway episode reader', () => {
 
     // Zero raw sessionKey or unmapped tool in events/cursor
     const dump = JSON.stringify({ allEvents, cursor });
-    expect(dump).not.toContain('agent:dev:root-session');
+    expect(dump).not.toContain(ROOT_SESSION);
     expect(dump).not.toContain('unmapped_secret_tool');
     expect(dump).not.toContain('sess-phys-1');
     expect(dump).not.toContain('hmac-sha256');
@@ -234,7 +237,7 @@ describe('openclaw-gateway episode reader', () => {
               // Sibling with SAME agentId & visibility: 'shared' — MUST NEVER be accessed!
               { key: CANARY_SIBLING_KEY, sessionId: 'sid-sib', agentId: 'dev', visibility: 'shared', chatType: 'direct', parentSessionKey: 'agent:dev:unrelated-other-root' },
               // Verified direct child via parentSessionKey
-              { key: CANARY_CHILD_KEY, sessionId: 'sid-child-1', agentId: 'dev', parentSessionKey: 'agent:dev:root-session', createdAt: Date.parse('2026-12-10T10:01:00.000Z') },
+              { key: CANARY_CHILD_KEY, sessionId: 'sid-child-1', agentId: 'dev', parentSessionKey: ROOT_SESSION, createdAt: Date.parse('2026-12-10T10:01:00.000Z') },
               // Verified grandchild via spawnedBy
               { key: 'agent:dev:subagent:grandchild-2', sessionId: 'sid-gc-2', agentId: 'dev', spawnedBy: CANARY_CHILD_KEY, createdAt: Date.parse('2026-12-10T10:02:00.000Z') },
               { key: CANARY_CHILD_KEY, sessionId: 'sid-child-1', agentId: 'dev', parentSessionKey: 'agent:dev:subagent:grandchild-2', createdAt: Date.parse('2026-12-10T10:03:00.000Z') },
@@ -259,7 +262,7 @@ describe('openclaw-gateway episode reader', () => {
       // Cursor MUST NEVER contain canary keys even while child sessions are pending!
       expect(JSON.stringify(s.cursor)).not.toContain(CANARY_CHILD_KEY);
       expect(JSON.stringify(s.cursor)).not.toContain(CANARY_SIBLING_KEY);
-      expect(JSON.stringify(s.cursor)).not.toContain('agent:dev:root-session');
+      expect(JSON.stringify(s.cursor)).not.toContain(ROOT_SESSION);
       events.push(...s.events);
       for (const [k, v] of Object.entries(s.gaps)) gaps[k] = (gaps[k] ?? 0) + v;
       cursor = s.cursor;
@@ -268,7 +271,7 @@ describe('openclaw-gateway episode reader', () => {
 
     // Root + child + grandchild queried; sibling & too-deep NEVER queried!
     expect(new Set(queriedAuditKeys)).toEqual(new Set([
-      'agent:dev:root-session',
+      ROOT_SESSION,
       CANARY_CHILD_KEY,
       'agent:dev:subagent:grandchild-2',
     ]));
@@ -459,7 +462,7 @@ console.log(JSON.stringify({ events }));
     await readOpenClaw(makeGwReq({
       since: new Date(fenceMs).toISOString(),
       until: new Date(NOW).toISOString(),
-      cursor: { v: 1, rootKeyHash: opaqueId('gw-root', 'agent:dev:root-session'), watermarkMs },
+      cursor: { v: 1, rootKeyHash: opaqueId('gw-root', ROOT_SESSION), watermarkMs },
     }), { transport, now: () => NOW });
     expect(calls[0]!.after).toBe(fenceMs);
   });

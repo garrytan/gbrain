@@ -47,7 +47,7 @@ writes_to:
 
 ## What This Is
 
-For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read. See [engineering episodes](../../docs/guides/engineering-episodes.md). Never enable it from archive consent or pass conversation text as an event.
+For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read. See [engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md). Never enable it from archive consent or pass conversation text as an event.
 
 Two halves of one loop:
 

@@ -1,12 +1,9 @@
 import { test } from 'bun:test';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { episodeEngine } from './helpers/episode-engine.ts';
 import { episodeReaderContract } from './helpers/episode-reader-contract.ts';
 
+const current = episodeEngine();
+
 test('PGLite scoped episode reads through real MCP dispatch', async () => {
-  const engine = new PGLiteEngine();
-  try {
-    await engine.connect({});
-    await engine.initSchema();
-    await episodeReaderContract(engine);
-  } finally { await engine.disconnect(); }
+  await episodeReaderContract(current());
 }, 90000);

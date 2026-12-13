@@ -11,6 +11,11 @@ import { enableEpisodes, episodeStatus, fixtureRows, importFixture, normalizeRow
 import { historicalSlice, loadEnrolledPolicy, previewEpisodes, syncEpisodes } from '../core/episodes/sync.ts';
 import { episodeTransaction } from '../core/engine-sql/episodes.ts';
 import type { EpisodeQuery } from '../core/episodes/types.ts';
+export { EPISODE_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
+
+export function printUsage(): void {
+  console.log(HELP);
+}
 
 const HELP = `Usage: gbrain episodes <command> --source ID --project ID [--json]
 Off by default. Read cited execution evidence, not conversations or usage.
