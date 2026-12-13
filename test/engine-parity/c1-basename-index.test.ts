@@ -6,7 +6,7 @@
  */
 import { afterAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { parityArms, createSource } from './harness.ts';
+import { parityArms, createSource, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { resetGateway } from '../../src/core/ai/gateway.ts';
 import { buildBasenameIndex, makeResolver } from '../../src/core/link-extraction.ts';
@@ -14,14 +14,14 @@ import { prepareAutomaticLinks, sourceBasenameIndex } from '../../src/core/persi
 
 afterAll(() => resetGateway());
 const { arms, resetArm } = parityArms(testBackends());
-const backends = [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])];
-const armOf = (backend: string) => arms().find(a => a.backend === backend)!;
+const backends: ParityBackend[] = [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust' as const] : [])];
+const armOf = (backend: ParityBackend) => arms().find(a => a.backend === backend)!;
 const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body.`, timeline: '' });
 const sorted = (index: Map<string, string[]>) => [...index.entries()].map(([k, v]) => [k, [...v].sort()]).sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1);
 const capability = () => Object.assign(new Error('raw_sql unavailable'), { code: 'engine_capability_missing' });
 
 /** Pages: live, soft-deleted and hard-deleted in `default`, and a same-tail page in `other` that must stay out. */
-async function seed(engine: BrainEngine, backend: string): Promise<void> {
+async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   await createSource(engine, backend, 'other');
   await engine.setConfig('schema_pack', 'company-brain');
   await engine.setConfig('link_resolution.global_basename', 'true');
