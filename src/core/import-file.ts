@@ -47,7 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
-import { addCodeReferenceLinks } from './engine-sql/links.ts';
+import { writeCodeReferenceLinks } from './code-reference-links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
 import { pipelined } from './page-state/transactions.ts';
@@ -853,7 +853,7 @@ export async function importFromContent(
       // cross-product fan-out, which silently wired edges to whichever
       // same-slug page Postgres returned first across sources.
       if (codeRefs.length) {
-        await tx.transaction(savepoint => addCodeReferenceLinks(savepoint, slug, sourceId || 'default',
+        await tx.transaction(savepoint => writeCodeReferenceLinks(savepoint, slug, sourceId || 'default',
           codeRefs.map(ref => ({ codeSlug: slugifyCodePath(ref.path), path: ref.path, line: ref.line })))).catch(() => undefined);
       }
       if (!opts.coordinated) await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent');

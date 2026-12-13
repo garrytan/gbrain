@@ -33,6 +33,7 @@ import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
 import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export { queryTerms } from './fact-relevance.ts';
 
@@ -436,7 +437,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const shown = groups.map(g => g[0]!);
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
-      .catch(() => { historyUnavailable ||= history !== null; return new Map<number, Date>(); });
+      .catch(err => { rethrowCapabilityRefusal(err); historyUnavailable ||= history !== null; return new Map<number, Date>(); });
     const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
@@ -509,7 +510,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const merged = policy.position === 'after' ? [...pages, ...rows] : [...rows, ...pages];
     await stampSupersededClaims(engine, merged, placed.map(x => x.c)).catch(() => undefined);
     return merged;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return results;
   }
 }
@@ -564,7 +566,8 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
     if (!filteredAdded.length) return results;
     const rowCap = Math.max(results.length, (await opts.rowCap?.().catch(() => 0)) ?? 0);
     return [...results.slice(0, at), ...filteredAdded, ...results.slice(at)].slice(0, rowCap);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return results;
   }
 }

@@ -1,15 +1,15 @@
-# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
-# other Postgres lane runs. The unit, serial and slow lanes unset
-# DATABASE_URL, so these arms run only where this list is read:
-#   - persistence-validation.yml `unit-postgres-arms` (shards by
-#     scripts/postgres-unit-arms.ts, one Bun process per file);
-#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
 #     a fresh database per iteration);
-#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
 #     and fails on a row for a missing file or a file with no gated arm.
+#     scripts/postgres-unit-arms.ts, one Bun process per file);
+#   - persistence-validation.yml `unit-postgres-arms` (shards by
+#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
+#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+# DATABASE_URL, so these arms run only where this list is read:
 # Docs: docs/TESTING.md#postgres-arm-lanes
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
+# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
+# other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/accept-fences-generalized-11314-10792.test.ts
 test/access-as.test.ts
@@ -81,6 +81,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-verify-probe-facts.test.ts
+test/c1-doctor-shared-evidence.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -187,14 +188,41 @@ test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-canonical-take-delete.test.ts
 test/engine-parity/c1-canonical-timeline.test.ts
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts
+test/engine-parity/c1-carry-caller-backlink-counts.test.ts
+test/engine-parity/c1-carry-caller-page-reads.test.ts
+test/engine-parity/c1-carry-caller-vector-search.test.ts
+test/engine-parity/c1-carry-code-ref-savepoint.test.ts
+test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts
+test/engine-parity/c1-carry-covered-sources.test.ts
+test/engine-parity/c1-carry-doctor-soak.test.ts
+test/engine-parity/c1-carry-entity-anchor.test.ts
+test/engine-parity/c1-carry-fact-relevance.test.ts
+test/engine-parity/c1-carry-get-quoted.test.ts
+test/engine-parity/c1-carry-held-coverage.test.ts
+test/engine-parity/c1-carry-import-embeddings.test.ts
 test/engine-parity/c1-carry-journal.test.ts
+test/engine-parity/c1-carry-large-page-guard.test.ts
+test/engine-parity/c1-carry-link-reads.test.ts
 test/engine-parity/c1-carry-migrations.test.ts
+test/engine-parity/c1-carry-page-batch-read.test.ts
 test/engine-parity/c1-carry-purge.test.ts
+test/engine-parity/c1-carry-readiness-probes.test.ts
 test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
+test/engine-parity/c1-carry-retrieval-state.test.ts
+test/engine-parity/c1-carry-revision-tokens.test.ts
+test/engine-parity/c1-carry-scoped-link-hint.test.ts
+test/engine-parity/c1-carry-setup-migration.test.ts
+test/engine-parity/c1-carry-sources-not-readable.test.ts
+test/engine-parity/c1-carry-telemetry.test.ts
+test/engine-parity/c1-carry-timeline-bytes.test.ts
+test/engine-parity/c1-carry-timeline-retract.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
+test/engine-parity/c1-carry-world-slot-rows.test.ts
 test/engine-parity/c1-count-bindings.test.ts
+test/engine-parity/c1-doctor-served-routes.test.ts
 test/engine-parity/c1-fact-projection.test.ts
 test/engine-parity/c1-fence-guard.test.ts
 test/engine-parity/c1-journal-claim.test.ts
@@ -250,6 +278,7 @@ test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/delta-capability-refusal.test.ts
+test/engine-parity/delta-facts-provenance.test.ts
 test/engine-parity/derivation-claim-forms-direct.test.ts
 test/engine-parity/derivation-edges-write-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
@@ -265,8 +294,14 @@ test/engine-parity/duplicate-import.test.ts
 test/engine-parity/edge-inputs.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
+test/engine-parity/embedding-catalog.test.ts
+test/engine-parity/embedding-install.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/entity-reads.test.ts
+test/engine-parity/eval-candidate-queries.test.ts
+test/engine-parity/eval-harness-reads.test.ts
+test/engine-parity/exact-identity-copy-meta.test.ts
+test/engine-parity/exact-identity-nul.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extract-relationship-sweep.test.ts
@@ -320,6 +355,7 @@ test/engine-parity/issue-tokens-direct.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts
+test/engine-parity/keyword-visibility.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
@@ -331,11 +367,13 @@ test/engine-parity/link-evidence-direct.test.ts
 test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
+test/engine-parity/locking-reads-read-only.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/member-token-direct.test.ts
+test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/mention-reads.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
@@ -416,6 +454,7 @@ test/engine-parity/persistence.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
+test/engine-parity/probe-page-facts-direct.test.ts
 test/engine-parity/purge-plan-reads-direct.test.ts
 test/engine-parity/purge-slug-stores.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts
@@ -425,10 +464,12 @@ test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/rank-identity-members.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
+test/engine-parity/recall-members.test.ts
 test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts
+test/engine-parity/relational-reads.test.ts
 test/engine-parity/remember-fence-numbers.test.ts
 test/engine-parity/remirror-effects-direct.test.ts
 test/engine-parity/rename-alias-direct.test.ts
@@ -440,17 +481,21 @@ test/engine-parity/retention-purge-direct.test.ts
 test/engine-parity/retirement-hop.test.ts
 test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
+test/engine-parity/retrieval-reflex.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/saved-match-direct.test.ts
 test/engine-parity/scope-page-withdrawal-embedding-direct.test.ts
+test/engine-parity/search-cjk.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-delivery-direct.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
 test/engine-parity/search-private-fence.test.ts
 test/engine-parity/search-reads.test.ts
+test/engine-parity/search-space-separators.test.ts
 test/engine-parity/search-telemetry-direct.test.ts
 test/engine-parity/search.test.ts
+test/engine-parity/segment-regions.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
@@ -458,8 +503,10 @@ test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-skill-member-grants-direct.test.ts
 test/engine-parity/shared-skill-members.test.ts
+test/engine-parity/shared-skill-token-brain-wide.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
+test/engine-parity/slot-ends-refusal.test.ts
 test/engine-parity/slot-ends.test.ts
 test/engine-parity/slot-windows.test.ts
 test/engine-parity/slug-normalize.test.ts
@@ -493,6 +540,7 @@ test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
 test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
+test/engine-parity/take-nudges-backdated.test.ts
 test/engine-parity/take-nudges.test.ts
 test/engine-parity/take-proposals.test.ts
 test/engine-parity/take-reads-direct.test.ts
@@ -525,6 +573,9 @@ test/engine-parity/unbound-tokens-direct.test.ts
 test/engine-parity/uncomparable-facts-direct.test.ts
 test/engine-parity/untiled-scan-direct.test.ts
 test/engine-parity/uuid-text-errors-direct.test.ts
+test/engine-parity/vector-candidate-window.test.ts
+test/engine-parity/vector-options.test.ts
+test/engine-parity/vector-score-order.test.ts
 test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-prune-policy.test.ts
@@ -551,6 +602,7 @@ test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
+test/eval-harness-scan-sql.test.ts
 test/eval-log-tables-parity.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
@@ -564,6 +616,7 @@ test/extract-entities-managed.test.ts
 test/extract-facts-fence-failure-health-8758.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
+test/extract-takes-fs-refused-write.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
 test/extraction-pending-privacy.test.ts
 test/extraction-watermark-atoms.test.ts
@@ -571,6 +624,7 @@ test/facade-member-atomic.test.ts
 test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
+test/fact-pool-master-rows.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
@@ -863,6 +917,7 @@ test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
 test/migrations-v0_14_0-engines.serial.test.ts
+test/migrations-v0_28_0-engines.serial.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts
@@ -1066,6 +1121,8 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
+test/pilot-p8-g2-3-latest-grade-ties.test.ts
+test/pilot-part8-193-exact-identity-nul.test.ts
 test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts
@@ -1173,6 +1230,7 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/rust-init-db-only.serial.test.ts
+test/rust-init-embedding-width.serial.test.ts
 test/rust-remember-settles-e2e.slow.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
@@ -1193,6 +1251,7 @@ test/search-transcript-quote-legacy-claim.test.ts
 test/search-transcript-quote-tiers.test.ts
 test/search-transcript-quote.test.ts
 test/search-vector-scope-parity.test.ts
+test/search/fact-reserve-capability-refusal.test.ts
 test/search/page-rank-cut.test.ts
 test/search/rebuild-progress-queue-first-10367.test.ts
 test/search/rebuild-progress-steady-state.test.ts

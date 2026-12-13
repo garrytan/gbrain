@@ -99,6 +99,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // 7.6 write journal: test/engine-parity/part7b-76.test.ts.
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon',
   'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
+  // C1 retrieval-state members, pinned by engine-parity/c1-carry-retrieval-state.test.ts.
+  'readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
@@ -123,10 +125,19 @@ const INTERFACE_METHODS: readonly string[] = [
   'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication', 'startWriteRequestPublication',
   // Cut 8.1: the explain and by-mention rebuild reads (engine-sql/mention-reads.ts; test/engine-parity/mention-reads.test.ts) and the synthesize page reads (engine-sql/dream-cycle.ts; test/engine-parity/dream-cycle-reads.test.ts).
   'readPageRevisionForShare', 'readExplainPage', 'readExplainScanPage', 'countMentionLinksTo', 'readPageNameText', 'listFrontmatterAliasNorms', 'listRejectedDeclarationPages', 'listDreamAtomPages', 'listSynthesisPageBodies',
+  // Cut 8.2: the forget withdrawal's reads (engine-sql/memory-mutation-reads.ts; test/engine-parity/memory-mutation-reads.test.ts) and the captured-query read.
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact', 'listEvalCandidateQueries',
+  // Cut 8.2: the embedding catalog and stale-work reads, the budget reads, the eval harness schema scans and the managed-persistence pause (engine-sql/embed-stale-work.ts, eval-harness-reads.ts, embedding-provenance.ts, frontmatter-ids.ts, relational-reads.ts; test/engine-parity/embedding-catalog.test.ts, embed-stale-work.test.ts, eval-harness-reads.test.ts).
+  'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
+  'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete', 'listBudgetLimitedRows', 'readBudgetHoldAge',
+  'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs', 'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
+  'pauseManagedPersistence', 'restoreManagedPersistence', 'withManagedPersistencePaused',
   // Cut 8.1: the contextual proof's chunk members (engine-sql/projection-rebuild.ts; test/engine-parity/chunk-input-hashes.test.ts) and the by-id version prune (engine-sql/version-prune.ts; test/engine-parity/versions-prune-policy.test.ts).
   'readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'pruneInlineVersionsById',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
   'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
+  // bootstrap verify's probe-fact cleanup: every fact row on the probe pages in one source, the rows master's raw delete removed (engine-sql/facts-purge.ts; test/engine-parity/probe-page-facts-direct.test.ts).
+  'deleteProbePageFacts',
   // Cycle-lock leases
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale',
   // Alias fan-out reads (engine-sql/alias-fanout-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
@@ -144,6 +155,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
+  // Held-file summary read (engine-sql/sync-hold-store.ts; master text pinned by test/held-coverage-master-sql-pin.test.ts)
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD
@@ -159,6 +171,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Withdrawal fence check (engine-sql/withdrawal-fence.ts; SQL text pinned by test/withdrawal-fence-sql-pin.test.ts)
   'listSegmentedPages', 'invalidateWithdrawnPages',
   // Withdrawal page statements (engine-sql/withdrawal-pages.ts; SQL text pinned by test/withdrawal-pages-sql-pin.test.ts)
+  'listPagesTitledIn',
+  // The entity anchor's named-entity read (engine-sql/link-reads.ts; SQL text pinned by test/entity-anchor-sql-pin.test.ts)
   // Import writes (engine-sql/chunks.ts, tags.ts, pages.ts)
   'deleteChunksExcept', 'setChunkerVersion', 'writeTextProjectionSeal', 'moveChunkIndexes', 'getChunkReuseRows', 'pruneFrontmatterTags',
   'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin', 'bumpPageRetrievals',

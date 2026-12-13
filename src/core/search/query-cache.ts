@@ -35,8 +35,10 @@ import { createHash } from 'node:crypto';
 export function semanticResultCacheAvailable(): boolean { return false; }
 
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchResult, HybridSearchMeta } from '../types.ts';
 import { buildPageGenerationsSnapshot, CACHE_GATE_WHERE_CLAUSE } from './query-cache-gate.ts';
+import { readConfigRows } from '../config-values.ts';
 
 /** Default cosine similarity threshold for cache hits. */
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.92;
@@ -243,18 +245,23 @@ export class SemanticQueryCache {
         distance: number;
         age_seconds: number;
       }>(
-        `SELECT qc.id, qc.query_text,
-                qc.embedding <=> $1::vector AS distance,
-                EXTRACT(EPOCH FROM (now() - qc.created_at))::int AS age_seconds
-         FROM query_cache qc
-         WHERE qc.source_id = $2
-           AND qc.knobs_hash = $4
-           AND qc.embedding IS NOT NULL
-           AND qc.embedding <=> $1::vector < $3
-           AND qc.created_at + (qc.ttl_seconds || ' seconds')::interval > now()
-           AND ${CACHE_GATE_WHERE_CLAUSE}
-         ORDER BY qc.embedding <=> $1::vector
-         LIMIT 5`,
+        // The inner query orders by distance alone so the HNSW index serves it; the outer query breaks
+        // distance ties by id (byte order) inside the 5 rows, so every engine picks the same winner.
+        `SELECT * FROM (
+           SELECT qc.id, qc.query_text,
+                  qc.embedding <=> $1::vector AS distance,
+                  EXTRACT(EPOCH FROM (now() - qc.created_at))::int AS age_seconds
+           FROM query_cache qc
+           WHERE qc.source_id = $2
+             AND qc.knobs_hash = $4
+             AND qc.embedding IS NOT NULL
+             AND qc.embedding <=> $1::vector < $3
+             AND qc.created_at + (qc.ttl_seconds || ' seconds')::interval > now()
+             AND ${CACHE_GATE_WHERE_CLAUSE}
+           ORDER BY qc.embedding <=> $1::vector
+           LIMIT 5
+         ) q
+         ORDER BY q.distance, q.id COLLATE "C"`,
         [vec, sourceId, distanceThreshold, knobsHash],
       );
 
@@ -295,8 +302,9 @@ export class SemanticQueryCache {
         similarity,
         ageSeconds: row.age_seconds,
       };
-    } catch {
-      // Table missing, vector column missing, or any other failure: miss.
+    } catch (e) {
+      // Table missing, vector column missing, or any other failure: miss. An engine that cannot run the probe refuses.
+      rethrowCapabilityRefusal(e);
       return { hit: false };
     }
   }
@@ -373,28 +381,19 @@ export class SemanticQueryCache {
           snapshot.max_generation_at_store,
         ],
       );
-    } catch {
-      // swallow \u2014 cache write must never break the search hot path.
+    } catch (e) {
+      // A failed cache write must never break the search hot path; an engine that cannot run it refuses.
+      rethrowCapabilityRefusal(e);
     }
   }
 
-  /** Clear ALL cache rows (optionally scoped by source). Returns rows deleted. */
+  /** Clear ALL cache rows (optionally scoped by source). Returns rows deleted (BrainEngine.clearQueryCache). */
   async clear(opts: { sourceId?: string } = {}): Promise<number> {
     try {
-      if (opts.sourceId) {
-        const rows = await this.engine.executeRaw<{ n: number }>(
-          `WITH deleted AS (DELETE FROM query_cache WHERE source_id = $1 RETURNING 1)
-           SELECT COUNT(*)::int AS n FROM deleted`,
-          [opts.sourceId],
-        );
-        return rows[0]?.n ?? 0;
-      }
-      const rows = await this.engine.executeRaw<{ n: number }>(
-        `WITH deleted AS (DELETE FROM query_cache RETURNING 1)
-         SELECT COUNT(*)::int AS n FROM deleted`,
-      );
-      return rows[0]?.n ?? 0;
-    } catch {
+      return (await this.engine.clearQueryCache(opts.sourceId || undefined)) ?? 0;
+    } catch (e) {
+      // A brain before the query_cache table has nothing to clear; an engine that cannot run the clear refuses.
+      rethrowCapabilityRefusal(e);
       return 0;
     }
   }
@@ -411,7 +410,8 @@ export class SemanticQueryCache {
          SELECT COUNT(*)::int AS n FROM deleted`,
       );
       return rows[0]?.n ?? 0;
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       return 0;
     }
   }
@@ -433,7 +433,8 @@ export class SemanticQueryCache {
          FROM query_cache`,
       );
       return rows[0] ?? { total_rows: 0, total_hits: 0, fresh_rows: 0, stale_rows: 0 };
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // Best-effort by design (parity with readSearchStats): a brain without
       // the cache table shows all-zero, not a crash. cache_stats wraps this in
       // withRelationGuard for other unexpected relation errors; the
@@ -491,10 +492,7 @@ export async function loadCacheConfig(engine: BrainEngine): Promise<QueryCacheCo
     ttlSeconds: DEFAULT_TTL_SECONDS,
   };
   try {
-    const rows = await engine.executeRaw<{ key: string; value: string }>(
-      `SELECT key, value FROM config WHERE key = ANY($1)`,
-      [keys],
-    );
+    const rows = await readConfigRows(engine, keys);
     for (const row of rows) {
       if (row.key === 'search.cache.enabled') {
         config.enabled = row.value === '1' || row.value.toLowerCase() === 'true';

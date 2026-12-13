@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { reuseSegmentChunkVectors } from '../../src/core/import-chunk-reuse.ts';
+import { readRetiredChunkVectors } from '../../src/core/engine-sql/segmented-writes.ts';
 import { embeddingInputHash } from '../../src/core/embedding-input-hash.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../../src/core/page-state/projections.ts';
 import type { SegmentChunkInput } from '../../src/core/page-body/types.ts';
@@ -65,6 +66,9 @@ for (const kind of testBackends()) {
       const chunks = ['unchanged tail chunk', 'brand new chunk', 'only in a live occurrence', 'staged chunk text', 'other tier chunk'].map(chunk);
       const exec = spyOn(engine, 'executeRaw');
       const getChunks = spyOn(engine, 'getChunks');
+      // The retired rows are read by the typed readRetiredChunkVectors member, which runs on the engine's own executor;
+      // send its statement through the spied executeRaw so the read is recorded.
+      engine.readRetiredChunkVectors = (pid, occurrences, column) => readRetiredChunkVectors(engine, pid, occurrences, column);
       let reused: number;
       try {
         reused = await reuseSegmentChunkVectors(engine, { pageId, retiredOccurrences: [20], chunks, title: TITLE, corpusGeneration: null, tier: 'title' });
@@ -72,7 +76,7 @@ for (const kind of testBackends()) {
         expect(reads).toHaveLength(1);
         expect(reads[0]).toContain('occurrence_id = ANY');
         expect(getChunks).not.toHaveBeenCalled();
-      } finally { exec.mockRestore(); getChunks.mockRestore(); }
+      } finally { exec.mockRestore(); getChunks.mockRestore(); delete (engine as unknown as Record<string, unknown>).readRetiredChunkVectors; }
       expect(reused).toBe(1);
       expect(Array.from(chunks[0]!.embedding!)).toEqual(await unitVector(engine, 2));
       expect(chunks[0]!.embedding_input_hash).toEqual(expect.any(String));

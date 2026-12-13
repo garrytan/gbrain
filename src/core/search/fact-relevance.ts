@@ -29,6 +29,8 @@
  * and each caller picks its policy.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import type { RelevanceVector } from '../engine-sql/facts-trust.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
@@ -183,14 +185,14 @@ export type WordStems = Map<string, string[]>;
 async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStems | null> {
   if (!words.length) return new Map();
   try {
-    const rows = await engine.executeRaw<{ w: string; lexemes: string[] | string | null }>(
-      `SELECT w, tsvector_to_array(to_tsvector('${getFtsLanguage()}'::regconfig, w)) AS lexemes FROM unnest($1::text[]) AS w`, [words]);
-    return new Map(rows.map(r => {
-      const all = Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : [];
-      const whole = all.filter(l => l.length > 1 || l === r.w);
-      return [r.w, whole.length ? whole : all];
+    const lexemes = await engine.wordLexemes(words);
+    return new Map([...lexemes].map(([w, all]) => {
+      const whole = all.filter(l => l.length > 1 || l === w);
+      return [w, whole.length ? whole : all];
     }));
-  } catch {
+  } catch (err) {
+    // An engine that cannot read stems refuses by name; any other database error falls back to whole words.
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -251,6 +253,8 @@ const comparable = (model: string, dims: string | null) =>
  * Run with a custom plan per call. A cached generic plan (PGLite reuses named
  * statements) cannot see the source arrays, estimates one matching fact and
  * nests the policy anti-joins over every match: about 9x slower at 100k facts.
+ * Only the cosine count below still reads through it; the keyword arm's typed
+ * read (`listFactsForRelevance`) sets the same plan mode inside the engine.
  */
 function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {
   return engine.transaction(async tx => {
@@ -292,6 +296,10 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const simParams = vec ? [vec.lit, getEmbeddingModel(), queryEmbedding!.length] : [];
   const simSql = vec ? `CASE WHEN ${comparable(`$${n + 2}`, `$${n + 3}`)} THEN 1 - (f.embedding <=> $${n + 1}${vec.cast}) END AS similarity` : 'NULL::float8 AS similarity';
   const allSim = vec && opts.cosineForAll;
+  // The keyword and entity arms score every row's cosine only with cosineForAll (the typed relevance read's vector).
+  const relevanceVector: RelevanceVector | null = allSim
+    ? { literal: vec.lit, type: column!.type as RelevanceVector['type'], model: getEmbeddingModel(), dims: queryEmbedding!.length }
+    : null;
   const found = new Map<number, FactCandidate>();
   const add = (rows: Array<FactCandidate & { similarity?: number | null }>, entity = false) => {
     for (const r of rows) {
@@ -304,14 +312,9 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   type Row = FactCandidate & { similarity?: number | null };
   const keyword = async (): Promise<Row[]> => {
     if (!searched.length) return [];
-    const p = armParams(allSim ? simParams : []);
-    const doc = factsFtsDocument('f');
-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
-    return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, searched.join(' '), opts.depth.keyword]);
+    return engine.listFactsForRelevance({ arm: 'keyword', scope, filters: opts.filters, vector: relevanceVector,
+      terms: searched.join(' '), limit: opts.depth.keyword }) as Promise<Row[]>;
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
@@ -340,22 +343,13 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
           : null;
     }
     if (!named) return [];
-    const p = armParams(allSim ? simParams : []);
-    // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
-    // each branch keeps an index-ordered scan.
-    const arm = (order: string, from: string) => `(SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where}
-       AND f.source_id = $${p.length + 1} AND f.entity_slug = $${p.length + 2} AND ${from} ORDER BY ${order} DESC, f.id DESC LIMIT $${p.length + 3})`;
-    const active = await engine.executeRaw<Row>(
-      `SELECT * FROM (${arm('f.valid_from', 'f.valid_from <= now()')} UNION ALL ${arm('f.created_at', '(f.valid_from > now() OR f.valid_from IS NULL)')}) f
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${p.length + 3}`,
-      [...p, named.source_id, named.slug, opts.depth.entity]);
+    // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved.
+    const entity = { sourceId: named.source_id, slug: named.slug };
+    const read = (arm: 'entity' | 'entity_ended') => engine.listFactsForRelevance({ arm, scope, filters: opts.filters,
+      vector: relevanceVector, entity, limit: opts.depth.entity }) as Promise<Row[]>;
+    const active = await read('entity');
     if (!opts.history) return active;
-    const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });
-    const e = [...ended.params, ...(allSim ? simParams : [])];
-    return [...active, ...await engine.executeRaw<Row>(
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,
-      [...e, named.source_id, named.slug, opts.depth.entity])];
+    return [...active, ...await read('entity_ended')];
   };
   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.
   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);
@@ -641,16 +635,7 @@ export async function readEntityDatedFacts(
  */
 export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number, filters?: FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>> {
   if (!keys.length) return [];
-  const includeEnded = history === true && !filters?.includeExpired;
-  const { where, params } = poolPredicate(scope, includeEnded ? { ...filters, includeExpired: true } : filters);
-  const endedClause = includeEnded
-    ? ` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${ENDED_FACT_SQL}))`
-    : '';
-  const n = params.length;
-  return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where}${endedClause} AND f.entity_slug = ANY($${n + 1}::text[])
-       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
+  return engine.listPoolUnbackedKeys(scope, keys, limit, filters, history);
 }
 
 const MAX_KEY_WORDS = 5;

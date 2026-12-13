@@ -22,6 +22,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { privatePagesFilterFastForCaller, privatePagesFilterForCaller, privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
 import { isIdentityUnionEnabled, listEntityIdentities } from '../entity-identity.ts';
@@ -353,12 +354,20 @@ export function pageStatusValue(raw: unknown): string | undefined {
  * F3: `page_status` of live pages by `(source_id, slug)`, keyed
  * `source_id:slug`, one statement. A private page (for an untrusted caller)
  * or a quarantined page (unless the caller may read quarantined pages) gets
- * none.
+ * none. An engine with no raw SQL (the Rust store) reads the same rows
+ * through its typed member, listPageStatusByRef.
  */
 export async function readPageStatusByRef(engine: BrainEngine, refs: Array<{ source_id: string; slug: string }>,
   scope: { excludePrivate: boolean; includeQuarantined?: boolean }): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (!refs.length) return out;
+  if (!hasCapability(engine, 'raw_sql')) {
+    for (const row of await engine.listPageStatusByRef(refs, scope)) {
+      const value = pageStatusValue(row.status);
+      if (value) out.set(`${row.source_id}:${row.slug}`, value);
+    }
+    return out;
+  }
   const priv = scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '';
   const quarantine = scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('p')}`;
   const rows = await engine.executeRaw<{ source_id: string; slug: string; status: unknown }>(

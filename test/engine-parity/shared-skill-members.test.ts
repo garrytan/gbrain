@@ -20,7 +20,9 @@
  *  - Why existing coverage misses it: shared-skills tests run on PGLite only; access-grants.test.ts runs membership
  *    of an unknown installation, which stops before any member row.
  *  - Seam: GBRAIN_HOME through withEnv (the local writer registration of the end-to-end case lives under it). Generated
- *    values (ids, tokens, timestamps) are reduced to their shape in the returned values. The policy and revision rows
+ *    values are normalised only where the run generates them: clock readings become 'instant' (checked to be near this process's
+ *    clock), tokens this run supplied are compared by label, and the brain and source incarnation ids by equality with the
+ *    brain's own; every other column of a returned row is compared as returned. The policy and revision rows
  *    the catalog reads are seeded with SQL on the SQL arms and with the native store on the Rust arm, because the
  *    publication writers are not engine members in this tree.
  */
@@ -85,10 +87,19 @@ function shape(r: any) {
     ids: UUID.test(o.installation_id) && UUID.test(o.batch_token) && UUID.test(o.brain_id) };
 }
 
-/** A row as the engine returned it, with timestamps, bigints and the source incarnation reduced by shape only; every other value stays. */
-function wholeRow(row: Record<string, unknown>, incarnation: string): Record<string, unknown> {
+/**
+ * A row as the engine returned it: every column kept, only what the run generates normalised. A Date is a database clock reading, so it
+ * must be an instant within ten minutes of this process's clock (a wrong, zero or swapped time fails) and is then reduced to
+ * 'instant'; a bigint is a number (a bigint column answers a bigint on Postgres); a column in `exact` is compared with its expected
+ * value (a generated id this run knows) and reduced to whether it matches; a `token` is replaced by its label in `tokens` (a token
+ * this run supplied, so it is compared exactly by name). Everything else is compared as returned.
+ */
+function wholeRow(row: Record<string, unknown>, exact: Record<string, unknown> = {}, tokens: Map<string, string> = new Map()): Record<string, unknown> {
   return Object.fromEntries(Object.entries(row).map(([key, value]) => [key,
-    value instanceof Date ? 'date' : typeof value === 'bigint' ? Number(value) : key === 'source_incarnation' ? value === incarnation : value]));
+    value instanceof Date ? (Math.abs(value.getTime() - Date.now()) < 600_000 ? 'instant' : `out-of-range instant ${value.toISOString()}`)
+      : typeof value === 'bigint' ? Number(value)
+        : key in exact ? value === exact[key]
+          : key === 'token' && typeof value === 'string' ? (tokens.get(value) ?? value) : value]));
 }
 
 /** Fixture: the arm reset empties the shared_skill_state singleton a brain gets at schema install; put it back. */
@@ -198,15 +209,17 @@ describe('engine parity: shared-skill membership', () => {
 
   parityTest('a member reads only under its own principal; a re-enroll moves to the next epoch with its sequences reset', {
     methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'readSharedSkillMember', 'countSharedSkillMembers', 'rebindSharedSkillMember',
-      'leaveSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'transaction'],
+      'leaveSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readPersistenceBrainId', 'transaction'],
   }, async (engine) => {
     const empty = await engine.countSharedSkillMembers();
     await enroll(engine, A, 'writer-a');
     await enroll(engine, B, 'writer-b');
     const own = await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
-    const reduce = (m: any) => m && ({ installation: m.installation_id, principal: `${m.principal_kind}:${m.principal_id}`, adapter: m.adapter, epoch: Number(m.epoch),
-      active: m.active, policy: m.follow_policy, issued: Number(m.issued_sequence), acknowledged: Number(m.acknowledged_sequence), desired: m.desired_view, count: m.join_count,
-      brain: UUID.test(m.brain_id), dates: [m.joined_at, m.last_seen_at, m.join_window].every(d => d instanceof Date) });
+    // Every column of the member row; the persistent brain id is compared with the one the brain reports, the three clock readings as instants.
+    const brainId = await engine.readPersistenceBrainId();
+    const row = (m: any) => m && wholeRow(m, { brain_id: brainId });
+    const writerA = { installation_id: A, principal_kind: 'local_writer', principal_id: 'writer-a', adapter: 'generic', brain_id: true,
+      joined_at: 'instant', last_seen_at: 'instant', join_window: 'instant' };
     await engine.issueSharedSkillDeliveryBatch(issueSpec({}));
     const issued = await engine.readSharedSkillMember({ principalKind: 'local_writer', principalId: 'writer-a', adapter: 'generic' });
     await enroll(engine, A, 'writer-a');
@@ -217,38 +230,43 @@ describe('engine parity: shared-skill membership', () => {
     const left = await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
     const result = {
       empty, count: await engine.countSharedSkillMembers(),
-      own: reduce(own),
+      own: row(own),
       // Access cuts: another principal's installation id, and the right principal on another adapter.
       otherPrincipal: await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-b' }) ?? null,
       otherKind: await engine.readSharedSkillMember({ installationId: A, principalKind: 'oauth_client', principalId: 'writer-a' }) ?? null,
       otherAdapter: await engine.readSharedSkillMember({ principalKind: 'local_writer', principalId: 'writer-a', adapter: 'claude-code' }) ?? null,
-      issued: { issued: Number(issued?.issued_sequence), desired: issued?.desired_view },
-      rejoined: { epoch: Number(rejoined?.epoch), issued: Number(rejoined?.issued_sequence), desired: rejoined?.desired_view, count: rejoined?.join_count, active: rejoined?.active },
-      rebound: { epoch: Number(rebound?.epoch), policy: rebound?.follow_policy, count: rebound?.join_count },
-      left: { active: left?.active, epoch: Number(left?.epoch) },
+      issued: row(issued), rejoined: row(rejoined), rebound: row(rebound), left: row(left),
     };
     expect(result).toEqual({
       empty: 0, count: 2,
-      own: { installation: A, principal: 'local_writer:writer-a', adapter: 'generic', epoch: 1, active: true, policy: POLICY, issued: 0, acknowledged: 0, desired: null,
-        count: 1, brain: true, dates: true },
+      own: { ...writerA, epoch: 1, active: true, follow_policy: POLICY, issued_sequence: 0, acknowledged_sequence: 0, desired_view: null, acknowledged_view: null, join_count: 1 },
       otherPrincipal: null, otherKind: null, otherAdapter: null,
-      issued: { issued: 1, desired: 'v1' },
-      rejoined: { epoch: 2, issued: 0, desired: null, count: 2, active: true },
-      rebound: { epoch: 7, policy: { ...POLICY, source_ids: ['default'] }, count: 2 },
-      left: { active: false, epoch: 7 },
+      // One batch issued: the sequence advances and the desired view is the issued one; nothing is acknowledged.
+      issued: { ...writerA, epoch: 1, active: true, follow_policy: POLICY, issued_sequence: 1, acknowledged_sequence: 0, desired_view: 'v1', acknowledged_view: null, join_count: 1 },
+      // A re-enroll starts the next epoch with the sequences and views reset.
+      rejoined: { ...writerA, epoch: 2, active: true, follow_policy: POLICY, issued_sequence: 0, acknowledged_sequence: 0, desired_view: null, acknowledged_view: null, join_count: 2 },
+      rebound: { ...writerA, epoch: 7, active: true, follow_policy: { ...POLICY, source_ids: ['default'] }, issued_sequence: 0, acknowledged_sequence: 0, desired_view: null, acknowledged_view: null, join_count: 2 },
+      left: { ...writerA, epoch: 7, active: false, follow_policy: { ...POLICY, source_ids: ['default'] }, issued_sequence: 0, acknowledged_sequence: 0, desired_view: null, acknowledged_view: null, join_count: 2 },
     });
     return result;
   });
 
   parityTest('a batch is reused for the same view, advances for a new one, reads only under its installation and epoch, and keeps the newest', {
     methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch',
-      'acknowledgeSharedSkillDeliveryBatch', 'readSharedSkillMember', 'transaction'],
+      'acknowledgeSharedSkillDeliveryBatch', 'readSharedSkillMember', 'readPersistenceBrainId', 'transaction'],
   }, async (engine) => {
     await enroll(engine, A, 'writer-a');
     await enroll(engine, B, 'writer-b');
-    const one = await engine.issueSharedSkillDeliveryBatch(issueSpec({}));
+    // Every batch token is one this run supplied, so it is compared by its label (a reused batch answers the label of the first issue).
+    const tokens = new Map<string, string>();
+    const issue = (label: string, spec: SharedSkillBatchIssue) => { tokens.set(spec.token, label); return engine.issueSharedSkillDeliveryBatch(spec); };
+    const issued = (r: Awaited<ReturnType<typeof issue>>) => ({ ...r, batch: wholeRow(r.batch as unknown as Record<string, unknown>, {}, tokens) });
+    const batchRow = (b: any) => b && wholeRow(b, {}, tokens);
+    const brainId = await engine.readPersistenceBrainId();
+    const memberRow = (m: any) => m && wholeRow(m, { brain_id: brainId });
+    const one = await issue('one', issueSpec({}));
     const again = await engine.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 1 }));
-    const two = await engine.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 1, viewToken: 'v2' }));
+    const two = await issue('two', issueSpec({ issuedSequence: 1, viewToken: 'v2' }));
     const read = await engine.transaction(tx => tx.readSharedSkillDeliveryBatch(one.batch.token, A, 1));
     // Access cuts, read while the token is live (retention and the epoch prune below delete it): the right token under another
     // installation or another epoch is not readable, though the same token under its own installation and epoch is (`read`).
@@ -261,52 +279,56 @@ describe('engine parity: shared-skill membership', () => {
     const acked = await engine.readSharedSkillDeliveryBatch(two.batch.token, A, 1);
     const member = await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
     // Retention: two batches kept, so the third issue drops the oldest.
-    const three = await engine.issueSharedSkillDeliveryBatch(issueSpec({ issuedSequence: 2, viewToken: 'v3', retainedBatches: 2 }));
+    const three = await issue('three', issueSpec({ issuedSequence: 2, viewToken: 'v3', retainedBatches: 2 }));
     const readable = async (token: string) => (await engine.readSharedSkillDeliveryBatch(token, A, 1)) !== undefined;
     const kept = [await readable(one.batch.token), await readable(two.batch.token), await readable(three.batch.token)];
     // A batch under the next epoch prunes every batch of the previous one.
-    const next = await engine.issueSharedSkillDeliveryBatch(issueSpec({ epoch: 2, issuedSequence: 0 }));
+    const next = await issue('next', issueSpec({ epoch: 2, issuedSequence: 0 }));
     let refused: unknown = null;
     // retainedBatches 1 would prune `next`; the refusal rolls the prune back with the batch.
     try { await engine.issueSharedSkillDeliveryBatch(issueSpec({ epoch: 2, issuedSequence: 1, viewToken: 'v9', retainedBatches: 1, revisions: ['brain/default/x/pack/skill@missing'] })); }
     catch (error) { refused = { code: (error as { code?: string }).code, retained: (error as Error).message.includes('revision_unavailable: delivery revision is no longer retained') }; }
     const kept2 = await engine.readSharedSkillDeliveryBatch(next.batch.token, A, 2);
     const after = await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-a' });
-    const afterRefusal = { view: kept2?.view_token ?? null, revisions: kept2?.revisions ?? null, acked: kept2?.acknowledged_at ?? null,
-      issued: Number(after?.issued_sequence), desired: after?.desired_view, acknowledged: Number(after?.acknowledged_sequence) };
+    const afterRefusal = { batch: batchRow(kept2) ?? null, member: memberRow(after) };
     const result = {
-      one: { created: one.created, seq: one.issuedSequence, batch: Number(one.batch.sequence), epoch: Number(one.batch.epoch), token: UUID.test(one.batch.token) },
-      again: { created: again.created, seq: again.issuedSequence, same: again.batch.token === one.batch.token },
-      two: { created: two.created, seq: two.issuedSequence, batch: Number(two.batch.sequence), view: two.batch.view_token },
-      read: read && { view: read.view_token, auth: read.authority_digest, revisions: read.revisions, acked: read.acknowledged_at, evidence: read.evidence,
-        installation: read.installation_id, issued: read.issued_at instanceof Date },
+      // The whole issue results (created, sequence and every column of the batch the issue returns).
+      one: issued(one), again: issued(again), two: issued(two),
+      read: batchRow(read),
       otherInstallation, otherEpoch,
       unknown: await engine.readSharedSkillDeliveryBatch(UNKNOWN, A, 1) ?? null,
-      acked: { at: acked?.acknowledged_at instanceof Date, evidence: acked?.evidence },
-      member: { issued: Number(member?.issued_sequence), acknowledged: Number(member?.acknowledged_sequence), view: member?.acknowledged_view },
-      three: three.issuedSequence,
+      acked: batchRow(acked),
+      member: memberRow(member),
+      three: issued(three),
       kept,
-      next: { seq: next.issuedSequence, previous: await engine.readSharedSkillDeliveryBatch(three.batch.token, A, 1) ?? null,
+      next: { issued: issued(next), previous: await engine.readSharedSkillDeliveryBatch(three.batch.token, A, 1) ?? null,
         // The live epoch-2 token: readable under its own installation and epoch only.
         own: (await engine.readSharedSkillDeliveryBatch(next.batch.token, A, 2))?.token === next.batch.token,
         otherInstallation: await engine.readSharedSkillDeliveryBatch(next.batch.token, B, 2) ?? null,
         otherEpoch: await engine.readSharedSkillDeliveryBatch(next.batch.token, A, 1) ?? null },
       refused, afterRefusal,
     };
+    const issuedBatch = (token: string, epoch: number, sequence: number, view: string) => ({ token, epoch, sequence, view_token: view, authority_digest: 'auth', revisions: [],
+      acknowledged_at: null, evidence: null });
+    const readBatch = (token: string, epoch: number, sequence: number, view: string, over: Record<string, unknown> = {}) => ({ ...issuedBatch(token, epoch, sequence, view),
+      installation_id: A, issued_at: 'instant', ...over });
+    const writerA = { installation_id: A, principal_kind: 'local_writer', principal_id: 'writer-a', adapter: 'generic', brain_id: true,
+      joined_at: 'instant', last_seen_at: 'instant', join_window: 'instant', follow_policy: POLICY, active: true, join_count: 1 };
     expect(result).toEqual({
-      one: { created: true, seq: 1, batch: 1, epoch: 1, token: true },
-      again: { created: false, seq: 1, same: true },
-      two: { created: true, seq: 2, batch: 2, view: 'v2' },
-      read: { view: 'v1', auth: 'auth', revisions: [], acked: null, evidence: null, installation: A, issued: true },
+      one: { created: true, issuedSequence: 1, batch: issuedBatch('one', 1, 1, 'v1') },
+      // The same view again reuses the first batch and does not advance the sequence; the reused batch is the stored row, whole.
+      again: { created: false, issuedSequence: 1, batch: readBatch('one', 1, 1, 'v1') },
+      two: { created: true, issuedSequence: 2, batch: issuedBatch('two', 1, 2, 'v2') },
+      read: readBatch('one', 1, 1, 'v1'),
       otherInstallation: null, otherEpoch: null, unknown: null,
-      acked: { at: true, evidence: { stage: 'installed', revisions: [] } },
+      acked: readBatch('two', 1, 2, 'v2', { acknowledged_at: 'instant', evidence: { stage: 'installed', revisions: [] } }),
       // GREATEST keeps the higher acknowledged sequence; the view is the last one written.
-      member: { issued: 2, acknowledged: 2, view: 'v1' },
-      three: 3,
+      member: { ...writerA, epoch: 1, issued_sequence: 2, acknowledged_sequence: 2, desired_view: 'v2', acknowledged_view: 'v1' },
+      three: { created: true, issuedSequence: 3, batch: issuedBatch('three', 1, 3, 'v3') },
       kept: [false, true, true],
-      next: { seq: 1, previous: null, own: true, otherInstallation: null, otherEpoch: null },
+      next: { issued: { created: true, issuedSequence: 1, batch: issuedBatch('next', 2, 1, 'v1') }, previous: null, own: true, otherInstallation: null, otherEpoch: null },
       refused: { code: '23503', retained: true },
-      afterRefusal: { view: 'v1', revisions: [], acked: null, issued: 1, desired: 'v1', acknowledged: 2 },
+      afterRefusal: { batch: readBatch('next', 2, 1, 'v1'), member: { ...writerA, epoch: 1, issued_sequence: 1, acknowledged_sequence: 2, desired_view: 'v1', acknowledged_view: 'v1' } },
     });
     return result;
   });
@@ -364,8 +386,8 @@ describe('engine parity: shared-skill membership', () => {
       visible: visible.map((h: any) => h.name),
       hidden: hidden.map((h: any) => h.name),
       // The whole head rows of both lists, not a projection of one.
-      head: hidden.map((h: any) => wholeRow(h, incarnation)),
-      headsAll: visible.map((h: any) => wholeRow(h, incarnation)),
+      head: hidden.map((h: any) => wholeRow(h, { source_incarnation: incarnation })),
+      headsAll: visible.map((h: any) => wholeRow(h, { source_incarnation: incarnation })),
       filtered: [
         (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'notes' })).map((h: any) => h.name),
         (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'missing' })).map((h: any) => h.name),
@@ -374,7 +396,7 @@ describe('engine parity: shared-skill membership', () => {
         (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceIncarnation: UNKNOWN })).map((h: any) => h.name),
         (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, limit: 1 })).map((h: any) => h.name),
       ],
-      stored: stored && wholeRow(stored as unknown as Record<string, unknown>, incarnation),
+      stored: stored && wholeRow(stored as unknown as Record<string, unknown>, { source_incarnation: incarnation }),
       otherRevision: await engine.readSharedSkillRevision({ ...key, revision: UNKNOWN }) ?? null,
       otherSource: await engine.readSharedSkillRevision({ ...key, sourceId: 'missing' }) ?? null,
       leased: { created: leased.created, revisions: JSON.stringify((await engine.readSharedSkillDeliveryBatch(leased.batch.token, A, 1))?.revisions) === JSON.stringify([item]) },

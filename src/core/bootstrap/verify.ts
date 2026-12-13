@@ -352,9 +352,9 @@ async function removeProbes(
 /**
  * Delete the probe pages' fence facts. Scoped to the EXACT probe page(s) this run wrote (via the v51 fence column
  * source_markdown_slug), NEVER a `fact LIKE %token%` substring match — a user fact that merely mentions the token
- * string must survive verify's cleanup [G13]. In one transaction, each probe page's facts are deleted by one
- * `DELETE ... WHERE source_id AND source_markdown_slug` (deleteFactsForPage), the rows the old
- * `source_markdown_slug IN ($2, $3)` statement deleted; the slug is checked at delete time, so a fact another
+ * string must survive verify's cleanup [G13]. In one transaction, the probe pages' facts are deleted by one
+ * `DELETE ... WHERE source_id AND source_markdown_slug = ANY(...)` (deleteProbePageFacts), the rows the old
+ * raw statement deleted; the slug is checked at delete time, so a fact another
  * session moved off the probe page meanwhile stays. Returns a warning when
  * the engine refuses (the probe facts stay); a pre-migration brain without a facts table returns none (doctor_green
  * names that). `slugs` are the probe pages this run actually removed (a page that was preserved keeps its facts);
@@ -362,9 +362,7 @@ async function removeProbes(
  */
 export async function removeProbeFacts(engine: BrainEngine, sourceId: string, managed: boolean, slugs: readonly string[] = [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]): Promise<string[]> {
   if (slugs.length === 0) return [];
-  const removeFacts = async (tx: BrainEngine) => {
-    for (const slug of slugs) await tx.deleteFactsForPage(slug, sourceId);
-  };
+  const removeFacts = (tx: BrainEngine) => tx.deleteProbePageFacts(sourceId, slugs);
   try {
     if (managed) {
       const attribution = await maintenanceAttribution(engine);

@@ -49,6 +49,7 @@ import { agentProcessMarker } from './interaction.ts';
 import { resolveGbrainBin } from './gbrain-bin.ts';
 import { resolveWritebackConfigFromFile } from './facts/writeback-config.ts';
 import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
+import { lacksRawSql } from './engine-capabilities.ts';
 import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { liveStatusMarkers, type HttpStatusMarker } from './serve-http-status-marker.ts';
 import { initialStatusState, statusFix, statusHeadline, type StatusReason } from '../mcp/status-mode.ts';
@@ -624,6 +625,8 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
 }
 
 async function countWaitingJobs(engine: BrainEngine): Promise<number> {
+  // A store without raw SQL (Rust) answers with its typed queue read: the waiting jobs of every queue, as the SQL below counts them on Postgres.
+  if (lacksRawSql(engine)) return (await engine.listWaitingByQueue()).reduce((n, q) => n + Number(q.depth), 0);
   requireLegacyPart5Sql(engine, 'countWaitingJobs');
   // PGLite facts-absorb jobs belong to the automatic facts drain (its own readiness entry), not a worker.
   const [row] = await engine.executeRaw<{ n: number }>(engine.kind === 'pglite'
@@ -641,6 +644,8 @@ const workerProbe: Prober = {
     if (live.length > 0) return { ...base, state: 'ok', reason: 'worker_running', why: `${live.length} job worker(s) are running.` };
     const waiting = await countWaitingJobs(engine);
     if (waiting === 0) return { ...base, state: 'ok', reason: 'no_pending_jobs', why: 'No job worker is running and no jobs are waiting.' };
+    // No worker can claim a job on a Rust brain yet (the claim reads with raw SQL), so there is no fix to offer.
+    if (engine.kind === 'rust') return { ...base, state: 'missing', reason: 'no_worker', why: `${waiting} job(s) are waiting and no worker is running (a Rust brain cannot run a job worker yet, so they wait).` };
     const pglite = engine.kind === 'pglite';
     return {
       ...base, state: 'missing', reason: 'no_worker',
@@ -706,8 +711,9 @@ const syncProbe: Prober = {
   capability: 'sync',
   async run(engine) {
     const base = { capability: 'sync' as const, tier: 'probed' as const, http_visible: false };
-    const rows = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM sources WHERE NOT archived AND local_path IS NOT NULL AND local_path <> ''`);
-    const n = Number(rows[0]?.n ?? 0);
+    // A store without raw SQL (Rust) counts the same sources through its typed listing (archived sources are left out by default).
+    const n = lacksRawSql(engine) ? (await engine.listAllSources()).filter(s => s.local_path !== null && s.local_path !== '').length
+      : Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM sources WHERE NOT archived AND local_path IS NOT NULL AND local_path <> ''`))[0]?.n ?? 0);
     if (n === 0) return { ...base, state: 'not_applicable', reason: 'no_repo_sources', why: 'No source is bound to a local repository, so `gbrain sync` has nothing to pull; pages arrive through gbrain writes and imports.' };
     return { ...base, state: 'ok', reason: 'git_sources', why: `${n} source(s) are bound to local repositories that \`gbrain sync\` reads.` };
   },
@@ -744,7 +750,6 @@ const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, s
 
 async function runProbes(engine: BrainEngine): Promise<ReadinessEntry[]> {
   if (isEngineDegraded(engine)) return PROBERS.map(p => failedEntry(p.capability, 'engine_unreachable'));
-  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   return (await Promise.all(PROBERS.map(p => bounded(p, engine)))).flat();
 }
 

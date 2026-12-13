@@ -79,6 +79,15 @@ export const FAMILIES: Record<string, readonly string[]> = {
   part7b_74_c1_repair_reads: ['readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt'],
   // part7b-74-c2
   part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
+  // part8-82
+  embedding_catalog_p8_82: ['readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors'],
+  embed_stale_work_p8_82: ['hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete'],
+  keyword_p8_82: ['filterPageIdsByFrontmatter'],
+  doctor_budget_p8_82: ['listBudgetLimitedRows', 'readBudgetHoldAge'],
+  pages_p8_82: ['readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs', 'listPageIdSlugs'],
+  facts_p8_82: ['getFactsByIds', 'findLiveFactsByText'],
+  eval_harness_reads_p8_82: ['hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns'],
+  persistence_pause_p8_82: ['pauseManagedPersistence', 'restoreManagedPersistence', 'withManagedPersistencePaused'],
   // part8-83
   chunks_p8_83: ['listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages'],
   doctor_pages_p8_83: ['probeSlugSources'],
@@ -214,8 +223,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   ontology_writes_direct: ['clearOntologySlots','repointSupersededToKept','deleteRekeyLosers'],
   sibling_reads_direct: ['findExactSlug','readIdentitySiblingCandidates','readSiblingGroupRows'],
   entity_resolver_reads: ['findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates'],
+  entity_anchor_reads: ['listPagesTitledIn'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
   search_telemetry_direct: ['recordSearchTelemetry','readSearchStats'],
+  retrieval_state: ['readMentionIndexStatus','recountMentionIndexStatus','countMentionDueSince','countIndexDuePagesTyped','insertAccessReadLogRows','pruneAccessReadLogRows'],
   retrieval_feedback_direct: ['insertRetrievalEvents','readRetrievalEvent','applyRetrievalRatings'],
   oauth_token_count_direct: ['countOauthAccessTokens'],
   withdrawal_claim_direct: ['readFactWithdrawalClaim'],
@@ -280,9 +291,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
   journal_group_direct: ['cancelWriteRow', 'listWriteRequestRows', 'listWriteRequestsByRequestIds'],
   persistence_upkeep_direct: ['persistenceUpkeepStore'],
   belief_purge_ledger_direct: ['listDerivedStreamSlugs', 'listMissingPreimages', 'redactPurgedBeliefKeys', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys'],
-  fact_purge_writes: ['planFactPurgeIds', 'lockPurgeSource', 'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge'],
+  fact_purge_writes: ['planFactPurgeIds', 'lockPurgeSource', 'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'deleteProbePageFacts', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge'],
   journal_receipt_reads: ['listLocalWriters', 'revokeLocalWriterRow', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries'],
-  sync_hold_checkpoint_store: ['lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readGitHoldRetryRequest', 'readGitHoldReportInputs'],
+  sync_hold_checkpoint_store: ['lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readHeldCoverageRows', 'readSyncConversionRows', 'recordSyncConversion', 'readGitHoldRetryRequest', 'readGitHoldReportInputs'],
   named_sync_statements: ['runSyncStatement'],
   source_topology_store: ['topologyStore'],
   git_durability_store: ['gitDurabilityStore'],
@@ -379,8 +390,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   code_edges: ['addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
     // group D (code traversal cache)
     'getCodeTraversalCache', 'putCodeTraversalCache', 'clearCodeTraversalCache'],
-  eval_capture: ['logEvalCandidate', 'listEvalCandidates', 'deleteEvalCandidatesBefore', 'logEvalCaptureFailure',
+  eval_capture: ['logEvalCandidate', 'listEvalCandidates', 'listEvalCandidateQueries', 'deleteEvalCandidatesBefore', 'logEvalCaptureFailure',
     'listEvalCaptureFailures'],
+  // memory_mutation_reads: what a forget's withdrawal reads before it admits (engine-sql/memory-mutation-reads.ts)
+  memory_mutation_reads: ['readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact'],
   // large_page: the remote put_page large-page guard's stored body size read (engine-sql/large-page.ts)
   large_page: ['readStoredBodyBytes', 'readPageBodySizes'],
   // field_usage: schema detect --fields page samples (engine-sql/field-usage.ts)
@@ -436,7 +449,6 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers','claimNotifierLease','listNotifierHostSourceRows','holdsNotifierLease','releaseNotifierLease'],
   sync_routing_job_admission_direct: ['admitJob'],
   sync_movement_direct: ['listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId'],
-  held_reads_direct: ['readHeldCoverageRows'],
   receipt_sweep_direct: ['listReservationsAfter'],
   managed_sync_backlog_direct: ['listManagedSyncBacklogHeaders'],
   checkout_heads_direct: ['listHostCheckoutBindings'],

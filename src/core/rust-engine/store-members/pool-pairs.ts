@@ -8,13 +8,20 @@ import {escapeLikePattern} from '../../cjk.ts';
 import {SCOPED_SLOT_BASES} from '../../facts/slots.ts';
 import {UNSLOTTED_TRANSITION_STEMS,unslottedTransitionBounds} from '../../engine-sql/facts-recall.ts';
 import {privateProvenanceFilterUnderPolicy} from '../../search/private-visibility.ts';
+import {factVisibilitySql} from '../../access/member-facts.ts';
 import {refuseUnmodelledLineage,storePrivacyPolicy} from './private-provenance.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
 type Row=Record<string,unknown>;
 async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
   // A world-only pool is widened per row for the caller's member page and private-facts grant, as the fact lists are.
-  if(scope.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const widen=undefined;
+  if (scope.worldOnly) {
+    if (member !== 'listSlotRows') refuseMember(member, 'world-only policy not yet ported in this slice');
+    if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
+      refuseMember(member, 'visibility widened by member pages or grants');
+    }
+  }
+  const widen=undefined;
   const grep = filters?.grep?.trim();
   const excludePrivate = await storePrivacyPolicy(brain, member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
   return {
@@ -35,9 +42,11 @@ async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope,
 export const readFactsEmbeddingColumn: Member<'readFactsEmbeddingColumn'> = async brain =>
   storeCall({ member: 'readFactsEmbeddingColumn' }, () => brain.readFactsEmbeddingColumn());
 
-export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {
+export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit, filters, history) => {
   const member = 'listPoolUnbackedKeys';
-  const pool = await poolArgs(brain, member, scope, undefined);
+  // A history read also counts keys held only by ended facts, under the withdrawal ledger policy the store has not ported.
+  if (history === true && !filters?.includeExpired) refuseMember(member, 'the history read of ended facts under the withdrawal ledger policy not yet ported');
+  const pool = await poolArgs(brain, member, scope, filters);
   await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   return storeCall({ member }, () => brain.listPoolUnbackedKeys({ pool, keys: [...keys], limit }));
 };

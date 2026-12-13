@@ -24,6 +24,12 @@ import { PART886_MEMBERS } from './members/part8-86.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
+  readMentionIndexStatus: 'pages',
+  recountMentionIndexStatus: 'pages',
+  countMentionDueSince: 'pages',
+  countIndexDuePagesTyped: 'pages',
+  insertAccessReadLogRows: 'telemetry',
+  pruneAccessReadLogRows: 'telemetry',
   // implemented
   kind: 'implemented',
   capabilities: 'implemented',
@@ -72,9 +78,9 @@ export const RUST_ENGINE_MEMBERS = {
   replaceDerivedAliases: 'pages',
   getPageSealState: 'pages',
   refreshPageOrigin: 'pages',
-  // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
+  // The large-page guard's reads (store-members/large-page.ts).
   readStoredBodyBytes: 'pages',
-  readPageBodySizes: 'raw_sql',
+  readPageBodySizes: 'pages',
   getPage: 'pages',
   readPageSnapshot: 'pages',
   readPageSnapshotsBatch: 'pages',

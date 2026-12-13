@@ -31,7 +31,8 @@ import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
-import { isTerminal, type WriteRequest } from './model.ts';
+import { isTerminal, type Principal, type WriteRequest } from './model.ts';
+import type { BrainEngine } from '../engine.ts';
 import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
@@ -124,11 +125,21 @@ function markerOf(row: WriteRequest): BatchMarker | null {
   return marker && typeof marker.index === 'number' && typeof marker.size === 'number' ? marker as BatchMarker : null;
 }
 
-async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
-  const principal = await requestPrincipalForContext(ctx);
+/** The journal rows `principal` wrote under `ids`, through the typed read: the readBatch statement's rows on any engine. */
+export async function typedBatchRequestRows(engine: Pick<BrainEngine, 'listWriteRequestsByRequestIds'>, principal: Principal, ids: readonly string[]): Promise<WriteRequest[]> {
+  const rows = await engine.listWriteRequestsByRequestIds(ids);
+  return rows.filter(row => row.principal_kind === principal.kind && row.principal_id === principal.id);
+}
+
+/** `principal`'s rows of batch `batchId`, in index order. An engine without raw SQL (Rust) reads them through the typed member. */
+export async function readBatchRows(engine: BrainEngine, principal: Principal, batchId: string): Promise<WriteRequest[]> {
   const ids = pageBatchChildRequestIds(batchId, PAGE_BATCH_MAX_PAGES);
-  const rows = await ctx.engine.readWriteRequestsByRequestIds(principal.kind, principal.id, ids);
+  const rows = await engine.readWriteRequestsByRequestIds(principal.kind, principal.id, ids);
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
+}
+
+async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
+  return readBatchRows(ctx.engine, await requestPrincipalForContext(ctx), batchId);
 }
 
 function pageEntry(result: PageResult): Record<string, unknown> {

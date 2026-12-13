@@ -15,6 +15,7 @@ import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseT
 import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
+import { hasCapability } from './engine-capabilities.ts';
 import { firstMaterializedMarkerIndex } from './timeline-marker.ts';
 import { BodyReadStopped, bodyBlocks, detachedValue, retainedGenerationBlocks } from './page-body/segment-blocks.ts';
 
@@ -372,7 +373,8 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * row locked and only while the page is still at that revision; a page that moved deletes nothing and returns no rows.
  */
 export async function retractRemovedTimelineEntries(
-  engine: Pick<BrainEngine, 'executeRaw' | 'listStoredTimelineRows' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedVersionBodyBytes'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'listStoredTimelineRows' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedVersionBodyBytes'
+    | 'getVersions' | 'getPage' | 'readPageVersion' | 'readPageTierRef' | 'removeTimelineRows'>,
   slug: string,
   sourceId: string,
   current: string | TimelineTextKeys,
@@ -388,6 +390,30 @@ export async function retractRemovedTimelineEntries(
     if (opts.versions) opts.versions.done = true;
     return [];
   }
+  // PGLite and Postgres send the hand-written statements below unchanged (test/timeline-retract-sql-pin.test.ts). A brain
+  // with no raw SQL (the Rust store) reads the same facts through typed members: the version list without bodies
+  // (getVersions), one inline body per read (readPageVersion, its md5 digests taken here), the page (getPage) and its
+  // tier (readPageTierRef); it deletes each orphan only while it still matches the row read (removeTimelineRows).
+  const typed = !hasCapability(engine as BrainEngine, 'raw_sql');
+  let typedPage: Promise<{ id: number } | null> | undefined;
+  const pageOf = () => typedPage ??= engine.getPage(slug, { sourceId, includeDeleted: true }).then(p => (p ? { id: Number(p.id) } : null));
+  const md5 = (text: string) => createHash('md5').update(text, 'utf8').digest('hex');
+  const listVersions = async () => (typed
+    ? (await engine.getVersions(slug, { sourceId, includeBody: false })).map(v => ({ id: Number(v.id), body_storage: v.body_storage ?? 'inline',
+      page_id: Number(v.page_id), generation: v.body_generation ?? null, content_hash: v.content_hash ?? null })).sort((a, b) => b.id - a.id)
+    : await engine.executeRaw<{ id: number; body_storage: string; page_id: number; generation: number | null; content_hash: string | null }>(
+      `SELECT v.id, v.body_storage, v.page_id, v.body_generation AS generation, v.content_hash FROM page_versions v JOIN pages p ON p.id = v.page_id
+        WHERE p.source_id = $1 AND p.slug = $2 ORDER BY v.id DESC`, [sourceId, slug]));
+  const readInlineBody = async (version: { id: number; page_id: number }) => {
+    if (!typed) {
+      const [body] = await engine.executeRaw<{ compiled_truth: string; timeline: string | null; head: string; tail: string }>(
+        `SELECT compiled_truth, timeline, md5(compiled_truth) AS head, md5(coalesce(timeline, '')) AS tail FROM page_versions WHERE id = $1`, [version.id]);
+      return body;
+    }
+    const row = await engine.readPageVersion(Number(version.id), Number(version.page_id));
+    if (!row || row.compiled_truth == null) return undefined;
+    return { compiled_truth: row.compiled_truth, timeline: row.timeline ?? null, head: md5(row.compiled_truth), tail: md5(row.timeline ?? '') };
+  };
   // The page's stored versions, one body per statement (never every body in one result), newest first; identical
   // bodies are parsed once and `stop` is asked before each body read.
   const readVersions = async (wanted: ReadonlySet<string>, seen: Set<string>): Promise<VersionTimelineScan> => {
@@ -401,16 +427,13 @@ export async function retractRemovedTimelineEntries(
       }
       return { produced: [...found.produced], superseded: [...found.superseded] };
     };
-    const versions = await engine.executeRaw<{ id: number; body_storage: string; page_id: number; generation: number | null; content_hash: string | null }>(
-      `SELECT v.id, v.body_storage, v.page_id, v.body_generation AS generation, v.content_hash FROM page_versions v JOIN pages p ON p.id = v.page_id
-        WHERE p.source_id = $1 AND p.slug = $2 ORDER BY v.id DESC`, [sourceId, slug]);
+    const versions = await listVersions();
     for (const version of versions) {
       let witness: VersionWitness;
       let found: { produced: string[]; superseded: string[] };
       if (version.body_storage !== 'segmented') {
         if (opts.stop?.()) throw new BodyReadStopped(slug);
-        const [body] = await engine.executeRaw<{ compiled_truth: string; timeline: string | null; head: string; tail: string }>(
-          `SELECT compiled_truth, timeline, md5(compiled_truth) AS head, md5(coalesce(timeline, '')) AS tail FROM page_versions WHERE id = $1`, [version.id]);
+        const body = await readInlineBody(version);
         if (!body) continue;
         witness = { id: Number(version.id), storage: 'inline', digests: [body.head, body.tail] };
         const cached = `inline:${body.head}:${body.tail}`;
@@ -435,7 +458,16 @@ export async function retractRemovedTimelineEntries(
     return read;
   };
   // Inside a later transaction: the witness version is still this page's, with the body it was read with (no body is returned).
-  const stillHolds = async (witness: VersionWitness) => (witness.storage === 'inline'
+  const stillHoldsTyped = async (witness: VersionWitness) => {
+    const page = await pageOf();
+    const row = page ? await engine.readPageVersion(witness.id, page.id) : null;
+    if (!row) return false;
+    return witness.storage === 'inline'
+      ? String(row.body_storage ?? 'inline') === 'inline' && row.compiled_truth != null
+        && md5(row.compiled_truth) === witness.digests[0] && md5(row.timeline ?? '') === witness.digests[1]
+      : row.body_storage === 'segmented' && Number(row.body_generation) === witness.generation && (row.content_hash ?? null) === witness.hash;
+  };
+  const stillHolds = async (witness: VersionWitness) => typed ? stillHoldsTyped(witness) : (witness.storage === 'inline'
     ? await engine.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = $1 AND p.source_id = $2 AND p.slug = $3
         AND v.body_storage = 'inline' AND md5(v.compiled_truth) = $4 AND md5(coalesce(v.timeline, '')) = $5`, [witness.id, sourceId, slug, ...witness.digests])
     : await engine.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = $1 AND p.source_id = $2 AND p.slug = $3
@@ -466,23 +498,39 @@ export async function retractRemovedTimelineEntries(
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
   const [{ contestHeldRows, heldRows }, { derivedWriteTrust }, { storedTrustTier }] = await Promise.all([
     import('./trust/fence-guard.ts'), import('./trust/taint.ts'), import('./trust/tier.ts')]);
-  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const readPage = async (): Promise<{ id: number; trust_tier: string | null } | undefined> => {
+    if (!typed) return (await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]))[0];
+    const ref = await pageOf();
+    const tier = ref ? await engine.readPageTierRef(ref.id) : null;
+    return ref && tier ? { id: ref.id, trust_tier: tier.trust_tier } : undefined;
+  };
+  const page = await readPage();
   const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
-  const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true });
+  const held = await heldRows(engine as BrainEngine, 'timeline_entries', page ? Number(page.id) : null, found.map(row => Number(row.id)), { writer, pending: true });
   const orphans = found.filter(row => !held.has(Number(row.id)));
   if (opts.dryRun) return orphans;
   await contestHeldRows(engine as BrainEngine, { sourceId, slug, table: 'timeline_entries', proposer: 'timeline_reconcile', writer,
     rows: [...held].map(([id, tier]) => ({ id, tier, change: 'removed' as const })) });
   if (!orphans.length) return orphans;
-  const remove = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw(
+  const details = new Map(extra.map(row => [Number(row.id), row.detail ?? '']));
+  const remove = (db: Pick<BrainEngine, 'executeRaw' | 'removeTimelineRows'>) => (typed
+    ? db.removeTimelineRows(page!.id, orphans.map(row => ({ id: Number(row.id), date: row.date, source: row.source, summary: row.summary,
+      detail: details.get(Number(row.id)) ?? '', removed: true })))
+    : db.executeRaw(
     `DELETE FROM timeline_entries WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)::int)`,
-    [JSON.stringify(orphans.map(row => row.id))]);
+    [JSON.stringify(orphans.map(row => row.id))]));
   if (opts.expectedRevision === undefined) {
     await remove(engine);
     return orphans;
   }
   const expected = opts.expectedRevision;
   return (engine as BrainEngine).transaction(async tx => {
+    if (typed) {
+      // The store runs one writer at a time, so the page cannot move between this check and the delete.
+      if (!(await tx.filterPagesAtRevision([{ source_id: sourceId, slug, revision: expected }])).length) return [];
+      await remove(tx);
+      return orphans;
+    }
     const [current] = await tx.executeRaw<{ revision: string }>(
       'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [sourceId, slug]);
     if (current?.revision !== expected) return [];

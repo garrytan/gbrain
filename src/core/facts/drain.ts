@@ -444,6 +444,9 @@ export interface FactsDrainStatus {
 /** The one status read for doctor `facts_drain` and the MCP readiness entry `facts_drain`. */
 export async function readFactsDrainStatus(engine: BrainEngine, now = Date.now()): Promise<FactsDrainStatus> {
   const empty: FactsDrainBacklog = { waiting: 0, delayed: 0, active: 0 };
+  if (engine.kind === 'rust') {
+    return { health: 'not_applicable', message: 'Rust brains do not run the automatic facts drain yet; facts wait until the drain runs on Rust.', settings: null, backlog: empty, last_run: null, daily_spent_usd: 0 };
+  }
   if (engine.kind !== 'pglite') {
     return { health: 'not_applicable', message: 'Postgres brains run facts-absorb jobs on the job worker (gbrain jobs supervisor), not the automatic drain.', settings: null, backlog: empty, last_run: null, daily_spent_usd: 0 };
   }

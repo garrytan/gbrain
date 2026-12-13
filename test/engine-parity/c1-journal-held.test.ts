@@ -19,7 +19,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { HELD_COVERAGE_SQL, type HeldCoverageRow } from '../../src/core/engine-sql/sync-hold-reads.ts';
+import { readHeldCoverageRows, type HeldCoverageRow } from '../../src/core/engine-sql/sync-hold-store.ts';
 import { readHeldCoverage } from '../../src/core/persistence/held-reads.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
@@ -83,8 +83,10 @@ describe('engine parity: C1 journal held-file coverage', () => {
 });
 
 // The coverage read moved behind the engine member; its text must stay the statement readHeldCoverage ran.
-test('the held coverage read is the statement readHeldCoverage ran', () => {
-  expect(HELD_COVERAGE_SQL).toBe(`SELECT s.id AS source_id,
+test('the held coverage read is the statement readHeldCoverage ran', async () => {
+  let sql = "";
+  await readHeldCoverageRows({ executeRaw: async (text: string) => { sql = text; return []; } } as never, null);
+  expect(sql).toBe(`SELECT s.id AS source_id,
         COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
         COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
         COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,

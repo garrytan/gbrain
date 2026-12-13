@@ -12,6 +12,9 @@ import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { redactGitEffectReasons, stripPageGitNotes } from '../src/core/facts/purge-reasons.ts';
 import { classifyPurgedPageFacts, expireBatch } from '../src/core/repair/purged-page-facts.ts';
 import { clearBatch } from '../src/core/repair/purged-change-reasons.ts';
+import { listWithdrawalSlugs } from '../src/core/engine-sql/facts-purge.ts';
+import { listPurgedPageFactCandidates } from '../src/core/engine-sql/part7b-7375-p.ts';
+import { lockSourceRow } from '../src/core/engine-sql/sources.ts';
 /**
  * Caller-output capture for the Exact-21 7.1 reconcile trio: the callers in
  * facts/reconcile-watermark.ts must reach the typed member with the exact
@@ -166,20 +169,24 @@ test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argum
   const typed: unknown[][] = [];
   const row = { visibility: 'world', fact: 'the claim', fact_hash: 'fh', subject: 'people/alice', expired: false };
   const engine = {
-    transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
-      readTransactionSettings: async () => ['', '', '', '', ''],
-      applyTransactionSettings: async () => {},
-      executeRaw: async (text: string) => {
+    transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+      const executeRaw = async (text: string) => {
         if (!silence(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
         if (text.includes('AS fact_hash')) return [row];
         if (text.includes('FOR UPDATE')) return [row];
         if (text.includes('FROM fact_withdrawals')) return [{ '?column?': 1 }];
         return [];
-      },
-      // The slug read of the facts this withdrawal expires is the typed member listWithdrawalSlugs now; master ran it as the raw DISTINCT COALESCE read this fake answered with no rows.
-      listWithdrawalSlugs: async () => [],
-      expireFactsByWithdrawal: async (...args: unknown[]) => { typed.push(args); return []; },
-    }),
+      };
+      return fn({
+        readTransactionSettings: async () => ['', '', '', '', ''],
+        applyTransactionSettings: async () => {},
+        executeRaw,
+        // The withdrawal stream read is a member now; it runs its engine-sql statement over this executeRaw.
+        listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) =>
+          listWithdrawalSlugs(executeRaw as never, sourceId, visibility, factHash, subject),
+        expireFactsByWithdrawal: async (...args: unknown[]) => { typed.push(args); return []; },
+      });
+    },
   } as never;
   await recordFactWithdrawal(engine, 1, 'src', false, { publication: { withdrawnAt: '2026-01-01T00:00:00.000Z', expectedSlugs: [] }, semanticReview: false });
   expect(typed).toEqual([['src', 'world', 'the claim', 'people/alice']]);
@@ -208,13 +215,14 @@ test('redactGitEffectReasons and stripPageGitNotes reach setPurgeEffectData with
 test('expireBatch reaches lockApprovedFacts then expireApprovedFacts with the master argument vectors', async () => {
   const lock: unknown[][] = [];
   const expire: unknown[][] = [];
+  // classifyPurgedPageFacts' candidate read: one evidenced row (a recorded page purge, no exclusions).
+  const executeRaw = async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }];
   const tx = {
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
-    // classifyPurgedPageFacts' candidate read: one evidenced row (a recorded page purge, no exclusions).
-    executeRaw: async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }],
-    // The candidate read is the typed member listPurgedPageFactCandidates now; master ran it as a raw statement this fake answered with the same row.
-    listPurgedPageFactCandidates: async () => [{ id: 5, source_id: 'src', slug: 'notes/a', fact: 'x', context: null, entity_slug: 'e', visibility: 'world', source: 's', withdrawn: false, superseded: false, referenced: false, open_loop: false, purged: true }],
+    executeRaw,
+    // That candidate read is a member now; it runs its engine-sql statement over this executeRaw.
+    listPurgedPageFactCandidates: (sourceIds: string[], ids: number[] | null) => listPurgedPageFactCandidates(executeRaw as never, sourceIds, ids),
     lockApprovedFacts: async (...args: unknown[]) => { lock.push(args); },
     expireApprovedFacts: async (...args: unknown[]) => { expire.push(args); return [5]; },
   } as never;
@@ -232,7 +240,8 @@ test('clearBatch reaches replaceVersionChangeReasons with the master argument ve
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
     executeRaw: async () => [],
-    lockSourceRow: async () => {}, // the source lock is the typed member now (master ran SELECT ... FOR UPDATE through executeRaw)
+    // The source row lock is a member now; it runs its engine-sql statement over this executeRaw.
+    lockSourceRow(sourceId: string) { return lockSourceRow(this as never, sourceId); },
     replaceVersionChangeReasons: async (...args: unknown[]) => { typed.push(args); return [9]; },
   } as never;
   const result = await clearBatch(tx, batch, [{ id: 9, text: 'leak' }]);

@@ -279,6 +279,10 @@
       },
       {
         "category": "ops",
+        "name": "engine_db_checks"
+      },
+      {
+        "category": "ops",
         "name": "pgbouncer_prepare"
       },
       {

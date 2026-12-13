@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { upsertExtractRollupDay as rollupDaySql } from '../src/core/engine-sql/extract-bookkeeping.ts';
+import { listOwnedContentRows } from '../src/core/engine-sql/doctor-sources.ts';
 import { checkSyncFreshness, computeExtractHealthCheck } from '../src/commands/doctor/checks/extraction-sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readRecordedHaltReasons7d, upsertExtractRollup } from '../src/core/extract/rollup-writer.ts';
@@ -101,13 +102,19 @@ test('isMissingSchemaObject needs the named object and the matching SQLSTATE', (
 
 test('sync freshness surfaces real errors from the owned-content probe instead of skipping it', async () => {
   await real.executeRaw(`INSERT INTO sources (id, name, local_path, last_sync_at) VALUES ('w17-fresh', 'w17-fresh', '/tmp/w17-fresh', now())`);
+  // The owned-content read is an engine member now; it runs its engine-sql statement over the failing executeRaw, as
+  // master's inline SQL did.
   const failing = (error: Error) => new Proxy(real, {
     get(target, prop, receiver) {
-      if (prop !== 'executeRaw') return Reflect.get(target, prop, receiver);
-      return async (sql: string, params?: unknown[]) => {
+      const executeRaw = async (sql: string, params?: unknown[]) => {
         if (sql.includes('persistence_source_bindings')) throw error;
         return target.executeRaw(sql, params as never);
       };
+      if (prop === 'listOwnedContentRows') {
+        return (sourceIds: readonly string[] | null, inherits: boolean) => listOwnedContentRows(executeRaw as never, sourceIds, inherits);
+      }
+      if (prop !== 'executeRaw') return Reflect.get(target, prop, receiver);
+      return executeRaw;
     },
   }) as BrainEngine;
   const denied = Object.assign(new Error('role "gbrain_reader" does not exist'), { code: '42704' });

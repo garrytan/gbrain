@@ -22,14 +22,23 @@ import { GRANT_MIRROR_WINDOW_ENDS, grantFromTokenRow, type LegacyGrantAxis } fro
 import type { Check } from '../../doctor.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#legacy-token-grants';
 const NULL_SCOPE_DOCS = 'docs/mcp/ADMIN.md#tokens-without-scopes';
 
 async function runLegacyTokenGrants(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const rows = await connectedEngine(ctx).executeRaw<Record<string, unknown>>(
-    'SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await connectedEngine(ctx).executeRaw<Record<string, unknown>>(
+      'SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
+  } catch (error) { // capability-refusal-ok: Doctor reports a typed unknown warning instead of empty state.
+    const warning = doctorCapabilityWarning('legacy_token_grant_shape', error);
+    if (!warning) throw error;
+    return ['legacy_token_grant_shape', 'legacy_token_grant_drift', 'legacy_token_null_scope']
+      .map(name => doctorCapabilityWarning(name)!);
+  }
   const legacy: Array<{ name: string; id: string; malformed: boolean }> = [];
   const drift: Array<{ name: string; id: string; axes: LegacyGrantAxis[] }> = [];
   const nullScope: Array<{ name: string; id: string; argv: string[] }> = [];

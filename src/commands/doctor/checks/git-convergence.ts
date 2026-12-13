@@ -50,6 +50,9 @@ import { readCredentialRefusal } from '../../../core/git/commit-push.ts';
 import { CREDENTIAL_HELPER_KEYS_WHY, credentialHelperKeysArgv, describeHelpers, type CredentialRefusalState } from '../../../core/git/push-credential.ts';
 import { OperationError } from '../../../core/ops/contract.ts';
 import { FORBIDDEN_SKILL_FILE_RE, isAllowedSharedSkillFilePath, skillName, skillPath } from '../../../core/shared-skills/manifest.ts';
+import { lacksRawSql } from '../../../core/engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 export const GIT_CONVERGENCE_WARN_MS = 6 * 3_600_000;
 export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
@@ -219,7 +222,7 @@ async function unwatchedDurableRoots(engine: BrainEngine): Promise<Map<string, s
      FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id
      WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND NOT EXISTS (
        SELECT 1 FROM persistence_effects e WHERE e.worktree_id=h.worktree_id AND e.kind='git' AND e.state IN ('queued','running','failed') AND NOT (e.data ? 'settled'))`,
-    [hostId]).catch(() => []);
+    [hostId]).catch(error => { rethrowCapabilityRefusal(error); return []; });
   const roots = new Map<string, string[]>();
   for (const binding of bindings) {
     const durable = await gitDurabilityPolicy(binding, binding.local_path).then(policy => policy.durable, () => false);
@@ -248,11 +251,14 @@ function publishableRemote(top: string, branch: string | null): boolean {
  */
 async function markReadOnlyMirrors(engine: BrainEngine, reports: RootReport[], now: number): Promise<void> {
   const sources = new Map((await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>('SELECT id, local_path, config FROM sources')
-    .catch(() => [])).map(row => [row.id, row]));
+    .catch(error => { rethrowCapabilityRefusal(error); return []; })).map(row => [row.id, row]));
   for (const report of reports) {
     const rows = report.source_ids.map(id => sources.get(id));
     if (!rows.length || rows.some(row => !row)) continue;
-    const readOnly = (await Promise.all(report.source_ids.map(id => sourceMirrorReadOnly(engine, id).catch(() => false)))).every(Boolean);
+    const readOnly = (await Promise.all(report.source_ids.map(id => sourceMirrorReadOnly(engine, id).catch(error => {
+      rethrowCapabilityRefusal(error);
+      return false;
+    })))).every(Boolean);
     if (readOnly) report.mirror_read_only = true;
     if (!report.ahead || !rows.every(row => isSyncDisabledConfig(row!.config)) || (!readOnly && publishableRemote(report.root, report.branch))) continue;
     const policyPaths = new Set(rows.flatMap(row => {
@@ -313,14 +319,16 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
 
 /** Every non-archived filesystem source root plus `sync.repo_path`, with the source ids that name each root. */
 export async function sourceRoots(engine: BrainEngine): Promise<Map<string, string[]>> {
-  const sources = await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
-    'SELECT id, local_path, config FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL ORDER BY id');
+  const sources = lacksRawSql(engine)
+    ? await engine.readDoctorSources('roots_live_ordered')
+    : await engine.executeRaw<{ id: string; local_path: string | null; config: unknown }>(
+      'SELECT id, local_path, config FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL ORDER BY id');
   const roots = new Map<string, string[]>();
   for (const source of sources) {
     if (!source.local_path || isConnectorSourceKind(parseSourceConfig(source.config).kind)) continue;
     roots.set(source.local_path, [...(roots.get(source.local_path) ?? []), source.id]);
   }
-  const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
+  const repoPath = await engine.getConfig('sync.repo_path').catch(error => { rethrowCapabilityRefusal(error); return null; });
   if (repoPath && !roots.has(repoPath)) roots.set(repoPath, []);
   return roots;
 }
@@ -511,11 +519,21 @@ async function runGitConvergence(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const engine = connectedEngine(ctx);
   ctx.progress.heartbeat('git_convergence');
-  const check = await gitConvergenceCheck(engine);
-  if (check) checks.push(check);
+  try {
+    const check = await gitConvergenceCheck(engine);
+    if (check) checks.push(check);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('git_convergence', error);
+    if (warning) checks.push(warning); else throw error;
+  }
   ctx.progress.heartbeat('tracked_ownership_marker');
-  const markers = await trackedOwnershipMarkerCheck(engine);
-  if (markers) checks.push(markers);
+  try {
+    const markers = await trackedOwnershipMarkerCheck(engine);
+    if (markers) checks.push(markers);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('tracked_ownership_marker', error);
+    if (warning) checks.push(warning); else throw error;
+  }
   return checks;
 }
 

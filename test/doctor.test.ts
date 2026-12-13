@@ -825,7 +825,15 @@ describe('v0.32.4 — sync_freshness check', () => {
   // Stub engine: only checkSyncFreshness's executeRaw matters. Per-case rows
   // shape is `{id, name, local_path, last_sync_at}`.
   function makeStubEngine(rows: any[], managed = false): any {
-    return { executeRaw: async (sql: string) => (sql.includes('FROM persistence_brain') ? [{ enabled: managed }] : sql.includes('shared_skill_packs') ? [] : rows) };
+    // The sources roster and the owned-content read are engine members now and get the rows executeRaw's catch-all fed
+    // them; the newest sync job is a member too, and the catch-all's source row carried no job, so it reads as none.
+    // The managed-brain and catalog-pack probes still go through executeRaw.
+    return {
+      executeRaw: async (sql: string) => (sql.includes('FROM persistence_brain') ? [{ enabled: managed }] : sql.includes('shared_skill_packs') ? [] : rows),
+      readDoctorSources: async () => rows,
+      listOwnedContentRows: async () => rows,
+      readLastSyncJob: async () => null,
+    };
   }
 
   function agoMs(ms: number): Date {
@@ -945,6 +953,7 @@ describe('v0.32.4 — sync_freshness check', () => {
     const { checkSyncFreshness } = await import('../src/commands/doctor.ts');
     const engine: any = {
       executeRaw: async () => { throw new Error('connection refused'); },
+      readDoctorSources: async () => { throw new Error('connection refused'); },
     };
     const result = await checkSyncFreshness(engine);
     expect(result.status).toBe('warn');
@@ -994,7 +1003,13 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
   // Reuse the stub-engine pattern from v0.32.4 describe above. Row shape now
   // includes last_commit + chunker_version (extended SELECT in v0.41.27.0).
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    // Same members as the v0.32.4 stub above; the catalog-pack probe still goes through executeRaw.
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      readDoctorSources: async () => rows,
+      listOwnedContentRows: async () => rows,
+      readLastSyncJob: async () => null,
+    };
   }
   function agoMs(ms: number): Date {
     return new Date(Date.now() - ms);
@@ -1265,7 +1280,13 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
 // ============================================================================
 describe('v0.41.32.0 — commit-relative staleness', () => {
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    // Same members as the v0.32.4 stub above; the catalog-pack probe still goes through executeRaw.
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      readDoctorSources: async () => rows,
+      listOwnedContentRows: async () => rows,
+      readLastSyncJob: async () => null,
+    };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }
   let currentChunkerVersion: string;
@@ -1935,7 +1956,13 @@ describe('BUG 4 — in-progress sync via live lock, not stale freshness', () => 
 // ============================================================================
 describe('sync_freshness — clone-unavailable content-lag fallback', () => {
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    // Same members as the v0.32.4 stub above; the catalog-pack probe still goes through executeRaw.
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      readDoctorSources: async () => rows,
+      listOwnedContentRows: async () => rows,
+      readLastSyncJob: async () => null,
+    };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }
   const HOURS = 60 * 60 * 1000;

@@ -917,6 +917,13 @@ export async function deletePurgedFacts(raw: EngineRawRead, factIds: number[], s
   return (await raw(`DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id`, [factIds, sourceId])).length;
 }
 
+/** bootstrap verify's cleanup: Deletes every fact row on these probe pages of the source, the rows on each slug at
+ * delete time (no row is left out by its `source` or expiry). Writes facts; run it in the cleanup's transaction. */
+export async function deleteProbePageFacts(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<void> {
+  if (slugs.length === 0) return;
+  await raw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = ANY($2::text[])`, [sourceId, [...slugs]]);
+}
+
 /** submitPurgeFactMutation: Deletes the chunks of these pages and voids the text projection that certified them; how many pages had chunks deleted. Writes content_chunks and pages; run it in the purge transaction. */
 export async function deletePurgedChunks(raw: EngineRawRead, pageIds: number[]): Promise<number> {
   return (await raw(`WITH gone AS (DELETE FROM content_chunks WHERE page_id=ANY($1::integer[]) RETURNING page_id),

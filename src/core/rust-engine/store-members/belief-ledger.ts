@@ -13,3 +13,7 @@ export const readBeliefTombstones: Member<'readBeliefTombstones'> = async (brain
     () => brain.readBeliefTombstones({ sourceId, factFps: [...factFps], takeFps: [...takeFps] })) as TombstoneAnswer;
   return answer.fps;
 };
+
+/** The sources with a belief event about `subjectKey` in their current incarnation, by id (the store's belief history). */
+export const listCoveredSources: Member<'listCoveredSources'> = (brain, subjectKey) =>
+  storeCall({ member: 'listCoveredSources' }, () => brain.listCoveredSources(subjectKey));

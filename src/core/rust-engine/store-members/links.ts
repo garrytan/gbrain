@@ -1,9 +1,9 @@
 /** Link members (BrainEngine addLink, addLinksBatch, removeLink, getLinks, getBacklinks). */
 import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import type { LinkBatchInput } from '../../engine.ts';
-import { annotateTemporalRow, type LinkReadScope } from '../../link-validity.ts';
+import { annotateTemporalRow, type LinkReadPage, type LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
-import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -39,6 +39,9 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
     return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources, refresh }));
   };
 
+/** The fields of EdgeTemporalOpts (link-validity.ts) the store reads. */
+const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];
+
 /**
  * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies
  * to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f` and `t`,
@@ -46,17 +49,39 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  * store's refuses (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never
  * read by the link SQL, so they change nothing here either. A temporal read returns each row's relationship columns
  * (`temporalLinkJoinSql` under the read's page policy), annotated here as `finishTemporal` of engine-sql/links.ts does.
- * The keyset page still refuses.
+ * The keyset page (LinkReadPage, link-validity.ts) goes to the store, which applies `linkPageSql`'s bounds, link type,
+ * referrer type, relationship keep, context cut, LIMIT and count (gbrain-store links/link_read.rs `LinkPage`). The
+ * relationship policy's own `excludePrivate` is dropped: the SQL replaces it with the read's `excludePrivate`, and so
+ * does the store. A page field outside LinkReadPage refuses, and so does a temporal option or a relationship policy
+ * with a field outside EdgeTemporalOpts.
  */
 async function linkScope(brain: StoreBrain, member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Promise<Record<string, unknown>> {
-  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
+  if (opts?.temporal && Object.entries(opts.temporal).some(([k, v]) => v !== undefined && !TEMPORAL_FIELDS.includes(k))) refuseMember(member, 'option temporal');
+  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal', 'page'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
   const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
-  return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
+  return { ...scope, ...(opts?.page ? { page: storeLinkPage(member, opts.page) } : {}), ...(excludePrivate ? { excludePrivate } : {}) };
 }
 
-/** `finishTemporal` of engine-sql/links.ts: a temporal read annotates each row with its relationship status at `asOf`. */
+/** The fields of LinkReadPage (link-validity.ts) the store reads. */
+const PAGE_FIELDS: readonly string[] = ['afterId', 'throughId', 'limit', 'linkType', 'fromType', 'relationship', 'contextChars', 'count'];
+
+/** The keyset page as the store reads it: a field it does not model refuses; the relationship policy loses `excludePrivate`. */
+function storeLinkPage(member: 'getLinks' | 'getBacklinks', page: LinkReadPage): Record<string, unknown> {
+  const set = Object.entries(page).filter(([, v]) => v !== undefined);
+  if (set.some(([k]) => !PAGE_FIELDS.includes(k))) refuseMember(member, 'option page');
+  const rel = page.relationship;
+  if (!rel) return Object.fromEntries(set);
+  if (Object.entries(rel.policy).some(([k, v]) => v !== undefined && !TEMPORAL_FIELDS.includes(k))) refuseMember(member, 'option page');
+  const { excludePrivate: _replaced, ...policy } = rel.policy;
+  return { ...Object.fromEntries(set), relationship: { policy, keep: rel.keep } };
+}
+
+/**
+ * `finishTemporal` of engine-sql/links.ts: a temporal read annotates each row with its relationship status at `asOf`.
+ * A counting page's one `link_total` row is returned as it is.
+ */
 function finishTemporal(rows: Link[], opts: LinkReadScope | undefined): Link[] {
-  const t = opts?.temporal;
+  const t = opts?.page?.count ? undefined : opts?.temporal;
   return t ? rows.map(row => annotateTemporalRow(row, t.asOf)) : rows;
 }
 

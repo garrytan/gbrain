@@ -1174,8 +1174,8 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
       const calls: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
         ['executeRaw', e => e.executeRaw('SELECT 1')],
         // transaction is served in process now; a client refuses it with the owner-socket refusal (tested elsewhere).
-        // A member the Rust store does not serve (raw_sql until it does): readPageBodySizes.
-        ['readPageBodySizes', e => e.readPageBodySizes(1)],
+        // A member the Rust store does not serve (raw_sql on the merge and part8 pins): readHealthMemoClock.
+        ['readHealthMemoClock', e => e.readHealthMemoClock()],
       ];
       for (const [member, call] of calls) {
         expect(member in STORE_MEMBERS).toBe(false);

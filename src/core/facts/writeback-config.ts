@@ -212,7 +212,7 @@ export function writebackCaller(auth: Pick<AuthInfo, 'member' | 'attest' | 'boun
 export async function resolveWritebackConfig(
   engine: BrainEngine,
   fileCfg?: GBrainConfig | null,
-  opts?: { gate?: boolean },
+  opts?: { gate?: boolean; onReadError?: (error: unknown) => void },
 ): Promise<WritebackConfig> {
   try {
     const [dbMode, dbTtl, rawVisibility] = await Promise.all([
@@ -242,7 +242,10 @@ export async function resolveWritebackConfig(
     };
     lkg.set(engine, bundle);
     return bundle;
-  } catch {
+  } catch (error) {
+    // An optional observer can record the failed read without replacing this
+    // engine: LKG remains keyed by the caller's original engine identity.
+    try { opts?.onReadError?.(error); } catch { /* observation cannot affect resolution */ }
     const fileSaysOff = fileCfg?.memory?.auto_writeback != null
       && normalizeMode(fileCfg.memory.auto_writeback).mode === 'off';
     if (!opts?.gate && !fileSaysOff) {

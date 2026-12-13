@@ -16,7 +16,6 @@ use super::pg_text::{
     btrim, fm_text, fm_value, is_pg_space, like_contains, pg_lower, regex_char_matches,
     timestamptz_text,
 };
-use crate::alias_fanout_reads::reject_nul;
 use crate::aliases::alias_row_slugs;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::chunks::{read_chunks, read_segment_view, segmented};
@@ -26,6 +25,7 @@ use crate::generations::page_marked;
 use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
+use crate::pg_input::no_nul_pg;
 use crate::sources::read_source;
 use crate::{Store, keys};
 use serde::{Deserialize, Serialize};
@@ -346,6 +346,9 @@ pub struct ExactIdentityInput {
     pub remote: Option<RemoteCaller>,
     /// Probe only the email, basename and alias arms: no title arm, no phone arm.
     pub emails_only: bool,
+    /// Owner identity resolution (#10936): also project the copy-stub pointers and the page's
+    /// `entity_identities` links.
+    pub include_copy_meta: bool,
     pub limit: i64,
 }
 
@@ -362,6 +365,18 @@ pub struct ExactIdentityRow {
     pub phone: Value,
     pub phones: Value,
     pub aliases: Value,
+    /// With `includeCopyMeta` only: `frontmatter->'canonical_page'`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical_page: Option<Value>,
+    /// With `includeCopyMeta` only: `frontmatter->'redirect_to'`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_to: Option<Value>,
+    /// With `includeCopyMeta` only: `jsonb_agg(jsonb_build_object('entity_id', ei.entity_id,
+    /// 'canonical', ei.canonical))` over the page's `entity_identities` rows, null with none. The
+    /// table is unique on `(source_id, page_id)`, so the array holds at most one link and the
+    /// aggregate's unspecified order cannot show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_links: Option<Value>,
 }
 
 /// The phone arm: `frontmatter ? key`, then each element of the value (a scalar counts as a list
@@ -653,34 +668,45 @@ impl Store {
 
     /// `listExactIdentityCandidates`: pages matching a title, slug-basename, page-alias or email
     /// probe inside `source_ids`, by (source_id, slug). A probe or source id holding a NUL byte is
-    /// refused, as Postgres refuses it in a text parameter.
+    /// refused, as Postgres refuses it in a text parameter, when the statement binds it.
     pub fn list_exact_identity_candidates(
         &self,
         input: &ExactIdentityInput,
     ) -> Result<Vec<ExactIdentityRow>> {
-        const MEMBER: &str = "listExactIdentityCandidates";
-        let policy = private_policy(&input.remote, MEMBER)?;
+        let policy = private_policy(&input.remote, "listExactIdentityCandidates")?;
         let limit = row_count(input.limit, "LIMIT")?;
         let probes = &input.probes;
-        reject_nul(
-            MEMBER,
-            [&probes.title_raw]
-                .into_iter()
-                .chain(&probes.title_keys)
-                .chain(&probes.basenames)
-                .chain(&probes.alias_keys)
-                .chain(&probes.emails)
-                .chain(&probes.phones)
-                .chain(&input.source_ids)
-                .map(String::as_str),
-        )?;
-        let read = self.read()?;
-        let mut sources = Sources::new(&*read);
-        let raw_key = pg_lower(&probes.title_raw);
         // The title arm runs only with a title key or a raw title; a contact match never matches names.
         let title_arm =
             !input.emails_only && (!probes.title_keys.is_empty() || !probes.title_raw.is_empty());
         let phone_arm = !input.emails_only && !probes.phones.is_empty();
+        // Only what the statement binds is checked (engine-sql/exact-identity.ts): the title and
+        // phone probes inside their arms, and the source ids inside any arm.
+        let any_arm = title_arm
+            || phone_arm
+            || !probes.basenames.is_empty()
+            || !probes.alias_keys.is_empty()
+            || !probes.emails.is_empty();
+        let title_bound: &[String] = if title_arm {
+            std::slice::from_ref(&probes.title_raw)
+        } else {
+            &[]
+        };
+        let title_keys_bound: &[String] = if title_arm { &probes.title_keys } else { &[] };
+        let phones_bound: &[String] = if phone_arm { &probes.phones } else { &[] };
+        let sources_bound: &[String] = if any_arm { &input.source_ids } else { &[] };
+        title_bound
+            .iter()
+            .chain(title_keys_bound)
+            .chain(&probes.basenames)
+            .chain(&probes.alias_keys)
+            .chain(&probes.emails)
+            .chain(phones_bound)
+            .chain(sources_bound)
+            .try_for_each(|text| no_nul_pg(&[text]))?;
+        let read = self.read()?;
+        let mut sources = Sources::new(&*read);
+        let raw_key = pg_lower(&probes.title_raw);
         // The alias arm: `page_aliases.alias_norm = key` joined to the page at the row's slug.
         let mut aliased: BTreeSet<(String, String)> = BTreeSet::new();
         for source in &input.source_ids {
@@ -726,9 +752,28 @@ impl Store {
                 page.source_id.clone().into_bytes(),
                 page.slug.clone().into_bytes(),
             );
+            let identity_links = if input.include_copy_meta {
+                Some(crate::link_queries::page_identity_links(
+                    &*read,
+                    page.id,
+                    &page.source_id,
+                )?)
+            } else {
+                None
+            };
+            let copy_meta = |key: &str| {
+                input
+                    .include_copy_meta
+                    .then(|| fm_value(&page.frontmatter, key))
+            };
+            let (canonical_page, redirect_to) =
+                (copy_meta("canonical_page"), copy_meta("redirect_to"));
             found.insert(
                 key,
                 ExactIdentityRow {
+                    canonical_page,
+                    redirect_to,
+                    identity_links,
                     email: fm_value(&page.frontmatter, "email"),
                     emails: fm_value(&page.frontmatter, "emails"),
                     phone: fm_value(&page.frontmatter, "phone"),

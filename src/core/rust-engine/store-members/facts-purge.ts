@@ -40,6 +40,10 @@ export const deletePurgedFacts: Member<'deletePurgedFacts'> = (brain, factIds, s
 export const deletePurgedChunks: Member<'deletePurgedChunks'> = (brain, pageIds) =>
   storeCall({ member: 'deletePurgedChunks' }, () => brain.deletePurgedChunks(purgeIds('deletePurgedChunks', pageIds)));
 
+export const deleteProbePageFacts: Member<'deleteProbePageFacts'> = async (brain, sourceId, slugs) => {
+  await storeCall({ member: 'deleteProbePageFacts', sourceId }, () => brain.deleteProbePageFacts(sourceId, [...slugs]));
+};
+
 const PAGE_DATES = ['created_at', 'updated_at', 'deleted_at', 'effective_date', 'ingested_at'] as const;
 
 export const listPagesForPurgeRewrite: Member<'listPagesForPurgeRewrite'> = async (brain, sourceId, pageIds) => {

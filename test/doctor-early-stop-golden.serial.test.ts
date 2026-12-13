@@ -85,6 +85,8 @@ function statsRejectingEngine(err: Error): BrainEngine {
       if (prop === 'then') return undefined;
       if (prop === 'getStats') return () => Promise.reject(err);
       if (prop === 'getConfig') return async () => null;
+      // getSource resolves null for a missing row; the benign-empty [] would read as a default source with no local_path.
+      if (prop === 'getSource') return async () => null;
       return async () => [];
     },
   }) as unknown as BrainEngine;

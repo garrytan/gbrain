@@ -29,7 +29,10 @@ import {
 
 export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
 
-const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect']);
+// withManagedPersistencePaused runs its callback on the caller's side and reaches the owner only through its two typed
+// members (pauseManagedPersistence, restoreManagedPersistence), so it is local.
+const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect',
+  'withManagedPersistencePaused']);
 const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',
   'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore', 'chronicleStore']);
 
@@ -85,7 +88,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
   // Part 6 reads that preserve the caller's page scope or return aggregate telemetry only. Keep the diagnostic and
   // administrative reads local-only: an owner client cannot carry a remote caller's diagnostic authority.
-  'listPageStatusByRef', 'probePageTypes', 'readChatUsage', 'readLongPageSizes', 'readPageReferenceDate', 'readVolunteerUsage',
+  'listPageStatusByRef', 'listPagesTitledIn', 'probePageTypes', 'readChatUsage', 'readLongPageSizes', 'readPageReferenceDate', 'readVolunteerUsage',
   // Part 6b access reads a remote caller needs: whoami resolves its member binding (readLiveMember), and the scoped
   // reader-only reads carry the caller's page policy (they refuse by name on a seeded owner store). readAccessMembers
   // stays local-only: it exposes every member's email.

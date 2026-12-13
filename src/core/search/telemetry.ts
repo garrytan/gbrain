@@ -285,27 +285,13 @@ class TelemetryWriter {
       try {
         for (const b of snapshot.values()) {
           try {
-            await engine.executeRaw(
-              `INSERT INTO search_telemetry
-                 (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
-                  sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())
-               ON CONFLICT (date, mode, intent) DO UPDATE SET
-                 count = search_telemetry.count + EXCLUDED.count,
-                 sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
-                 sum_tokens = search_telemetry.sum_tokens + EXCLUDED.sum_tokens,
-                 sum_budget_dropped = search_telemetry.sum_budget_dropped + EXCLUDED.sum_budget_dropped,
-                 cache_hit = search_telemetry.cache_hit + EXCLUDED.cache_hit,
-                 cache_miss = search_telemetry.cache_miss + EXCLUDED.cache_miss,
-                 sum_rank1_score = search_telemetry.sum_rank1_score + EXCLUDED.sum_rank1_score,
-                 count_rank1 = search_telemetry.count_rank1 + EXCLUDED.count_rank1,
-                 rank1_lt_solid = search_telemetry.rank1_lt_solid + EXCLUDED.rank1_lt_solid,
-                 rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
-                 rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
-                 last_seen = now()`,
-              [b.date, b.mode, b.intent, b.count, b.sum_results, b.sum_tokens, b.sum_budget_dropped, b.cache_hit, b.cache_miss,
-               b.sum_rank1_score, b.count_rank1, b.rank1_lt_solid, b.rank1_solid, b.rank1_high],
-            );
+            // The engine member runs the same statement with the same parameters on PGLite and Postgres
+            // (engine-sql/telemetry.ts), and the store's telemetry record on a Rust brain, which has no raw SQL.
+            await engine.recordSearchTelemetry({
+              date: b.date, mode: b.mode, intent: b.intent, count: b.count, sum_results: b.sum_results, sum_tokens: b.sum_tokens,
+              sum_budget_dropped: b.sum_budget_dropped, cache_hit: b.cache_hit, cache_miss: b.cache_miss, sum_rank1_score: b.sum_rank1_score,
+              count_rank1: b.count_rank1, rank1_lt_solid: b.rank1_lt_solid, rank1_solid: b.rank1_solid, rank1_high: b.rank1_high,
+            });
           } catch {
             // swallow — telemetry write must never break the hot path.
             // Per-bucket isolation: one bad row doesn't lose the others.

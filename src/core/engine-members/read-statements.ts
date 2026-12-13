@@ -11,6 +11,8 @@ import type {FenceRowsTarget,FenceFactRow} from '../engine-sql/trust-fence.ts';
 import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeline-repair-reads.ts';
 import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
+import type {TitledPage} from '../engine-sql/link-reads.ts';
+import type {PageReadScope} from '../types.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
 import type { FuzzyEntityCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
@@ -87,6 +89,8 @@ export interface ReadStatementMembers {
   listTimelineHistoryPages(sourceIds: readonly string[], q: TimelineHistoryQuery): Promise<TimelineRepairPage[]>;
   recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
   wordLexemes(words: string[]): Promise<Map<string, string[]>>;
+  /** Live pages `scope` reads whose title (three characters or more) `queryLower` contains, by source and slug, at most 50 (the entity anchor's named entity). */
+  listPagesTitledIn(queryLower: string, scope: PageReadScope): Promise<TitledPage[]>;
   listPagesByOriginPath(sourceId: string): Promise<OriginPathPageRow[]>;
   readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
   listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;

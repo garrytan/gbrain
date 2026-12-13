@@ -18,6 +18,8 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // C1 retrieval-state members.
+  'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'getChunkReuseRows', 'readStoredBodyBytes', 'readRequestEffects',
   // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
   // attendance matches, pending pages, the kind rollup and the atom backlog count.
@@ -81,6 +83,14 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages',
   'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
   'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-82
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact',
+  'listEvalCandidateQueries',
+  'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
+  'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete',
+  'listBudgetLimitedRows', 'readBudgetHoldAge', 'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs',
+  'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
+  'readEmbeddingCompletion', 'lockEffectClaimRow', 'lockEmbeddingSwitch',
   // part8-87
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillEnrollableSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
@@ -127,6 +137,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listUnknownReaders',
   'probePageTypes',
   'readLongPageSizes',
+  'readLinkContextMatches',
+  'readLinkContextOriginPages',
   'readChatUsage',
   'readPageReferenceDate',
   'readSoleSourceId',
@@ -135,6 +147,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readVolunteerUsage',
   'staleLinkRelationshipKeys',
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  // The large-page guard's reads (store-members/large-page.ts).
+  'readStoredBodyBytes', 'readPageBodySizes',
   'isFactPurged', 'listWriteGateReceiptsFor',
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
@@ -284,6 +298,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listUnboundTokenNames',
   'matchHeadStems',
   'wordLexemes',
+  'listPagesTitledIn',
   'listAccessPrefixSlugs',
   'listPagesByOriginPath',
   'readMcpLifetimeUsage',
@@ -429,7 +444,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Exact-21 (7.1b) served reads: the held-move planners' page and due reads.
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
-  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'findActiveSingleFact', 'findActiveUnlinkedFactCopy', 'listSingleFactMetadata',
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'findActiveSingleFact', 'findActiveUnlinkedFactCopy', 'listSingleFactMetadata', 'listFactProvenance',
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
@@ -452,13 +467,19 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readJournalLimitRows', 'readWriteRequestsByRequestIds', 'readCounterRows', 'readAdmissionRate', 'sharedSkillPackTablePresent',
   // The notifier resident's host source list and its fencing check.
   'listNotifierHostSourceRows', 'holdsNotifierLease',
+  // v0.28.0 on a Rust brain: the belief-history coverage read the takes fence path reaches.
+  'listCoveredSources',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
+  // C1 retrieval-state members.
+  'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // The import adapters (rust/docs/store/import-members.md): derived aliases, chunk moves, text seal, keep-set delete, origin refresh.
   'replaceDerivedAliases', 'moveChunkIndexes', 'writeTextProjectionSeal', 'deleteChunksExcept', 'refreshPageOrigin',
+  // part8-82: the embedding install batch and the evals' managed-persistence pause and restore.
+  'installChunkEmbeddings', 'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
@@ -657,6 +678,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'persistenceUpkeepStore',
   'redactPurgedBeliefKeys', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash',
   'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedFacts', 'deletePurgedChunks', 'updatePageBodyForPurge',
+  'deleteProbePageFacts',
   'revokeLocalWriterRow',
   'lockGitHoldSummary', 'adjustGitHoldSummary', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'writeSyncPassRow', 'recordSyncConversion',
   'runSyncStatement',

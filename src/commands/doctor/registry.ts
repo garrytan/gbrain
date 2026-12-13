@@ -468,14 +468,22 @@ export const LOST_WRITE_CHECKS: ReadonlySet<string> = new Set(['git_index_lag', 
 
 const CONNECTION_LANE: ReadonlySet<DoctorEntry> = new Set([offlineConnectionEntry, dbChecksGateEntry, connectionEntry, connectionGateEntry]);
 
+/**
+ * Checks only an entry's own run reports: not `--only` names, and never reported on an entry's behalf (budget or
+ * not-applicable placeholders). `engine_db_checks` is the Rust engine's note that doctor's database checks did not
+ * run, so SQL brains never see the name.
+ */
+const SELF_REPORTED_CHECKS: ReadonlySet<string> = new Set(['engine_db_checks']);
+const namedEmits = (entry: Pick<DoctorEntry, 'emits'>): string[] => entry.emits.filter((n) => !SELF_REPORTED_CHECKS.has(n));
+
 /** Every check name the registry can emit (the `--only` vocabulary). */
 export function doctorCheckNames(): Set<string> {
-  return new Set(DOCTOR_CHECK_REGISTRY.flatMap((e) => e.emits));
+  return new Set(DOCTOR_CHECK_REGISTRY.flatMap(namedEmits));
 }
 
 /** #6696 B1: every check an ops-tier entry can emit (what `--tier ops` and `run_doctor` `tier: ops` report). */
 export function opsCheckNames(): Set<string> {
-  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => e.tier === 'ops').flatMap((e) => e.emits));
+  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => e.tier === 'ops').flatMap(namedEmits));
 }
 
 /** #7142: what the doctor-refresh job runs: the connection lane, then every standard-tier entry after the connection gate (filesystem entries depend on the caller's environment, so only the CLI records them). */
@@ -569,7 +577,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         continue;
       }
       const started = Date.now();
-      const emitted = entry.emits.filter((n) => !ctx.only || ctx.only.has(n));
+      const emitted = namedEmits(entry).filter((n) => !ctx.only || ctx.only.has(n));
       if (tier === 'ops' && entry.opsPglite === 'not_applicable' && ctx.engine?.kind === 'pglite') {
         checks.push(...emitted.map(opsNotApplicableCheck));
         continue;
@@ -604,7 +612,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
           const at = entries.indexOf(entry);
           for (const later of entries.slice(at + 1)) {
             if (CONNECTION_LANE.has(later) || !entryRunsAt(later.tier, tier) || !selected(later, ctx.only) || !entryRunsAtPriority(later, ctx.priority ?? 'all')) continue;
-            checks.push(...later.emits.filter((n) => !ctx.only || ctx.only.has(n)).map((n) => budgetUnknownCheck(n, ctx.connectError instanceof DoctorBudgetError ? ctx.connectError.elapsedMs : 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
+            checks.push(...namedEmits(later).filter((n) => !ctx.only || ctx.only.has(n)).map((n) => budgetUnknownCheck(n, ctx.connectError instanceof DoctorBudgetError ? ctx.connectError.elapsedMs : 0, ctx.deadline?.budgetMs ?? 0, 'overall')));
           }
         }
         // An engine-free --only run stops at the database gate by design: only a failed or skipped connect stopped the database checks early.
