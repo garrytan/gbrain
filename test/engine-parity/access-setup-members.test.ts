@@ -7,7 +7,8 @@
  *  - Contract: the member-key setup reads answer the same on every engine arm (PGLite always; Postgres with DATABASE_URL;
  *    the Rust arm with GBRAIN_TEST_RUST_ARM=1). A brain with no access tokens has no unbound client, no live key and no
  *    key reading a source, and a token write on it changes none of that. With minted tokens and registered clients the
- *    unbound client ids sort in byte order (ids that differ only by '-', '.', '_' and a letter), the live key by name
+ *    unbound client ids sort by id (plain letters that sort alike in bytes and en_US; each engine's own text order for
+ *    ids with punctuation is pinned in test/engine-parity/text-order-pin.test.ts), the live key by name
  *    carries its hash and grant, the setup read list lands in its permissions beside the other fields, and a revoke by
  *    id takes the key out of every read. The company counts are the live pages of the source and those under
  *    company/calls/.
@@ -56,7 +57,7 @@ describe('member-key setup members (engine-sql/access-setup.ts)', () => {
     return { before, after };
   }));
 
-  parityTest('minted keys and registered clients: unbound client ids in byte order, the live key by name, its setup reads and a revoke by id', { methods: ['insertAccessToken', 'insertOauthClient', 'listUnboundTokenNames', 'listUnboundClientIds', 'readLiveAccessToken', 'listKeysReadingSource', 'recordTokenSetupReads', 'revokeAccessTokenById', 'revokeAccessTokensNamed'] }, served(async (engine) => {
+  parityTest('minted keys and registered clients: unbound client ids by id, the live key by name, its setup reads and a revoke by id', { methods: ['insertAccessToken', 'insertOauthClient', 'listUnboundTokenNames', 'listUnboundClientIds', 'readLiveAccessToken', 'listKeysReadingSource', 'recordTokenSetupReads', 'revokeAccessTokenById', 'revokeAccessTokensNamed'] }, served(async (engine) => {
     const grant = { source_grant: 'federated', source_id: 'default', federated_read: ['default', 'b-c'], allowed_operations: null, takes_holders: ['world'] };
     const mint = (name: string, extra: Record<string, unknown> = {}) =>
       engine.insertAccessToken({ name, token_hash: hashToken(`h-${name}`), scopes: ['read', 'write'], permissions: { keep: 1 }, ...grant, ...extra });
@@ -65,7 +66,7 @@ describe('member-key setup members (engine-sql/access-setup.ts)', () => {
     await mint('gone');
     await engine.revokeAccessTokensNamed('gone');
     await mint('elsewhere', { source_id: 'b-c', federated_read: ['default'] });
-    for (const id of ['ab', 'a_b', 'a.b', 'a-z']) await engine.insertOauthClient({ client_id: id, client_name: `Client ${id}` });
+    for (const id of ['b', 'ab', 'az']) await engine.insertOauthClient({ client_id: id, client_name: `Client ${id}` });
     await engine.insertOauthClient({ client_id: 'a-deleted', client_name: 'Deleted', deleted_at: new Date('2026-01-01T00:00:00.000Z') });
     await engine.insertOauthClient({ client_id: 'a-bound', client_name: 'Bound', member_id: 'alice-example' });
     const live = async (name: string) => {
@@ -77,7 +78,7 @@ describe('member-key setup members (engine-sql/access-setup.ts)', () => {
       key: await live('a-z'), gone: await live('gone'), reading: await engine.listKeysReadingSource('b-c'),
     };
     expect(before.tokens).toEqual(['a-z', 'a.b', 'a_b', 'ab', 'elsewhere']);
-    expect(before.clients).toEqual(['a-z', 'a.b', 'a_b', 'ab']);
+    expect(before.clients).toEqual(['ab', 'az', 'b']);
     expect(before.key).toEqual({ member_id: null, token_hash: hashToken('h-a-z'), source_grant: 'federated', source_id: 'default', federated_read: ['default', 'b-c'], permissions: { keep: 1 } });
     expect(before.gone).toBeNull();
     expect(before.reading).toEqual([]);
