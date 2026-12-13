@@ -58,12 +58,13 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       calls.length=0;await prepareAutomaticLinks(engine,'notes/plain',{...page,compiled_truth:'No references.'},'default');expect(calls).toEqual([]);
       engine.readLiveSlugAliases=async()=>{throw Object.assign(new Error('relation "slug_aliases" does not exist'),{code:'42P01'});};
       expect((await prepareAutomaticLinks(engine,'notes/origin',page,'default')).pageKeys).toContainEqual({sourceId:'default',slug:'notes/target'});
-      const missingOther=Object.assign(new Error('relation "other_table" does not exist'),{code:'42P01'});
-      engine.readLiveSlugAliases=async()=>{throw missingOther;};
-      await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(missingOther);
       const capability=Object.assign(new Error('raw_sql unavailable'),{code:'engine_capability_missing'});
       engine.readLiveSlugAliases=async()=>{throw capability;};
       await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(capability);
+      await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toMatchObject({code:'engine_capability_missing'});
+      const missingOther=Object.assign(new Error('relation "other_table" does not exist'),{code:'42P01'});
+      engine.readLiveSlugAliases=async()=>{throw missingOther;};
+      await expect(prepareAutomaticLinks(engine,'notes/origin',page,'default')).rejects.toBe(missingOther);
     } finally {engine.readLiveSlugAliases=original;}
     if(backend==='rust'){
       const {brain}=(engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('readLiveSlugAliases');
