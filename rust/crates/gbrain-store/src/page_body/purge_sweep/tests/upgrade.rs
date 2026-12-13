@@ -245,6 +245,98 @@ fn after_the_upgrade_a_text_a_page_still_names_survives_the_sweep_and_the_delete
     );
 }
 
+/// The first record under one page-body kind, key and value.
+fn first_record(kv: &dyn Kv, kind: u8) -> (Vec<u8>, Vec<u8>) {
+    let from = crate::page_body::kind_key(kind);
+    let mut out = None;
+    kv.snapshot()
+        .unwrap()
+        .scan(
+            &from,
+            &crate::kv::prefix_end(&from).unwrap(),
+            false,
+            &mut |k, v| {
+                out = Some((k.to_vec(), v.to_vec()));
+                false
+            },
+        )
+        .unwrap();
+    out.expect("the fixture holds a record of this kind")
+}
+
+/// Issue 11110 item 1, damage only: a format-20 manifest row or recorded text whose key is damaged (one byte too many
+/// or too few) is not skipped by the format 25 upgrade, which would leave its text out of the segment-text entries and
+/// let the purge delete a text a page still reads. The open refuses with `store_corrupt`, naming the key, and the brain
+/// stays at 20 with every record byte for byte and no segment-text entry.
+#[test]
+fn the_format_25_upgrade_refuses_a_page_body_key_with_a_damaged_length() {
+    let (kv, _, _, _) = previous_build_brain();
+    let (manifest, manifest_value) = first_record(&*kv, crate::page_body::MANIFEST);
+    let (recorded, recorded_value) = first_record(&*kv, crate::page_body::STAGING_TEXT);
+    assert_eq!(manifest.len(), 42, "the fixture's manifest key");
+    assert_eq!(recorded.len(), 70, "the fixture's recorded-text key");
+    let longer = |key: &[u8]| [key, &[0x00]].concat();
+    let shorter = |key: &[u8]| key[..key.len() - 1].to_vec();
+    let cases = [
+        (
+            "manifest row, one byte too many",
+            longer(&manifest),
+            &manifest_value,
+        ),
+        (
+            "manifest row, one byte too few",
+            shorter(&manifest),
+            &manifest_value,
+        ),
+        (
+            "recorded text, one byte too many",
+            longer(&recorded),
+            &recorded_value,
+        ),
+        (
+            "recorded text, one byte too few",
+            shorter(&recorded),
+            &recorded_value,
+        ),
+    ];
+    for (case, damaged, value) in cases {
+        let mut tx = kv.begin_write().unwrap();
+        tx.put(&damaged, value).unwrap();
+        tx.commit().unwrap();
+        let before = dump(&*kv);
+        let err = reopen(kv.clone())
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the upgrade skipped the damaged key"));
+        assert_eq!(
+            err.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains(&to_hex(&damaged)),
+            "{case}: the refusal names the key: {}",
+            err.message
+        );
+        let snapshot = kv.snapshot().unwrap();
+        assert_eq!(stored_format(&*snapshot), PREVIOUS_FORMAT, "{case}");
+        assert!(segment_entries(&*snapshot).is_empty(), "{case}");
+        assert!(
+            dump(&*kv) == before,
+            "{case}: the refused upgrade changed records"
+        );
+        let mut tx = kv.begin_write().unwrap();
+        tx.delete(&damaged).unwrap();
+        tx.commit().unwrap();
+    }
+    // With the damage gone the same brain upgrades.
+    let store = reopen(kv.clone()).unwrap();
+    assert_eq!(
+        stored_format(&*store.read().unwrap()),
+        crate::format::FORMAT_VERSION
+    );
+}
+
 /// The brain the measurement builds and reads: `brain` inside the directory the build step made.
 fn measured_brain(dir: &str) -> std::path::PathBuf {
     std::path::Path::new(dir).join("brain")

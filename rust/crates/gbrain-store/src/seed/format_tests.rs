@@ -1928,3 +1928,83 @@ fn an_upgrade_barrier_failure_leaves_both_old_files_untouched() {
     assert_eq!(open(&dir).info().format_version, 28);
     clean(&dir);
 }
+
+/// Every record of the closed store in `dir`, key and value: what a refused open must leave as it was. (A writable redb
+/// open changes housekeeping bytes in the file, so the records are compared, not the file.)
+fn all_records(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let kv =
+        crate::redb_kv::RedbReadOnlyKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut out = Vec::new();
+    kv.snapshot()
+        .unwrap()
+        .scan(&[], &[0xFF; 64], false, &mut |k, v| {
+            out.push((k.to_vec(), v.to_vec()));
+            true
+        })
+        .unwrap();
+    out
+}
+
+/// Puts another brain's `FORMAT` file at `version` in `dir`: the record file stays this brain's.
+fn put_other_brains_format(dir: &Path, version: u32) {
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(FORMAT_FILE)).unwrap()).unwrap();
+    json["format_version"] = version.into();
+    json["brain_id"] = "00000000-0000-4000-8000-000000000abc".into();
+    fs::write(
+        dir.join(FORMAT_FILE),
+        serde_json::to_string_pretty(&json).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Issue 11110 item 2, a partial restore: a record file paired with another brain's `FORMAT` file is refused on the
+/// brain id before the open writes anything. A format-19 seeded record file with another brain's `FORMAT` at 28, and a
+/// format-20 native record file with another brain's `FORMAT` at 25, are both refused with `store_corrupt`, every
+/// record and the `FORMAT` file as they were, and the record file still at its old format.
+#[test]
+fn a_record_file_with_another_brains_format_is_refused_before_any_write() {
+    let seeded = seeded_dir("partial-restore-seeded");
+    set_record_raw(&seeded, 19);
+    let native = fresh_dir("partial-restore-native").join("brain");
+    drop(open(&native));
+    set_record_raw(&native, 20);
+    for (dir, records_at, format_at) in [
+        (&seeded, 19, SEEDED_FORMAT_VERSION),
+        (&native, 20, FORMAT_VERSION),
+    ] {
+        put_other_brains_format(dir, format_at);
+        let records = all_records(dir);
+        let format_file = fs::read(dir.join(FORMAT_FILE)).unwrap();
+        let err = Store::open_dir(dir, OpenOptions::default())
+            .err()
+            .expect("another brain's FORMAT must be refused");
+        assert_eq!(
+            err.code,
+            crate::error::STORE_CORRUPT,
+            "{records_at}: {}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("FORMAT names a different brain than the record file"),
+            "{records_at}: {}",
+            err.message
+        );
+        assert_eq!(
+            record_number(dir),
+            records_at,
+            "the refused open upgraded the records"
+        );
+        assert!(
+            all_records(dir) == records,
+            "{records_at}: the refused open changed records"
+        );
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            format_file,
+            "{records_at}: the refused open changed FORMAT"
+        );
+        clean(dir);
+    }
+}
