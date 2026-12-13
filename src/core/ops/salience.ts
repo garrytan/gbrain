@@ -12,6 +12,7 @@ import { alsoPrefixes } from './slug-params.ts';
 import type { Operation } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { capRowList } from '../bounded-listing.ts';
+import { invalidParam } from './op-fix.ts';
 import {
   GET_RECENT_SALIENCE_DESCRIPTION,
   FIND_ANOMALIES_DESCRIPTION,
@@ -96,6 +97,9 @@ const find_anomalies: Operation = {
     // baseline AND today windows inside the engine so the anomaly math stays
     // self-consistent. Trusted local callers (ctx.remote === false) get the
     // empty scope = full brain.
+    if (typeof p.since === 'string' && Number.isNaN(Date.parse(`${p.since}T00:00:00Z`))) {
+      throw invalidParam(ctx, 'find_anomalies', 'since', 'find_anomalies: since is not a YYYY-MM-DD calendar date.', { example: '2026-03-01' });
+    }
     const anomalies = await ctx.engine.findAnomalies({
       since: typeof p.since === 'string' ? p.since : undefined,
       lookback_days: typeof p.lookback_days === 'number' ? p.lookback_days : undefined,
