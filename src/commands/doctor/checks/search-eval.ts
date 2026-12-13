@@ -167,6 +167,17 @@ export async function checkEmbeddingEnvOverride(engine: BrainEngine): Promise<Ch
   if (envDim && dbDim && envDim !== dbDim) {
     mismatches.push({ key: 'GBRAIN_EMBEDDING_DIMENSIONS', env: envDim, db: dbDim });
   }
+  // #11537: an override whose database value is missing was compared with nothing; say so instead of "agree".
+  const unknown = [...(envModel && !dbModel ? ['embedding_model'] : []), ...(envDim && !dbDim ? ['embedding_dimensions'] : [])];
+  if (mismatches.length === 0 && unknown.length) {
+    return {
+      name: 'embedding_env_override',
+      status: 'warn',
+      message: `comparison unknown: an embedding env var is set but the DB config has no ${unknown.join(' or ')} value to compare it with (env wins at runtime). `
+        + 'Set the DB config to the brain\'s embedding settings, or unset the env var.',
+      details: { unknown },
+    };
+  }
   if (mismatches.length === 0) {
     // Informational nuance (D10): agreeing env vars are still an override —
     // the file plane is the durable home; say so instead of a bare ok.
@@ -186,7 +197,7 @@ export async function checkEmbeddingEnvOverride(engine: BrainEngine): Promise<Ch
       `${mismatches.length} embedding env var(s) disagree with DB config (env wins at runtime). ` +
       `Fix: \`unset ${mismatches.map((m) => m.key).join(' ')}\` in your shell profile / .env, ` +
       `or update DB config to match.`,
-    details: { mismatches },
+    details: { mismatches, ...(unknown.length ? { unknown } : {}) },
   };
 }
 
