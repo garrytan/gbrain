@@ -2,7 +2,7 @@ import { normalizeSlug } from '../utils.ts';
 import { OperationError, type OperationContext } from './contract.ts';
 import { federatedSearchScope, readPolicyOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
-import { appliesHiddenCitationPolicy, isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { previewHiddenSources } from '../persistence/page-reply-policy.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
@@ -35,7 +35,8 @@ export async function findMatchingRevisionSource(
     // The live page at this slug in every other unarchived source, in byte order of source id.
     const all = (await ctx.engine.listAllSources()).map(s => s.id).filter(id => id !== writeSource);
     // A --as preview keeps the trusted local source scope for writes, so it names no source its member cannot read (another member's personal source).
-    const hidden = appliesHiddenCitationPolicy(ctx) ? await previewHiddenSources(ctx.engine, all) : null;
+    // A remote caller (a grant, or the unbound stdio pipe) is held to its own grant by federatedSearchScope below, as it was before the preview filter.
+    const hidden = ctx.applyRemoteReadPolicy === true ? await previewHiddenSources(ctx.engine, all) : null;
     const others = hidden ? all.filter(id => !hidden.has(id)) : all;
     const excludePrivate = (await readPolicyOpts(ctx, {})).excludePrivate;
     const candidates = others.length === 0 ? [] : (await ctx.engine.readTextMentionPages(others, [slug], { excludePrivate }))
