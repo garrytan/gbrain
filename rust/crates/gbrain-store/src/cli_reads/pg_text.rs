@@ -44,6 +44,19 @@ pub(crate) fn is_pg_space(c: char) -> bool {
     )
 }
 
+/// `\s` and `[[:space:]]` in a regular expression on a Postgres database whose ctype is a glibc
+/// `en_US.utf8` (the Postgres arm of the parity suites; probed over every code point on PostgreSQL 17.10):
+/// 9-13, 32, 5760 (U+1680), 8192-8198, 8200-8202, 8232, 8233, 8287 and 12288. It differs from
+/// [`is_pg_space`], which is PGLite's class, on exactly two characters: U+0085 is a space only for PGLite, and
+/// U+1680 only for glibc. Neither class holds U+00A0, U+2007, U+202F or U+FEFF. A read whose reference is a
+/// Postgres statement uses this one; a read pinned to PGLite keeps [`is_pg_space`].
+pub(crate) fn is_pg_glibc_space(c: char) -> bool {
+    matches!(
+        c as u32,
+        9..=13 | 32 | 5760 | 8192..=8198 | 8200..=8202 | 8232 | 8233 | 8287 | 12288
+    )
+}
+
 /// Does text character `t` match pattern character `p`? Case-sensitive: equality. Case-insensitive
 /// (`~*`): `t` is `lower(p)` or `upper(p)`. The text is not folded, and a title-case pattern
 /// character (U+01C5, U+01C8, U+01CB, U+01F2) does not match itself.
@@ -214,6 +227,19 @@ mod tests {
         assert!(!is_pg_space('\u{FEFF}'));
         assert_eq!(btrim("\t a \n"), "\t a \n");
         assert_eq!(btrim("  a b  "), "a b");
+    }
+
+    #[test]
+    fn the_glibc_space_class_is_postgres_and_differs_from_pglite_on_two_characters() {
+        let differ: Vec<char> = (0..=0x10FFFF_u32)
+            .filter_map(char::from_u32)
+            .filter(|c| is_pg_glibc_space(*c) != is_pg_space(*c))
+            .collect();
+        assert_eq!(differ, ['\u{85}', '\u{1680}']);
+        assert!(is_pg_glibc_space('\u{1680}') && !is_pg_glibc_space('\u{85}'));
+        for c in ['\u{A0}', '\u{2007}', '\u{202F}', '\u{FEFF}', '\u{200B}', '\u{2028}', '\u{3000}'] {
+            assert_eq!(is_pg_glibc_space(c), matches!(c, '\u{2028}' | '\u{3000}'), "{c:?}");
+        }
     }
 
     #[test]

@@ -1392,9 +1392,10 @@ pub struct TrajectoryQuery {
     pub exclude_profile: bool,
 }
 
-/// `facetOfMetric(metric) !== null` (src/core/profile/facets.ts), the SQL pattern's twin: a `profile.<facet>` claim metric,
-/// the facet from the fixed list (or `size.<item>`), compared as JavaScript trims and lowercases it. Any other label
-/// that merely starts with `profile.` is an ordinary metric.
+/// `claim_metric ~* PROFILE_METRIC_SQL_PATTERN` (src/core/profile/facets.ts), the SQL pattern's twin: a `profile.<facet>`
+/// claim metric, the facet from the fixed list (or `size.<item>`), padded and compared as the regex `\s` and `~*` read it:
+/// Postgres's space class (not JavaScript's trim: U+00A0 and U+FEFF are not spaces), ASCII case folding of the pattern's
+/// letters only. Any other label that merely starts with `profile.` is an ordinary metric.
 fn is_profile_metric(metric: &str) -> bool {
     const FACETS: [&str; 9] = [
         "brand",
@@ -1407,11 +1408,12 @@ fn is_profile_metric(metric: &str) -> bool {
         "instruction",
         "other",
     ];
-    let lower = crate::scope::js_trim(metric).to_ascii_lowercase();
+    use crate::cli_reads::pg_text::is_pg_glibc_space;
+    let lower = metric.trim_matches(is_pg_glibc_space).to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("profile.") else {
         return false;
     };
-    let label = crate::scope::js_trim(rest);
+    let label = rest.trim_matches(is_pg_glibc_space);
     let mut parts = label.split('.');
     let head = parts.next().unwrap_or_default();
     let item: Vec<&str> = parts.collect();
@@ -2771,6 +2773,40 @@ mod tests {
     use super::*;
     use crate::kv::KvRead;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_profile_metric_is_padded_with_postgres_spaces_only() {
+        for metric in [
+            "profile.diet",
+            "PROFILE.Diet",
+            " \t\n profile. \t diet \r\u{c}",
+            "Profile. Size.Shoe\t",
+            "\u{2028}profile.diet",
+            "profile.diet\u{3000}",
+            "\u{1680}profile.diet",
+        ] {
+            assert!(is_profile_metric(metric), "{metric:?}");
+        }
+        for metric in [
+            "\u{FEFF}profile.diet",
+            "profile.diet\u{FEFF}",
+            "\u{A0}profile.diet",
+            "profile.\u{A0}diet",
+            "profile.diet\u{A0}",
+            "profile.diet\u{2007}",
+            "\u{202F}profile.diet",
+            "\u{85}profile.diet",
+            "profile.size.\u{212A}",
+            "profile.\u{130}nstruction",
+            "profile.\u{17F}tyle",
+            "profile.bogus",
+            "profile.size",
+            "profile.size.a.b",
+            "profile .diet",
+        ] {
+            assert!(!is_profile_metric(metric), "{metric:?}");
+        }
+    }
 
     #[test]
     fn lower_and_the_space_class_match_pglite_on_every_code_point() {
