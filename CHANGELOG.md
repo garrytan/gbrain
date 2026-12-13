@@ -10,6 +10,25 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.844.0] - 2026-12-13
+
+**Add the ownership opening to README.md and the open-memory essay.**
+
+<!-- readme-edit: Add approved ownership opening after the README product definition with link to docs/ethos/WHY_OPEN_MEMORY.md -->
+
+**Keep the HTTP server responsive during background post-sync ghost-page scans.**
+
+**New tests check that proposed ideas keep their exact quotes, speakers and counterexamples.**
+
+### Changed
+- Added the concise ownership passage after the first product definition in README.md, linked to the new docs/ethos/WHY_OPEN_MEMORY.md essay, and refreshed llms-full.txt.
+
+### Fixed
+- Background post-sync ghost-page scans now pause between pages on a 10 ms slice target and check cancellation signals inside the row loop, keeping concurrent requests and shutdown signals responsive while preserving full audits, repairs, held-page handling, and ambiguous-storage reporting.
+
+### Added
+- A versioned format and synthetic examples distinguish an editor’s suggestion from a verified record and a reader’s view. Nothing runs automatically or changes existing atoms.
+
 ## [0.60.843.0] - 2026-12-13
 
 **A slow duplicate check no longer holds up confirmation for minutes after `remember` saves a fact on Postgres.**
