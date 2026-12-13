@@ -1927,17 +1927,18 @@ for (const backend of testBackends()) {
       expect(firstRaceJson.dangling_links?.findings.map(f => f.target)).toEqual(['people/race-missing']);
 
       // Simulate concurrent delivery missing the preliminary pre-admit lookup by hitting locked admitWrite directly
-      const origExec = harness.engine.executeRaw.bind(harness.engine);
+      const origRead = harness.engine.readWriteRequest.bind(harness.engine);
       let skippedFirstLookup = false;
       const raceProxy = new Proxy(harness.engine, {
         get(target, prop, receiver) {
-          if (prop === 'executeRaw') {
-            return async (sql: string, params?: unknown[]) => {
-              if (!skippedFirstLookup && sql.includes('FROM persistence_requests') && !sql.includes('FOR UPDATE') && Array.isArray(params) && params.includes(raceReqId)) {
+          if (prop === 'readWriteRequest') {
+            // The pre-admit lookup is the typed readWriteRequest member (Rust-routed), not raw SQL on trunk.
+            return async (principalKind: string, principalId: string, requestId: string) => {
+              if (!skippedFirstLookup && requestId === raceReqId) {
                 skippedFirstLookup = true;
-                return [];
+                return null;
               }
-              return origExec(sql, params);
+              return origRead(principalKind, principalId, requestId);
             };
           }
           const v = Reflect.get(target, prop, receiver);
