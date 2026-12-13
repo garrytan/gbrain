@@ -13,3 +13,5 @@ Remote page writes now read stored body sizes through typed engine reads, so Rus
 Page publication now reads fact-fence retirement candidates through the existing typed engine read, including rows written in the current transaction.
 
 Rust brains now store page timelines through the typed timeline insert, so pages with dated "## Timeline" bullets import instead of failing. PGLite and Postgres send the same SQL and parameters as before.
+
+Rust brains now scan effect recoveries and parked gated mirrors through typed engine reads. When a mirror resume hits an engine that cannot run a step, it now reports that refusal instead of reading as "nothing parked". PGLite and Postgres send the same SQL and parameters as before.

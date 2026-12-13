@@ -7,6 +7,8 @@
  * Column defaults were bound to the real now() when the schema was made; the fixture writes every time column it reads.
  * Plan seam: index scans are off on both arms, so tie order comes from each statement's ORDER BY and never from the
  * (next_attempt_at,id) index a small table happens to be read through.
+ * Limit: this checks each statement's ORDER BY, not the planner's plan choice. With index scans on, the (next_attempt_at,id)
+ * index can supply id order and hide an ignored tie (M2 survived).
  * Tokens are compared as labels the oracle mints in claim order; provider work is a manually released promise.
  *
  * PGLite and Postgres must match the oracle step for step. The Rust arm is pinned at the worker's entry refusal

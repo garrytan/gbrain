@@ -1,5 +1,6 @@
 import type { IdleProbeRow, IdleProbeSpec } from '../../engine-sql/persistence-idle-probe.ts';
 import type { EffectClaim, EffectClaimRef, MirrorGateRow } from '../../engine-sql/persistence-effect-worker.ts';
+import type { GatedMirrorRequest } from '../../engine-sql/persistence-effect-scans.ts';
 import { withDates } from '../store-codec.ts';
 import { settleEffect, storeCall, type StoreMember } from './common.ts';
 export const stampEffectClaim: StoreMember<[claim: EffectClaim], Record<string, unknown> | null> = async (brain, claim) => {
@@ -31,6 +32,16 @@ export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], Mi
 /** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms. */
 export const hasRearmableTargets: StoreMember<[requestIds: readonly string[], code: string], boolean> = (brain, requestIds, code) =>
   storeCall({ member: 'hasRearmableTargets' }, () => brain.hasRearmableTargets([...requestIds], code)) as Promise<boolean>;
+
+/** The requests whose parked mirror waits only on `gateCode`; a non-uuid host refuses as `::uuid` does. */
+export const listGatedMirrorRequests: StoreMember<[hostId: string, gateCode: string, allowedCodes: readonly string[]], GatedMirrorRequest[]> = (brain, hostId, gateCode, allowedCodes) =>
+  storeCall({ member: 'listGatedMirrorRequests' }, () => brain.listGatedMirrorRequests(hostId, gateCode, [...allowedCodes])) as Promise<GatedMirrorRequest[]>;
+
+/** The due effects with a recovery record on owned worktrees, as `SELECT e.*` rows with their timestamps as Dates. */
+export const listEffectRecoveries: StoreMember<[hostId: string, after: string | null, limit: number], Record<string, unknown>[]> = async (brain, hostId, after, limit) => {
+  const rows = await storeCall({ member: 'listEffectRecoveries' }, () => brain.listEffectRecoveries(hostId, after ?? undefined, limit)) as Record<string, unknown>[];
+  return rows.map(row => withDates(row, ['updated_at', 'claim_expires_at', 'next_attempt_at']));
+};
 
 /** The next effect to claim as its row, or null (the claim's candidate read). */
 export const selectClaimableEffect: StoreMember<[hostId: string, deadOwners: readonly string[]], Record<string, unknown> | null> = (brain, hostId, deadOwners) =>

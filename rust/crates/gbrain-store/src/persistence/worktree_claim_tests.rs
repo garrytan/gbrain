@@ -498,6 +498,93 @@ fn the_gated_scan_lists_parked_mirrors_on_owned_worktrees() {
 }
 
 #[test]
+fn the_recovery_scan_lists_due_recoveries_on_owned_worktrees_in_id_order() {
+    let s = store();
+    assert!(
+        s.list_effect_recoveries(HOST, None, 10.0)
+            .unwrap()
+            .is_empty(),
+        "a fresh store"
+    );
+    worktree(&s, WT, Some(HOST), "active");
+    worktree(&s, OTHER_WT, Some(OTHER_HOST), "active");
+    let mut ids = Vec::new();
+    for (n, wt) in [
+        (1, Some(WT)),
+        (2, Some(WT)),
+        (3, Some(WT)),
+        (4, Some(OTHER_WT)),
+        (5, None),
+        (6, Some(WT)),
+    ] {
+        let id = admit(&s, n, wt, &format!("notes/{n}"), "put");
+        edit(&s, &id, |r| r.state = "committed".into());
+        effect(&s, &id, wt, "embedding", json!({}));
+        ids.push(id);
+    }
+    assert!(
+        s.list_effect_recoveries(HOST, None, 10.0)
+            .unwrap()
+            .is_empty(),
+        "no recovery yet"
+    );
+    let recovering = [0usize, 1, 3, 4, 5].map(|i| ids[i].clone());
+    let later = ids[5].clone();
+    edit_effects(&s, |e| {
+        if recovering.contains(&e.request_id) {
+            e.recovery = Some(json!({ "step": 1 }));
+        }
+        if e.request_id == later {
+            e.next_attempt_at_us = i64::MAX / 2;
+        }
+    });
+    let effect_id = |request: &str| {
+        all_effects(&*s.read().unwrap())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.request_id == request)
+            .unwrap()
+            .id
+            .to_string()
+    };
+    let listed = |host: &str, after: Option<&str>, limit: f64| -> Vec<String> {
+        s.list_effect_recoveries(host, after, limit)
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (a, b, d) = (effect_id(&ids[0]), effect_id(&ids[1]), effect_id(&ids[3]));
+    assert_eq!(
+        listed(HOST, None, 10.0),
+        vec![a.clone(), b.clone()],
+        "due recoveries on owned worktrees, in id order"
+    );
+    assert_eq!(
+        listed(&HOST.to_uppercase(), None, 10.0),
+        vec![a.clone(), b.clone()]
+    );
+    assert_eq!(listed(HOST, Some(&a), 10.0), vec![b.clone()], "after a cursor");
+    assert_eq!(
+        listed(HOST, Some(&format!(" +{a} ")), 10.0),
+        vec![b.clone()],
+        "the bigint cast trims and takes a sign"
+    );
+    assert!(listed(HOST, Some(&b), 10.0).is_empty(), "past the last");
+    assert_eq!(listed(HOST, None, 1.0), vec![a.clone()], "limit");
+    assert!(listed(HOST, None, 0.0).is_empty(), "limit 0");
+    assert_eq!(
+        listed(OTHER_HOST, None, 10.0),
+        vec![d],
+        "another host's worktree"
+    );
+    let row = &s.list_effect_recoveries(HOST, None, 1.0).unwrap()[0];
+    assert_eq!(row["recovery"], json!({ "step": 1 }));
+    assert_eq!(row["kind"], json!("embedding"));
+    assert_eq!(row["worktree_id"], json!(WT));
+}
+
+#[test]
 fn the_gated_scan_refuses_parked_targets_that_are_not_an_array() {
     let s = store();
     worktree(&s, WT, Some(HOST), "active");

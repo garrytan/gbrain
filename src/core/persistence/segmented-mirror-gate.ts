@@ -22,6 +22,7 @@ import { SEGMENTED_WRITER_GATE_TTL_MS, SEGMENTED_WRITER_WINDOW_DAYS, segmentedWr
 import { WITHHELD_BY_MIRROR, type PersistenceEffect } from './effect-model.ts';
 import type { SegmentedGateWriter } from './writer-versions.ts';
 import { liveSegmentedBlockers } from './segmented-gate-hold.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const SEGMENTED_MIRROR_GATE_CODE = 'segmented_mirror_writer_gate';
 const SAMPLE = 5;
@@ -78,7 +79,8 @@ export function _resetGatedMirrorResumeForTests(): void { lastResume = new WeakM
  * Once the writer gate is clear, requeues (through `retryParkedEffects`, with its authority, claim and recovery checks)
  * up to 100 requests on worktrees this host owns whose every parked target was parked by the gate, or is a Git or embedding
  * target parked behind that mirror (`WITHHELD_BY_MIRROR`, re-armed once the mirror commits). Looked for at most
- * once per SEGMENTED_WRITER_GATE_TTL_MS per engine; never throws, so an effect pass is never stopped by it.
+ * once per SEGMENTED_WRITER_GATE_TTL_MS per engine. Other failures leave the effects parked and do not stop the pass; an
+ * `engine_capability_missing` refusal (an engine that cannot scan or retry them) throws, and the next call looks again.
  */
 export async function resumeGatedMirrors(engine: BrainEngine, hostId: string): Promise<number> {
   const last = lastResume.get(engine);
@@ -86,22 +88,22 @@ export async function resumeGatedMirrors(engine: BrainEngine, hostId: string): P
   lastResume.set(engine, Date.now());
   let requeued = 0;
   try {
-    const requests = await engine.executeRaw<{ id: string; source_id: string; request_id: string }>(
-      `SELECT DISTINCT r.id::text AS id,r.source_id,r.request_id::text AS request_id FROM persistence_effects e
-       JOIN persistence_requests r ON r.id=e.request_id JOIN persistence_worktrees w ON w.id=e.worktree_id
-       WHERE e.kind='withdrawal-mirror' AND e.state='failed' AND e.error_code='targets_parked' AND w.owner_host_id=$1::uuid
-       AND e.data->'parked' @> $2::text::jsonb
-       AND NOT EXISTS (SELECT 1 FROM persistence_effects o CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.data->'parked','[]'::jsonb)) AS p(target)
-         WHERE o.request_id=e.request_id AND o.state<>'committed' AND COALESCE(p.target->>'error_code','')<>ALL($3::text[]))
-       LIMIT 100`, [hostId, JSON.stringify([{ error_code: SEGMENTED_MIRROR_GATE_CODE }]), [SEGMENTED_MIRROR_GATE_CODE, WITHHELD_BY_MIRROR]]);
+    const requests = await engine.listGatedMirrorRequests(hostId, SEGMENTED_MIRROR_GATE_CODE, [SEGMENTED_MIRROR_GATE_CODE, WITHHELD_BY_MIRROR]);
     if (!requests.length || (await mirrorGateBlockers(engine, hostId)).length) return 0;
     const { retryParkedEffects } = await import('./effect-retry.ts');
     for (const request of requests) {
       try {
         const result = await retryParkedEffects(engine, request.source_id, request.request_id, false, { internalId: request.id });
         if ((result?.effects as { action?: string }[] | undefined)?.some(effect => effect.action === 'retry_queued')) requeued++;
-      } catch { /* refused (authority, claim, host identity): it stays parked with its retry command */ }
+      } catch (error) {
+        // Refused (authority, claim, host identity): it stays parked with its retry command. An engine that cannot run
+        // the retry refuses here instead of reading as a refused retry.
+        rethrowCapabilityRefusal(error);
+      }
     }
-  } catch { /* the parked effects keep their retry commands */ }
+  } catch (error) {
+    // The parked effects keep their retry commands. A capability refusal surfaces, and the TTL does not hide it on the next pass.
+    if (isEngineCapabilityRefusal(error)) { lastResume.delete(engine); throw error; }
+  }
   return requeued;
 }

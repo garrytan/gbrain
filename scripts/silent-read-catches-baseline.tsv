@@ -1382,8 +1382,6 @@ src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1
 src/core/persistence/root-registry.ts#isGitDirectory	catch_empty	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	capability_refusal_swallowed	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	catch_empty	1
-src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	capability_refusal_swallowed	1
-src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	catch_empty	1
 src/core/persistence/service.ts#awaitWrite	promise_catch_empty	3
 src/core/persistence/soak-counters.ts#recordSoakEvent	capability_refusal_swallowed	1
 src/core/persistence/soak-counters.ts#recordSoakEvent	promise_catch_empty	1

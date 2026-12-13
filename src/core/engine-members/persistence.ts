@@ -61,6 +61,10 @@ export interface PersistenceMembers {
   readMirrorGateRows(requestIds: readonly string[]): Promise<MirrorGateRow[]>;
   /** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms (`hasRearmableTargets`). */
   hasRearmableTargets(requestIds: readonly string[], code: string): Promise<boolean>;
+  /** Up to 100 requests on worktrees `hostId` owns whose parked mirror waits only on `gateCode` (`resumeGatedMirrors`). */
+  listGatedMirrorRequests(hostId: string, gateCode: string, allowedCodes: readonly string[]): Promise<import('../engine-sql/persistence-effect-scans.ts').GatedMirrorRequest[]>;
+  /** The due effects with a recovery record on worktrees `hostId` owns, after effect id `after`, in id order (`selectEffectRecoveries`). */
+  listEffectRecoveries<R = Record<string, unknown>>(hostId: string, after: string | null, limit: number): Promise<R[]>;
   probeNoopEmbeddingSettle(from: string): Promise<boolean>;
   lockNoopEmbeddingWindow(spec: { from: string; limit: number }): Promise<NoopSettleWindow>;
   readNoopEmbeddingCandidates(spec: NoopSettleCandidateSpec): Promise<NoopSettleCandidate[]>;

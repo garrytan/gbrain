@@ -772,8 +772,8 @@ impl Brain {
         })
     }
 
-    /// `listEffectRecoveries(hostId, after, limit)`: the effects with a recovery due; `[]` (no
-    /// worktree here).
+    /// `listEffectRecoveries(hostId, after, limit)`: the due effects holding a recovery record on
+    /// a worktree the host owns, after effect id `after`, in id order, at most `limit`.
     #[napi]
     pub fn list_effect_recoveries<'env>(
         &self,
@@ -789,7 +789,11 @@ impl Brain {
 
     /// Stored link effect states and outcomes for request UUIDs.
     #[napi]
-    pub fn read_link_effect_states<'env>(&self, env: &'env Env, request_ids: Vec<String>) -> napi::Result<Object<'env>> {
+    pub fn read_link_effect_states<'env>(
+        &self,
+        env: &'env Env,
+        request_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.read_link_effect_states(&request_ids))
     }
 

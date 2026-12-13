@@ -448,8 +448,8 @@ transaction at a time, so the purge's transaction already holds the writer.
 ## Effect scans
 
 The effect worker's reads before and when it claims effects (`persistence-effect-scans.ts`). Each one joins
-`persistence_effects` to the worktrees the host owns. The effect-recovery scan belongs to the worktree
-binding and answers no row; the claim read answers the next effect (see "Effect worker"). The arguments are checked as the Postgres casts check them: a host
+`persistence_effects` to the worktrees the host owns. The effect-recovery scan answers the due effects that
+hold a recovery record; the claim read answers the next effect (see "Effect worker"). The arguments are checked as the Postgres casts check them: a host
 id that is not a uuid refuses with `invalid input syntax for type uuid: "<id>"`, an `after` that is
 not a bigint with `invalid input syntax for type bigint: "<after>"` (or `value "<after>" is out of range
 for type bigint`), a fractional limit with the same bigint syntax message and a negative limit with
@@ -458,7 +458,7 @@ for type bigint`), a fractional limit with the same bigint syntax message and a 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.listGatedMirrorRequests(hostId, gateCode, allowedCodes)` | the distinct requests (`id`, `source_id`, `request_id`; at most 100) of each withdrawal mirror parked (`failed`, `targets_parked`) on a worktree the host owns, with a target parked under `gateCode`, when every unsettled effect of the request is parked only with codes in `allowedCodes`. Parked targets that are not an array refuse as `jsonb_array_elements` does | `listGatedMirrorRequests` |
-| `brain.listEffectRecoveries(hostId, after, limit)` | `[]`: the effect recovery writer has not landed here, so no effect carries a recovery | `listEffectRecoveries` |
+| `brain.listEffectRecoveries(hostId, after, limit)` | the effect rows (at most `limit`, in id order) with an id above `after` (no `after`: from the start) that hold a recovery record, are due (`next_attempt_at` at or before now) and sit on a worktree the host owns | `listEffectRecoveries` |
 | `brain.selectClaimableEffect(hostId, deadOwners)` | the effect row the worker claims next, or `null` (see "Effect worker") | `selectClaimableEffect` |
 
 

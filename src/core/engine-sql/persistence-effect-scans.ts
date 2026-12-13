@@ -124,3 +124,44 @@ export const LINK_EFFECT_STATES_SQL = "SELECT state,outcome FROM persistence_eff
 export function readLinkEffectStates(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, requestIds: readonly string[]): Promise<LinkEffectState[]> {
   return requestIds.length ? exec.executeRaw<LinkEffectState>(LINK_EFFECT_STATES_SQL, [[...requestIds]]) : Promise.resolve([]);
 }
+
+/**
+ * `listGatedMirrorRequests`: $1 host id, $2 the parked target `[{"error_code": gate}]` as JSON text, $3 the error codes a
+ * parked target may carry. The text `resumeGatedMirrors` (persistence/segmented-mirror-gate.ts) has always sent.
+ */
+export const GATED_MIRROR_REQUESTS_SQL = `SELECT DISTINCT r.id::text AS id,r.source_id,r.request_id::text AS request_id FROM persistence_effects e
+       JOIN persistence_requests r ON r.id=e.request_id JOIN persistence_worktrees w ON w.id=e.worktree_id
+       WHERE e.kind='withdrawal-mirror' AND e.state='failed' AND e.error_code='targets_parked' AND w.owner_host_id=$1::uuid
+       AND e.data->'parked' @> $2::text::jsonb
+       AND NOT EXISTS (SELECT 1 FROM persistence_effects o CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.data->'parked','[]'::jsonb)) AS p(target)
+         WHERE o.request_id=e.request_id AND o.state<>'committed' AND COALESCE(p.target->>'error_code','')<>ALL($3::text[]))
+       LIMIT 100`;
+
+/** One journal request whose withdrawal mirror waits only on the segmented writer gate (`listGatedMirrorRequests`). */
+export interface GatedMirrorRequest { id: string; source_id: string; request_id: string }
+
+/**
+ * Up to 100 requests on worktrees host `hostId` owns whose failed withdrawal mirror parked a target under `gateCode`,
+ * and whose every effect that is not committed parked only targets carrying one of `allowedCodes`. A host id that is
+ * not a uuid refuses, as `::uuid` does.
+ */
+export function listGatedMirrorRequests(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, hostId: string, gateCode: string, allowedCodes: readonly string[]): Promise<GatedMirrorRequest[]> {
+  return exec.executeRaw<GatedMirrorRequest>(GATED_MIRROR_REQUESTS_SQL, [hostId, JSON.stringify([{ error_code: gateCode }]), [...allowedCodes]]);
+}
+
+/**
+ * `listEffectRecoveries`: $1 host id, $2 the effect id to read after (null for the start), $3 the row limit. The text
+ * `selectEffectRecoveries` (persistence/effect-recovery-scan.ts) has always sent.
+ */
+export const EFFECT_RECOVERIES_SQL = `SELECT e.* FROM persistence_effects e
+    JOIN persistence_worktrees w ON w.id=e.worktree_id
+    WHERE e.recovery IS NOT NULL AND w.owner_host_id=$1::uuid AND e.next_attempt_at<=now()
+      AND ($2::bigint IS NULL OR e.id>$2::bigint) ORDER BY e.id LIMIT $3`;
+
+/**
+ * The due effects holding a recovery record on a worktree host `hostId` owns, after effect id `after`, in id order, at
+ * most `limit`. A host id that is not a uuid, or an `after` that is not a bigint, refuses as its cast does.
+ */
+export function listEffectRecoveries<R = Record<string, unknown>>(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, hostId: string, after: string | null, limit: number): Promise<R[]> {
+  return exec.executeRaw<R>(EFFECT_RECOVERIES_SQL, [hostId, after, limit]);
+}

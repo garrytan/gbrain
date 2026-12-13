@@ -563,6 +563,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'maxFenceRowNum': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'parkEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'probeNoopEmbeddingSettle': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
+  'listEffectRecoveries': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/c1-effect-scans.test.ts)',
+  'listGatedMirrorRequests': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/c1-effect-scans.test.ts)',
   'readMirrorGateRows': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'readNoopEmbeddingCandidates': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'readStoredPageTier': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
