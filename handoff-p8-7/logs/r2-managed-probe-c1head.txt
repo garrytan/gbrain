@@ -1,0 +1,32 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-r2-managed-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+R2P pglite managed=false first {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P postgres managed=false first {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P rust managed=false first {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+(pass) R2probe managed=false first [300.46ms]
+R2P pglite managed=false nested {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P postgres managed=false nested {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P rust managed=false nested {"seed":"ok","outOfScopePlain":"ok","inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+(pass) R2probe managed=false nested [158.57ms]
+R2P pglite managed=true first {"seed":"ok","outOfScopePlain":{"code":"P0001","message":"writer_coordinator_required: canonical writer must use the persistence coordinator"},"inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P postgres managed=true first {"seed":"ok","outOfScopePlain":{"code":"P0001","message":"writer_coordinator_required: canonical writer must use the persistence coordinator"},"inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P rust managed=true first {"seed":"ok","outOfScopePlain":{"code":"managed_writer_guard","message":"{\"message\":\"writer_coordinator_required: canonical writer must use the persistence coordinator\",\"table\":\"pages\",\"constraint\":\"managed_writer_guard:allowlist\",\"detail\":\"{\\\"op\\\": \\\"INSERT\\\", \\\"allowed\\\": [], \\\"old_source\\\": null, \\\"relationship\\\": \\\"different_source\\\", \\\"target_source\\\": \\\"default\\\"}\"}"},"inScopePlain":"ok","put":{"code":"rust_store_unreadable","message":"The Rust store could not complete putPage: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 188"},"putRead":"ok","tag":{"code":"rust_store_unreadable","message":"The Rust store could not complete addTag: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 188"},"tags":"ok"}
+(pass) R2probe managed=true first [151.67ms]
+R2P pglite managed=true nested {"seed":"ok","outOfScopePlain":{"code":"P0001","message":"writer_coordinator_required: canonical writer must use the persistence coordinator"},"inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P postgres managed=true nested {"seed":"ok","outOfScopePlain":{"code":"P0001","message":"writer_coordinator_required: canonical writer must use the persistence coordinator"},"inScopePlain":"ok","put":"ok","putRead":"ok","tag":"ok","tags":"ok"}
+R2P rust managed=true nested {"seed":"ok","outOfScopePlain":{"code":"managed_writer_guard","message":"{\"message\":\"writer_coordinator_required: canonical writer must use the persistence coordinator\",\"table\":\"pages\",\"constraint\":\"managed_writer_guard:allowlist\",\"detail\":\"{\\\"op\\\": \\\"INSERT\\\", \\\"allowed\\\": [], \\\"old_source\\\": null, \\\"relationship\\\": \\\"different_source\\\", \\\"target_source\\\": \\\"default\\\"}\"}"},"inScopePlain":"ok","put":{"code":"rust_store_unreadable","message":"The Rust store could not complete putPage: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 196"},"putRead":"ok","tag":{"code":"rust_store_unreadable","message":"The Rust store could not complete addTag: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 196"},"tags":"ok"}
+(pass) R2probe managed=true nested [144.31ms]
+[pglite arm] test/engine-parity/zz-r2-managed-probe.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-r2-managed-probe.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-r2-managed-probe.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 40 expect() calls
+Ran 4 tests across 1 file. [4.32s]
+=== TOTAL: 4 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-review-r1-r3-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 126 with the reserved key: a write origin nested 126 deep is stored, versioned and listed, also after a reopen [2024.39ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 127 with the reserved key: a write origin nested 127 deep is stored, versioned and listed, also after a reopen [1956.39ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 128 with the reserved key: a write origin nested 128 deep is stored, versioned and listed, also after a reopen [1892.29ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 126 with a plain key: a write origin nested 126 deep is stored, versioned and listed, also after a reopen [1827.26ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 127 with a plain key: a write origin nested 127 deep is stored, versioned and listed, also after a reopen [1853.28ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 128 with a plain key: a write origin nested 128 deep is stored, versioned and listed, also after a reopen [1868.63ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, first: a managed write inside its scope is accepted, stored and read back as written [119.64ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, after the jsonb reorder: a managed write inside its scope is accepted, stored and read back as written [104.64ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, nested: a managed write inside its scope is accepted, stored and read back as written [109.68ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, a string "0": a managed write inside its scope is accepted, stored and read back as written [107.35ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, first: a tag added in scope to a page that holds the key is accepted and the page reads back as written [151.43ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, after the jsonb reorder: a tag added in scope to a page that holds the key is accepted and the page reads back as written [124.85ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, nested: a tag added in scope to a page that holds the key is accepted and the page reads back as written [116.15ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case first: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2308.28ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case after the jsonb reorder: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2270.69ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case nested: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2304.66ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case a string "0": the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2302.27ms]
+[pglite arm] test/engine-parity/part8-review-r1-r3-red.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-review-r1-r3-red.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+
+ 17 pass
+ 0 fail
+ 102 expect() calls
+Ran 17 tests across 1 file. [24.71s]

@@ -1,0 +1,336 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-writers-prereq-red-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) effect reads after a plain effect is stored, claimed and reopened (control: nothing reserved in the data) [2108.07ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "queued: selectClaimableEffect returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror queued data=0 owner=null, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror queued data={"$serde_json::private::RawValue":"0"} owner=null",
++   "queued: readMirrorGateRows returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 queued data=0, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 queued data={"$serde_json::private::RawValue":"0"}",
++   "running (claim stamped by a dead owner): selectClaimableEffect returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror running data=0 owner={"owner":{"pid":6,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000006"}, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror running data={"$serde_json::private::RawValue":"0"} owner={"owner":{"pid":6,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000006"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 running data=0, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 running data={"$serde_json::private::RawValue":"0"}",
++   "after reopen, running: selectClaimableEffect returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror running data=0 owner={"owner":{"pid":6,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000006"}, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 withdrawal-mirror running data={"$serde_json::private::RawValue":"0"} owner={"owner":{"pid":6,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000006"}",
++   "after reopen, running: readMirrorGateRows returned bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 running data=0, expected bcba0e84-7cf1-4c40-8cab-66e8d639a6e9 running data={"$serde_json::private::RawValue":"0"}",
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (first, zero) exactly, after a claim stamp and after a reopen [2023.89ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: expected ident at line 1 column 2",
++   "queued: selectClaimableEffect returned none, expected 372e3aa5-ae28-4078-b701-8c04ba08ba10 withdrawal-mirror queued data={"$serde_json::private::RawValue":"not JSON"} owner=null",
++   "queued: readMirrorGateRows returned none, expected 372e3aa5-ae28-4078-b701-8c04ba08ba10 queued data={"$serde_json::private::RawValue":"not JSON"}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (first, notjson) exactly, after a claim stamp and after a reopen [2017.85ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: invalid type: map, expected raw value",
++   "queued: selectClaimableEffect returned none, expected 086429e8-fff6-4c02-8e34-b04a5c0523d1 withdrawal-mirror queued data={"$serde_json::private::RawValue":{"inner":1}} owner=null",
++   "queued: readMirrorGateRows returned none, expected 086429e8-fff6-4c02-8e34-b04a5c0523d1 queued data={"$serde_json::private::RawValue":{"inner":1}}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (first, object) exactly, after a claim stamp and after a reopen [1942.37ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "running (claim stamped by a dead owner): selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: trailing comma at line 1 column 148, expected ad4201a9-7e80-4b4f-ab2a-6972ba645d49 withdrawal-mirror running data={"$serde_json::private::RawValue":"0","a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":15,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000015"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: trailing comma at line 1 column 148, expected ad4201a9-7e80-4b4f-ab2a-6972ba645d49 running data={"$serde_json::private::RawValue":"0","a-key-that-is-longer-than-the-reserved-name":1}",
++   "running (claim stamped by a dead owner): readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: trailing comma at line 1 column 148, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: trailing comma at line 1 column 148, expected df2a1bcf-cf47-467f-950c-9824665053ac withdrawal-mirror queued data={"plain":1} owner=null",
++   "unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: trailing comma at line 1 column 148, expected df2a1bcf-cf47-467f-950c-9824665053ac queued data={"plain":1}",
++   "after reopen, running: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: trailing comma at line 1 column 148, expected ad4201a9-7e80-4b4f-ab2a-6972ba645d49 withdrawal-mirror running data={"$serde_json::private::RawValue":"0","a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":15,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000015"}",
++   "after reopen, running: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: trailing comma at line 1 column 148, expected ad4201a9-7e80-4b4f-ab2a-6972ba645d49 running data={"$serde_json::private::RawValue":"0","a-key-that-is-longer-than-the-reserved-name":1}",
++   "after reopen, running: readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: trailing comma at line 1 column 148, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "after reopen, unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: trailing comma at line 1 column 148, expected df2a1bcf-cf47-467f-950c-9824665053ac withdrawal-mirror queued data={"plain":1} owner=null",
++   "after reopen, unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: trailing comma at line 1 column 148, expected df2a1bcf-cf47-467f-950c-9824665053ac queued data={"plain":1}",
++ ]
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (beside-longer-key, zero) exactly, after a claim stamp and after a reopen [1973.14ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "running (claim stamped by a dead owner): selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: expected ident at line 1 column 2, expected 0d12bfde-480a-4aad-a03d-001b123d5bbc withdrawal-mirror running data={"$serde_json::private::RawValue":"not JSON","a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":18,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000018"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: expected ident at line 1 column 2, expected 0d12bfde-480a-4aad-a03d-001b123d5bbc running data={"$serde_json::private::RawValue":"not JSON","a-key-that-is-longer-than-the-reserved-name":1}",
++   "running (claim stamped by a dead owner): readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: expected ident at line 1 column 2, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: expected ident at line 1 column 2, expected b3923ce6-ad6f-4727-a952-66985edfd456 withdrawal-mirror queued data={"plain":1} owner=null",
++   "unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: expected ident at line 1 column 2, expected b3923ce6-ad6f-4727-a952-66985edfd456 queued data={"plain":1}",
++   "after reopen, running: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: expected ident at line 1 column 2, expected 0d12bfde-480a-4aad-a03d-001b123d5bbc withdrawal-mirror running data={"$serde_json::private::RawValue":"not JSON","a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":18,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000018"}",
++   "after reopen, running: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: expected ident at line 1 column 2, expected 0d12bfde-480a-4aad-a03d-001b123d5bbc running data={"$serde_json::private::RawValue":"not JSON","a-key-that-is-longer-than-the-reserved-name":1}",
++   "after reopen, running: readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: expected ident at line 1 column 2, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "after reopen, unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: expected ident at line 1 column 2, expected b3923ce6-ad6f-4727-a952-66985edfd456 withdrawal-mirror queued data={"plain":1} owner=null",
++   "after reopen, unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: expected ident at line 1 column 2, expected b3923ce6-ad6f-4727-a952-66985edfd456 queued data={"plain":1}",
++ ]
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (beside-longer-key, notjson) exactly, after a claim stamp and after a reopen [1996.39ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "running (claim stamped by a dead owner): selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 2071733c-384f-421c-b43f-6f84005a1b70 withdrawal-mirror running data={"$serde_json::private::RawValue":{"inner":1},"a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":21,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000021"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 2071733c-384f-421c-b43f-6f84005a1b70 running data={"$serde_json::private::RawValue":{"inner":1},"a-key-that-is-longer-than-the-reserved-name":1}",
++   "running (claim stamped by a dead owner): readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: invalid type: map, expected raw value at line 1 column 144, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 0a4a107a-0784-4a91-9662-63b03ca233a7 withdrawal-mirror queued data={"plain":1} owner=null",
++   "unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 0a4a107a-0784-4a91-9662-63b03ca233a7 queued data={"plain":1}",
++   "after reopen, running: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 2071733c-384f-421c-b43f-6f84005a1b70 withdrawal-mirror running data={"$serde_json::private::RawValue":{"inner":1},"a-key-that-is-longer-than-the-reserved-name":1} owner={"owner":{"pid":21,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000021"}",
++   "after reopen, running: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 2071733c-384f-421c-b43f-6f84005a1b70 running data={"$serde_json::private::RawValue":{"inner":1},"a-key-that-is-longer-than-the-reserved-name":1}",
++   "after reopen, running: readRemirrorEffects returned error rust_store_unreadable: The Rust store could not complete readRemirrorEffects: unreadable effect row: invalid type: map, expected raw value at line 1 column 144, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror running code=null recovering=false parked=false skipped=[]",
++   "after reopen, unrelated plain effect: selectClaimableEffect returned error rust_store_unreadable: The Rust store could not complete selectClaimableEffect: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 0a4a107a-0784-4a91-9662-63b03ca233a7 withdrawal-mirror queued data={"plain":1} owner=null",
++   "after reopen, unrelated plain effect: readMirrorGateRows returned error rust_store_unreadable: The Rust store could not complete readMirrorGateRows: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 144, expected 0a4a107a-0784-4a91-9662-63b03ca233a7 queued data={"plain":1}",
++ ]
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (beside-longer-key, object) exactly, after a claim stamp and after a reopen [1952.87ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "queued: selectClaimableEffect returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror queued data={"outer":0} owner=null, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror queued data={"outer":{"$serde_json::private::RawValue":"0"}} owner=null",
++   "queued: readMirrorGateRows returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 queued data={"outer":0}, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 queued data={"outer":{"$serde_json::private::RawValue":"0"}}",
++   "running (claim stamped by a dead owner): selectClaimableEffect returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror running data={"outer":0} owner={"owner":{"pid":24,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000024"}, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror running data={"outer":{"$serde_json::private::RawValue":"0"}} owner={"owner":{"pid":24,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000024"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 running data={"outer":0}, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 running data={"outer":{"$serde_json::private::RawValue":"0"}}",
++   "after reopen, running: selectClaimableEffect returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror running data={"outer":0} owner={"owner":{"pid":24,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000024"}, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 withdrawal-mirror running data={"outer":{"$serde_json::private::RawValue":"0"}} owner={"owner":{"pid":24,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000024"}",
++   "after reopen, running: readMirrorGateRows returned ded77071-2cf4-4abb-9c89-a54d93f07ab0 running data={"outer":0}, expected ded77071-2cf4-4abb-9c89-a54d93f07ab0 running data={"outer":{"$serde_json::private::RawValue":"0"}}",
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested, zero) exactly, after a claim stamp and after a reopen [1906.98ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: expected ident at line 1 column 2",
++   "queued: selectClaimableEffect returned none, expected a8470b4b-6db8-41a5-b1a7-838e9e2b3648 withdrawal-mirror queued data={"outer":{"$serde_json::private::RawValue":"not JSON"}} owner=null",
++   "queued: readMirrorGateRows returned none, expected a8470b4b-6db8-41a5-b1a7-838e9e2b3648 queued data={"outer":{"$serde_json::private::RawValue":"not JSON"}}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested, notjson) exactly, after a claim stamp and after a reopen [1972.89ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: invalid type: map, expected raw value",
++   "queued: selectClaimableEffect returned none, expected f2571c0a-a2d8-4970-84e2-43ffd40aa5cb withdrawal-mirror queued data={"outer":{"$serde_json::private::RawValue":{"inner":1}}} owner=null",
++   "queued: readMirrorGateRows returned none, expected f2571c0a-a2d8-4970-84e2-43ffd40aa5cb queued data={"outer":{"$serde_json::private::RawValue":{"inner":1}}}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested, object) exactly, after a claim stamp and after a reopen [1977.70ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "queued: selectClaimableEffect returned 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror queued data={"outer":{"deeper":0}} owner=null, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror queued data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}} owner=null",
++   "queued: readMirrorGateRows returned 79be5c05-13de-45a0-9031-e708b25d4ff0 queued data={"outer":{"deeper":0}}, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 queued data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}}",
++   "running (claim stamped by a dead owner): selectClaimableEffect returned 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror running data={"outer":{"deeper":0}} owner={"owner":{"pid":33,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000033"}, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror running data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}} owner={"owner":{"pid":33,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000033"}",
++   "running (claim stamped by a dead owner): readMirrorGateRows returned 79be5c05-13de-45a0-9031-e708b25d4ff0 running data={"outer":{"deeper":0}}, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 running data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}}",
++   "after reopen, running: selectClaimableEffect returned 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror running data={"outer":{"deeper":0}} owner={"owner":{"pid":33,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000033"}, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 withdrawal-mirror running data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}} owner={"owner":{"pid":33,"nonce":"n","start":"s"},"token":"b8000000-0000-4000-8000-000000000033"}",
++   "after reopen, running: readMirrorGateRows returned 79be5c05-13de-45a0-9031-e708b25d4ff0 running data={"outer":{"deeper":0}}, expected 79be5c05-13de-45a0-9031-e708b25d4ff0 running data={"outer":{"deeper":{"$serde_json::private::RawValue":"0"}}}",
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested-deep, zero) exactly, after a claim stamp and after a reopen [1921.50ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: expected ident at line 1 column 2",
++   "queued: selectClaimableEffect returned none, expected fe3c1034-b032-4b48-b59d-415f753217a4 withdrawal-mirror queued data={"outer":{"deeper":{"$serde_json::private::RawValue":"not JSON"}}} owner=null",
++   "queued: readMirrorGateRows returned none, expected fe3c1034-b032-4b48-b59d-415f753217a4 queued data={"outer":{"deeper":{"$serde_json::private::RawValue":"not JSON"}}}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested-deep, notjson) exactly, after a claim stamp and after a reopen [1954.18ms]
+  Setting up brain schema (v350)...
+135 |   for (const [label, value] of VALUES) {
+136 |     const data = (): Record<string, unknown> => p.make(value);
+137 |     parityTest(`effect reads return a stored effect that holds a reserved key (${p.name}, ${label}) exactly, after a claim stamp and after a reopen`, { methods: ['insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'readRemirrorEffects', 'reconnect', 'connect', 'disconnect'], timeout: 120000 },
+138 |       async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+139 |         const problems = await effectReadProblems(engine, backend, data(), ++caseNumber);
+140 |         expect(problems).toEqual([]);
+                               ^
+error: [rust] expect(received).toEqual(expected)
+
+- []
++ [
++   "insertRemirrorEffects: error invalid_argument: insertRemirrorEffects spec: invalid type: map, expected raw value",
++   "queued: selectClaimableEffect returned none, expected 79031953-26a7-494a-bb63-ded1fde31db4 withdrawal-mirror queued data={"outer":{"deeper":{"$serde_json::private::RawValue":{"inner":1}}}} owner=null",
++   "queued: readMirrorGateRows returned none, expected 79031953-26a7-494a-bb63-ded1fde31db4 queued data={"outer":{"deeper":{"$serde_json::private::RawValue":{"inner":1}}}}",
++   "queued: readRemirrorEffects returned none, expected git queued code=null recovering=false parked=false skipped=[] | withdrawal-mirror queued code=null recovering=false parked=false skipped=[]",
++   "stampEffectClaim: no effect id from the claim read",
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-red-reads.test.ts:140:26)
+      at async withReopenStore (/var/tmp/p8/wt-wp/test/engine-parity/part8-writers-prereq-fixtures.ts:54:18)
+(fail) effect reads return a stored effect that holds a reserved key (nested-deep, object) exactly, after a claim stamp and after a reopen [2033.25ms]
+[pglite arm] test/engine-parity/part8-writers-prereq-red-reads.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-writers-prereq-red-reads.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-writers-prereq-red-reads.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 12 fail
+ 82 expect() calls
+Ran 13 tests across 1 file. [29.28s]
+=== TOTAL: 1 pass, 12 fail, rc=1 (1 shared + 0 serial processes)

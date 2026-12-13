@@ -8,7 +8,7 @@ Scratch material for the next owner. Nothing here is product code. Do not merge 
 - `scripts/c1-*.sh`: the C1 gate / rerun scripts (paths are for the old machine; read them as a recipe).
 - `probes/zz-c1-surrogate-probe.test.ts`: lone-surrogate probe (C1-4). `probes/zz-r2-managed-probe.test.ts`: R2 managed vs unmanaged probe.
 - `briefs/`: subagent briefs (common rules, writers prereq B, R1-R3 R, read-side C).
-- `logs/cast-*.log`: R1-R3 rerun on 19b9983998. `logs/r2-managed-probe-c1head.log`: R2 probe on 83a204e449.
+- `logs/cast-*.txt`: R1-R3 rerun on 19b9983998. `logs/r2-managed-probe-c1head.txt`: R2 probe on 83a204e449.
 
 ## New-machine setup
 ```bash
@@ -44,3 +44,4 @@ Never pipe test output through head or tail; redirect to a file, then grep.
 - One shared target dir was 61G. Root disk 290G, 186G used. Build with `CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0` to keep it smaller.
 - Only one cargo job at a time (the lock). `cg.sh` touches the tree's `.rs` files so cargo rebuilds that tree, not the last one built.
 - A parity case must call every method it declares on every arm, or the harness fails with `declaredButNotCalled`.
+- `logs/reads-base.txt`: read-side red tests (7472226a61) on the ed9c27411a addon, 1 pass 12 fail. `logs/rearm-requeue-trace.txt`: scratch trace showing the existing rearmEffect/requeueParkedEffect cases pass by typed refusal.

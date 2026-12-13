@@ -1,0 +1,749 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-review-r1-r3-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+116 |         const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
+117 |         const listed = await readPage(engine, 'notes/r1');
+118 |         await engine.reconnect();
+119 |         const reopened = await readPage(engine, 'notes/r1');
+120 |         const view = { set, written, version, listed, reopened };
+121 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+    "reopened": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+-   "set": "ok",
+-   "version": 126,
++   "set": {
++     "code": "invalid_argument",
++     "message": "gbrain.write_origin is not JSON: invalid type: sequence, expected raw value at line 1 column 34",
++   },
++   "version": {
++     "code": null,
++     "message": "createVersion failed: page "notes/r1" (source=default) not found",
++   },
+    "written": {
+-     "page": "R1 origin",
++     "page": null,
+      "versions": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 13
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:121:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review items R1-R3 (red) > R1 case 126 with the reserved key: a write origin nested 126 deep is stored, versioned and listed, also after a reopen [2106.08ms]
+  Setting up brain schema (v350)...
+116 |         const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
+117 |         const listed = await readPage(engine, 'notes/r1');
+118 |         await engine.reconnect();
+119 |         const reopened = await readPage(engine, 'notes/r1');
+120 |         const view = { set, written, version, listed, reopened };
+121 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+    "reopened": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+-   "set": "ok",
+-   "version": 127,
++   "set": {
++     "code": "invalid_argument",
++     "message": "gbrain.write_origin is not JSON: invalid type: sequence, expected raw value at line 1 column 34",
++   },
++   "version": {
++     "code": null,
++     "message": "createVersion failed: page "notes/r1" (source=default) not found",
++   },
+    "written": {
+-     "page": "R1 origin",
++     "page": null,
+      "versions": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 13
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:121:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review items R1-R3 (red) > R1 case 127 with the reserved key: a write origin nested 127 deep is stored, versioned and listed, also after a reopen [1953.31ms]
+  Setting up brain schema (v350)...
+116 |         const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
+117 |         const listed = await readPage(engine, 'notes/r1');
+118 |         await engine.reconnect();
+119 |         const reopened = await readPage(engine, 'notes/r1');
+120 |         const view = { set, written, version, listed, reopened };
+121 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+    "reopened": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+-   "set": "ok",
+-   "version": 128,
++   "set": {
++     "code": "invalid_argument",
++     "message": "gbrain.write_origin is not JSON: invalid type: sequence, expected raw value at line 1 column 34",
++   },
++   "version": {
++     "code": null,
++     "message": "createVersion failed: page "notes/r1" (source=default) not found",
++   },
+    "written": {
+-     "page": "R1 origin",
++     "page": null,
+      "versions": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 13
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:121:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review items R1-R3 (red) > R1 case 128 with the reserved key: a write origin nested 128 deep is stored, versioned and listed, also after a reopen [1947.16ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 review items R1-R3 (red) > R1 case 126 with a plain key: a write origin nested 126 deep is stored, versioned and listed, also after a reopen [1915.56ms]
+  Setting up brain schema (v350)...
+116 |         const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
+117 |         const listed = await readPage(engine, 'notes/r1');
+118 |         await engine.reconnect();
+119 |         const reopened = await readPage(engine, 'notes/r1');
+120 |         const view = { set, written, version, listed, reopened };
+121 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+    "reopened": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+-   "set": "ok",
+-   "version": 127,
++   "set": {
++     "code": "invalid_argument",
++     "message": "a value nested more than 127 levels deep (with the record around it) cannot be stored",
++   },
++   "version": {
++     "code": null,
++     "message": "createVersion failed: page "notes/r1" (source=default) not found",
++   },
+    "written": {
+-     "page": "R1 origin",
++     "page": null,
+      "versions": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 13
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:121:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review items R1-R3 (red) > R1 case 127 with a plain key: a write origin nested 127 deep is stored, versioned and listed, also after a reopen [1951.56ms]
+  Setting up brain schema (v350)...
+116 |         const version = await valueOf(async () => depthOf(((await engine.createVersion('notes/r1')) as { write_origin?: unknown }).write_origin));
+117 |         const listed = await readPage(engine, 'notes/r1');
+118 |         await engine.reconnect();
+119 |         const reopened = await readPage(engine, 'notes/r1');
+120 |         const view = { set, written, version, listed, reopened };
+121 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+    "reopened": {
+-     "page": "R1 origin",
+-     "versions": 1,
++     "page": null,
++     "versions": 0,
+    },
+-   "set": "ok",
+-   "version": 128,
++   "set": {
++     "code": "invalid_argument",
++     "message": "gbrain.write_origin is not JSON: recursion limit exceeded at line 1 column 137",
++   },
++   "version": {
++     "code": null,
++     "message": "createVersion failed: page "notes/r1" (source=default) not found",
++   },
+    "written": {
+-     "page": "R1 origin",
++     "page": null,
+      "versions": 0,
+    },
+  }
+
+- Expected  - 7
++ Received  + 13
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:121:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review items R1-R3 (red) > R1 case 128 with a plain key: a write origin nested 128 deep is stored, versioned and listed, also after a reopen [1890.22ms]
+168 |         const call = await inScope(engine, (tx) => tx.putPage(slug, NOTE('R2 put', frontmatter)));
+169 |         const stored = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+170 |         await engine.reconnect();
+171 |         const reopened = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+172 |         const view = { call, stored, reopened };
+173 |         expect(view).toEqual({ call: 'ok', stored: frontmatter, reopened: frontmatter });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
+-   "reopened": {
+-     "$serde_json::private::RawValue": {
+-       "inner": 1,
+-     },
++   "call": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete putPage: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 192",
+    },
+-   "stored": {
+-     "$serde_json::private::RawValue": {
+-       "inner": 1,
+-     },
+-   },
++   "reopened": null,
++   "stored": null,
+  }
+
+- Expected  - 10
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:173:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, first: a managed write inside its scope is accepted, stored and read back as written [157.27ms]
+(pass) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, after the jsonb reorder: a managed write inside its scope is accepted, stored and read back as written [146.01ms]
+168 |         const call = await inScope(engine, (tx) => tx.putPage(slug, NOTE('R2 put', frontmatter)));
+169 |         const stored = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+170 |         await engine.reconnect();
+171 |         const reopened = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+172 |         const view = { call, stored, reopened };
+173 |         expect(view).toEqual({ call: 'ok', stored: frontmatter, reopened: frontmatter });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
+-   "reopened": {
+-     "data": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
++   "call": {
++     "code": "invalid_argument",
++     "message": "putPage page: invalid type: map, expected raw value",
+    },
+-   "stored": {
+-     "data": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
+-   },
++   "reopened": null,
++   "stored": null,
+  }
+
+- Expected  - 14
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:173:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, nested: a managed write inside its scope is accepted, stored and read back as written [142.89ms]
+168 |         const call = await inScope(engine, (tx) => tx.putPage(slug, NOTE('R2 put', frontmatter)));
+169 |         const stored = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+170 |         await engine.reconnect();
+171 |         const reopened = await valueOf(async () => (await engine.getPage(slug))?.frontmatter ?? null);
+172 |         const view = { call, stored, reopened };
+173 |         expect(view).toEqual({ call: 'ok', stored: frontmatter, reopened: frontmatter });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
+-   "reopened": {
+-     "$serde_json::private::RawValue": "0",
++   "call": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete putPage: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+-   "stored": {
+-     "$serde_json::private::RawValue": "0",
+-   },
++   "reopened": null,
++   "stored": null,
+  }
+
+- Expected  - 6
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:173:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case putPage, a string "0": a managed write inside its scope is accepted, stored and read back as written [185.21ms]
+186 |         const read = async () => valueOf(async () => { const page = await engine.getPage(slug); return { frontmatter: page?.frontmatter ?? null, tags: await engine.getTags(slug) }; });
+187 |         const stored = await read();
+188 |         await engine.reconnect();
+189 |         const reopened = await read();
+190 |         const view = { seeded, call, stored, reopened };
+191 |         expect(view).toEqual({ seeded: 'ok', call: 'ok', stored: { frontmatter, tags: ['r2-tag'] }, reopened: { frontmatter, tags: ['r2-tag'] } });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
++   "call": {
++     "code": null,
++     "message": "addTag failed: page "notes/r2-tag" (source=default) not found",
++   },
+    "reopened": {
+-     "frontmatter": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "frontmatter": null,
++     "tags": [],
++   },
++   "seeded": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete putPage: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+-   "seeded": "ok",
+    "stored": {
+-     "frontmatter": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "frontmatter": null,
++     "tags": [],
+    },
+  }
+
+- Expected  - 18
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:191:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, first: a tag added in scope to a page that holds the key is accepted and the page reads back as written [167.36ms]
+186 |         const read = async () => valueOf(async () => { const page = await engine.getPage(slug); return { frontmatter: page?.frontmatter ?? null, tags: await engine.getTags(slug) }; });
+187 |         const stored = await read();
+188 |         await engine.reconnect();
+189 |         const reopened = await read();
+190 |         const view = { seeded, call, stored, reopened };
+191 |         expect(view).toEqual({ seeded: 'ok', call: 'ok', stored: { frontmatter, tags: ['r2-tag'] }, reopened: { frontmatter, tags: ['r2-tag'] } });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
++   "call": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete addTag: a stored record is not valid JSON: invalid type: map, expected raw value at line 1 column 192",
++   },
+    "reopened": {
+      "frontmatter": {
+        "$serde_json::private::RawValue": {
+          "inner": 1,
+        },
+        "a-key-that-is-longer-than-the-reserved-name": 1,
+      },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "tags": [],
+    },
+    "seeded": "ok",
+    "stored": {
+      "frontmatter": {
+        "$serde_json::private::RawValue": {
+          "inner": 1,
+        },
+        "a-key-that-is-longer-than-the-reserved-name": 1,
+      },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "tags": [],
+    },
+  }
+
+- Expected  - 7
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:191:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, after the jsonb reorder: a tag added in scope to a page that holds the key is accepted and the page reads back as written [163.14ms]
+186 |         const read = async () => valueOf(async () => { const page = await engine.getPage(slug); return { frontmatter: page?.frontmatter ?? null, tags: await engine.getTags(slug) }; });
+187 |         const stored = await read();
+188 |         await engine.reconnect();
+189 |         const reopened = await read();
+190 |         const view = { seeded, call, stored, reopened };
+191 |         expect(view).toEqual({ seeded: 'ok', call: 'ok', stored: { frontmatter, tags: ['r2-tag'] }, reopened: { frontmatter, tags: ['r2-tag'] } });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "call": "ok",
++   "call": {
++     "code": null,
++     "message": "addTag failed: page "notes/r2-tag" (source=default) not found",
++   },
+    "reopened": {
+-     "frontmatter": {
+-       "data": {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-     },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "frontmatter": null,
++     "tags": [],
++   },
++   "seeded": {
++     "code": "invalid_argument",
++     "message": "putPage page: invalid type: map, expected raw value",
+    },
+-   "seeded": "ok",
+    "stored": {
+-     "frontmatter": {
+-       "data": {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-     },
+-     "tags": [
+-       "r2-tag",
+-     ],
++     "frontmatter": null,
++     "tags": [],
+    },
+  }
+
+- Expected  - 22
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:191:22)
+      at async checkRustArm (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 review item R2 (red): the managed writer guard > R2 case addTag, nested: a tag added in scope to a page that holds the key is accepted and the page reads back as written [165.16ms]
+  Setting up brain schema (v350)...
+211 |         const activeAfterDelete = await hits(engine, token, true);
+212 |         const allAfterDelete = await hits(engine, token, false);
+213 |         await engine.reconnect();
+214 |         const activeAfterReopen = await hits(engine, token, true);
+215 |         const view = { put, stored, found, foundAfterReopen, deleted, activeAfterDelete, allAfterDelete, activeAfterReopen };
+216 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "activeAfterDelete": [],
+    "activeAfterReopen": [],
+-   "allAfterDelete": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-0",
+-     ],
+-   ],
++   "allAfterDelete": [],
+    "deleted": "ok",
+-   "found": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-0",
+-     ],
+-   ],
+-   "foundAfterReopen": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-0",
+-     ],
+-   ],
+-   "put": "ok",
+-   "stored": {
+-     "$serde_json::private::RawValue": {
+-       "inner": 1,
+-     },
++   "found": [],
++   "foundAfterReopen": [],
++   "put": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete putPage: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
++   "stored": null,
+  }
+
+- Expected  - 26
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:216:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case first: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2425.29ms]
+  Setting up brain schema (v350)...
+211 |         const activeAfterDelete = await hits(engine, token, true);
+212 |         const allAfterDelete = await hits(engine, token, false);
+213 |         await engine.reconnect();
+214 |         const activeAfterReopen = await hits(engine, token, true);
+215 |         const view = { put, stored, found, foundAfterReopen, deleted, activeAfterDelete, allAfterDelete, activeAfterReopen };
+216 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "activeAfterDelete": [],
+-   "activeAfterReopen": [],
++   "activeAfterDelete": [
++     [
++       "pages",
++       "title",
++       "notes/r3-1",
++     ],
++   ],
++   "activeAfterReopen": [
++     [
++       "pages",
++       "title",
++       "notes/r3-1",
++     ],
++   ],
+    "allAfterDelete": [
+      [
+        "pages",
+        "title",
+        "notes/r3-1",
+      ],
+    ],
+-   "deleted": "ok",
++   "deleted": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete softDeletePages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
++   },
+    "found": [
+      [
+        "pages",
+        "title",
+        "notes/r3-1",
+      ],
+    ],
+    "foundAfterReopen": [
+      [
+        "pages",
+        "title",
+        "notes/r3-1",
+      ],
+    ],
+    "put": "ok",
+    "stored": {
+      "$serde_json::private::RawValue": {
+        "inner": 1,
+      },
+      "a-key-that-is-longer-than-the-reserved-name": 1,
+    },
+  }
+
+- Expected  - 3
++ Received  + 18
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:216:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case after the jsonb reorder: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2392.64ms]
+  Setting up brain schema (v350)...
+211 |         const activeAfterDelete = await hits(engine, token, true);
+212 |         const allAfterDelete = await hits(engine, token, false);
+213 |         await engine.reconnect();
+214 |         const activeAfterReopen = await hits(engine, token, true);
+215 |         const view = { put, stored, found, foundAfterReopen, deleted, activeAfterDelete, allAfterDelete, activeAfterReopen };
+216 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "activeAfterDelete": [],
+    "activeAfterReopen": [],
+-   "allAfterDelete": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-2",
+-     ],
+-   ],
++   "allAfterDelete": [],
+    "deleted": "ok",
+-   "found": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-2",
+-     ],
+-   ],
+-   "foundAfterReopen": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-2",
+-     ],
+-   ],
+-   "put": "ok",
+-   "stored": {
+-     "data": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
++   "found": [],
++   "foundAfterReopen": [],
++   "put": {
++     "code": "invalid_argument",
++     "message": "putPage page: invalid type: map, expected raw value",
+    },
++   "stored": null,
+  }
+
+- Expected  - 28
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:216:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case nested: the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2376.33ms]
+  Setting up brain schema (v350)...
+211 |         const activeAfterDelete = await hits(engine, token, true);
+212 |         const allAfterDelete = await hits(engine, token, false);
+213 |         await engine.reconnect();
+214 |         const activeAfterReopen = await hits(engine, token, true);
+215 |         const view = { put, stored, found, foundAfterReopen, deleted, activeAfterDelete, allAfterDelete, activeAfterReopen };
+216 |         expect(view).toEqual({
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "activeAfterDelete": [],
+    "activeAfterReopen": [],
+-   "allAfterDelete": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-3",
+-     ],
+-   ],
++   "allAfterDelete": [],
+    "deleted": "ok",
+-   "found": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-3",
+-     ],
+-   ],
+-   "foundAfterReopen": [
+-     [
+-       "pages",
+-       "title",
+-       "notes/r3-3",
+-     ],
+-   ],
+-   "put": "ok",
+-   "stored": {
+-     "$serde_json::private::RawValue": "0",
++   "found": [],
++   "foundAfterReopen": [],
++   "put": {
++     "code": "rust_store_unreadable",
++     "message": "The Rust store could not complete putPage: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
++   "stored": null,
+  }
+
+- Expected  - 24
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:216:22)
+      at async withReopenStore (/var/tmp/p8/wt-wpr/test/engine-parity/part8-review-r1-r3-red.test.ts:49:18)
+(fail) engine parity: part 8 review item R3 (red): the eval harness text scan > R3 case a string "0": the scan finds the page by its title, and activeOnly leaves it out once it is deleted [2370.45ms]
+[pglite arm] test/engine-parity/part8-review-r1-r3-red.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-review-r1-r3-red.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-review-r1-r3-red.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 15 fail
+ 110 expect() calls
+Ran 17 tests across 1 file. [25.87s]
+=== TOTAL: 2 pass, 15 fail, rc=1 (1 shared + 0 serial processes)
