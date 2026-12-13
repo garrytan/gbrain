@@ -68,14 +68,18 @@ test.skipIf(skip)('managed cursor timestamp tie-breaker is byte stable on en_US'
 // Byte order would be ['a-c', 'ab'] and ['notes/Zeta', 'notes/a-c', 'notes/ab', 'notes/alpha'].
 const EN_US_SOURCES = ['ab', 'a-c'];
 const EN_US_SLUGS = ['notes/ab', 'notes/a-c', 'notes/alpha', 'notes/Zeta'];
-async function seedMasterOrder() {
+// Seeded once: every test reads the same rows, so no reset (and no destructive SQL) is needed between tests.
+let masterOrderSeed: Promise<void> | undefined;
+function seedMasterOrder() {
+  masterOrderSeed ??= seedMasterOrderOnce();
+  return masterOrderSeed;
+}
+async function seedMasterOrderOnce() {
   await sql!.unsafe(`ALTER TABLE pages ADD COLUMN IF NOT EXISTS type text, ADD COLUMN IF NOT EXISTS title text, ADD COLUMN IF NOT EXISTS frontmatter jsonb;
     CREATE TEMP TABLE IF NOT EXISTS page_aliases (alias_norm text, slug text, source_id text, origin text);
     CREATE TEMP TABLE IF NOT EXISTS sources (id text, archived boolean);
     CREATE TEMP TABLE IF NOT EXISTS needs_rederive (derived_table text, derived_id text);
     CREATE TEMP TABLE IF NOT EXISTS take_proposals (id bigint, source_id text, page_slug text, claim_text text, prompt_version text, proposed_at timestamptz, status text, acted_at timestamptz);
-    TRUNCATE page_aliases, sources, needs_rederive, take_proposals;
-    DELETE FROM pages WHERE deleted_at IS NULL;
     INSERT INTO sources VALUES ('a-c', false), ('ab', false), ('aa', true);`);
   let id = 100;
   for (const source of ['a-c', 'ab']) {
