@@ -1373,6 +1373,35 @@ mod tests {
     }
 
     #[test]
+    fn part8_checkpoint_reserved_records_list_and_feed_git_gap() {
+        let s = store();
+        let inc = s.read_source_membership("default").unwrap().unwrap()["incarnation"].clone();
+        let record = json!({"source_id":"default", "incarnation":inc, "code":"reserved-probe",
+            "data":{"nested":[{"$serde_json::private::RawValue":"not JSON"}]}});
+        s.write_op_checkpoint_record("sync-hold", "reserved", Some(&json!([record.clone()])))
+            .unwrap();
+        assert_eq!(
+            s.list_op_checkpoint_records("sync-hold").unwrap()[0]["completed_keys"][0],
+            record
+        );
+        assert_eq!(
+            s.read_git_gap_source_rows("default", &[], "sync-hold")
+                .unwrap()["holds"],
+            json!([{"code":"reserved-probe", "n":1}])
+        );
+    }
+
+    #[test]
+    fn part8_checkpoint_reserved_document_round_trips() {
+        for value in ["0", "not JSON"] {
+            let s = store();
+            let doc = json!({"data":[{"$serde_json::private::RawValue":value}]});
+            s.write_op_checkpoint_doc("op", "fp", &doc).unwrap();
+            assert_eq!(s.read_op_checkpoint_doc("op", "fp").unwrap(), doc);
+        }
+    }
+
+    #[test]
     fn a_checkpoint_document_reads_back_and_keeps_the_paths() {
         let s = store();
         assert_eq!(s.read_op_checkpoint_doc("op", "fp").unwrap(), json!(null));

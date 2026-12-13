@@ -77,6 +77,19 @@ async function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
 }
 
 describe('engine parity: the eval harness reads', () => {
+  parityTest('Part8 reserved frontmatter remains a catalog JSON column', {
+    methods: ['createSegmentedPageShell', 'scanTextColumns'],
+  }, async engine => {
+    const frontmatter = { data: { '$serde_json::private::RawValue': 'not JSON reservedcatalogtoken' } };
+    await engine.createSegmentedPageShell('notes/reserved-catalog', { type: 'note', title: 'Reserved catalog', frontmatter }, { sourceId: 'default' });
+    const hits = await engine.scanTextColumns({ pattern: 'reservedcatalogtoken', activeOnly: false, tables: ['pages'] });
+    const hit = hits.find(h => h.column === 'frontmatter' && h.slug === 'notes/reserved-catalog');
+    expect(hit).toBeDefined();
+    expect(JSON.parse(hit!.value)).toEqual(frontmatter);
+    expect(hits.some(h => h.column === 'value')).toBe(false);
+    return { column: hit!.column, value: JSON.parse(hit!.value) };
+  });
+
   parityTest('getFactsByIds returns each stored fact with its expiry and successor, by id', {
     methods: ['insertFact', 'expireFact', 'getFactsByIds'],
   }, async (engine, backend) => {

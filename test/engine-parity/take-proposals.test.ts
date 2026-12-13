@@ -212,6 +212,20 @@ function acceptRefusal(backend: ParityBackend, e: unknown): never {
 }
 
 describe('engine parity: the propose_takes cycle step fills the take proposal queue', () => {
+  parityTest('Part8 reserved checkpoint document keeps nested object keys', {
+    methods: ['writeOpCheckpointDoc', 'readOpCheckpointDoc'],
+  }, async engine => {
+    const out = [];
+    for (const value of ['0', 'not JSON']) {
+      const doc = { data: [{ '$serde_json::private::RawValue': value }] };
+      await engine.writeOpCheckpointDoc('reserved-probe', value, doc);
+      const got = await engine.readOpCheckpointDoc('reserved-probe', value);
+      expect(got).toEqual(doc);
+      out.push(got);
+    }
+    return out;
+  });
+
   parityTest('propose_takes proposes each claim once, records an empty page, skips other sources, generated pages and receipts, and hits its cache on a rerun', {
     methods: ['putPage', 'listProposeTakesCandidatePages', 'takeProposalCached', 'listRejectedTakeProposalClaims', 'insertTakeProposal',
       'readOpCheckpointDoc', 'listPendingTakeProposals'],

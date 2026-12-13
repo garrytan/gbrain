@@ -364,6 +364,50 @@ mod tests {
         .unwrap();
     }
 
+    fn reserved_request_column(field: &str) {
+        let s = world("active");
+        let id = admit(&s, REQ_1, "notes/a", "put_page", Some(WORKTREE));
+        let object = json!({"nested": [{"$serde_json::private::RawValue": "not JSON"}]});
+        edit_request(&s, &id, |r| match field {
+            "intent" => r.intent = object.clone(),
+            "authority" => r.authority = object.clone(),
+            "outcome" => r.outcome = Some(object.clone()),
+            "recovery" => {
+                r.extra.insert("recovery".into(), object.clone());
+            }
+            _ => unreachable!(),
+        });
+        assert_eq!(probe(&s, &[&id], Some(HOST_A), false).len(), 1, "{field}");
+        let read = s.read().unwrap();
+        let r: RequestRecord = crate::get_json(&*read, &crate::keys::request(&id))
+            .unwrap()
+            .unwrap();
+        let got = match field {
+            "intent" => r.intent,
+            "authority" => r.authority,
+            "outcome" => r.outcome.unwrap(),
+            _ => r.extra["recovery"].clone(),
+        };
+        assert_eq!(got, object, "{field}");
+    }
+
+    #[test]
+    fn part8_head_blockers_reserved_intent() {
+        reserved_request_column("intent");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_authority() {
+        reserved_request_column("authority");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_outcome() {
+        reserved_request_column("outcome");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_recovery() {
+        reserved_request_column("recovery");
+    }
+
     #[test]
     fn a_request_on_a_worktree_names_its_owner_state_claimant_and_the_request_ahead() {
         let s = world("draining");

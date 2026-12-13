@@ -503,6 +503,85 @@ impl Store {
 mod tests {
     use super::*;
 
+    // Part 8 status reads decode the complete shared JobRecord, including unrelated JSON columns.
+    // BrainEngine has no typed job writer on this base, so exercise the real native store seam.
+    fn reserved_job_column(field: &str) {
+        let store = crate::test_support::store();
+        let spec: AdmitSpec = serde_json::from_value(json!({
+            "insert": { "name": "sync", "queue": "default", "status": "waiting", "priority": 0,
+                "data": {"sourceId": "default"}, "max_attempts": 3, "backoff_type": "exponential",
+                "backoff_delay": 1000, "backoff_jitter": 0.2, "on_child_fail": "fail_parent",
+                "remove_on_complete": false, "remove_on_fail": false,
+                "submission_authority": {"version": 1, "kind": "application"} },
+            "maxSpawnDepth": 5
+        }))
+        .unwrap();
+        let id = store.admit_job(&spec).unwrap().row["id"].as_i64().unwrap();
+        let object = json!({"nested": [{"$serde_json::private::RawValue": "0", "tail": true}]});
+        store
+            .write(|tx| {
+                let old = load(tx, id)?.unwrap();
+                let mut row = old.clone();
+                match field {
+                    "data" => row.data = object.clone(),
+                    "submission_authority" => row.submission_authority = Some(object.clone()),
+                    "result" => row.result = Some(object.clone()),
+                    "progress" => row.progress = Some(object.clone()),
+                    "stacktrace" => row.stacktrace = Some(object.clone()),
+                    "quiet_hours" => row.quiet_hours = Some(object.clone()),
+                    "spend_authorization" => row.spend_authorization = Some(object.clone()),
+                    _ => unreachable!(),
+                }
+                save(tx, Some(&old), &row)
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .count_jobs_by_status(&StatusFilter {
+                    name: Some("sync".into()),
+                    ..StatusFilter::default()
+                })
+                .unwrap(),
+            vec![json!({"status": "waiting", "count": 1})]
+        );
+        // readSourceJobCounts decodes every column too; data without sourceId simply contributes no group.
+        store.read_source_job_counts(86400.0).unwrap();
+        assert_eq!(
+            store.get_job(id).unwrap().unwrap()[field],
+            object,
+            "{field}"
+        );
+    }
+
+    #[test]
+    fn part8_status_preserves_reserved_data() {
+        reserved_job_column("data");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_authority() {
+        reserved_job_column("submission_authority");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_result() {
+        reserved_job_column("result");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_progress() {
+        reserved_job_column("progress");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_stacktrace() {
+        reserved_job_column("stacktrace");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_quiet_hours() {
+        reserved_job_column("quiet_hours");
+    }
+    #[test]
+    fn part8_status_preserves_reserved_spend() {
+        reserved_job_column("spend_authorization");
+    }
+
     fn like(text: &str, pattern: &str) -> bool {
         like_matches(text, &like_tokens(pattern).unwrap())
     }

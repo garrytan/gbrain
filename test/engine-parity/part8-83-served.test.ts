@@ -182,6 +182,18 @@ describe('engine parity: 8.3 members are served', () => {
     return out;
   });
 
+  parityTest('Part8 reserved checkpoint record feeds the git-gap hold census', {
+    methods: ['readSourceMembership', 'writeOpCheckpointRecord', 'readGitGapSourceRows'],
+  }, async engine => {
+    const source = await engine.readSourceMembership('default');
+    const record = { source_id: 'default', incarnation: source!.incarnation, code: 'reserved-probe',
+      data: { nested: [{ '$serde_json::private::RawValue': 'not JSON' }] } };
+    await engine.writeOpCheckpointRecord('sync-hold', 'reserved', [record]);
+    const got = await engine.readGitGapSourceRows('default', [], 'sync-hold');
+    expect(got.holds).toEqual([{ code: 'reserved-probe', n: 1 }]);
+    return got.holds;
+  });
+
   parityTest('the git-gap census members', { methods: [
     'readGitGapSourceRow', 'readGitGapSourceRows', 'countGitGapLivePages', 'listGitGapNewestPages', 'readGitGapPageBatch',
     'countGitGapUnreadFacts', 'countGitGapFactsOnPages', 'countGitGapTimelineOnPages', 'putPage',

@@ -1014,6 +1014,20 @@ mod tests {
     }
 
     #[test]
+    fn part8_catalog_reserved_frontmatter_stays_a_jsonb_column() {
+        let raw =
+            br#"{"id":1,"frontmatter":{"data":{"$serde_json::private::RawValue":"not JSON"}}}"#;
+        let (cols, _) = text_columns("pages", &[keys::PAGE, 0, 1], raw);
+        assert!(
+            cols.iter().any(|(name, text, kind)| name == "frontmatter"
+                && *kind == "jsonb"
+                && text.contains("$serde_json::private::RawValue")),
+            "{cols:?}"
+        );
+        assert!(!cols.iter().any(|(name, _, _)| name == "value"), "{cols:?}");
+    }
+
+    #[test]
     fn a_json_record_is_read_field_by_field_and_other_bytes_as_one_value() {
         let (cols, _) = text_columns(
             "facts",
