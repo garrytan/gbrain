@@ -280,6 +280,10 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   all chunks have vectors. Its archived-work preflight calls `executeRaw` before the zero-stale shortcut. Projection
   recovery and the content-drift cursor also retain SQL-only callers; their native methods lack TypeScript engine
   routing. Inline-page import can write vectors but does not replace stale-drain recovery or accounting.
+  The first preflights are in `src/core/embedding-readiness.ts` (`countArchivedEmbeddingWork` and
+  `prepareEmbeddingProjections`). Typed-read routing is a follow-up of about 150–250 production lines.
+- At serve start, session-state cleanup (`src/core/context/session-state.ts`, `gcSessionContextState`) calls SQL
+  that Rust refuses. The caller catches the refusal; startup continues with no visible output change.
 
 - A Rust brain prints the fresh-brain timeline key order, so `timeline --json` can differ in key order from an upgraded
   source brain's SQL output after a swap. (A SQL brain created before v121 lists `event_page_id` where its table puts
