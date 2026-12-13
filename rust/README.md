@@ -291,3 +291,8 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
 - A Rust brain runs no automatic facts drain and no job worker yet (a worker's claim reads with raw SQL). Its
   `facts_drain` readiness entry is not_applicable where PGLite reports the drain, and with waiting jobs its `worker`
   entry says they wait and offers no fix.
+- `gbrain doctor` on a Rust brain runs only the checks that need no database (28 of the 315 a fresh db-only PGLite
+  brain reports): the Rust engine refuses the raw SQL reads behind the database checks. Doctor reports the connection
+  as passed, warns `engine_db_checks` (health unknown), marks the brain score and the alert level unknown and exits 1.
+  The backup check is one of the checks that do not run, so doctor gives no backup advice; elsewhere the backup
+  status reads its page and fact count (`brainMaturity`) with raw SQL, so on a Rust brain that verdict is degraded.

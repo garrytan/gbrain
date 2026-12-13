@@ -71,7 +71,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'db_only_collector_collision', 'db_repair_recurrence', 'decide_health', 'dedupe_auto_links',
   'default_source_local_path', 'derivation_unpriced_model', 'derived_origin_parked', 'dirty_age',
   'doctor_last_known', 'edge_validity', 'effective_date_health', 'embed_staleness', 'embedding_column_registry',
-  'embedding_env_override', 'embedding_identity_unqualified', 'embedding_key_source', 'embedding_migration_state',
+  'embedding_env_override', 'embedding_identity_unqualified', 'engine_db_checks', 'embedding_key_source', 'embedding_migration_state',
   'embedding_plane_disagreement', 'embedding_provider', 'embedding_query_prefix', 'embedding_state',
   'embedding_width_consistency', 'embeddings', 'entity_duplicates', 'entity_link_coverage', 'eval_capture',
   'eval_drift', 'extract_atoms_backlog', 'extract_atoms_held_failed', 'extraction_date_grounding',

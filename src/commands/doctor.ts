@@ -564,7 +564,8 @@ export async function runDoctor(
   // Use process.exitCode instead of process.exit() so cleanup handlers
   // (e.g. Bun unload events, open database connections) still run before
   // the process terminates. process.exit() is a hard kill that bypasses them.
-  setCliExitVerdict(hasFail ? 1 : 0);
+  // The database checks did not run (engine_db_checks): not a pass, so a script that gates on the exit code stops.
+  setCliExitVerdict(hasFail || checks.some((c) => c.name === 'engine_db_checks') ? 1 : 0);
 }
 
 // ---------------------------------------------------------------------------

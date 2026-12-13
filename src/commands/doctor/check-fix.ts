@@ -176,9 +176,10 @@ export function fixLine(fix: CheckAgentFields['fix']): string | null {
 /**
  * E10: categories whose score is not evidence because their checks never ran.
  * When the `connection` check is present and not ok, no database check ran, so
- * a `brain` score of 100 would read as "healthy" — it is unknown.
+ * a `brain` score of 100 would read as "healthy" — it is unknown. So it is when
+ * the engine refused them (`engine_db_checks`, the Rust engine).
  */
 export function unknownScoreCategories(checks: readonly CheckLike[]): Array<'brain'> {
   const conn = checks.find((c) => c.name === 'connection');
-  return conn && conn.status !== 'ok' ? ['brain'] : [];
+  return (conn && conn.status !== 'ok') || checks.some((c) => c.name === 'engine_db_checks') ? ['brain'] : [];
 }
