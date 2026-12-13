@@ -570,6 +570,16 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
   }, 120_000);
 
+  test('MIG-04: a switch with no approved config (failback undoing its route restore) still publishes over a file that names no brain on its own', async () => {
+    const w = await open();
+    const cfg = join(w.home, '.gbrain', 'config.json');
+    // A Postgres brain whose database_url comes from the environment: the file alone names no brain, and nothing changed it.
+    writeFileSync(cfg, JSON.stringify({ engine: 'postgres', search: { keyword_statement_timeout_ms: 4321 } }));
+    const previous = await inHome(w, async () => switchAuthority(w.deps.rustStore));
+    expect(previous).toEqual({ engine: 'postgres', database_path: '' });
+    expect(JSON.parse(readFileSync(cfg, 'utf8'))).toEqual({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
+  }, 120_000);
+
   // MIG-01: the final verification compared one Rust store; a store replaced at the same path afterwards (another brain id) is
   // not the store it compared, even when its contents digest equal. The run binds the store's identity to the verification.
   /** A second store seeded from the same (fenced) primary: what sits at the path after the first is replaced. */
