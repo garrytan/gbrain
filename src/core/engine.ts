@@ -1631,6 +1631,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
     query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
   ): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatch[]>;
   deleteTimelineRows(pageId: number, deletions: readonly TimelineRowDeletion[]): Promise<Array<{ date: string; removed: boolean }>>;
+  /** Deletes canonical timeline rows using the caller's serialized, held-filtered preimages. */
+  deleteCanonicalTimelineRows(pageId: number, json: string): Promise<Array<{ date: string; removed: boolean }>>;
   storedTimelineRowsByPageIds(pageIds: readonly number[]): Promise<PageTimelineRow[]>;
   countSegmentedTimelinePages(sourceIds: readonly string[], limit: number): Promise<SegmentedTimelinePages>;
   countTimelineCommentMarkupRows(sourceIds: readonly string[]): Promise<number>;

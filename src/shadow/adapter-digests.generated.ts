@@ -9,7 +9,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
-  ["members/content.ts", "414bca74b27d2bb16f8a51d81ee92c83e22766cc36a5b404916e1cb972089a65"],
+  ["members/content.ts", "11e3090fe31b95d1ea42f3e7c543f5908c917d735144589cb2595208bb101ff3"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -67,7 +67,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-carry-journal.ts", "81e9a88935749fab1b8ec53c3fedad65711cb4a3f3cd6e30a8e212891e53f0c9"],
 
-  ["store-members/c1-carry-purge.ts", "8f0869c99706b5057452b689980b53cdc7654d6ffcf3b27e408330dec3d8f959"],
+  ["store-members/c1-carry-purge.ts", "b26a0c2aa37774faef9e6e77c20fd4b71185b165307a708057e8affa7125366b"],
 
   ["store-members/c1-carry-reads.ts", "b4b46ac4338f1fc34bc893129bd5f552ada1399adbd42bb03cf41cde342e998b"],
 

@@ -9,6 +9,7 @@
  * attempt. Every read was unscoped on master (EO4 inventory):
  * `LegacyUnscopedRead`.
  */
+import { DELETE_CANONICAL_TIMELINE_SQL as REMOVE_TIMELINE_ROWS_SQL } from './timeline-reads.ts';
 import type { TimelineBatchInput } from '../engine.ts';
 import type {
   PageReadScope,
@@ -280,9 +281,6 @@ export interface TimelineRowRemoval { id: number; date: string; source: string; 
 /** One stored non-event timeline row whose detail a write refreshes: `detail` is the preimage, `next` the new text. */
 export interface TimelineDetailRefresh { id: number; detail: string; next: string | undefined }
 
-const REMOVE_TIMELINE_ROWS_SQL = `DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
-          AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`;
 
 const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`;

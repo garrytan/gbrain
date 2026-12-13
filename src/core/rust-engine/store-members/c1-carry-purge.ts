@@ -62,3 +62,6 @@ export const listStoredTimelineRowsOrdered: Member<'listStoredTimelineRowsOrdere
 
 export const removeTimelineRows: Member<'removeTimelineRows'> = (brain, pageId, rows) =>
   storeCall({ member: 'removeTimelineRows' }, () => brain.removeTimelineRows(pageId, [...rows]));
+
+export const deleteCanonicalTimelineRows: Member<'deleteCanonicalTimelineRows'> = (brain, pageId, json) =>
+  storeCall({ member: 'deleteCanonicalTimelineRows' }, () => brain.deleteTimelineRows({ pageId, deletions: JSON.parse(json) }));
