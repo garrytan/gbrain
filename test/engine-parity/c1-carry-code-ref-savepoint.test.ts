@@ -13,10 +13,12 @@
  *    statement makes one typed link write through the savepoint handle, reads it back there, then throws the typed
  *    raw_sql refusal before the statement reaches the engine. The engines, the import and the savepoint are real. The injection count proves
  *    the refusal fired once on every arm.
- *  - Named limit (second test): with no injection, the SQL arms write both code edges. The Rust store does not serve
- *    raw SQL, the import's savepoint catch swallows the refusal, and the import reports success with neither edge: a
- *    Rust brain loses doc-to-code edges without a word. That test pins today's answer on each arm and the swallowed
- *    refusal, so a fix makes it fail.
+ *  - Plain import (second case): with no injection, every arm writes both code edges, and no store call refuses. The
+ *    engines without raw SQL (Rust) write them through typed addLink calls after a typed same-source existence read
+ *    (src/core/code-reference-links.ts); the SQL engines run the shared statement unchanged.
+ *  - Skips (third case): a cited code page that is missing, or that lives only in another source, gets no edge; the
+ *    other cited page still gets both. A guide imported into that other source links to the page there.
+ *  - Re-import (fourth case): a second import that cites a new line keeps one edge per pair and takes the new context.
  *  - Streamed path: c1-carry-code-ref-streamed.slow.test.ts runs the same savepoint through the streamed import.
  *  - Why existing coverage misses it: test/engine-sql-links-code-references.test.ts runs addCodeReferenceLinks on the
  *    SQL engines only, and no parity file imports a page that cites code.
@@ -24,12 +26,13 @@
 import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
-import { parityArms, rustArmTally } from './harness.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { CODE, CONTENT, GUIDE, OTHER, fixture, refusingSavepoint } from './c1-carry-code-ref-fixture.ts';
+import { slugifyCodePath } from '../../src/core/sync.ts';
 
-const { parityTest, arms, resetArm } = parityArms(testBackends());
+const { parityTest } = parityArms(testBackends());
 
 /** Every row the import could have written, without engine-dependent ids and timestamps. */
 async function endRows(engine: BrainEngine) {
@@ -75,21 +78,21 @@ const CODE_EDGES = [
   `${CODE}->${GUIDE}:documented_by:markdown:src/core/sync.ts`,
 ];
 
-/** The engine, recording each typed refusal a raw statement raised (on any transaction handle). */
-function recordingRaw(engine: BrainEngine, refused: string[]): BrainEngine {
+/** The engine, recording each typed refusal a store call raised (on any transaction handle). */
+function recordingRefusals(engine: BrainEngine, refused: string[]): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (typeof value !== 'function' || typeof prop !== 'string') return value;
       if (prop === 'transaction') {
         return (fn: (tx: BrainEngine) => unknown, ...rest: unknown[]) =>
-          (value as (...a: unknown[]) => unknown).apply(target, [(tx: BrainEngine) => fn(recordingRaw(tx, refused)), ...rest]);
+          (value as (...a: unknown[]) => unknown).apply(target, [(tx: BrainEngine) => fn(recordingRefusals(tx, refused)), ...rest]);
       }
       return (...args: unknown[]) => {
         const out = (value as (...a: unknown[]) => unknown).apply(target, args);
-        if (prop !== 'executeRaw' || !(out instanceof Promise)) return out;
+        if (!(out instanceof Promise)) return out;
         return out.catch((error: { code?: unknown; message?: string }) => {
-          if (error?.code === 'engine_capability_missing') refused.push(error.message ?? '');
+          if (error?.code === 'engine_capability_missing') refused.push(`${prop}: ${error.message ?? ''}`);
           throw error;
         });
       };
@@ -97,32 +100,83 @@ function recordingRaw(engine: BrainEngine, refused: string[]): BrainEngine {
   });
 }
 
-test('named limit: a Rust import keeps the page but drops the doc-to-code edges, and no caller sees the refusal', async () => {
-  const seen: Record<string, unknown> = {};
-  for (const arm of arms()) {
-    await resetArm(arm);
-    await fixture(arm.engine);
-    const refused: string[] = [];
-    const result = await importFromContent(recordingRaw(arm.engine, refused), GUIDE, CONTENT, { noEmbed: true });
-    const rows = await endRows(arm.engine);
-    expect({ status: result.status, error: result.error ?? null }).toEqual({ status: 'imported', error: null });
-    expect(rows.page).toEqual(IMPORTED.page);
-    expect(rows.tags).toEqual(IMPORTED.tags);
-    const codeEdges = [...rows.links, ...rows.codeLinks].filter(l => l.includes(CODE)).sort();
-    seen[arm.backend] = { codeEdges, refused };
-  }
-  for (const [backend, got] of Object.entries(seen)) {
-    expect({ backend, got }).toEqual({
-      backend,
-      got: backend === 'rust'
-        ? { codeEdges: [], refused: ["This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."] }
-        : { codeEdges: [...CODE_EDGES].sort(), refused: [] },
-    });
-  }
+/** The code edges of `rows`, sorted. */
+const codeEdgesOf = (rows: Awaited<ReturnType<typeof endRows>>, code = CODE) =>
+  [...new Set([...rows.links, ...rows.codeLinks, ...rows.codeBacklinks])].filter(l => l.includes(code)).sort();
+
+parityTest('a plain import writes both doc-to-code edges on every arm, and no store call refuses', {
+  methods: ['putPage', 'transaction', 'getPage', 'getTags', 'getChunks', 'getLinks', 'getBacklinks'],
+}, async (raw) => {
+  await fixture(raw);
+  const refused: string[] = [];
+  const result = await importFromContent(recordingRefusals(raw, refused), GUIDE, CONTENT, { noEmbed: true });
+  const rows = await endRows(raw);
+  expect({ status: result.status, error: result.error ?? null }).toEqual({ status: 'imported', error: null });
+  expect(rows.page).toEqual(IMPORTED.page);
+  expect(rows.tags).toEqual(IMPORTED.tags);
+  expect({ codeEdges: codeEdgesOf(rows), refused }).toEqual({ codeEdges: [...CODE_EDGES].sort(), refused: [] });
+  return { status: result.status, chunks: result.chunks, rows };
 });
 
-test('the Rust arm compares the savepoint case', () => {
+const ELSEWHERE_SOURCE = 'widgetsrc';
+const ELSEWHERE = slugifyCodePath('src/core/elsewhere.ts');
+const MISSING = slugifyCodePath('src/core/missing.ts');
+const SKIPS = `---\ntype: guide\ntitle: Amberline skips\n---\n\nSee src/core/sync.ts:7, src/core/missing.ts:3 and src/core/elsewhere.ts:9.\n`;
+
+parityTest('a missing code page and a code page in another source get no edge; the same-source code page gets both', {
+  methods: ['putPage', 'transaction', 'getPage', 'getLinks', 'getBacklinks'],
+}, async (raw, backend) => {
+  await fixture(raw);
+  await createSource(raw, backend, ELSEWHERE_SOURCE);
+  await raw.putPage(ELSEWHERE, { type: 'code' as never, title: 'src/core/elsewhere.ts', compiled_truth: 'export const x = 1;', timeline: '' },
+    { sourceId: ELSEWHERE_SOURCE });
+  const refused: string[] = [];
+  const here = await importFromContent(recordingRefusals(raw, refused), GUIDE, SKIPS, { noEmbed: true });
+  // The same guide in the other source links to the code page there, and to nothing in the default source.
+  const there = await importFromContent(recordingRefusals(raw, refused), GUIDE, SKIPS, { noEmbed: true, sourceId: ELSEWHERE_SOURCE });
+  const temporal = { status: 'all' as const };
+  const edge = (l: { from_slug: string; to_slug: string; link_type: string; context: string }) => `${l.from_slug}->${l.to_slug}:${l.link_type}:${l.context}`;
+  const out = {
+    statuses: [here.status, there.status],
+    refused,
+    defaultLinks: (await raw.getLinks(GUIDE, { temporal, sourceId: 'default' })).map(edge).sort(),
+    defaultBack: (await raw.getBacklinks(GUIDE, { temporal, sourceId: 'default' })).map(edge).sort(),
+    otherLinks: (await raw.getLinks(GUIDE, { temporal, sourceId: ELSEWHERE_SOURCE })).map(edge).sort(),
+    otherBack: (await raw.getBacklinks(GUIDE, { temporal, sourceId: ELSEWHERE_SOURCE })).map(edge).sort(),
+    missingPage: await raw.getPage(MISSING, { sourceId: 'default' }),
+  };
+  expect(out).toEqual({
+    statuses: ['imported', 'imported'],
+    refused: [],
+    defaultLinks: [`${GUIDE}->${CODE}:documents:cited at src/core/sync.ts:7`],
+    defaultBack: [`${CODE}->${GUIDE}:documented_by:src/core/sync.ts`],
+    otherLinks: [`${GUIDE}->${ELSEWHERE}:documents:cited at src/core/elsewhere.ts:9`],
+    otherBack: [`${ELSEWHERE}->${GUIDE}:documented_by:src/core/elsewhere.ts`],
+    missingPage: null,
+  });
+  return out;
+});
+
+const REIMPORT = CONTENT.replace('src/core/sync.ts:42', 'src/core/sync.ts:99');
+
+parityTest('a re-import keeps one edge per pair and takes the new context', {
+  methods: ['putPage', 'transaction', 'getPage', 'getTags', 'getChunks', 'getLinks', 'getBacklinks'],
+}, async (raw) => {
+  await fixture(raw);
+  const refused: string[] = [];
+  const first = await importFromContent(recordingRefusals(raw, refused), GUIDE, CONTENT, { noEmbed: true });
+  const again = await importFromContent(recordingRefusals(raw, refused), GUIDE, CONTENT, { noEmbed: true, forceRechunk: true });
+  const second = await importFromContent(recordingRefusals(raw, refused), GUIDE, REIMPORT, { noEmbed: true });
+  const rows = await endRows(raw);
+  expect({ refused, codeEdges: codeEdgesOf(rows) }).toEqual({
+    refused: [],
+    codeEdges: [`${CODE}->${GUIDE}:documented_by:markdown:src/core/sync.ts`, `${GUIDE}->${CODE}:documents:markdown:cited at src/core/sync.ts:99`].sort(),
+  });
+  return { statuses: [first.status, again.status, second.status], rows };
+});
+
+test('the Rust arm compares every case of this file', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-code-ref-savepoint.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });
