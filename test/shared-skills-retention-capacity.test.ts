@@ -4,8 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { persistenceSocketPathForConfig, startPersistenceIpcServer } from '../src/core/persistence/ipc.ts';
+import { maybeDelegateLocalOperation } from '../src/core/persistence/local-client.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { createPersistenceIpcProvider } from '../src/core/persistence/provider.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
@@ -45,7 +48,8 @@ async function checkPrunePreview(databaseUrl?: string) {
   const home = mkdtempSync(join(tmpdir(), 'skill-prune-preview-'));
   try {
     await withEnv({ HOME: home, GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
-      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const config = { engine: 'pglite' as const, database_path: join(home, 'db') };
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl, config.database_path);
       try {
         const root = join(home, 'content');
         mkdirSync(root);
@@ -78,6 +82,20 @@ async function checkPrunePreview(databaseUrl?: string) {
         expect(await stored()).toEqual([...revisions].sort());
         expect(await leases()).toEqual([{ revision: revisions[0] }]);
         await expect(call('prune_skill_revisions', { dry_run: true })).rejects.toMatchObject({ code: 'invalid_params' });
+        if (!databaseUrl) {
+          const provider = await createPersistenceIpcProvider(engine, config);
+          const received: string[] = [];
+          const binding = await startPersistenceIpcServer(persistenceSocketPathForConfig(config)!, {
+            ...provider, dispatch(request) { received.push(request.operation); return provider.dispatch(request); },
+          });
+          try {
+            const options = { brain: 'host', cwd: root, source: 'default' };
+            expect((await maybeDelegateLocalOperation('get_skill_retention', {}, config, options)).handled).toBe(true);
+            await expect(maybeDelegateLocalOperation('prune_skill_revisions', { dry_run: true }, config, options))
+              .rejects.toMatchObject({ code: 'invalid_params' });
+            expect(received).toEqual(['get_skill_retention']);
+          } finally { binding?.close(); }
+        }
         expect(await stored()).toEqual([...revisions].sort());
         expect(await leases()).toEqual([{ revision: revisions[0] }]);
         expect(await call('prune_skill_revisions', {})).toMatchObject({ pruned_revisions: 1 });

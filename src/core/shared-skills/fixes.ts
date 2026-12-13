@@ -3,7 +3,16 @@
  * point at. Plain `Action` builders; `command`/`next` are rendered per caller.
  */
 import type { Action } from '../agent-output.ts';
+import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+
+export function prunePreviewError(sourceId: string | null) {
+  return opError('invalid_params', 'prune_skill_revisions does not support dry_run. Nothing was pruned.',
+    'Use get_skill_retention to inspect eligible revisions without pruning.',
+    { fix: readFix('Shows how many revisions are eligible for pruning.', {
+      argv: ['gbrain', 'skill-retention', ...(sourceId ? ['--source-id', sourceId] : [])],
+    }) });
+}
 
 /** Reads one skill (its current head, or an exact revision) with its revision and file manifest. */
 export function skillHeadFix(sourceId: string, packId: string, name: string, revision?: string): Action {

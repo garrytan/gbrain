@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { hostOnlyError, readFix } from '../ops/op-fix.ts';
-import { skillHeadFix } from './fixes.ts';
+import { prunePreviewError, skillHeadFix } from './fixes.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
@@ -137,11 +137,7 @@ export async function getSharedSkillRetention(ctx: OperationContext, sourceId = 
 }
 export async function pruneSharedSkillRevisions(ctx: OperationContext, sourceId = ctx.sourceId) {
   const incarnation = await operatorSource(ctx, sourceId);
-  if (ctx.dryRun) {
-    throw opError('invalid_params', 'prune_skill_revisions does not support dry_run. Nothing was pruned.',
-      'Use get_skill_retention to inspect eligible revisions without pruning.',
-      { fix: readFix('Shows how many revisions are eligible for pruning.', { argv: ['gbrain', 'skill-retention', '--source-id', sourceId] }) });
-  }
+  if (ctx.dryRun) throw prunePreviewError(sourceId);
   const attribution = await maintenanceAttribution(ctx.engine);
   return ctx.engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
