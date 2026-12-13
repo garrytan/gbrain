@@ -176,6 +176,27 @@ describe('GST-6663 rankRareOrFallback unit & adversarial boundary checks', () =>
     expect(out[0]).toMatchObject({ page_id: 1, chunk_id: 3, label: 'strong' });
   });
 
+  test('equal-weight full primary batch still fetches overflow so stronger chunk scores break weight ties', async () => {
+    const ids50 = Array.from({ length: 50 }, (_, i) => i + 1);
+    const calls: string[] = [];
+    const out = await rankRareOrFallback<Row & { score: number }>({
+      query: 'alpha beta',
+      limit: 50,
+      offset: 0,
+      readTermPages: async () => [
+        { term: 'alpha', chunks: 50, page_ids: ids50 },
+        { term: 'beta', chunks: 50, page_ids: ids50 },
+      ],
+      runRare: async (q) => {
+        calls.push(q);
+        if (q === 'alpha') return ids50.map(id => ({ page_id: id, chunk_id: id, label: 'a', score: id === 50 ? 0.03 : 0.04 }));
+        return [{ page_id: 50, chunk_id: 100, label: 'b-strong', score: 0.09 }];
+      },
+    });
+    expect(calls).toEqual(['alpha', 'beta']);
+    expect(out[0]).toMatchObject({ page_id: 50, chunk_id: 100, label: 'b-strong' });
+  });
+
   test('propagates readTermPages errors so genuine failures record incompleteness instead of silently returning []', async () => {
     await expect(rankRareOrFallback<Row>({
       query: 'alpha rareword',

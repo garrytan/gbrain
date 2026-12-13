@@ -136,7 +136,7 @@ export async function rankRareOrFallback<R>(args: {
   const pageKey = (r: R) => ids(r).page_id !== undefined ? String(ids(r).page_id) : `chunk:${ids(r).chunk_id}`;
   const primaryWeights = primary.map(r => weight.get(String(ids(r).page_id)) ?? 0).sort((a, b) => b - a);
   const minPrimaryWeight = primary.length >= args.limit ? (primaryWeights[args.limit - 1] ?? 0) : 0;
-  const overflowCanOutrank = overflow.some(t => t.page_ids.some(id => (weight.get(String(id)) ?? 0) > minPrimaryWeight));
+  const overflowCanOutrank = overflow.some(t => t.page_ids.some(id => (weight.get(String(id)) ?? 0) >= minPrimaryWeight));
   const extra = overflow.length > 0 && (primary.length < args.limit || overflowCanOutrank)
     ? await args.runRare(overflow.map(t => t.term).join(' OR '))
     : [];
