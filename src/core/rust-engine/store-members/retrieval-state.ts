@@ -16,7 +16,11 @@ export const countMentionDueSince: StoreMember<[string, string, number], number>
   storeCall({ member: 'countMentionDueSince', sourceId }, () => brain.countMentionDueSince({ sourceId, since, mentionVersion }));
 export const countIndexDuePagesTyped: StoreMember<[string, string[], number, number], number> = (brain, sourceId, types, mentionVersion, version) =>
   storeCall({ member: 'countIndexDuePagesTyped', sourceId }, () => brain.countPagesDueForMentions({ sourceId, mentionVersion, aliases: { types, version } }));
-export const insertAccessReadLogRows: StoreMember<[readonly ReadLogRow[]], void> = (brain, rows) =>
-  storeCall({ member: 'insertAccessReadLogRows' }, () => brain.insertAccessReadLogRows(rows));
-export const pruneAccessReadLogRows: StoreMember<[number, number], void> = (brain, days, maxRows) =>
-  storeCall({ member: 'pruneAccessReadLogRows' }, () => brain.pruneAccessReadLog(days, maxRows));
+export const insertAccessReadLogRows: StoreMember<[readonly ReadLogRow[]], void> = async (brain, rows) => {
+  const result: unknown = await storeCall({ member: 'insertAccessReadLogRows' }, () => brain.insertAccessReadLogRows(rows));
+  if (result !== null && result !== undefined) throw Object.assign(new Error('insertAccessReadLogRows expected a null or undefined native answer'), { code: 'store_corrupt' });
+};
+export const pruneAccessReadLogRows: StoreMember<[number, number], void> = async (brain, days, maxRows) => {
+  const result: unknown = await storeCall({ member: 'pruneAccessReadLogRows' }, () => brain.pruneAccessReadLog(days, maxRows));
+  if (result !== null && result !== undefined) throw Object.assign(new Error('pruneAccessReadLogRows expected a null or undefined native answer'), { code: 'store_corrupt' });
+};
