@@ -41,11 +41,19 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await engine.disconnect();
+  try {
+    await engine.disconnect();
+  } finally {
+    __resetPrivateVisibilityCacheForTests();
+  }
 });
 
 beforeEach(async () => {
   await resetPgliteState(engine);
+  __resetPrivateVisibilityCacheForTests();
+});
+
+afterEach(() => {
   __resetPrivateVisibilityCacheForTests();
 });
 
