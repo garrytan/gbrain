@@ -13,7 +13,6 @@ import { sharedSkillSourcePolicyOrPreserve } from './setup-source-policy.ts';
 import { rootlessSourceContent } from './migration-host-work.ts';
 import { INVENTORY_LIMIT_CEILINGS, readInventoryLimits, type InventoryLimits } from './inventory-limits.ts';
 import { SHARED_SKILL_LIMITS } from './model.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 
 export type MigrationPublication = 'disabled' | 'prose_only' | 'consent_required';
 export interface SharedMigrationStage {
@@ -91,18 +90,6 @@ export async function legacyPublication(ctx: OperationContext): Promise<Migratio
   return 'consent_required';
 }
 
-/** Read path and incarnation together; listAllSources does not include incarnation. Source IDs sort as ASCII. */
-async function typedMigrationSources(engine: OperationContext['engine']) {
-  const roots: Array<{ id: string; incarnation: string; local_path: string | null }> = [];
-  for (const { id } of (await engine.listAllSources()).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
-    const state = await engine.readSourceState(id);
-    if (!state) throw opError('source_changed', 'A source disappeared during setup inventory.',
-      'Run the setup migration again after source registration finishes; no inventory was recorded.');
-    if (!state.archived) roots.push({ id, incarnation: state.incarnation, local_path: state.local_path });
-  }
-  return roots;
-}
-
 export async function runSharedSkillsMigration(ctx: OperationContext, options: { dryRun?: boolean; acceptReviewedInventory?: Record<string, string> } = {}): Promise<SharedMigrationReport> {
   if (ctx.remote !== false) {
     throw opError('permission_denied', 'Shared-skills migration requires the trusted local host.',
@@ -120,8 +107,7 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
   report.brain_id = brain.brain_id;
   const publication = await legacyPublication(ctx);
   const limits = await readInventoryLimits(ctx.engine);
-  const roots = lacksRawSql(ctx.engine) ? await typedMigrationSources(ctx.engine)
-    : await ctx.engine.executeRaw<{ id: string; incarnation: string; local_path: string | null }>('SELECT id,incarnation,local_path FROM sources WHERE NOT archived ORDER BY id');
+  const roots = await ctx.engine.executeRaw<{ id: string; incarnation: string; local_path: string | null }>('SELECT id,incarnation,local_path FROM sources WHERE NOT archived ORDER BY id');
   const fallback = await ctx.engine.getConfig('sync.repo_path');
   for (const source of roots) {
     const sourcePolicy = await sharedSkillSourcePolicyOrPreserve(ctx.engine, source.id);
