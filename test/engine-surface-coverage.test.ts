@@ -47,6 +47,8 @@ const DIM = 1536;
  * method) is asserted separately on the instance in the smoke block.
  */
 const INTERFACE_METHODS: readonly string[] = [
+  'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'readLiveSlugAliases',
+  'listLinkEndpointPages', 'localWriterReceiptGrant', 'deleteCanonicalTakeRows',
   // part7b-71a
   'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
   'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',

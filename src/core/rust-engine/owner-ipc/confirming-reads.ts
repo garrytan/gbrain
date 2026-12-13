@@ -818,7 +818,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   consolidateFact: 'listFactsByEntity for that fact\'s entity', migrateFactsToCanonical: 'listFactsByEntity for the canonical entity',
   addTakesBatch: 'listTakes for each page the call named', updateTakeEmbeddings: 'getTakeEmbeddings for those takes',
   updateTake: takes, supersedeTake: takes, resolveTake: takes, addSynthesisEvidence: 'listTakes for the synthesis page',
-  matchTakeRows: takes, deleteTakeRows: takes, upsertFile: 'getFile for that path',
+  matchTakeRows: takes, deleteTakeRows: takes, deleteCanonicalTakeRows: takes, upsertFile: 'getFile for that path',
   addCodeEdges: 'getCallersOf and getCalleesOf for those symbols', deleteCodeEdgesForChunks: 'getEdgesByChunk for those chunks',
   putCodeTraversalCache: 'getCodeTraversalCache for that key', clearCodeTraversalCache: 'getCodeTraversalCache for that key',
   setEmotionalWeightBatch: 'getSalienceScores for those pages', putRawData: 'getRawData for that slug and source',

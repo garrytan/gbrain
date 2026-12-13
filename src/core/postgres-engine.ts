@@ -2025,6 +2025,7 @@ export class PostgresEngine implements BrainEngine {
   readMaxTimelineEntryId() { return this.timelineBoundedRead(exec => timelineReadsImpl.readMaxTimelineEntryId(exec)); }
   listStoredTimelineRowsOrdered(pageId: number) { return whenNotAborted(() => this.preparationRead(exec => timelineReadsImpl.listStoredTimelineRowsOrdered(unscopedExecutor(exec, 'timeline reads: master engine.executeRaw, unscoped'), pageId))); }
   deleteTimelineRows(pageId: number, deletions: readonly TimelineRowDeletion[]) { return whenNotAborted(() => timelineReadsImpl.deleteTimelineRows(refuseAborted(this.autocommitSql), pageId, deletions)); }
+  deleteCanonicalTakeRows(id: number, rows: readonly number[]): Promise<unknown[]> { return whenNotAborted(() => takesImpl.deleteCanonicalTakeRows(this.engineSql, id, rows)); }
   deleteCanonicalTimelineRows(pageId: number, json: string) { return whenNotAborted(() => timelineReadsImpl.deleteCanonicalTimelineRows(this.engineSql, pageId, json)); }
   storedTimelineRowsByPageIds(pageIds: readonly number[]) { return this.timelineBoundedRead(exec => timelineReadsImpl.storedTimelineRowsByPageIds(exec, pageIds)); }
   countSegmentedTimelinePages(sourceIds: readonly string[], limit: number) { return this.timelineBoundedRead(exec => timelineReadsImpl.countSegmentedTimelinePages(exec, sourceIds, limit)); }

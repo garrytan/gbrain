@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "fa22ecd420c30c35642f610ad2ec99e70451eff360e4f80d92268a69e1b272a4"],
+  ["members.ts", "6ad754580aaff0c1a3193dc5af46592e4c3a02a7b93b5f886128f9c1bd7a8992"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -409,7 +409,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
-  ["store-members/takes.ts", "4a7407436bad1ecbd703ab28cea168abfae53fe5232f1dda24a4d174445153d3"],
+  ["store-members/takes.ts", "8d3fee777135637072c0e3ed10f15d227d541144e9f55b61736c0872d5da6e92"],
 
   ["store-members/telemetry.ts", "dd65c8a64cb2c5a00bf380dfb9a8998eaa3fdd23da701d9fcfd08e6cc31fbb29"],
 

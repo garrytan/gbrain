@@ -2580,6 +2580,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   matchTakeRows(pageId: number, rows: readonly TakeFenceRow[], limit: number): Promise<number[]>;
   /** Delete the page's takes at `rowNums`, with their synthesis evidence; an empty list deletes nothing. */
   deleteTakeRows(pageId: number, rowNums: readonly number[]): Promise<void>;
+  deleteCanonicalTakeRows(pageId: number, rowNums: readonly number[]): Promise<unknown[]>;
 
   /**
    * Persist a single contradiction-probe run row. Caller supplies a full

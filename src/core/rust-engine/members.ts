@@ -291,6 +291,7 @@ export const RUST_ENGINE_MEMBERS = {
   listActiveTakesForPages: 'takes',
   matchTakeRows: 'takes',
   deleteTakeRows: 'takes',
+  deleteCanonicalTakeRows: 'takes',
   // files
   upsertFile: 'files',
   getFile: 'files',

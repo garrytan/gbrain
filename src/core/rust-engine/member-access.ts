@@ -456,7 +456,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
-  'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails',
+  'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
   // The import adapters (rust/docs/store/import-members.md): derived aliases, chunk moves, text seal, keep-set delete, origin refresh.
   'replaceDerivedAliases', 'moveChunkIndexes', 'writeTextProjectionSeal', 'deleteChunksExcept', 'refreshPageOrigin',
   // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.

@@ -168,6 +168,7 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   deleteTimelineRows: { tables: ['timeline_entries', 'owner_only_marks'], plan: (a) => [childById('timeline_entries', a[0], true), ...OWNER_MARKS] },
   // Canonical projection keeps the raw DELETE's whole-relation follower effect.
   deleteCanonicalTimelineRows: { tables: ['timeline_entries'] },
+  deleteCanonicalTakeRows: { tables: ['takes'] },
   refreshCanonicalTimelineDetails: { tables: ['timeline_entries'] },
   upsertOpenLoop: { tables: ['open_loops'] },
   closeOpenLoop: { tables: ['open_loops'], plan: (a) => [{ relation: 'open_loops', sel: { id: id(a[1]) } }] },

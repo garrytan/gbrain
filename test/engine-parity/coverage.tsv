@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1494/1666
+# covered: 1495/1672
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -265,12 +265,12 @@
 # search_reads: 11/11
 # chunks: 24/33
 # extraction: 15/15
-# links: 35/35
+# links: 35/37
 # tags: 5/5
-# timeline: 19/19
+# timeline: 19/21
 # ontology: 4/4
 # raw_files: 6/6
-# takes: 53/53
+# takes: 54/54
 # dream: 3/3
 # contradictions: 6/7
 # facts: 14/14
@@ -281,7 +281,7 @@
 # config: 7/7
 # withdrawal_pages: 0/2
 # withdrawal_fence: 0/1
-# import_guards: 10/12
+# import_guards: 10/13
 # cycle_locks: 6/9
 # catalog: 3/3
 # raw_sql: 4/4
@@ -1295,7 +1295,7 @@ renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
-readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
+readRequestEffects	persistence_journal	yes	1	no	yes	yes	serves
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
 completeEffectRow	persistence_journal	yes	3	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	1	no	yes	yes	serves
@@ -1395,7 +1395,7 @@ getPage	pages	yes	117	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	505	yes	yes	yes	serves
+putPage	pages	yes	506	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
@@ -1540,6 +1540,8 @@ removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 edgeValidityCounts	links	yes	2	no	yes	yes	serves
 listPageStatusByRef	links	yes	3	no	yes	yes	serves
 readPageReferenceDate	links	yes	1	no	yes	yes	serves
+readLiveSlugAliases	links	no	0	no	-	-	-
+listLinkEndpointPages	links	no	0	no	-	-	-
 addTag	tags	yes	12	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
@@ -1550,6 +1552,7 @@ sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listStoredTimelineRowsOrdered	timeline	yes	3	no	yes	yes	serves
 deleteTimelineRows	timeline	yes	2	no	yes	yes	refuses:timeline
+deleteCanonicalTimelineRows	timeline	no	0	no	-	-	-
 storedTimelineRowsByPageIds	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
@@ -1564,6 +1567,7 @@ getLastSeen	timeline	yes	1	no	yes	yes	serves
 upsertEventProjection	timeline	yes	8	no	yes	yes	serves
 removeTimelineRows	timeline	yes	3	no	yes	yes	serves
 updateTimelineDetails	timeline	yes	1	no	yes	yes	refuses:timeline
+refreshCanonicalTimelineDetails	timeline	no	0	no	-	-	-
 mergeOntologyFact	ontology	yes	6	no	yes	yes	serves
 getOntology	ontology	yes	4	no	yes	yes	serves
 discoverOntologyDimensions	ontology	yes	1	no	yes	yes	serves
@@ -1574,9 +1578,9 @@ upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
 listFiles	raw_files	yes	8	no	yes	yes	serves
-addTakesBatch	takes	yes	66	yes	yes	yes	serves
+addTakesBatch	takes	yes	67	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
-listTakes	takes	yes	42	no	yes	yes	serves
+listTakes	takes	yes	43	no	yes	yes	serves
 searchTakes	takes	yes	5	no	yes	yes	serves
 searchTakesVector	takes	yes	6	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -1591,6 +1595,7 @@ addSynthesisEvidence	takes	yes	2	no	yes	yes	serves
 listActiveTakesForPages	takes	yes	5	no	yes	yes	serves
 matchTakeRows	takes	yes	1	no	yes	yes	serves
 deleteTakeRows	takes	yes	1	no	yes	yes	serves
+deleteCanonicalTakeRows	takes	yes	1	no	yes	yes	serves
 countOffGridTakeWeights	takes	yes	2	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
@@ -1702,6 +1707,7 @@ readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
+localWriterReceiptGrant	import_guards	no	0	no	-	-	-
 insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
@@ -1738,7 +1744,7 @@ listEvalCandidates	eval_capture	yes	3	no	yes	yes	serves
 deleteEvalCandidatesBefore	eval_capture	yes	1	no	yes	yes	serves
 logEvalCaptureFailure	eval_capture	yes	1	no	yes	yes	serves
 listEvalCaptureFailures	eval_capture	yes	1	no	yes	yes	serves
-readStoredBodyBytes	large_page	yes	1	no	yes	yes	refuses:raw_sql
+readStoredBodyBytes	large_page	yes	1	no	yes	yes	serves
 readPageBodySizes	large_page	yes	1	no	yes	yes	refuses:raw_sql
 readFieldUsageSamples	field_usage	yes	3	no	yes	yes	serves
 insertDecideProposal	decide_proposals	yes	7	no	yes	yes	serves

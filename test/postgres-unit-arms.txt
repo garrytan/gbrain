@@ -185,6 +185,7 @@ test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
+test/engine-parity/c1-canonical-take-delete.test.ts
 test/engine-parity/c1-canonical-timeline.test.ts
 test/engine-parity/c1-carry-journal.test.ts
 test/engine-parity/c1-carry-migrations.test.ts
@@ -215,7 +216,6 @@ test/engine-parity/c1-live-slug-aliases.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/c1-public-effect-receipts.test.ts
 test/engine-parity/c1-receipt-access.test.ts
-test/engine-parity/c1-take-match-deadline.test.ts
 test/engine-parity/c1-take-match.test.ts
 test/engine-parity/c1-timeline-refresh.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts

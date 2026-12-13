@@ -779,7 +779,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       if (rows.length) throw takeCollision(rows, sections.takes, slug, sourceId);
     });
     const dropTakes = (held: boolean) => () => held ? Promise.resolve([])
-      : tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])', [id, takeRowsGone.filter(n => !heldRowNums.has(n))]);
+      : tx.deleteCanonicalTakeRows(id, takeRowsGone.filter(n => !heldRowNums.has(n)));
     // A fence row's resolution cells are written as Markdown says, so a revert to a version that carries them restores
     // them. A row without resolution cells keeps the stored resolution (a database-only grade, e.g. unmanaged
     // grade_takes) unless its claim changed in place, which drops the old claim's grade. A held take keeps its grade:
