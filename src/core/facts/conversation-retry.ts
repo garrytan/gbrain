@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { StructuredAgentError } from '../errors.ts';
+import { opError } from '../ops/contract.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { resolveModel, resolveTierDefault } from '../model-config.ts';
 import { providerItemRefusal } from '../ai/errors.ts';
@@ -138,8 +139,7 @@ export async function retryReceipts(engine: BrainEngine, pages: readonly Pick<Pa
   } catch (error) {
     const reason = typeof engine.executeRaw === 'function' ? classifyPgAccessError(error).reason : 'unsupported raw_sql';
     throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_unreadable',
-      message: `${engine.kind} ${pages[0]?.source_id}:${pages[0]?.slug}: cannot read retry status (${reason}); side_effects: none`,
-      hint: 'Check GBRAIN_DATABASE_URL or DATABASE_URL and run gbrain doctor --json before retrying.' });
+      message: `${engine.kind} ${pages[0]?.source_id}:${pages[0]?.slug}: cannot read retry status (${reason}); side_effects: none. Check GBRAIN_DATABASE_URL or DATABASE_URL and run gbrain doctor --json before retrying.` });
   }
 }
 
@@ -147,9 +147,17 @@ export async function retryGate(run: RetryRun, page: Page, version: string, obse
   repair = false): Promise<RetryGate> {
   const corrupt = observed !== null && (isRetry(observed) ? !valid(observed)
     : !['head', 'tail_window', 'skipped_too_large', 'no_messages', 'detection_ambiguous', 'grammar_chosen'].includes(observed.kind));
-  if (corrupt && (!repair || run.dryRun)) throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_corrupt',
-    message: `${run.sourceId}:${page.slug}: invalid extraction receipt; no model calls`,
-    hint: `${repair ? 'Ask the user before this paid repair' : 'Preview repair'}: gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${page.slug} --retry-paused${repair ? '' : ' --dry-run'}` });
+  if (corrupt && (!repair || run.dryRun)) {
+    const message = `${run.sourceId}:${page.slug}: invalid extraction receipt; no model calls`;
+    const argv = ['gbrain', 'extract-conversation-facts', '--source-id', run.sourceId, '--slug', page.slug, '--retry-paused'];
+    if (repair) throw opError('extraction_retry_paused', message, 'Ask before retrying this page because it may incur model charges.', {
+      detail: 'extraction_receipt_corrupt',
+      fix: { argv, ask_user: true, actor: 'user', consent: ['paid'], requires_exclusive: false,
+        preview_argv: [...argv, '--dry-run', '--json'], why: 'A new extraction replaces the invalid receipt and may incur model charges.' },
+    });
+    throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_corrupt',
+      message: `${message}. Preview this page with gbrain extract-conversation-facts --source-id ${run.sourceId} --slug ${page.slug} --retry-paused --dry-run.` });
+  }
   const [context, owner] = await Promise.all([run.settings(), conversationOwner(run.engine, run.sourceId, page)]);
   const pageHash = digest({ input_kind: sidecar ? 'sidecar' : 'page', owner });
   const prior = !corrupt && isRetry(observed) && observed.version_token === version && observed.context_hash === context.hash

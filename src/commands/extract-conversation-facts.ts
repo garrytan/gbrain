@@ -1099,7 +1099,7 @@ export async function runExtractConversationFactsCore(
     throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
   }
   if (engine.kind === 'rust') throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_unreadable',
-    message: 'The Rust engine does not support raw_sql for conversation extraction. No model calls were made.', hint: 'Use Postgres or PGLite.' });
+    message: 'The Rust engine does not support raw_sql for conversation extraction. No model calls were made. Use Postgres or PGLite.' });
   const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
   const managed = await managedConversationPublisher(engine, sourceId, { ...opts, isPaused: slug => isActivePause(state, slug), excludeCron: (noisePolicy.scrubberMode === 'on' || noisePolicy.explicitIncludeCron) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
 

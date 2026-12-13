@@ -134,7 +134,7 @@ async function seedPriorActiveFact(engine: BrainEngine, slug: string, fact: stri
       kind: 'preference',
       entity_slug: null,
       source: PER_SEGMENT_SOURCE_PREFIX,
-      source_session: `${PER_SEGMENT_SOURCE_PREFIX}:${slug}:prior`,
+      source_session: 'prior-conversation',
       source_markdown_slug: slug,
       row_num: 1,
       confidence: 0.9,
@@ -342,6 +342,9 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     const run = (extra: Partial<ExtractConversationFactsCoreOpts>) => runCore(engine, { sourceId: 'default', slug, sleepMs: 0, noEmbed: true, ...extra });
     await expect(run({})).rejects.toMatchObject({ envelope: { code: 'extraction_receipt_corrupt' } });
     await expect(run({ force: true })).rejects.toMatchObject({ envelope: { code: 'extraction_receipt_corrupt' } });
+    await expect(run({ retryPaused: true, dryRun: true })).rejects.toMatchObject({
+      code: 'extraction_retry_paused', detail: 'extraction_receipt_corrupt', fix: { ask_user: true, consent: ['paid'] },
+    });
     expect(spy.calls).toHaveLength(0);
     expect((await run({ retryPaused: true })).pages_processed).toBe(1);
     expect(await readConversationReceipt(engine, slug)).toBeNull();
