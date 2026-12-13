@@ -190,6 +190,13 @@ describe('engine text order: a Postgres brain sorts by its collation, PGLite and
     });
   });
 
+  describe('listUnboundClientIds (access-setup.ts, ORDER BY client_id)', () => {
+    textOrderCase('lists the client ids bound to no member', SOURCES, async engine => {
+      for (const id of SOURCES.enUS) await engine.insertOauthClient({ client_id: id, client_name: `Client ${id}` });
+      return engine.listUnboundClientIds();
+    });
+  });
+
   describe('the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id)', () => {
     const file = (storage_path: string, over: Record<string, unknown> = {}) => ({ page_slug: null as string | null, filename: storage_path, storage_path,
       mime_type: 'text/plain' as string | null, size_bytes: 5, content_hash: `h-${storage_path}`, ...over });

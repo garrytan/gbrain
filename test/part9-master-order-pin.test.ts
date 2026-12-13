@@ -1,0 +1,109 @@
+/**
+ * Part 9: the raw statements part 9 touched print master's row order again. Earlier part 9 commits (0cd6877850,
+ * 708ec1e451) added `COLLATE "C"` to these ORDER BY clauses, which master sends without a collation, so a Postgres
+ * brain with an en_US collation listed their rows in a different order than master did. Every statement below runs
+ * through `engine.executeRaw`, which the Rust engine refuses, so no Rust order applies to them; PGLite sorts bytes
+ * either way and Postgres sorts by its database collation, as on master (ruling A1, RUST_ENGINE_INTERFACES.md
+ * "Text order").
+ *
+ * Each master text below was copied out of origin/master 1cbb948a85, never produced from the callers. Each pin
+ * extracts the whole string literal that starts with the anchor from the current file and compares it exactly, so a
+ * collation added back to any clause, or a tie-break added after one, fails here.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const ROOT = join(import.meta.dir, '..');
+const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
+
+/** The one string literal in `src` whose text (quote included) starts with `anchor`, up to its closing quote. */
+function literalAt(src: string, anchor: string): string {
+  const start = src.indexOf(anchor);
+  expect(start, `anchor not found: ${anchor}`).toBeGreaterThan(-1);
+  expect(src.indexOf(anchor, start + 1), `anchor occurs twice: ${anchor}`).toBe(-1);
+  const quote = anchor[0]!;
+  expect(["'", '`']).toContain(quote);
+  const end = src.indexOf(quote, start + 1);
+  expect(end).toBeGreaterThan(start);
+  return src.slice(start, end + 1);
+}
+
+interface Pin { file: string; anchor: string; master: string }
+
+const PINS: Pin[] = [
+  {
+    file: 'src/commands/diag.ts',
+    anchor: "'SELECT id, local_path, last_commit, last_sync_at FROM sources",
+    master: "'SELECT id, local_path, last_commit, last_sync_at FROM sources WHERE archived IS NOT TRUE ORDER BY id'",
+  },
+  {
+    file: 'src/commands/diag.ts',
+    anchor: "`SELECT s.id AS source_id, h.completed_keys->0->>'code' AS code",
+    master: "`SELECT s.id AS source_id, h.completed_keys->0->>'code' AS code, count(*) AS n FROM op_checkpoints h\n"
+      + "       JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'\n"
+      + '      WHERE h.op=$1 GROUP BY 1, 2 ORDER BY 1, 2`',
+  },
+  {
+    file: 'src/commands/integrity.ts',
+    anchor: '`\n    SELECT id, source_id, slug, compiled_truth, body_storage\n',
+    master: '`\n    SELECT id, source_id, slug, compiled_truth, body_storage\n    FROM pages\n'
+      + '    WHERE deleted_at IS NULL ${typeCondition} ${validateCondition}\n    ORDER BY source_id, slug\n    LIMIT $1\n  `',
+  },
+  {
+    file: 'src/commands/serve-http-webhooks.ts',
+    anchor: '`SELECT id, local_path, config FROM sources\n',
+    master: '`SELECT id, local_path, config FROM sources\n         WHERE archived = false\n'
+      + "           AND ((config->>'github_repo' = $1)\n"
+      + "             OR (config->>'kind' = 'github' AND config->>'webhook_secret' IS NOT NULL))\n         ORDER BY id`",
+  },
+  {
+    file: 'src/core/people/synthesize.ts',
+    anchor: '`SELECT id, incarnation::text AS incarnation, archived,\n',
+    master: '`SELECT id, incarnation::text AS incarnation, archived,\n'
+      + "    COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`",
+  },
+  {
+    file: 'src/core/persistence/refusal-breaker.ts',
+    anchor: '`SELECT count(*)::text AS count,error_code,\n',
+    master: '`SELECT count(*)::text AS count,error_code,\n'
+      + "      (array_agg(request_id::text ORDER BY sequence DESC))[1] AS request_id,(array_agg(error_detail->>'origin' ORDER BY sequence DESC))[1] AS detail_origin\n"
+      + '    FROM persistence_requests WHERE source_id=$1 AND slug=$2 AND intent IS NOT NULL AND NOT compacted AND digest=$3\n'
+      + "      AND principal_kind=$4 AND principal_id=$5 AND state IN ('failed','conflict') AND error_code IS NOT NULL\n"
+      + "      AND completed_at > now()-($6::double precision*interval '1 hour')\n"
+      + '    GROUP BY error_code ORDER BY count(*) DESC LIMIT 1`',
+  },
+  {
+    file: 'src/core/storage-manifest/adopt.ts',
+    anchor: '`\n    SELECT ${INTERIM_COLUMNS}, p.deleted_at IS NOT NULL AS deleted,\n',
+    master: '`\n    SELECT ${INTERIM_COLUMNS}, p.deleted_at IS NOT NULL AS deleted,\n'
+      + '      EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag = $4) AS tagged\n    FROM pages p\n'
+      + "    WHERE p.source_id = $1 AND p.type = $2 AND left(p.slug, length($3)) = $3 AND p.slug <> $3 || 'index'${includeDeleted ? '' : ' AND p.deleted_at IS NULL'}\n"
+      + '    ORDER BY p.slug`',
+  },
+];
+
+describe('part 9 raw statements keep master text and order', () => {
+  expect(PINS.length).toBe(7);
+  for (const pin of PINS) {
+    test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+      expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+    });
+  }
+
+  test('no file above sorts by a collation master does not send', () => {
+    for (const file of new Set(PINS.map(p => p.file))) {
+      expect({ file, collations: read(file).split('COLLATE "C"').length - 1 }).toEqual({ file, collations: 0 });
+    }
+  });
+
+  test('integrity keeps master\'s in-memory order (slug, then source id, by localeCompare) on both scan paths', () => {
+    const src = read('src/commands/integrity.ts');
+    const sort = '.sort((a, b) =>\n    a.slug.localeCompare(b.slug) || a.source_id.localeCompare(b.source_id)\n  );';
+    const indented = '.sort((a, b) =>\n      a.slug.localeCompare(b.slug) || a.source_id.localeCompare(b.source_id)\n    );';
+    expect(src.split(`const allRefs = (await engine.listAllPageRefs())${sort}`).length).toBe(2);
+    expect(src.split(`const allRefs = (await engine.listAllPageRefs())${indented}`).length).toBe(2);
+    expect(src).not.toContain('byteRefOrder');
+    expect(src).not.toContain('byteCompare');
+  });
+});
