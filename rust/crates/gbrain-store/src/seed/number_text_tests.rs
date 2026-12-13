@@ -466,3 +466,53 @@ fn a_stamp_writes_the_number_it_sends() {
     assert_eq!(holders(&s, id), one("atoms/a", id));
     assert_eq!(holders(&s, "1.5"), one("atoms/b", "1.5"));
 }
+
+/// Ordinary stored SQL frontmatter takes PageRecord's real serializer and decoder on every
+/// write/read. JS putPage cannot supply the scale or integer digits in this seed text.
+#[test]
+fn ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text() {
+    use crate::cli_reads::entities::SiblingCandidateQuery;
+    use crate::pages::{read_page, write_page};
+    let s = configured_native_store();
+    let raw = r#"{"price":1.50,"big":98765432109876543210,"identity":{"price":1.50,"big":98765432109876543210,"nested":[1.50,{},"caf\u00e9"]}}"#;
+    // Same import_relation path as the Postgres shadow seed; no test-only raw KV insertion.
+    import(
+        &s,
+        "pages",
+        vec![page_row("1", "people/exact-ordinary", raw)],
+    );
+    s.write(|tx| {
+        let page = read_page(tx, "default", "people/exact-ordinary")?.unwrap();
+        write_page(tx, &page)
+    })
+    .unwrap();
+    let read = s.read().unwrap();
+    let page = read_page(&*read, "default", "people/exact-ordinary")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.frontmatter.field_text("price").as_deref(),
+        Some("1.50")
+    );
+    assert_eq!(
+        page.frontmatter.field_text("big").as_deref(),
+        Some("98765432109876543210")
+    );
+    drop(read);
+    let rows = s
+        .read_identity_sibling_candidates(
+            "default",
+            &SiblingCandidateQuery {
+                types: vec!["person".into()],
+                subject: "alice example".into(),
+                limit: 1,
+                ..SiblingCandidateQuery::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].identity.as_deref(),
+        Some("{\"big\": 98765432109876543210, \"price\": 1.50, \"nested\": [1.50, {}, \"café\"]}")
+    );
+}

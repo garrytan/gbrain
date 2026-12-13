@@ -184,6 +184,32 @@ describe('engine parity: edge inputs', () => {
     },
   );
 
+  // putPage accepts JS numbers: 1.50 is already 1.5 and the large literal is already rounded.
+  // The identity text projection exercises Exact's product printer, not JSON.stringify alone.
+  // Literal scale and digits absent from JS input still need the native seeded-number proof.
+  parityTest(
+    'ordinary frontmatter keeps stored text, number values and Unicode key order after putPage',
+    { methods: ['putPage', 'getPage', 'readIdentitySiblingCandidates'] },
+    async (engine) => {
+      const identity = {
+        price: 1.50, big: Number('98765432109876543210'), exponent: 1e21, zero: -0,
+        nested: { z: 1.50, a: [1e21, -0, { [NFC]: NFD, amount: 2.75 }] },
+        [KELVIN]: `${NFC} / ${NFD}`, empty: {},
+      };
+      const slug = 'people/ordinary-frontmatter';
+      await engine.putPage(slug, { ...page('Ordinary frontmatter'), type: 'person', frontmatter: { identity, empty: {} } });
+      const read = await engine.getPage(slug);
+      expect(read).not.toBeNull();
+      expect(read!.frontmatter).toEqual(JSON.parse(JSON.stringify({ identity, empty: {} })));
+      const rows = await engine.readIdentitySiblingCandidates('default', { types: ['person'], subject: 'ordinary frontmatter', limit: 1 });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.slug).toBe(slug);
+      expect(rows[0]!.identity).toContain('"price": 1.5');
+      expect(rows[0]!.identity).toContain('"exponent": 1000000000000000000000');
+      return { json: JSON.stringify(read!.frontmatter), storedIdentityText: rows[0]!.identity };
+    },
+  );
+
   // Frontmatter numbers: -0 stores as 0 and NaN as null in JSON, so every arm must answer the same.
   parityTest(
     'frontmatter -0 is stored the same on every arm',
