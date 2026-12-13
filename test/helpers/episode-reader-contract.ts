@@ -33,9 +33,16 @@ export async function episodeReaderContract(engine: BrainEngine) {
     const inputs = f.policy.inputs.map(i => ({ ...i, path: join(home, i.id + '.jsonl') }));
     for (const i of inputs) writeFileSync(i.path, '');
     const policy = { ...f.policy, inputs, readers: ['oauth_client:reader'] };
-    const alt = { ...policy, source_id: 'build-alt', room: 'elsewhere', tenant: 'elsewhere', readers: [] };
+    const alt = { ...policy, source_id: 'build-alt', room: 'elsewhere', tenant: 'elsewhere', readers: [],
+      inputs: [{ ...inputs[0], path: join(home, 'other.jsonl') }] };
+    writeFileSync(alt.inputs[0].path, '');
     await enableEpisodes(engine, policy);
     await enableEpisodes(engine, alt);
+    const other = { ...f.events.find(e => e.event_id === 'e2')!, source_id: alt.source_id, room: alt.room, tenant: alt.tenant, status: 'cancelled' };
+    appendFileSync(alt.inputs[0].path, JSON.stringify(other) + '\n');
+    expect(await syncEpisodes(engine, alt.source_id, alt.project)).toMatchObject({ inserted: 1, searchable: 1 });
+    expect(await queryEpisodes(engine, { ...scope, source_id: alt.source_id, view: 'event', event: 'e2' }))
+      .toMatchObject({ items: [expect.objectContaining({ status: 'cancelled', room: 'elsewhere' })] });
     for (const i of inputs) {
       const rows = f.events.filter(e => e.producer_stream === i.id);
       const json = rows.map(e => JSON.stringify({ ...e, debug: 'CANARY_NOT_EVIDENCE' })).join('\n');
@@ -50,6 +57,8 @@ export async function episodeReaderContract(engine: BrainEngine) {
     expect(Boolean(first.error), first.raw.slice(0, 220)).toBe(false);
     expect(first.items.map((e: EpisodeItem) => e.event_id)).toEqual(['e1', 'e3', 'e4', 'e2']);
     expect(first.raw).not.toContain('CANARY_NOT_EVIDENCE');
+    expect(first.raw).not.toContain('elsewhere');
+    expect(first.items[3].status).toBe('error');
     expect(first.total).toBe(20);
     const sample = { ...f.events[0], event_id: 'e501', seq: 501, occurred_at: '2026-01-01T00:00:00Z' };
     appendFileSync(inputs[0].path, JSON.stringify(sample) + '\n');
@@ -58,6 +67,9 @@ export async function episodeReaderContract(engine: BrainEngine) {
     expect(second.total).toBe(20);
     expect(second.items[0].event_id).toBe('e5');
     expect((await remote({ view: 'timeline', run: 'r1', cursor: first.cursor })).code).toBe('cursor_stale');
+    const crossSource = await remote({ source_id: 'build-alt' }, { allowedSources: ['build', 'build-alt'],
+      privatePages: { mode: 'granted_sources', sources: ['build', 'build-alt'] } });
+    expect(crossSource.code).toBe('episodes_unavailable');
     const absent = await remote({ project: 'absent' });
     expect(absent.code).toBe('episodes_unavailable');
     for (const view of ['event', 'tree', 'recurrence', 'timeline', 'search']) {

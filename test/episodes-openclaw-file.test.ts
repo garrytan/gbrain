@@ -412,5 +412,9 @@ describe('openclaw-file episode reader', () => {
     expect(slice.retry).toBeUndefined();
     expect(slice.events.map(e => e.kind)).toEqual(['run', 'tool_call']);
     expect(slice.events[1]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-z'));
+    writeFileSync(zstPath, Bun.zstdCompressSync(Buffer.alloc(1048577)));
+    const oversized = await readOpenClaw(makeReq(zstPath));
+    expect(oversized.retry).toBe('invalid_input');
+    expect(oversized.gaps.archive_too_large).toBe(1);
   });
 });

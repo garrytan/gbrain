@@ -1,10 +1,9 @@
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import {
   isOpenclawArchivedFile,
   isOpenclawCheckpointFile,
   isOpenclawSkippedArtifact,
 } from '../transcripts/openclaw.ts';
-import { TRANSCRIPT_JSONL_HARD_CAP } from '../transcripts/types.ts';
 import { eventBase, opaqueId } from './identity.ts';
 import type { EpisodeEvent, EpisodeRead, EpisodeSlice } from './types.ts';
 import {
@@ -173,30 +172,19 @@ function serializeFileCursor(c: OpenClawFileCursor): Record<string, unknown> {
   return out;
 }
 
-async function openZstdByteSource(path: string): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
-  let st: ReturnType<typeof statSync>;
-  try {
-    st = statSync(path);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === 'EACCES' || code === 'EPERM') return { errorRetry: 'auth', errorGap: 'file_unreadable' };
-    return { errorRetry: 'unreachable', errorGap: 'file_missing' };
-  }
-  if (!st.isFile()) return { errorRetry: 'invalid_input', errorGap: 'invalid_file_type' };
-  if (st.size > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
+async function openZstdByteSource(fd: number, size: number, inodeHash: string, maxBytes: number): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
   let decompressed: Buffer;
   try {
-    const raw = readFileSync(path);
-    const zlib = (await import('node:zlib')) as unknown as { zstdDecompressSync?: (b: Buffer) => Buffer };
-    const bun = (globalThis as { Bun?: { zstdDecompressSync?: (b: Buffer) => Uint8Array } }).Bun;
-    const out = zlib.zstdDecompressSync ? zlib.zstdDecompressSync(raw) : bun?.zstdDecompressSync?.(raw);
-    if (!out) return { errorRetry: 'failed', errorGap: 'zstd_unavailable' };
-    decompressed = Buffer.from(out);
-  } catch {
+    if (size > maxBytes) return { errorRetry: 'invalid_input', errorGap: 'archive_too_large' };
+    const raw = Buffer.alloc(size);
+    if (readSync(fd, raw, 0, size, 0) !== size) return { errorRetry: 'generation_changed', errorGap: 'archive_changed' };
+    const { zstdDecompressSync } = await import('node:zlib');
+    if (!zstdDecompressSync) return { errorRetry: 'invalid_input', errorGap: 'zstd_unavailable' };
+    decompressed = zstdDecompressSync(raw, { maxOutputLength: maxBytes });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return { errorRetry: 'invalid_input', errorGap: 'archive_too_large' };
     return { errorRetry: 'failed', errorGap: 'zstd_corrupt' };
-  }
-  if (decompressed.length > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
-  const inodeHash = sha256Hex(String(st.dev) + ':' + String(st.ino), 16);
+  } finally { closeSync(fd); }
   return {
     source: {
       size: decompressed.length,
@@ -211,14 +199,10 @@ async function openZstdByteSource(path: string): Promise<{ source?: ByteSource; 
   };
 }
 
-async function openByteSource(path: string): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
-  if (isOpenclawArchivedFile(path) && path.endsWith('.zst')) {
-    return openZstdByteSource(path);
-  }
-
+async function openByteSource(path: string, maxBytes: number): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
   let fd: number;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EACCES' || code === 'EPERM') return { errorRetry: 'auth', errorGap: 'file_unreadable' };
@@ -231,6 +215,7 @@ async function openByteSource(path: string): Promise<{ source?: ByteSource; erro
       return { errorRetry: 'invalid_input', errorGap: 'invalid_file_type' };
     }
     const inodeHash = sha256Hex(String(st.dev) + ':' + String(st.ino), 16);
+    if (isOpenclawArchivedFile(path) && path.endsWith('.zst')) return openZstdByteSource(fd, st.size, inodeHash, maxBytes);
     return {
       source: {
         size: st.size,
@@ -1052,7 +1037,7 @@ export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = D
     return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false, retry: 'generation_changed' };
   }
 
-  const opened = await openByteSource(filePath);
+  const opened = await openByteSource(filePath, Math.min(req.maxBytes || OPENCLAW_DEFAULT_MAX_BYTES, OPENCLAW_DEFAULT_MAX_BYTES));
   if (!opened.source) {
     if (opened.errorGap) addGap(gaps, opened.errorGap);
     return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false, retry: opened.errorRetry ?? 'failed' };

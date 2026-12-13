@@ -130,6 +130,7 @@ export interface EpisodeSlice {
 }
 
 export interface EpisodeRead {
+  cursorKey?: Buffer;
   scope: EpisodeScope;
   input: EpisodeInput;
   cursor: Record<string, unknown>;

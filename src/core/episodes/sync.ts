@@ -2,7 +2,7 @@ import { opendir } from 'node:fs/promises';
 import type { BrainEngine } from '../engine.ts';
 import { episodeTransaction, episodeWriter, type EpisodeEnrollment } from '../engine-sql/episodes.ts';
 import { portableSlice } from './portable.ts';
-import { checkPartition, episodeStatus, localPolicy, localPolicyDir, normalizeRows, publish, requireOwner } from './service.ts';
+import { checkPartition, episodeStatus, localCursorKey, localPolicy, localPolicyDir, normalizeRows, publish, requireOwner } from './service.ts';
 import { defaultTerms, digest, failure, parsePolicy, scopeOf, requireValid, timestamp } from './validate.ts';
 import type { EpisodeInput, EpisodePolicy, EpisodeRead, EpisodeSlice } from './types.ts';
 
@@ -56,6 +56,7 @@ export async function historicalSlice(engine: BrainEngine, p: EpisodePolicy, sin
   } else if (resume) throw failure('episodes_generation_changed');
   const page = apply && prior && !prior.done ? prior : { next: 0, cursor: {}, page: 0 };
   const req = { ...request(p, p.inputs[page.next], since, page.cursor, Date.now() + 12000, false), until };
+  if (apply && start && req.input.origin === 'openclaw-gateway') req.cursorKey = await localCursorKey(start.epoch);
   const slice = await readInput(req);
   if (slice.events.length > req.maxEvents || slice.bytes > req.maxBytes || Buffer.byteLength(JSON.stringify(slice.cursor)) > 65536) throw failure('episodes_limit');
   if (slice.retry) throw failure(`episodes_${slice.retry}`);
@@ -109,6 +110,7 @@ export async function syncEpisodes(engine: BrainEngine, sourceId: string, projec
   const input = p.inputs[index];
   const before = start.state.inputs[input.id];
   const req = request(p, input, start.state.enrolled, before.cursor, deadline);
+  if (input.origin === 'openclaw-gateway') req.cursorKey = await localCursorKey(start.epoch);
   const day = start.state.daily;
   const used = day.day === start.clock.slice(0, 10) ? day.events : 0;
   req.maxEvents = Math.min(req.maxEvents, (p.daily_events ?? 10000) - used);

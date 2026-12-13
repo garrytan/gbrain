@@ -67,6 +67,8 @@ export class EpisodeStore {
   }
 
   async enroll(scope: EpisodeScope, incarnation: string, epoch: string, hash: string, state: EpisodeState) {
+    const occupied = await this.db.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 LIMIT 1', [scope.source_id]);
+    if (occupied.length) throw failure('episodes_invalid');
     await this.db.executeRaw(
       `INSERT INTO episode_enrollments (source_incarnation,epoch,project,tenant,room,policy_hash,state)
        VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb)`,
@@ -87,7 +89,9 @@ export class EpisodeStore {
     if ((e.state.sealed ?? 0) >= 1000000) throw failure('episodes_limit');
     const records = rows.map(row => {
       const { first_available_at: _, ...stable } = row;
-      return { event_id: row.event_id, variant_hash: digest(JSON.stringify(stable)), data: row };
+      const canonical = JSON.stringify(stable, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+      return { event_id: row.event_id, variant_hash: digest(canonical), data: row };
     });
     const result = await this.db.executeRaw<{event_id: string; size: number}>(
       `INSERT INTO episode_evidence (epoch,event_id,variant_hash,revision,data,expires_at)

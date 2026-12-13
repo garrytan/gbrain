@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configDir } from '../config.ts';
@@ -24,6 +24,12 @@ function policyPath(epoch: string) {
 export async function localPolicy(epoch: string) {
   const p = parsePolicy(JSON.parse(await boundedFile(policyPath(epoch))));
   return p;
+}
+
+export async function localCursorKey(epoch: string) {
+  const { cursorKey } = JSON.parse(await boundedFile(policyPath(epoch)));
+  if (typeof cursorKey !== 'string' || !/^[a-f0-9]{64}$/.test(cursorKey)) throw failure('episodes_generation_changed');
+  return Buffer.from(cursorKey, 'hex');
 }
 
 export function checkPartition(e: EpisodeEnrollment | null, scope: Selection, reader?: string): asserts e is EpisodeEnrollment {
@@ -62,17 +68,28 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy)
   }
   const epoch = randomUUID();
   const hash = digest(JSON.stringify(p));
+  const prior = await episodeTransaction(engine, store => store.enrollment(p.source_id));
+  if (prior) {
+    checkPartition(prior, p);
+    if (prior.policy_hash !== hash || prior.mode === 'revoked' || prior.state.manifest ||
+        digest(JSON.stringify(await localPolicy(prior.epoch))) !== hash) throw failure('episodes_generation_changed');
+  }
   await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
-  await writeFile(policyPath(epoch), JSON.stringify(p), { flag: 'wx', mode: 0o600 });
+  await writeFile(policyPath(epoch), JSON.stringify({ ...p, cursorKey: randomBytes(32).toString('hex') }), { flag: 'wx', mode: 0o600 });
   let used = false;
   try {
     return await episodeWriter(engine, async store => {
       const incarnation = await store.source(p.source_id);
       const existing = await store.enrollment(p.source_id, 'write');
+      if (existing?.epoch !== prior?.epoch) throw failure('episodes_generation_changed');
       if (existing) {
         checkPartition(existing, p);
         if (existing.policy_hash !== hash || existing.mode === 'revoked' || existing.state.manifest) throw failure('episodes_generation_changed');
-        if (digest(JSON.stringify(await localPolicy(existing.epoch))) !== hash) throw failure('episodes_generation_changed');
+        if (existing.mode === 'disabled') {
+          existing.state.enrolled = enrolled.enrolled;
+          existing.state.inputs = enrolled.inputs;
+          existing.state.next = 0;
+        }
         existing.mode = 'enabled';
         existing.removal_epoch++;
         await store.save(existing);

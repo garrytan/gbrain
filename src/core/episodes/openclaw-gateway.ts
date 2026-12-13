@@ -110,11 +110,11 @@ const MAX_VISITED_HASHES = 64;
 const MAX_AUDIT_PAGES_PER_PHASE = 200;
 const MAX_LIST_PAGES = 10;
 const MAX_HISTORY_PAGES = 10;
-const MAX_SEALED_KEY_BYTES = 384;
+const MAX_SEALED_KEY_BYTES = 512;
 const SEAL_IV_BYTES = 12;
 const SEAL_TAG_BYTES = 16;
 const SAFE_GATEWAY_CURSOR_RE = /^[A-Za-z0-9_.:=+-]{1,512}$/;
-const SAFE_SEALED_TOKEN_RE = /^[A-Za-z0-9_-]{38,600}$/;
+const SAFE_SEALED_TOKEN_RE = /^[A-Za-z0-9_-]{38,720}$/;
 const VALID_AUDIT_STATUSES = new Set(['started', 'succeeded', 'failed', 'cancelled', 'timed_out', 'blocked', 'unknown']);
 
 let ephemeralSealKey: Buffer = randomBytes(32);
@@ -132,7 +132,7 @@ function sealChildKey(req: EpisodeRead, rootKeyHash: string, childKey: string, c
   const plain = Buffer.from(childKey, 'utf8');
   if (plain.length === 0 || plain.length > MAX_SEALED_KEY_BYTES) return undefined;
   const iv = randomBytes(SEAL_IV_BYTES);
-  const cipher = createCipheriv('aes-256-gcm', ephemeralSealKey, iv);
+  const cipher = createCipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv);
   cipher.setAAD(buildChildAad(req, rootKeyHash, childHash, depth));
   const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -147,7 +147,7 @@ function unsealChildKey(req: EpisodeRead, rootKeyHash: string, token: string | u
     const iv = raw.subarray(0, SEAL_IV_BYTES);
     const tag = raw.subarray(SEAL_IV_BYTES, SEAL_IV_BYTES + SEAL_TAG_BYTES);
     const ct = raw.subarray(SEAL_IV_BYTES + SEAL_TAG_BYTES);
-    const decipher = createDecipheriv('aes-256-gcm', ephemeralSealKey, iv);
+    const decipher = createDecipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv);
     decipher.setAAD(buildChildAad(req, rootKeyHash, childHash, depth));
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
@@ -218,7 +218,7 @@ function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: s
       const activeTokenRaw = nonEmptyString(sw.activeToken);
       const activeToken = activeTokenRaw && SAFE_SEALED_TOKEN_RE.test(activeTokenRaw) ? activeTokenRaw : undefined;
       const pageCursorRaw = nonEmptyString(sw.pageCursor);
-      const pageCursor = pageCursorRaw && SAFE_GATEWAY_CURSOR_RE.test(pageCursorRaw) ? pageCursorRaw : undefined;
+      const pageCursor = pageCursorRaw ?? undefined;
       const pagesInPhase = typeof sw.pagesInPhase === 'number' && Number.isInteger(sw.pagesInPhase) && sw.pagesInPhase >= 0 ? sw.pagesInPhase : 0;
       const pageLimit = typeof sw.pageLimit === 'number' && Number.isInteger(sw.pageLimit) && sw.pageLimit >= 1
         ? Math.min(sw.pageLimit, OPENCLAW_GATEWAY_MAX_PAGE_LIMIT)
@@ -663,6 +663,13 @@ async function runAuditPhaseSlice(ctx: GatewaySliceContext, activeSessionKey: st
   const { cursor, sweep, maxBytes, maxEvents, includeHistory, transport, callOpts, gaps } = ctx;
   const auditKind = sweep.phase === 'audit_run' ? 'agent_run' : 'tool_action';
   const limit = Math.max(1, Math.min(sweep.pageLimit, maxEvents, OPENCLAW_GATEWAY_MAX_PAGE_LIMIT));
+  const binding = `${ctx.rootKeyHash}:${sweep.fingerprint}:${sweep.activeKeyHash}:${auditKind}`;
+  const [fingerprint, sealed] = (sweep.pageCursor ?? '').split('.');
+  const page = sweep.pageCursor ? unsealChildKey(ctx.req, binding, sealed, fingerprint, -1) : null;
+  if (sweep.pageCursor && !page) {
+    addGap(gaps, 'invalid_gateway_cursor');
+    return { events: [], cursor: ctx.req.cursor, gaps, bytes: 0, more: false, retry: 'generation_changed' };
+  }
 
   const params: Record<string, unknown> = {
     sessionKey: activeSessionKey,
@@ -670,7 +677,7 @@ async function runAuditPhaseSlice(ctx: GatewaySliceContext, activeSessionKey: st
     after: sweep.afterMs,
     before: sweep.beforeMs,
     limit,
-    ...(sweep.pageCursor ? { cursor: sweep.pageCursor } : {}),
+    ...(page ? { cursor: page } : {}),
   };
 
   let rawDoc: unknown;
@@ -707,12 +714,15 @@ async function runAuditPhaseSlice(ctx: GatewaySliceContext, activeSessionKey: st
 
   const nextCursor = nonEmptyString(doc.nextCursor);
   if (nextCursor) {
-    if (!SAFE_GATEWAY_CURSOR_RE.test(nextCursor) || nextCursor === sweep.pageCursor) {
+    if (!SAFE_GATEWAY_CURSOR_RE.test(nextCursor) || nextCursor === page) {
       addGap(gaps, 'unsafe_gateway_cursor');
+      return { events: [], cursor: ctx.req.cursor, gaps, bytes, more: false, retry: 'invalid_input' };
     } else if (sweep.pagesInPhase + 1 >= MAX_AUDIT_PAGES_PER_PHASE) {
       addGap(gaps, 'gateway_page_cap');
+      return { events: [], cursor: ctx.req.cursor, gaps, bytes, more: false, retry: 'invalid_input' };
     } else {
-      sweep.pageCursor = nextCursor;
+      const hash = sessionKeyHash(nextCursor);
+      sweep.pageCursor = hash + '.' + sealChildKey(ctx.req, binding, nextCursor, hash, -1);
       sweep.pagesInPhase += 1;
       return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
     }

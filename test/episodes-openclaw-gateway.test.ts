@@ -149,6 +149,7 @@ describe('openclaw-gateway episode reader', () => {
       allEvents.push(...slice.events);
       for (const [k, v] of Object.entries(slice.gaps)) totalGaps[k] = (totalGaps[k] ?? 0) + v;
       cursor = slice.cursor;
+      expect(JSON.stringify(cursor)).not.toContain('page-2-token');
       // Watermark MUST NOT advance until sweep completes!
       if (slice.more) {
         expect(cursor.watermarkMs).toBeUndefined();
