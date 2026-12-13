@@ -40,6 +40,7 @@ import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
+import { refreshPlannerStatsEvery } from '../planner-stats.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
@@ -456,8 +457,11 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);
-  if (created) { summary.added++; return 'added'; }
-  summary.modified++;
+  if (created) summary.added++; else summary.modified++;
+  // An unmanaged run imports page after page here, and PGLite has no autovacuum: refresh stale planner statistics at
+  // the cadence of `gbrain import` and managed sync, or every later statement plans against a nearly empty brain.
+  if (!managed) await refreshPlannerStatsEvery(engine, summary.added + summary.modified);
+  if (created) return 'added';
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';

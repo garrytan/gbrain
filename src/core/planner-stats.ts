@@ -98,6 +98,17 @@ export async function importAnalyzeEveryPages(engine: BrainEngine): Promise<numb
   return Math.floor(await numericConfig(engine, 'import.analyze_every_pages', DEFAULT_IMPORT_ANALYZE_EVERY_PAGES));
 }
 
+/**
+ * For a loop that writes page after page in one process, such as a connector run: pass the count of pages the run has
+ * written. Every `import.analyze_every_pages` of them (the cadence of `gbrain import` and managed sync) it refreshes
+ * stale PGLite planner statistics. Nothing happens on Postgres or with the setting at 0; `planner.auto_analyze` off
+ * still turns the refresh off.
+ */
+export async function refreshPlannerStatsEvery(engine: BrainEngine, written: number): Promise<void> {
+  const every = await importAnalyzeEveryPages(engine);
+  if (every > 0 && written > 0 && written % every === 0) await maybeRefreshPlannerStats(engine, 'import', { throttle: false }).catch(() => undefined);
+}
+
 export const plannerStatsThreshold = (reltuples: number) =>
   Math.max(PLANNER_STATS_MIN_PENDING, PLANNER_STATS_PENDING_RATIO * Math.max(0, reltuples));
 
