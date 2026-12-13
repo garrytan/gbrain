@@ -379,7 +379,7 @@ export function tryParseWorkerManifest(filePath: string, st: Stats, maxBytes: nu
     }
     return { isManifest: true, files };
   } catch {
-    return null;
+    return { isManifest: false, files: [], malformed: true };
   }
 }
 

@@ -77,6 +77,19 @@ interface MappedCandidate {
   gapKeys?: string[];
 }
 
+interface MapContext {
+  req: EpisodeRead;
+  dict: ReadonlySet<string>;
+  physSession: string;
+  sessionHandle: string | null;
+  baseRunHandle: string | null;
+  baseWorkerHandle: string | undefined;
+  generation: number;
+  cursor: OpenClawFileCursor;
+  entryMap: Map<string, string>;
+  gaps: Record<string, number>;
+}
+
 const MAX_RECENT_ENTRIES = 8;
 
 function parseFileCursor(raw: Record<string, unknown>, dict: ReadonlySet<string>): OpenClawFileCursor {
@@ -160,43 +173,47 @@ function serializeFileCursor(c: OpenClawFileCursor): Record<string, unknown> {
   return out;
 }
 
+async function openZstdByteSource(path: string): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EACCES' || code === 'EPERM') return { errorRetry: 'auth', errorGap: 'file_unreadable' };
+    return { errorRetry: 'unreachable', errorGap: 'file_missing' };
+  }
+  if (!st.isFile()) return { errorRetry: 'invalid_input', errorGap: 'invalid_file_type' };
+  if (st.size > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
+  let decompressed: Buffer;
+  try {
+    const raw = readFileSync(path);
+    const zlib = (await import('node:zlib')) as unknown as { zstdDecompressSync?: (b: Buffer) => Buffer };
+    const bun = (globalThis as { Bun?: { zstdDecompressSync?: (b: Buffer) => Uint8Array } }).Bun;
+    const out = zlib.zstdDecompressSync ? zlib.zstdDecompressSync(raw) : bun?.zstdDecompressSync?.(raw);
+    if (!out) return { errorRetry: 'failed', errorGap: 'zstd_unavailable' };
+    decompressed = Buffer.from(out);
+  } catch {
+    return { errorRetry: 'failed', errorGap: 'zstd_corrupt' };
+  }
+  if (decompressed.length > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
+  const inodeHash = sha256Hex(String(st.dev) + ':' + String(st.ino), 16);
+  return {
+    source: {
+      size: decompressed.length,
+      inodeHash,
+      readSlice(start: number, length: number): Buffer {
+        const s = Math.max(0, Math.min(start, decompressed.length));
+        const e = Math.max(s, Math.min(s + length, decompressed.length));
+        return decompressed.subarray(s, e);
+      },
+      close() {},
+    },
+  };
+}
+
 async function openByteSource(path: string): Promise<{ source?: ByteSource; errorRetry?: EpisodeSlice['retry']; errorGap?: string }> {
   if (isOpenclawArchivedFile(path) && path.endsWith('.zst')) {
-    let st: ReturnType<typeof statSync>;
-    try {
-      st = statSync(path);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === 'EACCES' || code === 'EPERM') return { errorRetry: 'auth', errorGap: 'file_unreadable' };
-      return { errorRetry: 'unreachable', errorGap: 'file_missing' };
-    }
-    if (!st.isFile()) return { errorRetry: 'invalid_input', errorGap: 'invalid_file_type' };
-    if (st.size > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
-    let decompressed: Buffer;
-    try {
-      const raw = readFileSync(path);
-      const zlib = (await import('node:zlib')) as unknown as { zstdDecompressSync?: (b: Buffer) => Buffer };
-      const bun = (globalThis as { Bun?: { zstdDecompressSync?: (b: Buffer) => Uint8Array } }).Bun;
-      const out = zlib.zstdDecompressSync ? zlib.zstdDecompressSync(raw) : bun?.zstdDecompressSync?.(raw);
-      if (!out) return { errorRetry: 'failed', errorGap: 'zstd_unavailable' };
-      decompressed = Buffer.from(out);
-    } catch {
-      return { errorRetry: 'failed', errorGap: 'zstd_corrupt' };
-    }
-    if (decompressed.length > TRANSCRIPT_JSONL_HARD_CAP) return { errorRetry: 'failed', errorGap: 'archive_too_large' };
-    const inodeHash = sha256Hex(String(st.dev) + ':' + String(st.ino), 16);
-    return {
-      source: {
-        size: decompressed.length,
-        inodeHash,
-        readSlice(start: number, length: number): Buffer {
-          const s = Math.max(0, Math.min(start, decompressed.length));
-          const e = Math.max(s, Math.min(s + length, decompressed.length));
-          return decompressed.subarray(s, e);
-        },
-        close() {},
-      },
-    };
+    return openZstdByteSource(path);
   }
 
   let fd: number;
@@ -336,17 +353,24 @@ function recordEntryEvent(entryId: string | undefined, eventId: string, entryMap
   cursor.recentEntries = list.slice(-MAX_RECENT_ENTRIES);
 }
 
-interface MapContext {
-  req: EpisodeRead;
-  dict: ReadonlySet<string>;
-  physSession: string;
-  sessionHandle: string | null;
-  baseRunHandle: string | null;
-  baseWorkerHandle: string | undefined;
-  generation: number;
-  cursor: OpenClawFileCursor;
-  entryMap: Map<string, string>;
-  gaps: Record<string, number>;
+function populateCommonEvent(
+  ev: EpisodeEvent,
+  ctx: MapContext,
+  occurredAt: string | null,
+  turnId: string | null,
+  parentEventId: string | null,
+  model?: string,
+): void {
+  ev.occurred_at = occurredAt;
+  if (!occurredAt) pushUnknown(ev, 'occurred_at');
+  ev.run_id = ctx.baseRunHandle;
+  ev.session_id = ctx.sessionHandle;
+  if (ctx.baseWorkerHandle) ev.worker_id = ctx.baseWorkerHandle;
+  if (turnId) ev.turn_id = turnId;
+  if (parentEventId) ev.parent_event_id = parentEventId;
+  ev.parent_run_id = null;
+  if (model) ev.model = model;
+  ev.runtime = 'openclaw';
 }
 
 function buildToolResultCandidates(
@@ -359,23 +383,14 @@ function buildToolResultCandidates(
   blockIndex: number,
   model: string | undefined,
 ): MappedCandidate[] {
-  const { req, dict, physSession, sessionHandle, baseRunHandle, baseWorkerHandle } = ctx;
+  const { req, dict, physSession, baseRunHandle } = ctx;
   const rawCallId = firstString(obj.toolCallId, obj.tool_call_id, obj.callId, obj.id);
   const rawToolName = firstString(obj.toolName, obj.tool_name, obj.name);
   const nativeKey = 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryId + ':res:' + (rawCallId ?? String(blockIndex));
   const ev = eventBase(req, 'tool_result', nativeKey);
   const gapKeys: string[] = [];
 
-  ev.occurred_at = occurredAt;
-  if (!occurredAt) pushUnknown(ev, 'occurred_at');
-  ev.run_id = baseRunHandle;
-  ev.session_id = sessionHandle;
-  if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-  if (turnId) ev.turn_id = turnId;
-  if (parentEventId) ev.parent_event_id = parentEventId;
-  ev.parent_run_id = null;
-  if (model) ev.model = model;
-  ev.runtime = 'openclaw';
+  populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, model);
 
   const callId = resolveCallId(req, rawCallId);
   ev.call_id = callId;
@@ -470,33 +485,28 @@ function buildToolResultCandidates(
   return out;
 }
 
-function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number, ctx: MapContext): { candidates: MappedCandidate[]; entryId?: string } {
-  const { req, dict, physSession, sessionHandle, baseRunHandle, baseWorkerHandle, cursor, entryMap, gaps } = ctx;
-  const type = nonEmptyString(entry.type);
-  const rawEntryId = nonEmptyString(entry.id);
-  const entryKey = rawEntryId ?? 'line-' + String(lineNumber);
-  const rawParentId = nonEmptyString(entry.parentId);
-  const parentEventId = resolveParentEventId(req, physSession, rawParentId, entryMap);
-  const turnId = rawEntryId ? opaqueId('entry', req.input.producer, physSession, rawEntryId) : null;
+function mapSessionControlEntry(
+  type: string,
+  entry: Record<string, unknown>,
+  entryKey: string,
+  parentEventId: string | null,
+  turnId: string | null,
+  ctx: MapContext,
+): MappedCandidate[] {
+  const { req, dict, physSession, baseRunHandle, cursor, gaps } = ctx;
+  const occurredAt = normalizeUtcTimestamp(entry.timestamp);
 
   if (type === 'session') {
-    const occurredAt = normalizeUtcTimestamp(entry.timestamp);
     const ev = eventBase(req, 'run', 'oc-file:' + physSession + ':g' + ctx.generation + ':session');
-    ev.occurred_at = occurredAt;
-    if (!occurredAt) pushUnknown(ev, 'occurred_at');
+    populateCommonEvent(ev, ctx, occurredAt, null, null);
     ev.status = 'running';
-    ev.run_id = baseRunHandle;
-    ev.session_id = sessionHandle;
-    if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-    ev.parent_run_id = null;
-    ev.runtime = 'openclaw';
     const explicitParentRun = nonEmptyString(entry.parentRunId);
     if (explicitParentRun) ev.parent_run_id = opaqueId('run', req.input.producer, explicitParentRun);
-    return { candidates: [{ event: ev }], entryId: rawEntryId };
+    return [{ event: ev }];
   }
 
   if (type === 'thinking_level_change') {
-    return { candidates: [], entryId: rawEntryId };
+    return [];
   }
 
   if (type === 'model_change') {
@@ -506,88 +516,48 @@ function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number,
       mapDictionaryToken(rawModelId, dict) ??
       (rawProvider && rawModelId ? mapDictionaryToken(rawProvider + '/' + rawModelId, dict) : undefined);
     cursor.activeModel = mapped;
-    const occurredAt = normalizeUtcTimestamp(entry.timestamp);
     const ev = eventBase(req, 'run', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':model');
     const gapKeys: string[] = [];
-    ev.occurred_at = occurredAt;
-    if (!occurredAt) pushUnknown(ev, 'occurred_at');
+    populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, mapped);
     ev.status = 'running';
-    ev.run_id = baseRunHandle;
-    ev.session_id = sessionHandle;
-    if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-    if (turnId) ev.turn_id = turnId;
-    if (parentEventId) ev.parent_event_id = parentEventId;
-    ev.parent_run_id = null;
-    ev.runtime = 'openclaw';
-    if (mapped) {
-      ev.model = mapped;
-    } else {
+    if (!mapped) {
       pushUnknown(ev, 'model');
       if (rawModelId) gapKeys.push('unmapped_model');
     }
-    return { candidates: [{ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined }], entryId: rawEntryId };
+    return [{ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined }];
   }
 
   if (type === 'compaction') {
-    const occurredAt = normalizeUtcTimestamp(entry.timestamp);
     const ev = eventBase(req, 'compaction', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey);
-    ev.occurred_at = occurredAt;
-    if (!occurredAt) pushUnknown(ev, 'occurred_at');
+    populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, cursor.activeModel);
     ev.status = 'completed';
-    ev.run_id = baseRunHandle;
-    ev.session_id = sessionHandle;
-    if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-    if (turnId) ev.turn_id = turnId;
-    if (parentEventId) ev.parent_event_id = parentEventId;
-    ev.parent_run_id = null;
-    if (cursor.activeModel) ev.model = cursor.activeModel;
-    ev.runtime = 'openclaw';
     if (typeof entry.tokensBefore === 'number' && Number.isFinite(entry.tokensBefore)) {
       ev.result = { tokens_before: entry.tokensBefore };
     }
-    return { candidates: [{ event: ev }], entryId: rawEntryId };
+    return [{ event: ev }];
   }
 
   if (type === 'custom') {
     const customType = nonEmptyString(entry.customType);
-    const occurredAt = normalizeUtcTimestamp(entry.timestamp);
     if (customType === 'run-failed-before-reply') {
       const ev = eventBase(req, 'run', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':custom-fail');
-      ev.occurred_at = occurredAt;
-      if (!occurredAt) pushUnknown(ev, 'occurred_at');
+      populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, cursor.activeModel);
       ev.status = 'failed';
-      ev.run_id = baseRunHandle;
-      ev.session_id = sessionHandle;
-      if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-      if (turnId) ev.turn_id = turnId;
-      if (parentEventId) ev.parent_event_id = parentEventId;
-      ev.parent_run_id = null;
-      if (cursor.activeModel) ev.model = cursor.activeModel;
-      ev.runtime = 'openclaw';
       pushUnknown(ev, 'reason');
-      return { candidates: [{ event: ev }], entryId: rawEntryId };
+      return [{ event: ev }];
     }
     if (customType === 'restart' || customType === 'session_reset') {
       const ev = eventBase(req, 'restart', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':reset');
-      ev.occurred_at = occurredAt;
-      if (!occurredAt) pushUnknown(ev, 'occurred_at');
+      populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId);
       ev.status = 'ok';
-      ev.run_id = baseRunHandle;
-      ev.session_id = sessionHandle;
-      if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-      if (turnId) ev.turn_id = turnId;
-      if (parentEventId) ev.parent_event_id = parentEventId;
-      ev.parent_run_id = null;
-      ev.runtime = 'openclaw';
-      return { candidates: [{ event: ev }], entryId: rawEntryId };
+      return [{ event: ev }];
     }
     addGap(gaps, 'unsupported_custom_entry');
-    return { candidates: [], entryId: rawEntryId };
+    return [];
   }
 
   if (type === 'delegation' || type === 'handoff' || type === 'subagent_spawn') {
     const kind = type === 'handoff' ? 'handoff' : 'delegation';
-    const occurredAt = normalizeUtcTimestamp(entry.timestamp);
     const ev = eventBase(req, kind, 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey);
     ev.occurred_at = occurredAt;
     if (!occurredAt) pushUnknown(ev, 'occurred_at');
@@ -602,18 +572,130 @@ function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number,
     if (turnId) ev.turn_id = turnId;
     if (parentEventId) ev.parent_event_id = parentEventId;
     ev.runtime = 'openclaw';
-    return { candidates: [{ event: ev }], entryId: rawEntryId };
+    return [{ event: ev }];
   }
 
-  if (type !== 'message') {
-    addGap(gaps, 'unsupported_entry_type');
-    return { candidates: [], entryId: rawEntryId };
+  addGap(gaps, 'unsupported_entry_type');
+  return [];
+}
+
+function mapAssistantToolCallBlock(
+  block: Record<string, unknown>,
+  blockIndex: number,
+  entryKey: string,
+  parentEventId: string | null,
+  turnId: string | null,
+  occurredAt: string | null,
+  effectiveModel: string | undefined,
+  unmappedMsgModel: boolean,
+  isFirst: boolean,
+  ctx: MapContext,
+): MappedCandidate[] {
+  const { req, dict, physSession, baseRunHandle } = ctx;
+  const rawCallId = firstString(block.id, block.callId, block.toolCallId);
+  const rawToolName = nonEmptyString(block.name);
+  const nativeKey = 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':call:' + (rawCallId ?? String(blockIndex));
+  const ev = eventBase(req, 'tool_call', nativeKey);
+  const gapKeys: string[] = [];
+  if (unmappedMsgModel && isFirst) gapKeys.push('unmapped_model');
+
+  populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, effectiveModel);
+  ev.status = 'pending';
+
+  const callId = resolveCallId(req, rawCallId);
+  ev.call_id = callId;
+  if (!callId) {
+    pushUnknown(ev, 'call_id');
+    gapKeys.push('missing_call_id');
   }
 
+  if (rawToolName) {
+    const mappedTool = mapDictionaryToken(rawToolName, dict);
+    if (mappedTool) {
+      ev.tool = mappedTool;
+    } else {
+      pushUnknown(ev, 'tool');
+      gapKeys.push('unmapped_tool');
+    }
+  } else {
+    pushUnknown(ev, 'tool');
+  }
+
+  pushUnknown(ev, 'args');
+
+  if (typeof block.attempt === 'number' && Number.isInteger(block.attempt) && block.attempt > 0) {
+    ev.attempt = block.attempt;
+  }
+  const rawRetryOf = firstString(block.retryOfCallId, block.retry_of, block.retryOf);
+  if (rawRetryOf) {
+    ev.retry_of = opaqueId('call', req.input.producer, rawRetryOf);
+  }
+
+  const out: MappedCandidate[] = [{ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined }];
+
+  const childSessionId = firstString(block.childSessionId, block.spawnedSessionId);
+  const childSessionKey = firstString(block.childSessionKey, block.spawnedSessionKey);
+  const childRunId = nonEmptyString(block.childRunId);
+  if (childSessionId || childSessionKey || childRunId) {
+    const del = eventBase(req, 'delegation', nativeKey + ':delegation');
+    del.occurred_at = occurredAt;
+    if (!occurredAt) pushUnknown(del, 'occurred_at');
+    del.status = 'pending';
+    del.parent_run_id = baseRunHandle;
+    del.run_id = childRunId ? opaqueId('run', req.input.producer, childRunId) : null;
+    del.session_id = childSessionId ? opaqueId('session', req.input.producer, childSessionId) : null;
+    if (childSessionKey) del.worker_id = opaqueId('worker', req.input.producer, childSessionKey);
+    del.call_id = callId;
+    del.parent_event_id = ev.event_id;
+    if (turnId) del.turn_id = turnId;
+    del.runtime = 'openclaw';
+    out.push({ event: del });
+  }
+
+  return out;
+}
+
+function mapAssistantStopReason(
+  msg: Record<string, unknown>,
+  entryKey: string,
+  parentEventId: string | null,
+  turnId: string | null,
+  occurredAt: string | null,
+  effectiveModel: string | undefined,
+  unmappedMsgModel: boolean,
+  ctx: MapContext,
+): MappedCandidate[] {
+  const stopReason = nonEmptyString(msg.stopReason);
+  if (stopReason !== 'error' && stopReason !== 'aborted') return [];
+  const ev = eventBase(ctx.req, 'run', 'oc-file:' + ctx.physSession + ':g' + ctx.generation + ':e:' + entryKey + ':stop');
+  const gapKeys: string[] = [];
+  if (unmappedMsgModel) gapKeys.push('unmapped_model');
+  populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId, effectiveModel);
+  ev.status = stopReason === 'aborted' ? 'cancelled' : 'error';
+  const rawErr = firstString(msg.errorCode, msg.error_code);
+  if (rawErr) {
+    const mapped = mapErrorCode(rawErr, ctx.dict);
+    if (mapped) ev.error_code = mapped;
+    else {
+      pushUnknown(ev, 'error_code');
+      gapKeys.push('unmapped_error_code');
+    }
+  }
+  return [{ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined }];
+}
+
+function mapMessageEntry(
+  entry: Record<string, unknown>,
+  entryKey: string,
+  parentEventId: string | null,
+  turnId: string | null,
+  ctx: MapContext,
+): MappedCandidate[] {
+  const { req, dict, physSession, cursor, gaps } = ctx;
   const msg = asRecord(entry.message);
   if (!msg) {
     addGap(gaps, 'malformed_message');
-    return { candidates: [], entryId: rawEntryId };
+    return [];
   }
 
   const role = nonEmptyString(msg.role);
@@ -632,35 +714,23 @@ function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number,
     if (unmappedMsgModel && candidates[0]) {
       candidates[0].gapKeys = [...(candidates[0].gapKeys ?? []), 'unmapped_model'];
     }
-    return { candidates, entryId: rawEntryId };
+    return candidates;
   }
 
   if (role === 'system') {
     const ocMeta = asRecord(entry.__openclaw) ?? asRecord(msg.__openclaw);
-    if (ocMeta?.kind === 'reset') {
-      const ev = eventBase(req, 'restart', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':reset');
-      ev.occurred_at = occurredAt;
-      if (!occurredAt) pushUnknown(ev, 'occurred_at');
-      ev.status = 'ok';
-      ev.run_id = baseRunHandle;
-      ev.session_id = sessionHandle;
-      if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-      if (turnId) ev.turn_id = turnId;
-      if (parentEventId) ev.parent_event_id = parentEventId;
-      ev.parent_run_id = null;
-      ev.runtime = 'openclaw';
-      return { candidates: [{ event: ev }], entryId: rawEntryId };
-    }
-    return { candidates: [], entryId: rawEntryId };
+    if (ocMeta?.kind !== 'reset') return [];
+    const ev = eventBase(req, 'restart', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':reset');
+    populateCommonEvent(ev, ctx, occurredAt, turnId, parentEventId);
+    ev.status = 'ok';
+    return [{ event: ev }];
   }
 
-  if (role === 'user') {
-    return { candidates: [], entryId: rawEntryId };
-  }
+  if (role === 'user') return [];
 
   if (role !== 'assistant') {
     addGap(gaps, 'unsupported_message_role');
-    return { candidates: [], entryId: rawEntryId };
+    return [];
   }
 
   const out: MappedCandidate[] = [];
@@ -670,110 +740,297 @@ function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number,
     if (!block) continue;
     const bType = nonEmptyString(block.type);
     if (bType === 'toolCall' || bType === 'tool_use') {
-      const rawCallId = firstString(block.id, block.callId, block.toolCallId);
-      const rawToolName = nonEmptyString(block.name);
-      const nativeKey = 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':call:' + (rawCallId ?? String(i));
-      const ev = eventBase(req, 'tool_call', nativeKey);
-      const gapKeys: string[] = [];
-      if (unmappedMsgModel && out.length === 0) gapKeys.push('unmapped_model');
-
-      ev.occurred_at = occurredAt;
-      if (!occurredAt) pushUnknown(ev, 'occurred_at');
-      ev.status = 'pending';
-      ev.run_id = baseRunHandle;
-      ev.session_id = sessionHandle;
-      if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-      if (turnId) ev.turn_id = turnId;
-      if (parentEventId) ev.parent_event_id = parentEventId;
-      ev.parent_run_id = null;
-      if (effectiveModel) ev.model = effectiveModel;
-      ev.runtime = 'openclaw';
-
-      const callId = resolveCallId(req, rawCallId);
-      ev.call_id = callId;
-      if (!callId) {
-        pushUnknown(ev, 'call_id');
-        gapKeys.push('missing_call_id');
-      }
-
-      if (rawToolName) {
-        const mappedTool = mapDictionaryToken(rawToolName, dict);
-        if (mappedTool) {
-          ev.tool = mappedTool;
-        } else {
-          pushUnknown(ev, 'tool');
-          gapKeys.push('unmapped_tool');
-        }
-      } else {
-        pushUnknown(ev, 'tool');
-      }
-
-      pushUnknown(ev, 'args');
-
-      if (typeof block.attempt === 'number' && Number.isInteger(block.attempt) && block.attempt > 0) {
-        ev.attempt = block.attempt;
-      }
-      const rawRetryOf = firstString(block.retryOfCallId, block.retry_of, block.retryOf);
-      if (rawRetryOf) {
-        ev.retry_of = opaqueId('call', req.input.producer, rawRetryOf);
-      }
-
-      out.push({ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined });
-
-      const childSessionId = firstString(block.childSessionId, block.spawnedSessionId);
-      const childSessionKey = firstString(block.childSessionKey, block.spawnedSessionKey);
-      const childRunId = nonEmptyString(block.childRunId);
-      if (childSessionId || childSessionKey || childRunId) {
-        const del = eventBase(req, 'delegation', nativeKey + ':delegation');
-        del.occurred_at = occurredAt;
-        if (!occurredAt) pushUnknown(del, 'occurred_at');
-        del.status = 'pending';
-        del.parent_run_id = baseRunHandle;
-        del.run_id = childRunId ? opaqueId('run', req.input.producer, childRunId) : null;
-        del.session_id = childSessionId ? opaqueId('session', req.input.producer, childSessionId) : null;
-        if (childSessionKey) del.worker_id = opaqueId('worker', req.input.producer, childSessionKey);
-        del.call_id = callId;
-        del.parent_event_id = ev.event_id;
-        if (turnId) del.turn_id = turnId;
-        del.runtime = 'openclaw';
-        out.push({ event: del });
-      }
+      out.push(...mapAssistantToolCallBlock(block, i, entryKey, parentEventId, turnId, occurredAt, effectiveModel, unmappedMsgModel, out.length === 0, ctx));
     } else if (bType === 'toolResult' || bType === 'tool_result') {
       out.push(...buildToolResultCandidates(ctx, entryKey, parentEventId, turnId, occurredAt, block, i, effectiveModel));
     }
   }
 
   if (out.length === 0) {
-    const stopReason = nonEmptyString(msg.stopReason);
-    if (stopReason === 'error' || stopReason === 'aborted') {
-      const ev = eventBase(req, 'run', 'oc-file:' + physSession + ':g' + ctx.generation + ':e:' + entryKey + ':stop');
-      const gapKeys: string[] = [];
-      if (unmappedMsgModel) gapKeys.push('unmapped_model');
-      ev.occurred_at = occurredAt;
-      if (!occurredAt) pushUnknown(ev, 'occurred_at');
-      ev.status = stopReason === 'aborted' ? 'cancelled' : 'error';
-      ev.run_id = baseRunHandle;
-      ev.session_id = sessionHandle;
-      if (baseWorkerHandle) ev.worker_id = baseWorkerHandle;
-      if (turnId) ev.turn_id = turnId;
-      if (parentEventId) ev.parent_event_id = parentEventId;
-      ev.parent_run_id = null;
-      if (effectiveModel) ev.model = effectiveModel;
-      ev.runtime = 'openclaw';
-      const rawErr = firstString(msg.errorCode, msg.error_code);
-      if (rawErr) {
-        const mapped = mapErrorCode(rawErr, dict);
-        if (mapped) ev.error_code = mapped;
-        else {
-          pushUnknown(ev, 'error_code');
-          gapKeys.push('unmapped_error_code');
-        }
-      }
-      out.push({ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined });
+    return mapAssistantStopReason(msg, entryKey, parentEventId, turnId, occurredAt, effectiveModel, unmappedMsgModel, ctx);
+  }
+  return out;
+}
+
+function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number, ctx: MapContext): { candidates: MappedCandidate[]; entryId?: string } {
+  const type = nonEmptyString(entry.type) ?? '';
+  const rawEntryId = nonEmptyString(entry.id);
+  const entryKey = rawEntryId ?? 'line-' + String(lineNumber);
+  const rawParentId = nonEmptyString(entry.parentId);
+  const parentEventId = resolveParentEventId(ctx.req, ctx.physSession, rawParentId, ctx.entryMap);
+  const turnId = rawEntryId ? opaqueId('entry', ctx.req.input.producer, ctx.physSession, rawEntryId) : null;
+
+  const candidates = type === 'message'
+    ? mapMessageEntry(entry, entryKey, parentEventId, turnId, ctx)
+    : mapSessionControlEntry(type, entry, entryKey, parentEventId, turnId, ctx);
+  return { candidates, entryId: rawEntryId };
+}
+
+function advanceLineCursor(source: ByteSource, cursor: OpenClawFileCursor, byteLen: number): void {
+  cursor.offset += byteLen;
+  cursor.line += 1;
+  cursor.blockOffset = 0;
+  const anc = computeLineAnchor(source, cursor.offset);
+  cursor.anchorHash = anc.anchorHash;
+  cursor.anchorLen = anc.anchorLen;
+}
+
+function reconcileFileContinuity(
+  source: ByteSource,
+  header: HeaderInfo,
+  cursor: OpenClawFileCursor,
+  fenceMs: number | null,
+  gaps: Record<string, number>,
+): boolean {
+  if (cursor.offset === 0) {
+    if (!cursor.headerHash) {
+      cursor.headerHash = header.hash;
+      cursor.inodeHash = source.inodeHash;
+      if (header.sessionId) cursor.sessionHash = sha256Hex(header.sessionId, 32);
+    }
+    return true;
+  }
+  if (cursor.discardingOversized) return true;
+
+  const sameHeader = Boolean(cursor.headerHash && header.hash === cursor.headerHash);
+  const anchorOk = Boolean(
+    sameHeader &&
+    cursor.anchorHash &&
+    cursor.anchorLen &&
+    cursor.offset <= source.size &&
+    sha256Hex(source.readSlice(cursor.offset - cursor.anchorLen, cursor.anchorLen), 32) === cursor.anchorHash,
+  );
+  if (anchorOk) return true;
+
+  if (sameHeader && cursor.anchorHash && cursor.anchorLen) {
+    const rewound = rescanAnchor(source, cursor.offset, cursor.anchorHash, cursor.anchorLen);
+    if (rewound !== null) {
+      cursor.offset = rewound;
+      cursor.blockOffset = 0;
+      cursor.inodeHash = source.inodeHash;
+      const newAnchor = computeLineAnchor(source, cursor.offset);
+      cursor.anchorHash = newAnchor.anchorHash;
+      cursor.anchorLen = newAnchor.anchorLen;
+      addGap(gaps, 'anchor_rewound');
+      return true;
     }
   }
 
-  return { candidates: out, entryId: rawEntryId };
+  const isHeaderChange = !sameHeader || (cursor.inodeHash !== undefined && cursor.inodeHash !== source.inodeHash);
+  const forwardEnough =
+    header.valid &&
+    header.timestampMs !== null &&
+    (fenceMs === null || header.timestampMs >= fenceMs) &&
+    (cursor.lastOccurredMs === undefined || header.timestampMs >= cursor.lastOccurredMs);
+
+  if (isHeaderChange && forwardEnough) {
+    cursor.generation += 1;
+    cursor.offset = 0;
+    cursor.line = 0;
+    cursor.blockOffset = 0;
+    cursor.discardingOversized = false;
+    cursor.oversizedCounted = false;
+    cursor.activeModel = undefined;
+    cursor.recentEntries = undefined;
+    cursor.headerHash = header.hash;
+    cursor.inodeHash = source.inodeHash;
+    cursor.sessionHash = header.sessionId ? sha256Hex(header.sessionId, 32) : undefined;
+    cursor.anchorHash = undefined;
+    cursor.anchorLen = undefined;
+    cursor.pendingRestart = true;
+    return true;
+  }
+
+  cursor.held = true;
+  addGap(gaps, 'unprovable_generation');
+  return false;
+}
+
+function emitPendingRestart(header: HeaderInfo, ctx: MapContext, events: EpisodeEvent[], maxEvents: number): void {
+  if (!ctx.cursor.pendingRestart || events.length >= maxEvents) return;
+  const restartEv = eventBase(ctx.req, 'restart', 'oc-file:' + ctx.physSession + ':g' + ctx.cursor.generation + ':rotation');
+  populateCommonEvent(restartEv, ctx, header.timestampIso, null, null);
+  restartEv.status = 'ok';
+  ctx.cursor.seq += 1;
+  restartEv.seq = ctx.cursor.seq;
+  events.push(restartEv);
+  ctx.cursor.pendingRestart = false;
+}
+
+function drainOversizedRecord(source: ByteSource, cursor: OpenClawFileCursor, maxBytes: number, bytesRead: number): { bytesRead: number; complete: boolean } {
+  const budget = Math.max(1, maxBytes - bytesRead);
+  const chunk = source.readSlice(cursor.offset, budget);
+  const nextBytesRead = bytesRead + chunk.length;
+  const nl = chunk.indexOf(0x0a);
+  if (nl >= 0) {
+    cursor.discardingOversized = false;
+    cursor.oversizedCounted = false;
+    advanceLineCursor(source, cursor, nl + 1);
+    return { bytesRead: nextBytesRead, complete: true };
+  }
+  cursor.offset += chunk.length;
+  return { bytesRead: nextBytesRead, complete: false };
+}
+
+function emitMappedLine(
+  mapped: { candidates: MappedCandidate[]; entryId?: string },
+  sinceMs: number | null,
+  untilMs: number | null,
+  ctx: MapContext,
+  events: EpisodeEvent[],
+  maxEvents: number,
+  allowLineBoundarySplit: boolean,
+): boolean {
+  const { cursor, gaps, entryMap, req } = ctx;
+  const filtered = filterCandidatesByTime(mapped.candidates, sinceMs, untilMs, req.live, cursor);
+  const room = maxEvents - events.length;
+
+  if (allowLineBoundarySplit && cursor.blockOffset === 0 && filtered.length > room && events.length > 0) {
+    return true;
+  }
+
+  const sliceOut = filtered.slice(cursor.blockOffset, cursor.blockOffset + room);
+  for (const item of sliceOut) {
+    cursor.seq += 1;
+    item.event.seq = cursor.seq;
+    events.push(item.event);
+    if (item.gapKeys) for (const k of item.gapKeys) addGap(gaps, k);
+    recordEntryEvent(mapped.entryId, item.event.event_id, entryMap, cursor);
+  }
+
+  if (cursor.blockOffset + sliceOut.length < filtered.length) {
+    cursor.blockOffset += sliceOut.length;
+    return true;
+  }
+  return false;
+}
+
+function processUnterminatedTail(
+  source: ByteSource,
+  chunk: Buffer,
+  pos: number,
+  lineLimit: number,
+  sinceMs: number | null,
+  untilMs: number | null,
+  ctx: MapContext,
+  events: EpisodeEvent[],
+  maxEvents: number,
+): boolean {
+  const { cursor, gaps, req } = ctx;
+  const tailLen = chunk.length - pos;
+  const reachedEof = cursor.offset + tailLen >= source.size;
+
+  if ((!reachedEof && tailLen >= lineLimit) || tailLen > OPENCLAW_FILE_MAX_RECORD_BYTES) {
+    if (!cursor.oversizedCounted) {
+      addGap(gaps, 'oversized_record');
+      cursor.oversizedCounted = true;
+    }
+    cursor.discardingOversized = true;
+    cursor.offset += tailLen;
+    cursor.blockOffset = 0;
+    return true;
+  }
+
+  if (!reachedEof || req.live) return true;
+
+  const rawLine = chunk.subarray(pos).toString('utf8').trim();
+  if (!rawLine) {
+    cursor.offset += tailLen;
+    return false;
+  }
+  let parsedObj: Record<string, unknown> | null = null;
+  try {
+    parsedObj = asRecord(JSON.parse(rawLine));
+  } catch {
+    addGap(gaps, 'partial_line');
+    return true;
+  }
+  if (!parsedObj) {
+    addGap(gaps, 'malformed_line');
+    cursor.offset += tailLen;
+    cursor.line += 1;
+    cursor.blockOffset = 0;
+    return false;
+  }
+
+  const mapped = mapRawOpenClawEntry(parsedObj, cursor.line, ctx);
+  if (emitMappedLine(mapped, sinceMs, untilMs, ctx, events, maxEvents, false)) return true;
+  advanceLineCursor(source, cursor, tailLen);
+  return false;
+}
+
+function scanChunkLines(
+  source: ByteSource,
+  chunk: Buffer,
+  lineLimit: number,
+  sinceMs: number | null,
+  untilMs: number | null,
+  ctx: MapContext,
+  events: EpisodeEvent[],
+  maxEvents: number,
+): boolean {
+  const { cursor, gaps } = ctx;
+  let pos = 0;
+  while (pos < chunk.length && events.length < maxEvents) {
+    const nl = chunk.indexOf(0x0a, pos);
+    if (nl < 0) {
+      return processUnterminatedTail(source, chunk, pos, lineLimit, sinceMs, untilMs, ctx, events, maxEvents);
+    }
+
+    const lineByteLen = nl - pos + 1;
+    if (lineByteLen > OPENCLAW_FILE_MAX_RECORD_BYTES) {
+      addGap(gaps, 'oversized_record');
+      advanceLineCursor(source, cursor, lineByteLen);
+      pos = nl + 1;
+      continue;
+    }
+
+    const text = chunk.subarray(pos, nl).toString('utf8').trim();
+    if (!text) {
+      advanceLineCursor(source, cursor, lineByteLen);
+      pos = nl + 1;
+      continue;
+    }
+
+    let parsedObj: Record<string, unknown> | null = null;
+    try {
+      parsedObj = asRecord(JSON.parse(text));
+    } catch {
+      addGap(gaps, 'malformed_line');
+      advanceLineCursor(source, cursor, lineByteLen);
+      pos = nl + 1;
+      continue;
+    }
+    if (!parsedObj) {
+      addGap(gaps, 'malformed_line');
+      advanceLineCursor(source, cursor, lineByteLen);
+      pos = nl + 1;
+      continue;
+    }
+
+    const mapped = mapRawOpenClawEntry(parsedObj, cursor.line, ctx);
+    if (emitMappedLine(mapped, sinceMs, untilMs, ctx, events, maxEvents, true)) {
+      return true;
+    }
+    advanceLineCursor(source, cursor, lineByteLen);
+    pos = nl + 1;
+  }
+  return false;
+}
+
+function computeFileHasMore(
+  source: ByteSource,
+  cursor: OpenClawFileCursor,
+  eventsCount: number,
+  maxEvents: number,
+  bytesRead: number,
+  maxBytes: number,
+): boolean {
+  if (cursor.discardingOversized || cursor.pendingRestart || cursor.blockOffset > 0) return true;
+  if (cursor.offset >= source.size) return false;
+  if (eventsCount >= maxEvents || bytesRead >= maxBytes) return true;
+  const rem = source.readSlice(cursor.offset, Math.min(source.size - cursor.offset, 4096));
+  return rem.indexOf(0x0a) >= 0;
 }
 
 export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = Date.now): Promise<EpisodeSlice> {
@@ -786,12 +1043,10 @@ export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = D
     addGap(gaps, 'missing_path');
     return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false, retry: 'invalid_input' };
   }
-
   if (isOpenclawCheckpointFile(filePath) || isOpenclawSkippedArtifact(filePath)) {
     addGap(gaps, 'skipped_checkpoint_or_artifact');
     return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false };
   }
-
   if (cursor.held) {
     addGap(gaps, 'generation_held');
     return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false, retry: 'generation_changed' };
@@ -807,365 +1062,62 @@ export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = D
   try {
     const sinceMs = parseIsoMs(req.since);
     const untilMs = parseIsoMs(req.until);
-    if (!cursor.fenceAt && sinceMs !== null) {
-      cursor.fenceAt = new Date(sinceMs).toISOString();
-    }
+    if (!cursor.fenceAt && sinceMs !== null) cursor.fenceAt = new Date(sinceMs).toISOString();
     const fenceMs = parseIsoMs(cursor.fenceAt) ?? sinceMs;
 
     const header = inspectHeader(source);
     if (source.size === 0) {
       return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false };
     }
-
-    if (cursor.offset > 0 && !cursor.discardingOversized) {
-      const sameHeader = Boolean(cursor.headerHash && header.hash === cursor.headerHash);
-      const anchorOk = Boolean(
-        sameHeader &&
-        cursor.anchorHash &&
-        cursor.anchorLen &&
-        cursor.offset <= source.size &&
-        sha256Hex(source.readSlice(cursor.offset - cursor.anchorLen, cursor.anchorLen), 32) === cursor.anchorHash,
-      );
-
-      if (!anchorOk) {
-        let recovered = false;
-        if (sameHeader && cursor.anchorHash && cursor.anchorLen) {
-          const rewound = rescanAnchor(source, cursor.offset, cursor.anchorHash, cursor.anchorLen);
-          if (rewound !== null) {
-            cursor.offset = rewound;
-            cursor.blockOffset = 0;
-            cursor.inodeHash = source.inodeHash;
-            const newAnchor = computeLineAnchor(source, cursor.offset);
-            cursor.anchorHash = newAnchor.anchorHash;
-            cursor.anchorLen = newAnchor.anchorLen;
-            addGap(gaps, 'anchor_rewound');
-            recovered = true;
-          }
-        }
-
-        if (!recovered) {
-          const isHeaderChange = !sameHeader || (cursor.inodeHash !== undefined && cursor.inodeHash !== source.inodeHash);
-          const forwardEnough =
-            header.valid &&
-            header.timestampMs !== null &&
-            (fenceMs === null || header.timestampMs >= fenceMs) &&
-            (cursor.lastOccurredMs === undefined || header.timestampMs >= cursor.lastOccurredMs);
-
-          if (isHeaderChange && forwardEnough) {
-            cursor.generation += 1;
-            cursor.offset = 0;
-            cursor.line = 0;
-            cursor.blockOffset = 0;
-            cursor.discardingOversized = false;
-            cursor.oversizedCounted = false;
-            cursor.activeModel = undefined;
-            cursor.recentEntries = undefined;
-            cursor.headerHash = header.hash;
-            cursor.inodeHash = source.inodeHash;
-            cursor.sessionHash = header.sessionId ? sha256Hex(header.sessionId, 32) : undefined;
-            cursor.anchorHash = undefined;
-            cursor.anchorLen = undefined;
-            cursor.pendingRestart = true;
-            recovered = true;
-          }
-        }
-
-        if (!recovered) {
-          cursor.held = true;
-          addGap(gaps, 'unprovable_generation');
-          return {
-            events: [],
-            cursor: serializeFileCursor(cursor),
-            gaps,
-            bytes: 0,
-            more: false,
-            retry: 'generation_changed',
-          };
-        }
-      }
-    } else if (cursor.offset === 0 && !cursor.headerHash) {
-      cursor.headerHash = header.hash;
-      cursor.inodeHash = source.inodeHash;
-      if (header.sessionId) cursor.sessionHash = sha256Hex(header.sessionId, 32);
+    if (!reconcileFileContinuity(source, header, cursor, fenceMs, gaps)) {
+      return { events: [], cursor: serializeFileCursor(cursor), gaps, bytes: 0, more: false, retry: 'generation_changed' };
     }
 
     const maxBytes = req.maxBytes > 0 ? Math.min(req.maxBytes, OPENCLAW_DEFAULT_MAX_BYTES) : OPENCLAW_DEFAULT_MAX_BYTES;
     const maxEvents = req.maxEvents > 0 ? req.maxEvents : OPENCLAW_DEFAULT_MAX_EVENTS;
     const lineLimit = Math.min(OPENCLAW_FILE_MAX_RECORD_BYTES, maxBytes);
 
-    const physSession = header.sessionId ?? cursor.sessionHash ?? ('gen-' + String(cursor.generation));
-    const sessionHandle = resolveRootSessionId(req, header.sessionId, cursor.generation > 0);
-    const baseRunHandle = resolveRootRunId(req, header.runId);
-    const baseWorkerHandle = resolveRootWorkerId(req, header.workerId);
-
-    const entryMap = new Map<string, string>(cursor.recentEntries ?? []);
-    const events: EpisodeEvent[] = [];
-    let bytesRead = 0;
-
-    if (cursor.pendingRestart && events.length < maxEvents) {
-      const restartEv = eventBase(req, 'restart', 'oc-file:' + physSession + ':g' + cursor.generation + ':rotation');
-      restartEv.occurred_at = header.timestampIso;
-      if (!header.timestampIso) pushUnknown(restartEv, 'occurred_at');
-      restartEv.status = 'ok';
-      restartEv.run_id = baseRunHandle;
-      restartEv.session_id = sessionHandle;
-      if (baseWorkerHandle) restartEv.worker_id = baseWorkerHandle;
-      restartEv.parent_run_id = null;
-      restartEv.runtime = 'openclaw';
-      cursor.seq += 1;
-      restartEv.seq = cursor.seq;
-      events.push(restartEv);
-      cursor.pendingRestart = false;
-      if (events.length >= maxEvents) {
-        return {
-          events,
-          cursor: serializeFileCursor(cursor),
-          gaps,
-          bytes: bytesRead,
-          more: cursor.offset < source.size,
-        };
-      }
-    }
-
     const ctx: MapContext = {
       req,
       dict,
-      physSession,
-      sessionHandle,
-      baseRunHandle,
-      baseWorkerHandle,
+      physSession: header.sessionId ?? cursor.sessionHash ?? ('gen-' + String(cursor.generation)),
+      sessionHandle: resolveRootSessionId(req, header.sessionId, cursor.generation > 0),
+      baseRunHandle: resolveRootRunId(req, header.runId),
+      baseWorkerHandle: resolveRootWorkerId(req, header.workerId),
       generation: cursor.generation,
       cursor,
-      entryMap,
+      entryMap: new Map<string, string>(cursor.recentEntries ?? []),
       gaps,
     };
 
+    const events: EpisodeEvent[] = [];
+    let bytesRead = 0;
+
+    emitPendingRestart(header, ctx, events, maxEvents);
+    if (events.length >= maxEvents) {
+      return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more: cursor.offset < source.size };
+    }
+
     if (cursor.discardingOversized && cursor.offset < source.size) {
-      const budget = Math.max(1, maxBytes - bytesRead);
-      const chunk = source.readSlice(cursor.offset, budget);
-      bytesRead += chunk.length;
-      const nl = chunk.indexOf(0x0a);
-      if (nl >= 0) {
-        cursor.offset += nl + 1;
-        cursor.line += 1;
-        cursor.blockOffset = 0;
-        cursor.discardingOversized = false;
-        cursor.oversizedCounted = false;
-        const anc = computeLineAnchor(source, cursor.offset);
-        cursor.anchorHash = anc.anchorHash;
-        cursor.anchorLen = anc.anchorLen;
-      } else {
-        cursor.offset += chunk.length;
-        return {
-          events,
-          cursor: serializeFileCursor(cursor),
-          gaps,
-          bytes: bytesRead,
-          more: cursor.offset < source.size,
-        };
+      const drained = drainOversizedRecord(source, cursor, maxBytes, bytesRead);
+      bytesRead = drained.bytesRead;
+      if (!drained.complete) {
+        return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more: cursor.offset < source.size };
       }
     }
 
     while (cursor.offset < source.size && events.length < maxEvents && bytesRead < maxBytes) {
       if (req.deadline > 0 && nowFn() >= req.deadline) {
-        return {
-          events,
-          cursor: serializeFileCursor(cursor),
-          gaps,
-          bytes: bytesRead,
-          more: true,
-        };
+        return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more: true };
       }
-
-      const remainingBudget = maxBytes - bytesRead;
-      if (remainingBudget <= 0) break;
-
-      const chunk = source.readSlice(cursor.offset, remainingBudget);
+      const chunk = source.readSlice(cursor.offset, maxBytes - bytesRead);
       if (chunk.length === 0) break;
       bytesRead += chunk.length;
-
-      let pos = 0;
-      let stoppedEarly = false;
-
-      while (pos < chunk.length && events.length < maxEvents) {
-        const nl = chunk.indexOf(0x0a, pos);
-        if (nl < 0) {
-          const tailLen = chunk.length - pos;
-          const reachedEof = cursor.offset + tailLen >= source.size;
-
-          if ((!reachedEof && tailLen >= lineLimit) || tailLen > OPENCLAW_FILE_MAX_RECORD_BYTES) {
-            if (!cursor.oversizedCounted) {
-              addGap(gaps, 'oversized_record');
-              cursor.oversizedCounted = true;
-            }
-            cursor.discardingOversized = true;
-            cursor.offset += tailLen;
-            cursor.blockOffset = 0;
-            stoppedEarly = true;
-            break;
-          }
-
-          if (!reachedEof || req.live) {
-            stoppedEarly = true;
-            break;
-          }
-
-          const rawLine = chunk.subarray(pos).toString('utf8').trim();
-          if (!rawLine) {
-            cursor.offset += tailLen;
-            pos = chunk.length;
-            break;
-          }
-          let parsedObj: Record<string, unknown> | null = null;
-          try {
-            parsedObj = asRecord(JSON.parse(rawLine));
-          } catch {
-            addGap(gaps, 'partial_line');
-            stoppedEarly = true;
-            break;
-          }
-          if (!parsedObj) {
-            addGap(gaps, 'malformed_line');
-            cursor.offset += tailLen;
-            cursor.line += 1;
-            cursor.blockOffset = 0;
-            pos = chunk.length;
-            break;
-          }
-
-          const mapped = mapRawOpenClawEntry(parsedObj, cursor.line, ctx);
-          const filtered = filterCandidatesByTime(mapped.candidates, sinceMs, untilMs, req.live, cursor);
-          const room = maxEvents - events.length;
-          const sliceOut = filtered.slice(cursor.blockOffset, cursor.blockOffset + room);
-          for (const item of sliceOut) {
-            cursor.seq += 1;
-            item.event.seq = cursor.seq;
-            events.push(item.event);
-            if (item.gapKeys) for (const k of item.gapKeys) addGap(gaps, k);
-            recordEntryEvent(mapped.entryId, item.event.event_id, entryMap, cursor);
-          }
-          if (cursor.blockOffset + sliceOut.length < filtered.length) {
-            cursor.blockOffset += sliceOut.length;
-            stoppedEarly = true;
-            break;
-          }
-          cursor.offset += tailLen;
-          cursor.line += 1;
-          cursor.blockOffset = 0;
-          const anc = computeLineAnchor(source, cursor.offset);
-          cursor.anchorHash = anc.anchorHash;
-          cursor.anchorLen = anc.anchorLen;
-          pos = chunk.length;
-          break;
-        }
-
-        const lineByteLen = nl - pos + 1;
-        if (lineByteLen > OPENCLAW_FILE_MAX_RECORD_BYTES) {
-          addGap(gaps, 'oversized_record');
-          cursor.offset += lineByteLen;
-          cursor.line += 1;
-          cursor.blockOffset = 0;
-          const anc = computeLineAnchor(source, cursor.offset);
-          cursor.anchorHash = anc.anchorHash;
-          cursor.anchorLen = anc.anchorLen;
-          pos = nl + 1;
-          continue;
-        }
-
-        const text = chunk.subarray(pos, nl).toString('utf8').trim();
-        if (!text) {
-          cursor.offset += lineByteLen;
-          cursor.line += 1;
-          cursor.blockOffset = 0;
-          const anc = computeLineAnchor(source, cursor.offset);
-          cursor.anchorHash = anc.anchorHash;
-          cursor.anchorLen = anc.anchorLen;
-          pos = nl + 1;
-          continue;
-        }
-
-        let parsedObj: Record<string, unknown> | null = null;
-        try {
-          parsedObj = asRecord(JSON.parse(text));
-        } catch {
-          addGap(gaps, 'malformed_line');
-          cursor.offset += lineByteLen;
-          cursor.line += 1;
-          cursor.blockOffset = 0;
-          const anc = computeLineAnchor(source, cursor.offset);
-          cursor.anchorHash = anc.anchorHash;
-          cursor.anchorLen = anc.anchorLen;
-          pos = nl + 1;
-          continue;
-        }
-
-        if (!parsedObj) {
-          addGap(gaps, 'malformed_line');
-          cursor.offset += lineByteLen;
-          cursor.line += 1;
-          cursor.blockOffset = 0;
-          const anc = computeLineAnchor(source, cursor.offset);
-          cursor.anchorHash = anc.anchorHash;
-          cursor.anchorLen = anc.anchorLen;
-          pos = nl + 1;
-          continue;
-        }
-
-        const mapped = mapRawOpenClawEntry(parsedObj, cursor.line, ctx);
-        const filtered = filterCandidatesByTime(mapped.candidates, sinceMs, untilMs, req.live, cursor);
-        const room = maxEvents - events.length;
-
-        if (cursor.blockOffset === 0 && filtered.length > room && events.length > 0) {
-          stoppedEarly = true;
-          break;
-        }
-
-        const sliceOut = filtered.slice(cursor.blockOffset, cursor.blockOffset + room);
-        for (const item of sliceOut) {
-          cursor.seq += 1;
-          item.event.seq = cursor.seq;
-          events.push(item.event);
-          if (item.gapKeys) for (const k of item.gapKeys) addGap(gaps, k);
-          recordEntryEvent(mapped.entryId, item.event.event_id, entryMap, cursor);
-        }
-
-        if (cursor.blockOffset + sliceOut.length < filtered.length) {
-          cursor.blockOffset += sliceOut.length;
-          stoppedEarly = true;
-          break;
-        }
-
-        cursor.offset += lineByteLen;
-        cursor.line += 1;
-        cursor.blockOffset = 0;
-        const anc = computeLineAnchor(source, cursor.offset);
-        cursor.anchorHash = anc.anchorHash;
-        cursor.anchorLen = anc.anchorLen;
-        pos = nl + 1;
-      }
-
-      if (stoppedEarly) break;
+      if (scanChunkLines(source, chunk, lineLimit, sinceMs, untilMs, ctx, events, maxEvents)) break;
     }
 
-    let more = false;
-    if (cursor.discardingOversized || cursor.pendingRestart || cursor.blockOffset > 0) {
-      more = true;
-    } else if (cursor.offset < source.size) {
-      if (events.length >= maxEvents || bytesRead >= maxBytes) {
-        more = true;
-      } else {
-        const rem = source.readSlice(cursor.offset, Math.min(source.size - cursor.offset, 4096));
-        more = rem.indexOf(0x0a) >= 0;
-      }
-    }
-
-    return {
-      events,
-      cursor: serializeFileCursor(cursor),
-      gaps,
-      bytes: bytesRead,
-      more,
-    };
+    const more = computeFileHasMore(source, cursor, events.length, maxEvents, bytesRead, maxBytes);
+    return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more };
   } finally {
     source.close();
   }

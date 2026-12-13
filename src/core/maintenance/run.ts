@@ -36,6 +36,13 @@ import { hasPendingMigrations } from '../migrate-pending.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import type { ArchiveMaintenanceOutcome } from '../transcripts/archive-maintenance.ts';
+import {
+  EPISODES_STEP_NAME,
+  episodesStepStatus,
+  runScheduledEpisodesTick,
+  type EpisodesScheduleTickResult,
+  type EpisodesService,
+} from '../episodes/schedule.ts';
 
 export const MAINTENANCE_LAST_RUN_KEY = 'maintenance.last_run';
 export const MAINTENANCE_AUTO_KEY = 'maintenance.auto';
@@ -164,11 +171,13 @@ export interface UpkeepOutcome {
   message: string;
   fix?: Action;
   record?: UpkeepRecord;
+  episodes?: EpisodesScheduleTickResult;
 }
 
 export interface UpkeepOpts {
   runner: string;
   now?: () => Date;
+  wallNow?: () => number;
   /** Wall-clock budget for the whole run; an unfinished round resumes on the next run. */
   budgetMs?: number;
   signal?: AbortSignal;
@@ -179,6 +188,8 @@ export interface UpkeepOpts {
   capacityPaused?: (engine: BrainEngine) => Promise<{ command: string; config_key: string } | null>;
   cycle?: typeof runCycle;
   archive?: (engine: BrainEngine, opts: { runner: string; now: Date }) => Promise<ArchiveMaintenanceOutcome>;
+  episodes?: EpisodesService;
+  episodesDueHint?: boolean;
 }
 
 const RUNNER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -386,8 +397,40 @@ async function checkpointStep(engine: BrainEngine): Promise<UpkeepStep> {
  * skip with its code and fix, a failed step is recorded with its own code and
  * the run moves on to the next item.
  */
+async function runEpisodesOnlyPass(
+  engine: BrainEngine,
+  opts: UpkeepOpts,
+  now: Date,
+  wallNow: () => number,
+  prior: UpkeepRecord,
+): Promise<UpkeepOutcome> {
+  const tick = await runScheduledEpisodesTick(engine, {
+    now,
+    wallNow,
+    budgetMs: opts.budgetMs,
+    signal: opts.signal,
+    dueHint: opts.episodesDueHint,
+    service: opts.episodes,
+  });
+  if (!tick.due) {
+    return { status: 'not_due', exit: 0, message: `Upkeep already ran at ${prior.at}; next due at ${prior.next_due_at}.`, record: prior };
+  }
+  if (!tick.ran) {
+    return { status: 'skipped', exit: 0, code: tick.code, message: `Episodes sync skipped (${tick.code}).`, episodes: tick };
+  }
+  const step = episodesStepStatus(tick);
+  return {
+    status: 'ran',
+    exit: 0,
+    ...(step.status === 'warn' && step.code ? { code: step.code } : {}),
+    message: `Episodes sync ran (${tick.code}${tick.more ? '; more slices remain' : ''}).`,
+    episodes: tick,
+  };
+}
+
 export async function runUnattendedMaintenance(engine: BrainEngine, opts: UpkeepOpts): Promise<UpkeepOutcome> {
   const now = (opts.now ?? (() => new Date()))();
+  const wallNow = opts.wallNow ?? Date.now;
   try {
     const refused = await preflight(engine, opts, now);
     const prior = await readUpkeepRecord(engine);
@@ -396,15 +439,19 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       return refused;
     }
     const budgeted = opts.budgetMs !== undefined;
+    const retryOnly = !upkeepDue(prior, now);
+    const mayRetryParked = (prior?.parked?.length ?? 0) > 0 && (!budgeted || !!opts.retryParked);
+    if (retryOnly && !mayRetryParked) {
+      return await runEpisodesOnlyPass(engine, opts, now, wallNow, prior!);
+    }
     const sources = (await engine.listAllSources()).sort((a, b) => a.id.localeCompare(b.id));
     const archiveOn = (await resolveArchiveEnabled(engine).catch(() => null))?.enabled === true
       || (await (await import('../transcripts/archive.ts')).archiveRescopeSkipped(engine).catch(() => null))?.code === 'archive_rescope_pending';
     const keys = ['global', ...sources.map((source) => `source:${source.id}`), ...(archiveOn ? [ARCHIVE_ITEM_KEY] : [])];
     const parked = (prior?.parked ?? []).filter((p) => keys.includes(p.key)).map((p) => ({ ...p }));
-    const retryOnly = !upkeepDue(prior, now);
     const retrying = !budgeted || opts.retryParked || (!retryOnly && !prior?.cursor) ? parked.map((p) => p.key) : [];
     if (retryOnly && retrying.length === 0) {
-      return { status: 'not_due', exit: 0, message: `Upkeep already ran at ${prior!.at}; next due at ${prior!.next_due_at}.`, record: prior! };
+      return await runEpisodesOnlyPass(engine, opts, now, wallNow, prior!);
     }
     const plan = unattendedPlan(opts.providers ?? await readSafePhaseProviders(engine));
     const round = prior?.cursor ?? (retryOnly
@@ -420,12 +467,12 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       ...sources.map((source) => ({ key: `source:${source.id}`, sourceId: source.id, phases: plan.source })),
       ...(archiveOn ? [{ key: ARCHIVE_ITEM_KEY, phases: [], archive: true as const }] : []),
     ].filter((item) => !done.includes(item.key));
-    const deadline = budgeted ? Date.now() + opts.budgetMs! : Infinity;
+    const deadline = budgeted ? wallNow() + opts.budgetMs! : Infinity;
     const steps: UpkeepStep[] = [];
     const cycled = new Set<string>();
     let lockBusy = false;
     for (const item of items) {
-      if (Date.now() >= deadline || opts.signal?.aborted) break;
+      if (wallNow() >= deadline || opts.signal?.aborted) break;
       const scope = item.sourceId ?? 'global';
       if (budgeted && !retry.has(item.key) && parked.some((p) => p.key === item.key)) {
         steps.push({ name: 'cycle', scope, status: 'skipped', reason: 'parked' });
@@ -461,7 +508,7 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       for (const phase of item.phases) if (!phases.includes(phase)) steps.push({ name: phase, scope, status: 'skipped', reason: 'backed_off' });
       const source = item.sourceId ? sources.find((s) => s.id === item.sourceId) : undefined;
       const brainDir = source ? await brainDirFor(engine, source.id, source.local_path) : null;
-      const budget = Number.isFinite(deadline) ? AbortSignal.timeout(Math.max(1, deadline - Date.now())) : undefined;
+      const budget = Number.isFinite(deadline) ? AbortSignal.timeout(Math.max(1, deadline - wallNow())) : undefined;
       const signals = [opts.signal, budget].filter((s): s is AbortSignal => s !== undefined);
       const combined = signals.length ? anyAbortSignal(signals) : null;
       const cycleOpts: CycleOpts = {
@@ -498,11 +545,11 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
     const finished = items.every((item) => done.includes(item.key));
     let embed: UpkeepRecord['embed'];
     if (finished && plan.embedding && !opts.signal?.aborted) {
-      if (Date.now() >= deadline) {
+      if (wallNow() >= deadline) {
         steps.push({ name: 'embed', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
       } else {
         const budget = Number.isFinite(deadline)
-          ? anyAbortSignal([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(Math.max(1, deadline - Date.now()))]) : null;
+          ? anyAbortSignal([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(Math.max(1, deadline - wallNow()))]) : null;
         try {
           const result = await runEmbedStep(engine, now, budget?.signal ?? opts.signal);
           steps.push(result.step);
@@ -510,6 +557,20 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         } finally {
           budget?.dispose();
         }
+      }
+    }
+    let episodesTick: EpisodesScheduleTickResult | undefined;
+    if (finished && !opts.signal?.aborted && wallNow() < deadline) {
+      const tick = await runScheduledEpisodesTick(engine, {
+        now,
+        wallNow,
+        outerDeadlineMs: deadline,
+        signal: opts.signal,
+        service: opts.episodes,
+      });
+      if (tick.due) {
+        episodesTick = tick;
+        steps.push({ name: EPISODES_STEP_NAME, scope: 'global', ...episodesStepStatus(tick) });
       }
     }
     if (finished && engine.kind === 'pglite' && !opts.signal?.aborted) steps.push(await checkpointStep(engine));
@@ -552,6 +613,7 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
         ? `Upkeep ran ${steps.length} step(s); ${failed.length} failed, first ${first.name} (${first.scope}) with ${first.code}.`
         : `Upkeep ran ${steps.length} step(s)${finished ? '' : '; the round continues on the next run'}.`,
       record,
+      ...(episodesTick ? { episodes: episodesTick } : {}),
     };
   } catch (error) {
     const code = (error as { code?: string } | null)?.code ?? 'maintenance_failed';
