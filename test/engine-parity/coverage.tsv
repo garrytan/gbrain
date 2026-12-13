@@ -1164,8 +1164,8 @@ revokeLocalWriterRow	journal_receipt_reads	yes	2	no	yes	yes	serves
 readGitHoldRecords	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldReportInputs	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-lockGitHoldSummary	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-adjustGitHoldSummary	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+lockGitHoldSummary	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
+adjustGitHoldSummary	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 writeGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 replaceGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
@@ -1400,7 +1400,7 @@ readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
 listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
-readSourceIncarnation	cli_reads_import	yes	5	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	6	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
 listGuestSourceIds	cli_reads_import	yes	2	no	yes	yes	serves
 readPageTrustRows	cli_reads_import	yes	5	no	yes	yes	refuses:pages
