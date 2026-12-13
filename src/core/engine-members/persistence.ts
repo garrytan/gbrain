@@ -251,6 +251,15 @@ export interface PersistenceMembers {
    */
   readLinkEffectStates(requestIds: readonly string[]): Promise<import('../engine-sql/persistence-effect-scans.ts').LinkEffectState[]>;
   readRequestEffects(requestId: string, kind?: 'git' | 'public'): Promise<RequestEffectState[]>;
+  // A parked-effect retry's reads (engine-sql/effect-retry.ts). Non-uuid ids refuse, as `::uuid` does.
+  /** Request row `id` of the source, or null. */
+  readSourceRequestById(sourceId: string, id: string): Promise<import('../persistence/model.ts').WriteRequest | null>;
+  /** At most two request rows of the source admitted under client request id `requestId` (two: the id is ambiguous). */
+  listSourceRequestsByRequestId(sourceId: string, requestId: string): Promise<import('../persistence/model.ts').WriteRequest[]>;
+  /** The effects of request row `requestRowId` a retry tracks, in kind order (engine-sql/effect-retry.ts RETRY_TRACKED_EFFECTS_SQL). */
+  listRetryTrackedEffects(requestRowId: string, parkedOnly: boolean, failedCodes: readonly string[]): Promise<import('../persistence/effect-model.ts').PersistenceEffect[]>;
+  /** Effect row `id`, row-locked for the caller's transaction, or null. */
+  lockEffectRow(id: string | number): Promise<import('../persistence/effect-model.ts').PersistenceEffect | null>;
   /**
    * Extends an effect claim's lease by 2 minutes; true while it is running under the token with no recovery. `direct`
    * runs it on the Postgres direct lane (`executeRawDirect`), outside any pooled transaction.

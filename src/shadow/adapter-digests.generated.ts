@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "1ae44eb191504d0d614fbfe460249fdd4c0e01b28cfd0cabceddf95ca9b144ea"],
 
-  ["members/persistence.ts", "6aca35d5ca23f7f944fa40cd6cd353170eaf5f8bdff1ec926088e7e9a8cc2a19"],
+  ["members/persistence.ts", "325a1d1a1a80817759699f5b8a50c924a8ccf30aa37db855efef5dbca2e3ec91"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -151,6 +151,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/dream.ts", "b81cfdfadbd1c8f375ff12d09061fd209c19998351475ddbc31b45b5038d6853"],
 
+  ["store-members/effect-retry.ts", "37b425482e92690e33c1e8f808e7cad54be73840a6e1516976cb713dc0a5ae9c"],
+
   ["store-members/effect-worker.ts", "61807449987456bb7072ad1916a578eb20c9bf62f7f27effd92cb47e912fe9fd"],
 
   ["store-members/embed-stale-work.ts", "046c17ba60e63cd59503244cb85000ea326affd3e64d35089265195585ffefa6"],
@@ -213,7 +215,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "6c2cad7ef59b6c28a8ecb7e6aa62413fe129358e2701286c0c4637df9b322829"],
+  ["store-members/index.ts", "00f8dd7ac530fe8dbf96f78a23f960d1c2a2c8344d68836942883ad1e058d179"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -384,6 +386,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/raw-files.ts", "185100d6ba410e534c7762d06bdd807d4289325bdd73959553b0fbe9c815c847"],
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
+
+  ["store-members/remote-links.ts", "14c69fa0f980355844a57d2c2dcbc03481ff5cabb65bf36ae4b2dd27b92fc4b7"],
 
   ["store-members/repair-applies.ts", "e7ededf82fe272ab9500b87d07d51c707444540fb26bdae2695d9d00683c9939"],
 

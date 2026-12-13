@@ -409,6 +409,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'hasRearmableTargets',
   'listGatedMirrorRequests',
   'listEffectRecoveries',
+  // The retry-effects reads (engine-sql/effect-retry.ts): SELECTs only, with the local scope. lockEffectRow's FOR UPDATE
+  // takes nothing on the Rust store, whose writes are already exclusive.
+  'readSourceRequestById', 'listSourceRequestsByRequestId', 'listRetryTrackedEffects', 'lockEffectRow',
   'listNotifierHostSourceRows',
   'holdsNotifierLease',
   // Part 8.6: the take grade cache, nudge log, proposal queue and take reads are SELECTs only, with the local scope.

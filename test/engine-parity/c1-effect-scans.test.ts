@@ -34,6 +34,7 @@ import { parityArms, rustArmTally, type ParityBackend } from './harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
 import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { setEngineHostId } from '../../src/core/persistence/identity.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -216,21 +217,41 @@ test('the Rust arm compares every C1 effect scan case, refusing none', () => {
 
 /**
  * EFFECT-SWALLOW-1 on Rust: `resumeGatedMirrors` used to swallow every error, so the Rust refusal of its raw scan read
- * as "nothing parked". Now the scan is served, it finds the parked gated mirror, and the requeue (`retryParkedEffects`,
- * still raw SQL) refuses with the exact typed refusal at its own boundary. The TTL does not hide it on the next call.
+ * as "nothing parked". Now the scan and the retry's reads are served (LINKS-A step 2), so the retry runs on and meets
+ * the refusals the SQL engines meet first. A gated mirror lives on a managed worktree, which a user's Rust brain never
+ * admits (the managed_persistence hold): under the hold the source guard finds no owner, the retry refuses
+ * owner_unavailable, and the mirror stays parked, as any non-capability refusal does on master (SWALLOW-SCOPE).
+ * A capability refusal inside the retry still surfaces exactly, and the TTL does not hide it on the next call. The
+ * retry's first store read is made to throw the Rust engine's own executeRaw refusal, because this fixture's request
+ * (no credentialed local writer) stops at its stored authority before the requeue UPDATE. The real requeue stop is
+ * pinned without resume in c1-effect-retry.test.ts (the owner-host retry).
  */
 describe('resumeGatedMirrors on Rust', () => {
   let opened: Awaited<ReturnType<typeof openRustBrain>> | null = null;
   beforeAll(async () => { if (rustArmRequested()) { opened = await openRustBrain(); await opened.engine.initSchema(); } });
   afterAll(async () => { if (opened) { await opened.engine.disconnect(); removeBrainDir(opened.dir); } });
 
-  test.skipIf(!rustArmRequested())('a parked gated mirror is found, and its requeue refuses exactly, twice', async () => {
+  test.skipIf(!rustArmRequested())('a parked gated mirror is found; an owner refusal leaves it parked, a capability refusal in its retry surfaces exactly, twice', async () => {
     const engine = opened!.engine as unknown as BrainEngine;
     _resetGatedMirrorResumeForTests();
     _resetSegmentedWriterGateForTests();
     const mine = await ownedSource(engine, 'rust', 'default', HOST);
     const gated = await request(engine, 'b2000000-0000-4000-8000-0000000000c1', 'default', mine, HOST, [{ park: SEGMENTED_MIRROR_GATE_CODE }, 'complete', 'complete']);
     expect((await engine.listGatedMirrorRequests(HOST, SEGMENTED_MIRROR_GATE_CODE, ALLOWED)).map(row => row.id)).toEqual([gated.id]);
+    setEngineHostId(engine, HOST);
+    const parked = [['embedding', 'committed', null], ['git', 'committed', null], ['withdrawal-mirror', 'failed', 'targets_parked']];
+    const { retryParkedEffects } = await import('../../src/core/persistence/effect-retry.ts');
+    const direct = await retryParkedEffects(engine, 'default', gated.id, false, { internalId: gated.id })
+      .then(() => 'resolved', (error: { code?: string; message?: string }) => ({ code: error.code, message: error.message }));
+    expect(direct).toEqual({ code: 'owner_unavailable', message: 'The effect requires its active canonical owner.' });
+    expect(await resumeGatedMirrors(engine, HOST)).toBe(0);
+    expect((await engine.readRequestEffects(gated.id)).map(e => [e.kind, e.state, e.error_code])).toEqual(parked);
+    // The Rust engine's own refusal of raw SQL, thrown from inside the retry.
+    const rawRefusal = await engine.executeRaw('SELECT 1').then(() => null, (error: unknown) => error);
+    expect(rawRefusal).not.toBeNull();
+    const served = engine.listRetryTrackedEffects;
+    (engine as { listRetryTrackedEffects: unknown }).listRetryTrackedEffects = async () => { throw rawRefusal; };
+    _resetGatedMirrorResumeForTests();
     const refusal = { code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing' };
     const shown = async () => {
       try { await resumeGatedMirrors(engine, HOST); return 'resolved'; } catch (error) {
@@ -240,8 +261,8 @@ describe('resumeGatedMirrors on Rust', () => {
     };
     expect(await shown()).toEqual(refusal);
     expect(await shown()).toEqual(refusal);
+    (engine as { listRetryTrackedEffects: unknown }).listRetryTrackedEffects = served;
     // Nothing was requeued: the mirror stays parked under the gate.
-    expect((await engine.readRequestEffects(gated.id)).map(e => [e.kind, e.state, e.error_code]))
-      .toEqual([['embedding', 'committed', null], ['git', 'committed', null], ['withdrawal-mirror', 'failed', 'targets_parked']]);
+    expect((await engine.readRequestEffects(gated.id)).map(e => [e.kind, e.state, e.error_code])).toEqual(parked);
   });
 });

@@ -700,7 +700,7 @@ src/core/persistence/effect-catchup.ts	execute_raw	1
 src/core/persistence/effect-facts.ts	execute_raw	8
 src/core/persistence/effect-journal.ts	execute_raw	5	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
 src/core/persistence/effect-recovery.ts	execute_raw	16
-src/core/persistence/effect-retry.ts	execute_raw	14
+src/core/persistence/effect-retry.ts	execute_raw	10
 src/core/persistence/effect-settle.ts	execute_raw	7
 src/core/persistence/effect-targets.ts	execute_raw	8
 src/core/persistence/effects.ts	execute_raw	17	#10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members

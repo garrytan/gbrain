@@ -324,6 +324,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   reflex_reads: ['readReflexPages', 'readReflexLiveKeys'],
   trust_proposals: ['listTrustProposals', 'getTrustProposal', 'insertTrustProposal'],
   remote_links: ['rearmLinksEffects', 'readLinkTargetPages', 'deleteOwnedLinks', 'readOwnedLinks', 'setEffectTransactionLimits'],
+  effect_retry: ['readSourceRequestById', 'listSourceRequestsByRequestId', 'listRetryTrackedEffects', 'lockEffectRow'],
   page_visibility: ['readWriterSlugFence', 'readWriteVisibilityProbe'],
   write_guards: ['sealImportedPage', 'readPageOrigin', 'readPageIndexingState'],
   access_members: ['readLinkedMember'],

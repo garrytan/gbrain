@@ -180,6 +180,7 @@ import * as accessCredentials from '../engine-sql/access-credentials.ts';
 import * as accessTokens from '../engine-sql/access-tokens.ts';
 import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
+import * as effectRetryImpl from '../engine-sql/effect-retry.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 
@@ -316,6 +317,11 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     completeWriteRow(completion: persistenceJournalImpl.WriteCompletion) { return persistenceJournalImpl.completeWriteRow(this.engineSql, completion); }
     insertPublicationEffects(spec: persistenceJournalImpl.PublicationEffectsSpec) { return persistenceJournalImpl.insertPublicationEffects(this.engineSql, spec); }
     readLinkEffectStates(ids: readonly string[]) { return effectScansImpl.readLinkEffectStates(this.engineSql, ids); }
+    // A parked-effect retry's reads (engine-sql/effect-retry.ts).
+    readSourceRequestById(sourceId: string, id: string) { return effectRetryImpl.readSourceRequestById(this.engineSql, sourceId, id); }
+    listSourceRequestsByRequestId(sourceId: string, requestId: string) { return effectRetryImpl.listSourceRequestsByRequestId(this.engineSql, sourceId, requestId); }
+    listRetryTrackedEffects(requestRowId: string, parkedOnly: boolean, failedCodes: readonly string[]) { return effectRetryImpl.listRetryTrackedEffects(this.engineSql, requestRowId, parkedOnly, failedCodes); }
+    lockEffectRow(id: string | number) { return effectRetryImpl.lockEffectRow(this.engineSql, id); }
     readSourceMembership(sourceId: string, opts?: { lock?: boolean | 'update' }) { return persistenceClaimsImpl.readSourceMembership(this.engineSql, sourceId, opts); }
     findTopologyChanges(principalId: string, requestIds: string[]) { return persistenceClaimsImpl.findTopologyChanges(unscopedExecutor(this.engineSql, 'persistence: topology probe ran unscoped through executeRaw'), principalId, requestIds); }
     renewWriteClaim(renewal: persistenceClaimsImpl.ClaimRenewal, opts?: { signal?: AbortSignal }) { return persistenceClaimsImpl.renewWriteClaim(this.engineSql, renewal, opts); }

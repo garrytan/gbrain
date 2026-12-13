@@ -142,6 +142,11 @@ export const PERSISTENCE_MEMBERS = {
   deleteOwnedLinks: 'persistence_journal',
   readLinkTargetPages: 'persistence_journal',
   rearmLinksEffects: 'persistence_journal',
+  // A parked-effect retry's reads (engine-sql/effect-retry.ts).
+  readSourceRequestById: 'persistence_journal',
+  listSourceRequestsByRequestId: 'persistence_journal',
+  listRetryTrackedEffects: 'persistence_journal',
+  lockEffectRow: 'persistence_journal',
   readJournalLimitRows: 'persistence_journal',
   readSourcePurgeEpoch: 'pages', // held: no Rust store member yet; served later as 'facts'
   hasPersistenceTable: 'persistence_journal',

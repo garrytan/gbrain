@@ -435,6 +435,10 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readWedgeSignals', 'readWriterAdminState', 'relationalChainHop', 'relationalFanout', 'resolveAliases',
   // A no-op that calls no store method: the store commit is already durable (store-members/c1-carry-journal.ts).
   'requireSynchronousCommit',
+  // The remote links effect's reads (store-members/remote-links.ts): its transaction limits are a no-op with no store call.
+  'setEffectTransactionLimits', 'readOwnedLinks', 'readLinkTargetPages',
+  // A parked-effect retry's reads (store-members/effect-retry.ts); the requeue UPDATE stays raw and refuses at executeRaw.
+  'readSourceRequestById', 'listSourceRequestsByRequestId', 'listRetryTrackedEffects', 'lockEffectRow',
   'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword',
   'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector',
   'searchTitles', 'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
@@ -474,7 +478,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
-  'rearmLinksEffects',
+  'rearmLinksEffects', 'deleteOwnedLinks',
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
   // C1 retrieval-state members.
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
