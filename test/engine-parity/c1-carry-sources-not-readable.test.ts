@@ -86,11 +86,42 @@ describe('C1 carry: the empty-scope check for a remote caller with readers', () 
     expect(answers).toEqual({ reader: each, readerOpen: each, stranger: each, strangerOpen: each, strangerGranted: each, noIdentity: each });
     return answers;
   });
+
+  // Lineage: a source holding only a page a folder rule keeps. The floor counts no folder-ruled page for any caller,
+  // so the source reads as empty for every caller, the one whose record satisfies the rule included.
+  parityTest('readSourcesNotReadable counts no folder-ruled page, on every arm', {
+    methods: ['putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'readSourcesNotReadable'],
+  }, async (raw, backend) => {
+    await createSource(raw, backend, 'ruled83', {});
+    await raw.putPage('notes/ruled', page('Ruled plan'), { sourceId: 'ruled83' });
+    await raw.ensureAccessPolicyState('ruled83');
+    await raw.applyAccessRuleChanges('ruled83', { remove: [], insert: [{ rule_id: 'r-ruled', prefix: 'notes/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/ruled'], revision: 1, actor: 'owner' });
+    await raw.finishAccessRestamp('ruled83');
+    await createSource(raw, backend, 'other83', {});
+    await raw.putPage('notes/open', page('Open plan'), { sourceId: 'other83' });
+    const e = strict(raw, backend);
+    const check = (access: Parameters<typeof withCallerAccess>[0]) => withCallerAccess(access, async () => ({
+      ruledOnly: await e.readSourcesNotReadable(['ruled83'], { facts: false, excludePrivate: true }),
+      open: await e.readSourcesNotReadable(['other83'], { facts: true, excludePrivate: true }),
+    }));
+    const covered = { satisfiedRuleIds: ['ruled83:r-ruled'], folderCoverage: [{ source_id: 'ruled83', prefix: 'notes/' }] };
+    const answers = {
+      reader: await check({ identity: ALICE, hidePrivate: true, ...covered }),
+      readerOpen: await check({ identity: ALICE, hidePrivate: true, restricted: false, ...covered }),
+      stranger: await check({ identity: BOB, hidePrivate: true, folderCoverage: covered.folderCoverage }),
+      strangerOpen: await check({ identity: BOB, hidePrivate: true, restricted: false }),
+      strangerGranted: await check({ identity: BOB, privateReadableSources: ['ruled83'], hidePrivate: true, folderCoverage: covered.folderCoverage }),
+      noIdentity: await check({ hidePrivate: true }),
+    };
+    const each = { ruledOnly: true, open: false };
+    expect(answers).toEqual({ reader: each, readerOpen: each, stranger: each, strangerOpen: each, strangerGranted: each, noIdentity: each });
+    return answers;
+  });
 });
 
 // Every case is served by the Rust store: a typed refusal fails here, not only a missing member.
 test('the Rust arm compares every case of this file, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-sources-not-readable.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
