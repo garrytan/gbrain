@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1496/1681
+# covered: 1498/1681
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -251,7 +251,7 @@
 # projection_rebuild: 0/14
 # facts_cycle_sites: 0/1
 # cli_reads_ops: 6/6
-# link_reads: 0/2
+# link_reads: 2/2
 # calibration_profiles: 3/3
 # trust: 6/10
 # minion_queue: 0/2
@@ -1261,8 +1261,8 @@ readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	yes	1	no	yes	yes	serves
 readFenceOverlayRows	cli_reads_ops	yes	1	no	yes	yes	serves
 listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
-readLinkContextMatches	link_reads	no	0	no	-	-	-
-readLinkContextOriginPages	link_reads	no	0	no	-	-	-
+readLinkContextMatches	link_reads	yes	1	no	yes	yes	serves
+readLinkContextOriginPages	link_reads	yes	1	no	yes	yes	serves
 getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 insertCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 purgeCalibrationProfilesByWave	calibration_profiles	yes	1	no	yes	yes	refuses:pages
@@ -1415,15 +1415,15 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	116	no	yes	yes	serves
+transaction	lifecycle	yes	117	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	123	yes	yes	yes	serves
+getPage	pages	yes	124	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	564	yes	yes	yes	serves
+putPage	pages	yes	570	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1487,7 +1487,7 @@ livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	35	yes	yes	yes	serves
 sealChunks	chunks	yes	72	no	yes	yes	serves
-getChunks	chunks	yes	45	yes	yes	yes	serves
+getChunks	chunks	yes	46	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1533,14 +1533,14 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	47	yes	yes	yes	serves
+addLink	links	yes	53	yes	yes	yes	serves
 addLinksBatch	links	yes	6	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
-getLinks	links	yes	18	yes	yes	yes	serves
-getBacklinks	links	yes	10	yes	yes	yes	serves
+getLinks	links	yes	21	yes	yes	yes	serves
+getBacklinks	links	yes	14	yes	yes	yes	serves
 listLinkSources	links	yes	1	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	5	no	yes	yes	serves
 traverseGraph	links	yes	4	yes	yes	yes	serves
@@ -1548,7 +1548,7 @@ traversePaths	links	yes	3	yes	yes	yes	serves
 traversePathsDetailed	links	yes	1	yes	yes	yes	serves
 relationalFanout	links	yes	3	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
-getBacklinkCounts	links	yes	6	no	yes	yes	serves
+getBacklinkCounts	links	yes	8	no	yes	yes	serves
 getAdjacencyBoosts	links	yes	6	no	yes	yes	serves
 getContentFlagsByPageIds	links	yes	7	no	yes	yes	serves
 getUnverifiedExtractionPageIds	links	yes	7	no	yes	yes	serves
@@ -1572,7 +1572,7 @@ addTag	tags	yes	13	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
-getTags	tags	yes	8	yes	yes	yes	serves
+getTags	tags	yes	9	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
