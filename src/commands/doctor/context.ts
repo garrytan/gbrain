@@ -56,6 +56,12 @@ export interface DoctorEntry {
    * running, and the ops report stays complete.
    */
   opsPglite?: 'not_applicable';
+  /**
+   * #11673: false when the entry has nothing to report in this run (its `run`
+   * would return no check). An expired budget then adds no unknown for it, so
+   * a check that another entry reports in this run is not counted twice.
+   */
+  appliesTo?(ctx: DoctorContext): boolean;
   run(ctx: DoctorContext): Promise<Check[] | typeof STOP_DOCTOR>;
 }
 
