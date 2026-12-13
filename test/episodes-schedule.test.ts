@@ -368,7 +368,9 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
       const { service, dueCalls, syncCalls } = makeSliceService(2);
       const intervals: Array<() => void> = [];
 
+      let tick = BASE_WALL;
       const timer = armIdleUpkeep(engine, {
+        wallNow: () => tick,
         intervalMs: 600_000,
         setInterval: (fn) => { intervals.push(fn); return 1; },
         clearInterval: () => {},
@@ -387,13 +389,13 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
         intervals[0]!();
         await flushMicrotasks();
 
-        const finishReq = beginForegroundRequest();
+        const finishReq = beginForegroundRequest(() => tick);
         intervals[0]!();
         await flushMicrotasks();
         expect(dueCalls).toHaveLength(0);
         expect(syncCalls).toHaveLength(0);
         finishReq();
-        await new Promise<void>((r) => setTimeout(r, 5));
+        tick += 600_000;
 
         intervals[0]!();
         await flushMicrotasks();

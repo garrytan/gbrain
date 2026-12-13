@@ -76,6 +76,7 @@ export async function runIdleUpkeep(engine: BrainEngine, opts: IdleUpkeepOpts): 
 export type IdleUpkeep = (engine: BrainEngine, signal: AbortSignal, retryParked: boolean) => Promise<unknown>;
 
 export interface IdleUpkeepTimerDeps {
+  wallNow?: () => number;
   intervalMs: number;
   setInterval: (fn: () => void, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
@@ -91,7 +92,7 @@ export interface IdleUpkeepTimerDeps {
  */
 export function armIdleUpkeep(engine: BrainEngine, deps: IdleUpkeepTimerDeps): { stop(): void } {
   const upkeep: IdleUpkeep = deps.upkeep ?? ((e, signal, retryParked) => runIdleUpkeep(e, { runner: 'serve', signal, retryParked, log: deps.log }));
-  const sawForeground = foregroundWindow();
+  const sawForeground = foregroundWindow(deps.wallNow);
   let opened = false;
   let first = true;
   let running: AbortController | null = null;
