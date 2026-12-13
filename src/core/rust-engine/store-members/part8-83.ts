@@ -7,10 +7,10 @@ import type { BrainEngine, SourceRecordRow } from '../../engine.ts';
 import { writeReasonPurgeTombstones } from './track2-repair.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
+import { storeNativeCached, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
 import type { StoreBrain } from '../store.ts';
 import type { GitGapBatch, GitGapLiveCount, GitGapLiveCountOptions, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
-import { privacyAliasSql, privacyPartSql, remoteReadFloorSql } from '../../search/private-visibility.ts';
+import { privacyAliasSql, privacyPartSql, privatePagesFilterFragment, remoteReadFloorSql } from '../../search/private-visibility.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { mapSettingsError, mapStoreError } from '../store-errors.ts';
 import type { HeadBlockerRow, RecoveringHeadRow } from '../../engine-sql/head-blocker.ts';
@@ -253,11 +253,19 @@ export const advanceSourcePurgeEpoch: StoreMember<[sourceId: string], string | n
 export const listSourcePathPages: StoreMember<[sourceId: string], SourcePathPageRow[]> = async (brain, sourceId) =>
   (await storeCall({ member: 'listSourcePathPages', sourceId }, () => brain.listSourcePathPages(sourceId))) as SourcePathPageRow[];
 
-/** The bounded unscoped-read refusal check, with the same remote page floor as the SQL engines. */
+/**
+ * The bounded unscoped-read refusal check, with the same remote page floor as the SQL engines. The floor
+ * (`privatePagesFilterFragment`, `remoteReadFloorSql` for a caller that is not labelled-only) lets no caller's readers,
+ * grant or folder rules count a page; under a remote caller's record it reads the record's coverage snapshot instead
+ * of the live pending prefixes. So the record form is matched against the floor's own rendering, and the store judges
+ * with the record's coverage and none of its readers, grant or rules (a labelled-only caller still refuses).
+ */
 export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {
-  const policy = opts.excludePrivate
-    ? storePageTextPolicy('readSourcesNotReadable', () => remoteReadFloorSql('p'), { callerRecord: true })
+  const matched = opts.excludePrivate
+    ? storePageTextPolicy('readSourcesNotReadable', () => remoteReadFloorSql('p'),
+      { callerReaders: true, callerRecord: true, nativeStore: await storeNativeCached(brain) }, () => privatePagesFilterFragment('p'))
     : undefined;
+  const policy = matched && { ...matched, identity: [], privateReadableSources: [], satisfiedRuleIds: undefined, audience: undefined };
   return Boolean(await storeCall({ member: 'readSourcesNotReadable' }, () =>
     brain.readSourcesNotReadable([...readable], opts.facts, policy ?? null)));
 };
