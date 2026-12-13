@@ -108,6 +108,18 @@ for (const kind of testBackends()) {
       await runPersistenceEffects(engine, config, { hostId: localHostId(), limit: 1, embedding: { signature, model, embed } });
     };
 
+    check('preview counts only owner retries, even when a stale retry has no new charge', async () => {
+      const stale = await fixture('stale');
+      const failed = await fixture('failed');
+      await embedVectors(failed.sourceId);
+      const preview = await (await repairRunner(engine, { apply: false })).run('embedding-effects',
+        { brain_id: 'host', source_ids: [stale.sourceId, failed.sourceId] }, {});
+      expect(preview.affected).toBe(2);
+      expect(preview.cost).toMatchObject({ embedding_pages: 1, embedding_usd: 0 });
+      expect(await effect(failed.effectId)).toMatchObject({ state: 'failed' });
+      expect(await effect(stale.effectId)).toMatchObject({ state: 'queued' });
+    });
+
     check('reconciled: a stale queued effect with verified vectors commits with no provider work; compaction and activation proceed', async () => {
       const f = await fixture('stale');
       await embedVectors(f.sourceId);
@@ -165,6 +177,7 @@ for (const kind of testBackends()) {
       const preview = await repair(f.sourceId, false);
       expect(preview.affected).toBe(1);
       expect(preview.cost.embedding_usd).toBe(0);
+      expect(preview.cost.embedding_pages).toBe(0);
       expect(await effect(f.effectId)).toEqual(before);
       expect((await repair(f.sourceId, true)).outcomes).toEqual({ superseded: 1 });
       expect(await effect(f.effectId)).toMatchObject({ state: 'committed', attempts: 5, error_code: null,
