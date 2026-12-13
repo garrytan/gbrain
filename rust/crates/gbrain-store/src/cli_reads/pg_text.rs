@@ -127,7 +127,13 @@ fn write_jsonb_map(map: &Map<String, Value>, out: &mut String) {
     out.push('}');
 }
 
-/// jsonb's text of a number held as `f64` (or a whole number): what Postgres prints for the value.
+/// jsonb's text of a number held as `f64` (or a whole number): what Postgres prints for the number
+/// JavaScript wrote, the shortest digits that read back as the same double, in plain notation.
+///
+/// The digits are the ones `serde_json` writes (`ryu`), not Rust's `{}` of an `f64`: when two
+/// shortest digit strings are equally near the double (`1000000000000000.25` is `...000.2` and
+/// `...000.3` alike) `ryu` takes the even one, as `JSON.stringify` does, and `{}` rounds the tie up.
+/// A number written in exponent form (`1e+21`, `1.5e-7`) is spread out, as `numeric` prints it.
 pub(crate) fn number_text(n: &serde_json::Number) -> String {
     if let Some(i) = n.as_i64() {
         return i.to_string();
@@ -135,13 +141,43 @@ pub(crate) fn number_text(n: &serde_json::Number) -> String {
     if let Some(u) = n.as_u64() {
         return u.to_string();
     }
-    // Shortest round-trip digits in plain notation, as numeric prints the JSON number text.
-    let f = n.as_f64().unwrap_or(0.0);
-    if f == 0.0 {
-        "0".to_string()
-    } else {
-        format!("{f}")
+    if n.as_f64().is_none_or(|f| f == 0.0) {
+        return "0".to_string();
     }
+    plain_decimal(&n.to_string())
+}
+
+/// A decimal written as `-d.ddde+x` or `ddd.ddd` (what `serde_json` prints for an `f64`) in plain
+/// notation, without a trailing `.0`.
+fn plain_decimal(text: &str) -> String {
+    let (sign, rest) = text
+        .strip_prefix('-')
+        .map_or(("", text), |rest| ("-", rest));
+    let (mantissa, exponent) = rest.split_once(['e', 'E']).map_or((rest, 0_i64), |(m, e)| {
+        (m, e.parse::<i64>().unwrap_or(0))
+    });
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let point = whole.len() as i64 + exponent;
+    let plain = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
+    } else if point as usize >= digits.len() {
+        format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+    } else {
+        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+    };
+    // Leading zeros of the whole part and trailing zeros of the fraction are not digits of the number.
+    let plain = if plain.contains('.') {
+        plain.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        plain
+    };
+    let plain = match plain.trim_start_matches('0') {
+        "" => "0".to_string(),
+        rest if rest.starts_with('.') => format!("0{rest}"),
+        rest => rest.to_string(),
+    };
+    format!("{sign}{plain}")
 }
 
 /// A JSON value as jsonb stores it: object keys in jsonb order, at every depth
@@ -280,5 +316,59 @@ mod tests {
             timestamptz_text(1_795_000_000_000_001),
             "2026-11-18 11:06:40.000001+00"
         );
+    }
+
+    /// Each pair is a double and the text JavaScript printed for it (`JSON.stringify`), spread out of
+    /// exponent form: the digits Postgres prints for the number the SQL engines were sent. A tie is a
+    /// double two shortest digit strings are equally near: JavaScript takes the even last digit,
+    /// where Rust's `{}` rounds up (`...000.3`, `...062.5`). The full set was compared with Bun and
+    /// Node over 1.4 million doubles (random bit patterns, ties, whole numbers past 2^53).
+    #[test]
+    fn a_double_prints_the_digits_javascript_wrote_and_a_tie_takes_the_even_digit() {
+        let goldens: &[(f64, &str)] = &[
+            (1_000_000_000_000_000.25, "1000000000000000.2"),
+            (1_125_899_906_842_624.25, "1125899906842624.2"),
+            (4_503_599_627_370_496.5, "4503599627370496"),
+            (4_503_599_627_370_497.5, "4503599627370498"),
+            (1_000_000_000_000_000_100.0, "1000000000000000100"),
+            (1_152_921_504_606_846_976.0, "1152921504606847000"),
+            (9_007_199_254_740_993.0, "9007199254740992"),
+            (1e21, "1000000000000000000000"),
+            (1e23, "100000000000000000000000"),
+            (1.5e-7, "0.00000015"),
+            (2.5e-7, "0.00000025"),
+            (5e-324, &format!("0.{}5", "0".repeat(323))),
+            (1.797_693_134_862_315_7e308, &format!("17976931348623157{}", "0".repeat(292))),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (123_456_789.123_456_79, "123456789.12345679"),
+            (-0.5, "-0.5"),
+            (-1e-7, "-0.0000001"),
+            (100.0, "100"),
+            (0.000_001, "0.000001"),
+            (2.0_f64.powi(-25), "0.000000029802322387695312"),
+        ];
+        for (f, expected) in goldens {
+            let n = serde_json::Number::from_f64(*f).unwrap();
+            assert_eq!(&number_text(&n), expected, "{f:?}");
+        }
+        assert_eq!(number_text(&serde_json::Number::from_f64(-0.0).unwrap()), "0");
+    }
+
+    #[test]
+    fn a_whole_number_keeps_every_digit_and_serde_reads_a_double_back_exactly() {
+        let n: serde_json::Number = serde_json::from_str("1000000000000000100").unwrap();
+        assert_eq!(number_text(&n), "1000000000000000100");
+        let n: serde_json::Number = serde_json::from_str("-9223372036854775808").unwrap();
+        assert_eq!(number_text(&n), "-9223372036854775808");
+        // Without serde_json's `float_roundtrip` these read one bit off, so they printed other digits.
+        for (text, printed) in [
+            ("123456789.12345679", "123456789.12345679"),
+            ("1.0000000000000001e18", "1000000000000000100"),
+        ] {
+            let n: serde_json::Number = serde_json::from_str(text).unwrap();
+            let back: serde_json::Number = serde_json::from_str(&n.to_string()).unwrap();
+            assert_eq!(n, back);
+            assert_eq!(number_text(&back), printed);
+        }
     }
 }

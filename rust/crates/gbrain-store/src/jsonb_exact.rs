@@ -124,9 +124,10 @@ fn same_number(text: &str, n: &Number) -> bool {
     }
 }
 
-/// How `value` prints after the store writes it with serde_json and reads it back. Without the
-/// `float_roundtrip` feature serde_json can read its own text of an f64 one bit off, so a value
-/// that prints Postgres's digits now (`29149138723805094000`) can print others after a reopen.
+/// How `value` prints after the store writes it with serde_json and reads it back. serde_json is
+/// built with `float_roundtrip`, so its own text of an f64 reads back as the same f64; this stays
+/// the check that a value that prints Postgres's digits now (`29149138723805094000`) prints them
+/// after a reopen.
 fn reread<T: JsonbColumn>(value: &T) -> String {
     serde_json::to_string(value)
         .ok()
@@ -134,8 +135,8 @@ fn reread<T: JsonbColumn>(value: &T) -> String {
         .map_or_else(|| value.render(), |back| back.ordered().render())
 }
 
-/// Whether serde_json reads its own text of `n` back as `n`. Without `float_roundtrip` it can
-/// read a few f64 texts one bit off (`2.9149138723805094e19`).
+/// Whether serde_json reads its own text of `n` back as `n`. Before the crate enabled
+/// `float_roundtrip` a few f64 texts read one bit off (`2.9149138723805094e19`).
 fn rereads_as_itself(n: &Number) -> bool {
     serde_json::from_str::<Number>(&n.to_string()).is_ok_and(|back| back == *n)
 }
