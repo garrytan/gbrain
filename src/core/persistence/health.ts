@@ -1,5 +1,6 @@
 import { isTerminalWriteState, WRITE_HEALTH_REASONS, type WriteDiagnostic, type WriteReceipt, type WriteRequestState } from './types.ts';
 import type { OwnerActivity } from './owner-activity.ts';
+import type { WriteRequest } from './model.ts';
 import type { WorktreeRefreshState } from './worktree-refresh-schema.ts';
 
 export interface WriteHealthFacts {
@@ -12,6 +13,44 @@ export interface WriteHealthFacts {
   /** GBRA-248: the worktree owner's liveness and last activity (owner-activity.ts). */
   owner?: OwnerActivity;
 }
+
+export type WriteHealthRow = {
+  root: string;
+  sequence: string | null;
+  started_sequence: string | null;
+  started_unlaned: string | null;
+  recovery_required: boolean;
+  owner_unavailable: boolean;
+  inspect_owner: boolean;
+  refresh_id: string | null;
+  refresh_state: WorktreeRefreshState | null;
+  refresh_released: boolean;
+  refresh_resumed: boolean | null;
+};
+
+export function matchWriteHealthFacts(pending: WriteRequest[], facts: WriteHealthRow[], owners: ReadonlyMap<string, OwnerActivity>, observed_at: string): Map<string, WriteHealthFacts> {
+  const result = new Map<string, WriteHealthFacts>();
+  const byRoot = new Map(facts.map(fact => [fact.root, fact]));
+  const byRefresh = new Map(facts.map(fact => [fact.refresh_id, fact]));
+  for (const row of pending) {
+    const fact = byRoot.get(row.worktree_id ?? `db:${row.source_incarnation}`);
+    if (!fact) continue;
+    // #5984 Phase 4.5: a foreground write publishing beside running lane groups (claimed sync jobs) is not waiting on them.
+    const head = row.state === 'queued' ? fact.sequence : row.worktree_id && row.operation !== 'submit_job' ? fact.started_unlaned : fact.started_sequence;
+    const owner = row.worktree_id ? owners.get(row.worktree_id) : undefined;
+    const linked = row.state === 'deferred' && row.deferred_refresh_id ? byRefresh.get(row.deferred_refresh_id) : undefined;
+    result.set(row.id, { observed_at, recovery_required: fact.recovery_required,
+      owner_unavailable: fact.owner_unavailable,
+      inspect_owner: fact.inspect_owner,
+      earlier_write: head != null && BigInt(head) < BigInt(row.sequence),
+      ...(linked?.refresh_state && linked.root === row.worktree_id ? {
+        refresh: { state: linked.refresh_state, released: linked.refresh_released, resumed: linked.refresh_resumed === true },
+      } : {}),
+      ...(owner ? { owner } : {}) });
+  }
+  return result;
+}
+
 /** How long a receipt that needs an owner's inspection asks callers to wait; #6305: also how long a consumer holds a root it cannot lock. */
 export const INSPECT_OWNER_RETRY_MS = 30_000;
 
