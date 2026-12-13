@@ -111,7 +111,7 @@ export function shouldWarnOnAuthGrant(input: AuthGrantDeprecationInput): boolean
   if (Array.isArray(input.delegatedSlugPrefixes) && input.delegatedSlugPrefixes.length > 0) return true;
   if (typeof input.delegatedNamespace === 'string' && input.delegatedNamespace.length > 0) return true;
   if (typeof input.boundMaxConcurrent === 'number') return true;
-  if (input.budgetUsdPerDay !== undefined) return true;
+  if (typeof input.budgetUsdPerDay === 'string' && input.budgetUsdPerDay.length > 0) return true;
   return false;
 }
 

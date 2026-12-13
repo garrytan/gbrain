@@ -14,8 +14,8 @@ To silence repeat notices while migrating:
 # CLI / worker / local notice mute (persisted under GBRAIN_HOME)
 gbrain notices mute subagent_runner_deprecated
 
-# One-off silence for cron scripts (global CLI flag)
-gbrain --quiet jobs submit subagent --params '{"prompt":"..."}'
+# One-off silence for cron scripts (global CLI flag; --dry-run shown for safe preview)
+gbrain --quiet jobs submit subagent --params '{"prompt":"..."}' --dry-run
 ```
 
 Over MCP, call `mute_notice` with `{"code": "subagent_runner_deprecated"}`.
@@ -59,17 +59,22 @@ gbrain doctor --only subagent_runner_migration --json
 
 ## Step 2: Drain, resume, export, or cancel in-flight jobs
 
-List public subagent jobs across queues with an explicit limit (the default limit is 20):
+`gbrain jobs list --name subagent` returns newest rows first and includes internal Dream and `book-mirror` rows. Use the nonterminal states and queue names reported by `gbrain doctor --only subagent_runner_migration --json` and filter by `--status` and `--queue` with a generous `--limit` (the default limit is 20) so older paused or delayed rows are not hidden behind recent completed runs:
 
 ```bash
-gbrain jobs list --name subagent --limit 500 --json
-gbrain jobs list --name subagent_aggregator --limit 500 --json
+# Repeat per nonterminal status (waiting, active, delayed, paused, waiting-children)
+# and per queue reported by `gbrain doctor --only subagent_runner_migration --json`
+gbrain jobs list --name subagent --status waiting --queue default --limit 500 --json
+gbrain jobs list --name subagent --status paused --queue default --limit 500 --json
+gbrain jobs list --name subagent_aggregator --status waiting-children --queue default --limit 500 --json
 ```
 
-Handle nonterminal rows by state and queue:
+**Exclude internal rows before cancelling:** skip any row whose `queue` starts with `dream-inline-`, or whose `idempotency_key` or `data.__released_idempotency_key` starts with `dream:` or `book-mirror:`.
 
-- **Custom queues (`waiting` or `delayed`):** point a worker at each reported queue with `gbrain jobs work --queue <queue-name>` until the queue drains.
-- **Paused jobs (`paused`):** there is no `gbrain jobs resume` CLI subcommand. Resume a paused job through the MCP `resume_job` tool (`{"id": <job_id>}`) if you want it to finish, or cancel it from the CLI.
+Handle remaining public nonterminal rows by state and queue:
+
+- **Custom queues (`waiting` or `delayed`):** point a worker at each reported queue with `gbrain jobs work --queue <queue-name>` until the queue drains. On PGLite, `gbrain jobs work` drains currently due rows and exits, so rerun it after `delayed` rows reach their scheduled time.
+- **Paused jobs (`paused`):** there is no `gbrain jobs resume` CLI subcommand. Resume a paused job through the MCP `resume_job` tool (`{"id": <job_id>}`; requires `admin` scope) if you want it to finish, or cancel it from the CLI.
 - **Cancel unwanted or stuck rows:**
 
 ```bash
@@ -167,8 +172,8 @@ gbrain mcp verify \
 
 1. **Stdio MCP (simplest for local harnesses):** point your local coding harness directly at `gbrain serve` (stdio is the default when `--http` is omitted; no OAuth client needed).
 2. **Local HTTP MCP (`gbrain serve --http`):**
-   - On PGLite, a running `gbrain serve --http` (default `http://127.0.0.1:4321/mcp`) holds the exclusive PGLite file lock (`pglite_live_serve`).
-   - Provision your grant **before** starting `gbrain serve --http` (using `--url http://127.0.0.1:4321/mcp`), or pass `--admin-token-file <path>` against the already-running HTTP server.
+   - `gbrain serve --http` defaults to loopback port `3131` (MCP endpoint path `/mcp`, override with `--port <n>`). On PGLite, a running HTTP server holds the exclusive PGLite file lock (`pglite_live_serve`).
+   - Provision your grant **before** starting `gbrain serve --http` (passing `--url` for that local port's `/mcp` endpoint), or pass `--admin-token-file <path>` against the already-running HTTP server.
 
 ### Option C: Low-level OAuth2 registration (`gbrain auth register-client`)
 
@@ -201,7 +206,7 @@ gbrain agent register my-coder \
 
 Revoking an OAuth client or stripping its `agent` scope immediately prevents `get_agent_job` from polling jobs owned by that client. Always cut over in this order:
 
-1. **Drain and poll first:** wait for or cancel all nonterminal jobs owned by the old client (`gbrain jobs list --name subagent --limit 500 --json`), poll `get_agent_job` until terminal, and save any needed transcripts via `gbrain agent logs <id>`.
+1. **Drain and poll first:** inspect nonterminal public subagent rows per status/queue (excluding `dream-inline-*`, `dream:*`, and `book-mirror:*`), check `data.__owner_client_id` to confirm all jobs owned by the old client are finished or cancelled, poll `get_agent_job` until terminal, and save any needed transcripts via `gbrain agent logs <id>`.
 2. **Provision and verify replacement credentials:** run `gbrain mcp grant` with `--profile coding-agent` (or `memory-writer`) and verify with `gbrain mcp verify` (without `--delegate`).
 3. **Switch callers to the new client** and confirm traffic succeeds.
 4. **Remove `agent` scope or revoke the old client last:**
@@ -210,8 +215,9 @@ Revoking an OAuth client or stripping its `agent` scope immediately prevents `ge
 # List live clients to find the old client id
 gbrain auth clients --json
 
-# Option 1: preview rescoping the client off agent scope
-gbrain auth rescope --client <client_id> --profile coding-agent --source my-workspace --dry-run
+# Option 1: preview rescoping a prefixless delegating-agent client onto coding-agent
+# (coding-agent requires --bound-slug-prefixes; set --federated-read explicitly when switching sources)
+gbrain auth rescope --client <client_id> --profile coding-agent --source my-workspace --federated-read my-workspace,default --bound-slug-prefixes my-workspace/ --dry-run
 
 # Option 2: revoke the retired client once drained
 gbrain auth revoke-client <client_id>

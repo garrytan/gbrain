@@ -131,7 +131,12 @@ describe('doctor subagent_runner_migration (GST-6681 Stage 1)', () => {
     const withSub = join(sandbox, 'doc-with-sub');
     mkdirSync(join(withSub, 'subagents'), { recursive: true });
     writeFileSync(join(withSub, 'gbrain.plugin.json'), JSON.stringify({ name: 'legacy-agents', version: '1.0.0', plugin_version: 'gbrain-plugin-v1' }));
-    writeFileSync(join(withSub, 'subagents', 'alpha.md'), '---\nname: alpha\n---\nPrompt');
+    writeFileSync(join(withSub, 'subagents', 'alpha.md'), '---\nname: alpha\nallowed_tools:\n  - brain_search\n---\nPrompt');
+
+    const invalidTools = join(sandbox, 'doc-invalid-tools');
+    mkdirSync(join(invalidTools, 'subagents'), { recursive: true });
+    writeFileSync(join(invalidTools, 'gbrain.plugin.json'), JSON.stringify({ name: 'bad-tools-pack', version: '1.0.0', plugin_version: 'gbrain-plugin-v1' }));
+    writeFileSync(join(invalidTools, 'subagents', 'bad.md'), '---\nname: bad\nallowed_tools:\n  - brain_nonexistent_tool\n---\nPrompt');
 
     let stderr = '';
     const origErr = process.stderr.write.bind(process.stderr);
@@ -140,7 +145,10 @@ describe('doctor subagent_runner_migration (GST-6681 Stage 1)', () => {
       const okCheck = await checkSubagentRunnerMigration(engine, { envPluginPath: skillOnly });
       expect(okCheck.status).toBe('ok');
 
-      const warnCheck = await checkSubagentRunnerMigration(engine, { envPluginPath: `${skillOnly}:${withSub}` });
+      const invalidOnlyCheck = await checkSubagentRunnerMigration(engine, { envPluginPath: invalidTools });
+      expect(invalidOnlyCheck.status).toBe('ok');
+
+      const warnCheck = await checkSubagentRunnerMigration(engine, { envPluginPath: `${skillOnly}:${withSub}:${invalidTools}` });
       expect(warnCheck.status).toBe('warn');
       expect(warnCheck.details).toMatchObject({
         subagent_plugins: [{ name: 'legacy-agents', subagent_count: 1 }],

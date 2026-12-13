@@ -353,7 +353,8 @@ USAGE
 
 OPTIONS
   --params JSON        Job payload (handler-specific; see HANDLER TYPES in
-                       'gbrain jobs --help')
+                       'gbrain jobs --help'; subagent & subagent_aggregator
+                       are deprecated: docs/guides/subagent-migration.md)
   --follow             Run inline and stream progress (works on both engines;
                        required on PGLite, which has no background worker)
   --queue-only         PGLite: queue without running (\`gbrain jobs work\` drains)
@@ -680,13 +681,9 @@ export async function registerBuiltinHandlers(
     const { BRAIN_TOOL_ALLOWLIST } = await import('../core/minions/tools/brain-allowlist.ts');
     const validNames = new Set<string>();
     for (const n of BRAIN_TOOL_ALLOWLIST) validNames.add(`brain_${n}`);
-    const loaded = loadPluginsFromEnv({ validAgentToolNames: validNames });
+    const loaded = loadPluginsFromEnv({ validAgentToolNames: validNames, emitDeprecationNotice: !quiet });
     for (const w of loaded.warnings) process.stderr.write(w + '\n');
-    for (const p of loaded.plugins) {
-      process.stderr.write(
-        `[plugin-loader] loaded '${p.manifest.name}' v${p.manifest.version} (${p.subagents.length} subagents)\n`,
-      );
-    }
+    for (const p of loaded.plugins) process.stderr.write(`[plugin-loader] loaded '${p.manifest.name}' v${p.manifest.version} (${p.subagents.length} subagents)\n`);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     process.stderr.write(`[plugin-loader] discovery failed: ${msg}\n`);

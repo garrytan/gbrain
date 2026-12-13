@@ -39,7 +39,10 @@ import { provisionHarnessGrant } from '../src/commands/mcp-provision.ts';
 import { parseRegisterClientArgs, registerScopedClient } from '../src/commands/auth.ts';
 import { takeBindingFlags } from '../src/commands/auth-binding.ts';
 import { parseAgentRegisterArgs, resolvePreset } from '../src/commands/agent-register.ts';
-import { runAgentRun } from '../src/commands/agent.ts';
+import { runAgent, runAgentRun } from '../src/commands/agent.ts';
+import { registerBuiltinHandlers } from '../src/commands/jobs.ts';
+import { parseClientRescopeArgs } from '../src/core/grants/cli.ts';
+import { readClientGrant, rescopeClientGrant, resolveGrantProfile } from '../src/core/grants/service.ts';
 import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
@@ -233,7 +236,8 @@ describe('GST-6681 Stage 1: notice helper suppression, deduplication, and predic
     expect(shouldWarnOnAuthGrant({ delegatedNamespace: 'prefixes' })).toBe(true);
     expect(shouldWarnOnAuthGrant({ boundMaxConcurrent: 2 })).toBe(true);
     expect(shouldWarnOnAuthGrant({ budgetUsdPerDay: '5.00' })).toBe(true);
-    expect(shouldWarnOnAuthGrant({ budgetUsdPerDay: null })).toBe(true);
+    // Clearing a daily budget back to unlimited (null) during cutover stays silent
+    expect(shouldWarnOnAuthGrant({ budgetUsdPerDay: null })).toBe(false);
 
     // Negative silent controls
     expect(shouldWarnOnAuthGrant({ scopes: 'read write' })).toBe(false);
@@ -444,10 +448,12 @@ describe('GST-6681 Stage 1: live CLI, plugin-loader, MCP, verify, and migration-
       const mcpGrantCmds = commands.filter(c => c[1] === 'mcp' && c[2] === 'grant' && !c.some(t => t.includes('<')));
       const authRegCmds = commands.filter(c => c[1] === 'auth' && c[2] === 'register-client' && !c.some(t => t.includes('<')));
       const agentRegCmds = commands.filter(c => c[1] === 'agent' && c[2] === 'register' && !c.some(t => t.includes('<')));
+      const authRescopeCmds = commands.filter(c => c[1] === 'auth' && c[2] === 'rescope');
 
       expect(mcpGrantCmds.length).toBeGreaterThanOrEqual(3);
       expect(authRegCmds.length).toBeGreaterThanOrEqual(1);
       expect(agentRegCmds.length).toBeGreaterThanOrEqual(1);
+      expect(authRescopeCmds.length).toBeGreaterThanOrEqual(1);
 
       // 1. Resolve every `gbrain mcp grant` example in dry-run mode against real PGLite
       let sawSingleWorkspace = false;
@@ -502,6 +508,38 @@ describe('GST-6681 Stage 1: live CLI, plugin-loader, MCP, verify, and migration-
         expect(resolved.writeSource).toBe('my-coder-workspace');
         expect(resolved.workspaceDerived).toBe(true);
         expect(resolved.federatedRead).toEqual(['my-coder-workspace', 'default']);
+      }
+
+      // 4. Parse AND resolve `gbrain auth rescope` cutover command against a REAL prefixless delegating-agent client
+      const existing = await readClientGrant(engine, agentAuth.clientId!);
+      expect(existing.scopes).toContain('agent');
+      expect(existing.boundSlugPrefixes).toBeNull();
+      for (const cmd of authRescopeCmds) {
+        const replaced = cmd.slice(3).map(t => (t === '<client_id>' ? agentAuth.clientId! : t));
+        const clientIdx = replaced.indexOf('--client');
+        const rescopeFlags = replaced.filter((_, idx) => idx !== clientIdx && idx !== clientIdx + 1);
+        const parsed = parseClientRescopeArgs(agentAuth.clientId!, rescopeFlags);
+        expect(shouldWarnOnAuthGrant({ profile: parsed.profile, ...parsed.patch })).toBe(false);
+        const profile = parsed.profile ? resolveGrantProfile({
+          profile: parsed.profile,
+          existing,
+          sourceId: parsed.patch.sourceId ?? existing.sourceId ?? 'default',
+          boundTools: parsed.patch.boundTools ?? undefined,
+          federatedRead: parsed.patch.federatedRead,
+          boundSlugPrefixes: parsed.patch.boundSlugPrefixes,
+          delegatedSlugPrefixes: parsed.patch.delegatedSlugPrefixes ?? undefined,
+          delegatedNamespace: parsed.patch.delegatedNamespace,
+        }) : {};
+        const preview = await rescopeClientGrant(engine, agentAuth.clientId!, { ...profile, ...parsed.patch }, {
+          actor: 'operator:cli',
+          expectedRevision: existing.revision,
+          dryRun: true,
+        });
+        expect(preview.dryRun).toBe(true);
+        expect(preview.after.scopes).not.toContain('agent');
+        expect(preview.after.sourceId).toBe('my-workspace');
+        expect(preview.after.federatedRead).toEqual(['my-workspace', 'default']);
+        expect(preview.after.boundSlugPrefixes).toEqual(['my-workspace/']);
       }
     });
   });
@@ -584,6 +622,33 @@ describe('GST-6681 Stage 1: live CLI, plugin-loader, MCP, verify, and migration-
       expect(delegatedJson.status).toBe('preview');
       expect(delegatedJson.grant.scopes).toContain('agent');
       expect(delegated.stderr).toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+    });
+  });
+
+  test('registerBuiltinHandlers({ quiet: true }) suppresses plugin deprecation spam on isolated children/probes and gbrain agent register stays silent', async () => {
+    const subagentDir = join(sandbox, 'plugin-child-quiet-check');
+    mkdirSync(join(subagentDir, 'subagents'), { recursive: true });
+    writeFileSync(join(subagentDir, 'gbrain.plugin.json'), JSON.stringify({ name: 'child-check-pack', version: '1.0.0', plugin_version: 'gbrain-plugin-v1' }));
+    writeFileSync(join(subagentDir, 'subagents', 'worker.md'), '---\nname: worker\nallowed_tools:\n  - brain_search\n---\nPrompt.');
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_PLUGIN_PATH: subagentDir }, async () => {
+      // Isolated child / supervisor probe calls registerBuiltinHandlers with quiet: true -> silent
+      resetSubagentDeprecationNoticeForTests();
+      const quietWorker = new MinionWorker(engine, { queue: 'quiet-probe-q', concurrency: 1 });
+      const quietRes = await captureStreams(() => registerBuiltinHandlers(quietWorker, engine, { quiet: true }));
+      expect(quietRes.stderr).not.toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+
+      // Normal worker startup (quiet omitted) -> warns once
+      resetSubagentDeprecationNoticeForTests();
+      const liveWorker = new MinionWorker(engine, { queue: 'live-probe-q', concurrency: 1 });
+      const liveRes = await captureStreams(() => registerBuiltinHandlers(liveWorker, engine));
+      expect(liveRes.stderr).toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+
+      // gbrain agent register --help -> 100% warning-free
+      resetSubagentDeprecationNoticeForTests();
+      const regHelp = await captureStreams(() => runAgent(null, ['register', '--help']));
+      expect(regHelp.stderr).not.toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+      expect(regHelp.stdout).toContain('agent register');
     });
   });
 });

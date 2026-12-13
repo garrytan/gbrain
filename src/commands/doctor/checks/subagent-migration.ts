@@ -17,6 +17,7 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import { readSubagentMigrationSnapshot, type NonterminalJobStatus } from '../../../core/engine-sql/doctor-subagent-migration.ts';
 import { loadPluginsFromEnv } from '../../../core/minions/plugin-loader.ts';
+import { BRAIN_TOOL_ALLOWLIST } from '../../../core/minions/tools/brain-allowlist.ts';
 import { SUBAGENT_MIGRATION_DOC_DEPRECATED } from '../../../core/minions/subagent-deprecation.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
@@ -36,7 +37,9 @@ export async function checkSubagentRunnerMigration(
 ): Promise<Check> {
   try {
     const snapshot = await readSubagentMigrationSnapshot(engine);
+    const validAgentToolNames = new Set<string>([...BRAIN_TOOL_ALLOWLIST].map(n => `brain_${n}`));
     const loadedPlugins = loadPluginsFromEnv({
+      validAgentToolNames,
       ...(opts.envPluginPath !== undefined ? { envPath: opts.envPluginPath } : {}),
       emitDeprecationNotice: false,
     });

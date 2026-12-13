@@ -26,6 +26,7 @@
  *   3 PID file unwritable (permission / path error)
  */
 
+import { getCliOptions } from '../cli-options.ts';
 import { detectTini } from './spawn-helpers.ts';
 import { OwnerProcessingState, type OwnerProcessingStatus } from './processing-state.ts';
 import { resolveDefaultMaxRssMb } from './rss-default.ts';
@@ -1095,7 +1096,7 @@ export class MinionSupervisor {
         });
       },
       cliPath: this.opts.cliPath,
-      args: [...(this.opts.cliArgsPrefix ?? []), ...workerArgs],
+      args: [...(this.opts.cliArgsPrefix ?? []), ...(getCliOptions().quiet ? ['--quiet'] : []), ...workerArgs],
       env,
       maxCrashes: this.opts.maxCrashes,
       // issue #1994: hard permanent-give-up ceiling (the runaway backstop).
