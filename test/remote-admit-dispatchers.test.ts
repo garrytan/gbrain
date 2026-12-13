@@ -597,18 +597,29 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     // but these declarations prevent a same-spelled local `request` helper from quietly becoming a forwarding path.
     expect(collect(served('served/engine.ts'), ts.isCallExpression).filter(call => code(call.expression) === 'connection.request').map(code).sort()).toEqual([
       // Carbon round 7 K2 / neon N5: a method of a store a member returns goes to the innermost nested transaction when
-      // called from inside a nested callback, as the forwarded members do (it was `{ txn: ref }`, which deadlocked).
-      "connection.request('call', `${member}.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })",
+      // called from inside a nested callback, as the forwarded members do (it was `{ txn: ref }`, which deadlocked). Since
+      // B2/B3 the txn comes from sentThrough (pinned below), which refuses an ended handle first.
+      "connection.request('call', `${member}.${prop}`, args, { txn })",
       // Carbon round 7 K2 / neon N5: a store stand-in method (`brain.<method>`) the same way (it was `{ txn: ref }`).
-      "connection.request('call', `brain.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })",
+      "connection.request('call', `brain.${prop}`, args, { txn })",
       // Every forwarded transaction member goes to the innermost nested transaction when called from inside a nested
       // callback (Astra M19, carbon C3); a txn call, like the others. lockPageKeys keeps its own txn call (it refuses there).
-      "connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) })",
+      "connection.request('call', member, args, { txn })",
       "connection.request('call', member, args, { txn: ref })",
       "connection.request('fn', SERVED_BRAIN_CALL, [prop, args])",
       "connection.request('fn', SERVED_STORE_CALL, [member, prop, args])",
       "connection.request('fn', SERVED_STORE_KEYS, [member])",
     ]);
+    // Each `{ txn }` call is the send callback of sentThrough, and sentThrough sends to the innermost open nested transaction.
+    const txnSends = collect(served('served/engine.ts'), ts.isCallExpression)
+      .filter(call => code(call.expression) === 'connection.request' && code(call).endsWith('{ txn })'));
+    expect(txnSends.length).toBe(3);
+    for (const call of txnSends) {
+      const arrow = call.parent;
+      expect(ts.isArrowFunction(arrow) && ts.isCallExpression(arrow.parent) && code(arrow.parent.expression) === 'sentThrough').toBe(true);
+    }
+    expect(statements(functionNamed(served('served/engine.ts'), 'sentThrough')).at(-1))
+      .toBe('return refusal ? Promise.reject(refusal) : send(String(innermostNestedChild(ref) ?? ref));');
   });
 
   test('the functions that decide a caller\'s admission are these, wherever they are called from', () => {
@@ -985,8 +996,8 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine.listPagesNamingReader', 'engine.readWriteRequestById'],
   },
   "served/remote-member-policy.ts": {
-    reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal; and the read-only transaction that runs a guarded read's check and answer in one snapshot (M11), always rolled back",
-    reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.readGuestRefPages', 'engine.transaction'],
+    reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal; and the read-only transaction that runs a guarded read's check and answer in one snapshot (M11), always rolled back; and for a --as preview (no claim, no grant) the guest-ref pages under its own floor, each checked for a pending re-derivation as the remote scope checks it (A6)",
+    reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.pageAwaitsRederive', 'engine.readGuestRefPages x2', 'engine.transaction'],
   },
   "served/remote-output-guard.ts": {
     reason: "guard reads page references and policy-filtered core rows before returning remote fact quotes or version history",
