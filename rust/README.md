@@ -286,6 +286,12 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
   (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its
   callers never read with lineage.
+- `get_backlinks` with `type` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): type validation and
+  source-pack alias discovery still use SQL reads. A SQL brain filters the referring pages by type.
+- `get_backlinks` with `group: "page"` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): grouped
+  referrer reads and their record metadata (`readRecordMetadata`) still use SQL reads. Omit `group` for link rows.
+- `add_link` with `valid_from` or `valid_until` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`):
+  manual relationship transitions still use SQL writes. Undated manual links and temporal link reads remain available.
 - An import whose embedding column names a model other than the one the store records refuses on a Rust brain
   (`engine_capability_missing`, `upsertChunks (option embeddingColumn)`) and writes nothing; a SQL brain writes that
   column and labels each chunk with that model.
