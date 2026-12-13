@@ -16,7 +16,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -146,4 +146,41 @@ describe('#6609 restore of a page whose recorded file is gone', () => {
     expect(check.message).toContain(`gbrain restore ${slug} --source-id stale --detach`);
     expect(check.fix).toMatchObject({ ask_user: true });
   }, 60_000);
+
+  // #8816: sync --full deletes a page only when Git history proves its file was committed and later left the checkout.
+  test('a recorded file that was never committed is reported as kept, not as a page the next full sync deletes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'restore-detach-'));
+    dirs.push(dir);
+    execSync('git init -q && git config user.email t@example.com && git config user.name t', { cwd: dir });
+    writeFileSync(join(dir, 'project-plan.md'), '---\ntitle: Project plan\n---\nA fixture.\n');
+    execSync('git add -A && git commit -qm seed', { cwd: dir });
+    await runSources(engine, ['add', 'never', '--path', dir, '--no-federated']);
+    await performSync(engine, { repoPath: dir, sourceId: 'never', noPull: true, noEmbed: true });
+    // Imported from the working tree, then moved away before anyone committed it.
+    writeFileSync(join(dir, 'status-report.md'), '---\ntitle: Status report\n---\nA fixture.\n');
+    await performSync(engine, { repoPath: dir, sourceId: 'never', noPull: true, noEmbed: true, full: true });
+    expect(await pageRow('never', 'status-report')).toMatchObject({ source_path: 'status-report.md', live: true });
+    renameSync(join(dir, 'status-report.md'), join(dir, 'status-report.aside'));
+
+    const only = async () => (await missingRecordedFilesEntry.run({ engine, sourceIds: ['never'] } as unknown as DoctorContext) as Check[])[0]!;
+    const check = await only();
+    expect(check.status).toBe('ok');
+    expect(check.details).toMatchObject({ count: 0, kept_never_committed: 1 });
+    expect(check.message).toContain('never:status-report (status-report.md)');
+    expect(check.message).toContain('gbrain sync --full keeps');
+
+    // What the check says is what the sync does.
+    await performSync(engine, { repoPath: dir, sourceId: 'never', noPull: true, noEmbed: true, full: true });
+    expect((await pageRow('never', 'status-report'))!.live).toBe(true);
+
+    // A committed file that left the checkout is still at risk, and counted on its own.
+    execSync('git mv project-plan.md project-plan.aside && git commit -qm aside', { cwd: dir });
+    const mixed = await only();
+    expect(mixed.status).toBe('warn');
+    expect(mixed.details).toMatchObject({ count: 1, kept_never_committed: 1 });
+    expect(mixed.message).toContain('never:project-plan (project-plan.md)');
+    // gbrain delete refuses a page whose file is gone (source_changed), so the database-only route goes through sync.
+    expect(mixed.message).toContain('gbrain sync --source never --full');
+    expect(mixed.message).not.toContain('gbrain delete');
+  }, 120_000);
 });

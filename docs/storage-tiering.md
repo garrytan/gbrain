@@ -236,7 +236,8 @@ Doctor `missing_recorded_files` warns about live pages whose recorded file is
 not among the files `gbrain sync --full` enumerates (for example a page
 restored the old way), so that sync would soft-delete them; it inspects at most
 50,000 pages per source and asks you which of the choices above each page
-gets. Managed sources are covered by `ghost_pages` instead.
+gets. A recorded file that was never committed to Git is different: sync keeps
+that page, and the check says so without warning. Managed sources are covered by `ghost_pages` instead.
 
 ## Validation
 
