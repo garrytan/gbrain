@@ -82,12 +82,12 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
       // Counted by another binary: recount once (pages behind this binary's versions are due whatever their updated_at) and save it.
       const types = linkableTypesFor(await loadSourcePack(engine, sourceId), policy);
       const due = lacksRawSql(engine as BrainEngine) ? await engine.countIndexDuePagesTyped!(sourceId, types, MENTION_EXTRACTOR_VERSION, ALIAS_DERIVATION_VERSION) : await countIndexDuePages(engine, sourceId, types);
-      if (lacksRawSql(engine as BrainEngine)) await engine.recountMentionIndexStatus!({ sourceId, pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint }).catch(() => undefined);
-      else await engine.executeRaw(
+      await (lacksRawSql(engine as BrainEngine) ? engine.recountMentionIndexStatus!({ sourceId, pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint })
+      : engine.executeRaw(
         `UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`,
-        [sourceId, due, `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, row.policy_fingerprint]).catch(() => undefined);
+        [sourceId, due, `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, row.policy_fingerprint])).catch(() => undefined);
       pending += due;
       if (due > 0 || rowDegraded) degradedSources.push(sourceId);
       continue;

@@ -1,10 +1,9 @@
 import type { MentionRaw } from './mention-pass.ts';
 export interface MentionStatusRow { source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }
 export interface MentionRecount { sourceId: string; pending: number; fingerprint: string; expectedFingerprint: string | null }
-const COUNTED_AT_MICROS = `to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 export async function readMentionIndexStatus(engine: MentionRaw, sourceIds: string[]): Promise<MentionStatusRow[]> {
   return await engine.executeRaw<{ source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
-    `SELECT source_id, state, pending, ${COUNTED_AT_MICROS} AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
+    `SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
 }
 export async function recountMentionIndexStatus(engine: MentionRaw, q: MentionRecount): Promise<void> {
   await engine.executeRaw(
@@ -36,10 +35,9 @@ export async function pruneAccessReadLogRows(engine: MentionRaw, days: number, m
 export async function insertAccessReadLogRows(engine: MentionRaw, rows: readonly ReadLogRow[]): Promise<void> { await engine.executeRaw(INSERT_SQL, [JSON.stringify(rows)]); }
 
 export async function countIndexDuePagesTyped(engine: MentionRaw, sourceId: string, types: string[], mentionVersion: number, aliasVersion: number): Promise<number> {
-  const DUE_PREDICATE = `(s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $2)`;
   const rows = await engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-      WHERE p.deleted_at IS NULL AND p.source_id = $1 AND (${DUE_PREDICATE}
+      WHERE p.deleted_at IS NULL AND p.source_id = $1 AND ((s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $2)
         OR (p.type = ANY($3::text[]) AND (s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM $4)))`,
     [sourceId, mentionVersion, types, aliasVersion]);
   return Number(rows[0]?.n ?? 0);

@@ -31,6 +31,7 @@ export type W1Domain = typeof W1_DOMAINS[number];
  * `cjk-search` domain (cases tagged `#cjk`), the FTS branch is `search`.
  */
 const OOS = {
+  retrievalState: 'out-of-scope:C1 retrieval-state (existing caller SQL, pinned by test/engine-parity/c1-carry-retrieval-state.test.ts)',
   lifecycle: 'out-of-scope:lifecycle (connection, pool, transaction, raw seams)',
   helper: 'out-of-scope:internal-helper (private; exercised through public callers)',
   search: 'out-of-scope:search (FTS/vector hot paths, dialect-specific, not a W1 domain)',
@@ -236,6 +237,13 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  'readMentionIndexStatus': OOS.retrievalState,
+  'recountMentionIndexStatus': OOS.retrievalState,
+  'countMentionDueSince': OOS.retrievalState,
+  'countIndexDuePagesTyped': OOS.retrievalState,
+  'insertAccessReadLogRows': OOS.retrievalState,
+  'pruneAccessReadLogRows': OOS.retrievalState,
+
   // part8-84
   '_part56c84Raw': OOS.part8_84,
   '_part56c84Sql': OOS.part8_84,
