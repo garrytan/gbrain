@@ -977,7 +977,7 @@ continueDerivationSweep	derivation_sweep_direct	yes	3	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	7	no	yes	yes	serves
 selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
@@ -1033,8 +1033,8 @@ expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	3	no	yes	yes	serves
-insertRemirrorEffects	remirror_effects_direct	yes	9	no	yes	yes	serves
-readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
+insertRemirrorEffects	remirror_effects_direct	yes	12	no	yes	yes	serves
+readRemirrorEffects	remirror_effects_direct	yes	7	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	9	no	yes	yes	serves
 readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
@@ -1043,14 +1043,14 @@ readLatestVersionId	version_purge_reads_direct	yes	6	no	yes	yes	serves
 stampVersionChangeReason	version_purge_reads_direct	yes	5	no	yes	yes	serves
 listPurgeVersionBodies	version_purge_reads_direct	yes	2	no	yes	yes	serves
 selectClaimableLaneHead	lane_claim_direct	yes	1	no	yes	yes	serves
-stampLaneHeadClaim	lane_claim_direct	yes	2	no	yes	yes	serves
+stampLaneHeadClaim	lane_claim_direct	yes	3	no	yes	yes	serves
 reclaimReleasedWrite	lane_claim_direct	yes	2	no	yes	yes	serves
 chargeTransientInterruption	lane_claim_direct	yes	2	no	yes	yes	serves
 readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	23	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	32	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	3	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	2	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1105,7 +1105,7 @@ listRequestsForSlugs	page_purge_journal_direct	yes	2	no	yes	yes	serves
 readJournalCeiling	page_purge_journal_direct	yes	1	no	yes	yes	serves
 sweepJournalChunk	page_purge_journal_direct	yes	1	no	yes	yes	serves
 readEffectBytes	page_purge_journal_direct	yes	1	no	yes	yes	serves
-redactWriteRequestRow	page_purge_journal_direct	yes	1	no	yes	yes	serves
+redactWriteRequestRow	page_purge_journal_direct	yes	2	no	yes	yes	serves
 releaseTerminalBytes	page_purge_journal_direct	yes	1	no	yes	yes	serves
 listStagingPartEdges	purge_plan_reads_direct	yes	1	no	yes	yes	refuses:facts
 listStagingsHoldingClaim	purge_plan_reads_direct	yes	2	no	yes	yes	serves
@@ -1115,9 +1115,9 @@ listPurgeMatchCandidates	purge_plan_reads_direct	yes	1	no	yes	yes	serves
 listRequestsCarryingClaim	purge_plan_reads_direct	yes	2	no	yes	yes	serves
 writerReleaseStore	writer_release_direct	yes	11	no	yes	yes	serves
 groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
-listWriteRequestsByRequestIds	journal_group_direct	yes	4	no	yes	yes	serves
+listWriteRequestsByRequestIds	journal_group_direct	yes	8	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
-cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
+cancelWriteRow	journal_group_direct	yes	2	no	yes	yes	serves
 persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
@@ -1299,7 +1299,7 @@ shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 lockPersistenceCounters	persistence_journal	yes	14	no	yes	yes	refuses:persistence_journal
-insertWriteRequest	persistence_journal	yes	14	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	15	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	13	no	yes	yes	refuses:persistence_journal
 lockWriteRequest	persistence_journal	yes	3	no	yes	yes	refuses:persistence_journal
@@ -1402,7 +1402,7 @@ listLinkPageMetadataForSlugs	cli_reads_import	yes	1	no	yes	yes	serves
 hasGuestSource	cli_reads_import	yes	2	no	yes	yes	serves
 connect	lifecycle	yes	3	yes	yes	yes	serves
 disconnect	lifecycle	yes	3	yes	yes	yes	serves
-reconnect	lifecycle	yes	3	no	yes	yes	serves
+reconnect	lifecycle	yes	14	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
 transaction	lifecycle	yes	110	no	yes	yes	serves
@@ -1927,7 +1927,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	3	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	4	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves
