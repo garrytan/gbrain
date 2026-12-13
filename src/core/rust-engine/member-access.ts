@@ -708,7 +708,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // C1 carry writes: purge tombstones, timeline row removal, the import seal and the persistence journal's claim,
   // completion, counters, effects and publication store, which reach Store::write.
   'removeTimelineRows', 'sealImportedPage', 'insertFactPurge', 'insertTakePurge', 'lockPersistenceCounters',
-  'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'completeEffectRow',
+  'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'completeEffectRow',
   'publicationJournalStore',
   // C1 carry members that change the engine's own transaction settings.
   'declarePersistence', 'setWriteContext',

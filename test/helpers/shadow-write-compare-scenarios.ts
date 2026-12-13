@@ -38,6 +38,7 @@ import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/pe
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
 import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.ts';
+import { releaseUnpublishedClaim } from '../../src/core/engine-sql/persistence-claims.ts';
 import { captureReader } from '../../src/shadow/pg-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
@@ -1966,9 +1967,15 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(await record(dialect, (exec) => lockEffectGuard(exec, '00000000-0000-4000-8000-000000000000'))).toEqual([guardBrain!, guardWorktree!]);
         expect(await record(dialect, (exec) => lockEffectClaimRow(exec, 1))).toEqual([claimRow!]);
       }
+      // A claim's release before publication writes persistence_requests only, charged or not.
+      const [release] = JOURNAL_MEMBER_STATEMENTS.get('releaseUnpublishedClaim')!;
+      for (const dialect of ['postgres', 'pglite'] as const) for (const charge of [true, false]) {
+        expect(await record(dialect, (exec) => releaseUnpublishedClaim(exec, { id: '00000000-0000-4000-8000-000000000000', token: '00000000-0000-4000-8000-000000000001', reason: 'preparation_deadline', charge }))).toEqual([release!]);
+      }
+      expect(sqlWrites(release!).map((w) => (w as { relation?: string }).relation)).toEqual(['persistence_requests']);
       for (const name of ['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']) expect(JOURNAL_MEMBER_STATEMENTS.get(name)!.flatMap((sql) => sqlWrites(sql))).toEqual([]); // they write nothing
       expect(sqlWrites(completeEffect!).map((w) => (w as { relation?: string }).relation)).toEqual(['persistence_effects']);
-      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
+      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'releaseUnpublishedClaim', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
     }, 30_000);
 
     test('insertPublicationEffects is bookkeeping only while its statement writes persistence_effects and nothing else: a statement that writes another table is an ordinary write', () => {

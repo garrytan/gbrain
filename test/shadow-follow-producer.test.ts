@@ -242,7 +242,7 @@ describe('raw SQL and unmapped writes', () => {
 
 describe('persistence-journal bookkeeping', () => {
   // The exemption is an explicit list. Changing it is a decision: this literal is the only other place it is written.
-  const LISTED = ['declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects', 'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow'];
+  const LISTED = ['declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects', 'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow', 'releaseUnpublishedClaim'];
   const call = async (name: string) => {
     const fake = { kind: 'pglite', [name]: async () => 'done', registerBeforeDisconnect() {} };
     const h = followHarness(fake as never);
@@ -278,6 +278,7 @@ describe('persistence-journal bookkeeping', () => {
     expect(relations(await call('completeWriteRow'))).toEqual(['config', 'persistence_counters', 'persistence_requests']);
     expect(relations(await call('insertPublicationEffects'))).toEqual(['persistence_effects']);
     expect(relations(await call('completeEffectRow'))).toEqual(['persistence_effects']);
+    expect(relations(await call('releaseUnpublishedClaim'))).toEqual(['persistence_requests']);
   });
 
   test('a listed member whose statements write a page, link, chunk, alias or tag table makes that relation dirty; one the parser cannot read is invalid', () => {

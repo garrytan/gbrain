@@ -642,12 +642,9 @@ describe('engine parity: the preparation-attempt floor on a brain without manage
     return answers;
   });
 
-  // A real consumer whose preparer never settles. PGLite and Postgres run it through: the overrun floors the counter and the
-  // next consumer's claim ends the request preparation_stalled, with equal receipts. The Rust arm is a gap pin, outside the
-  // strict tally: "Rust consumer tick refuses at the preparation-deadline release (C1 blocker)". Its tick claims and
-  // prepares, and the overrun floors the counter at the limit, but releasing the overrun claim (releaseUnpublishedClaim)
-  // refuses, so the request stays running and no next claim can end it. Its idle probe is served (probeIdleWork). A second
-  // refusing site, a changed refusal or a served site fails it, and the pin is then replaced by the Rust arm of the full case.
+  // A real consumer whose preparer never settles. Every arm runs it through: the overrun floors the counter, the
+  // preparation-deadline release (releaseUnpublishedClaim) returns the claim, and the next consumer's claim ends the request
+  // preparation_stalled, with equal receipts. A typed refusal on any arm fails it.
   test('a preparation that outlives the ceiling is floored, and the next claim ends it preparation_stalled', async () => {
     const ran: ParityBackend[] = [];
     const receipts: Array<{ backend: ParityBackend; receipt: unknown }> = [];
@@ -670,25 +667,11 @@ describe('engine parity: the preparation-attempt floor on a brain without manage
       const attempts = async () => Number((await engine.readWriteRequestById(id))?.preparation_attempts ?? 0);
       try {
         consumer.start();
-        if (arm.backend === 'rust') await Bun.sleep(1_500);
-        else await waitFor(async () => refusals.length > 0 || await attempts() === 3, { timeoutMs: 5_000, label: 'the overrun floors the counter at the limit' });
+        await waitFor(async () => refusals.length > 0 || await attempts() === 3, { timeoutMs: 5_000, label: 'the overrun floors the counter at the limit' });
       } finally {
         await consumer.stop();
       }
       ran.push(arm.backend);
-      if (arm.backend === 'rust') {
-        const row = (await engine.readWriteRequestById(id))!;
-        const sites = [...new Map(refusals.map(r => [JSON.stringify(r), r])).values()]
-          .sort((a, b) => String(a.phase).localeCompare(String(b.phase)));
-        expect({ state: row.state, attempts: Number(row.preparation_attempts ?? 0), sites, others: others.map(String) }).toEqual({
-          state: 'running', attempts: 3, others: [],
-          sites: [
-            { phase: null, code: 'engine_capability_missing',
-              message: "This brain's engine does not support releaseUnpublishedClaim yet (it needs the persistence_journal capability), so nothing ran." },
-          ],
-        });
-        continue;
-      }
       expect({ backend: arm.backend, refusals, others: others.map(String), attempts: await attempts() })
         .toEqual({ backend: arm.backend, refusals: [], others: [], attempts: 3 });
       const fresh = new PersistenceConsumer(engine, config, async () => { throw new Error('a floored request is not prepared again'); },

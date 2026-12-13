@@ -84,6 +84,7 @@ export const EXPECTED_RELATIONS: Readonly<Record<string, readonly string[]>> = {
   setEffectTransactionLimits: [],
   lockEffectGuard: [],
   lockEffectClaimRow: [],
+  releaseUnpublishedClaim: ['persistence_requests'],
 };
 
 /** Every case of `member` ran: what its calls sent is nothing but the census, and writes nothing the follower would not publish. */
@@ -115,6 +116,8 @@ export interface JournalSeed {
   admit(tag: string): Promise<{ id: string; keys: string[] }>;
   /** A request with a running effect of each kind: effect ids by kind, and the claim token every one carries. */
   runningEffects(tag: string): Promise<{ ids: Record<string, string>; token: string; requestId: string }>;
+  /** A request running under a claim: its id and the claim token. */
+  claimed(tag: string): Promise<{ id: string; token: string }>;
 }
 
 export async function seedJournal(engine: BrainEngine): Promise<JournalSeed> {
@@ -145,6 +148,12 @@ export async function seedJournal(engine: BrainEngine): Promise<JournalSeed> {
       const rows = await engine.executeRaw<{ id: string; kind: string }>('SELECT id::text AS id, kind FROM persistence_effects WHERE request_id = $1::uuid', [id]);
       return { ids: Object.fromEntries(rows.map((r) => [r.kind, r.id])), token, requestId: id };
     },
+    async claimed(tag) {
+      const { id } = await admit(tag);
+      const token = randomUUID();
+      if (!await engine.stampWriteClaim(id, token, 60_000, JSON.stringify({ phase: 'preparing' }))) throw new Error(`claim of ${tag} was not stamped`);
+      return { id, token };
+    },
   };
 }
 
@@ -163,6 +172,8 @@ export async function delegateCases(seed: JournalSeed, where: string): Promise<D
   const big = await seed.admit(`bk-complete-big-${where}`);
   const publication = await seed.admit(`bk-publication-${where}`);
   const effects = await seed.runningEffects(`bk-effects-${where}`);
+  const released = await seed.claimed(`bk-release-charged-${where}`);
+  const contended = await seed.claimed(`bk-release-uncharged-${where}`);
   return [
     { member: 'declarePersistence', variant: 'protocol only', run: (e) => e.declarePersistence() },
     { member: 'declarePersistence', variant: 'durable', run: (e) => e.declarePersistence({ durable: { lockTimeout: '1s', statementTimeout: '1s' } }) },
@@ -188,6 +199,10 @@ export async function delegateCases(seed: JournalSeed, where: string): Promise<D
     { member: 'lockEffectGuard', variant: 'an effect bound to a worktree', run: (e) => e.lockEffectGuard(randomUUID()) },
     { member: 'lockEffectClaimRow', variant: 'a known effect', run: (e) => e.lockEffectClaimRow(effects.ids.embedding!) },
     { member: 'lockEffectClaimRow', variant: 'an unknown effect', run: (e) => e.lockEffectClaimRow(999_999_999) },
+    { member: 'releaseUnpublishedClaim', variant: 'the claim token, charged', run: (e) => e.releaseUnpublishedClaim({ id: released.id, token: released.token, reason: 'preparation_deadline', charge: true }) },
+    { member: 'releaseUnpublishedClaim', variant: 'the claim token, uncharged', run: (e) => e.releaseUnpublishedClaim({ id: contended.id, token: contended.token, reason: 'database_contention', charge: false }) },
+    { member: 'releaseUnpublishedClaim', variant: 'a wrong token (nothing changes)', run: (e) => e.releaseUnpublishedClaim({ id: released.id, token: randomUUID(), reason: 'claim_lost', charge: false }) },
+    { member: 'releaseUnpublishedClaim', variant: 'no token (nothing changes)', run: (e) => e.releaseUnpublishedClaim({ id: contended.id, token: null, reason: 'claim_lost', charge: true }) },
   ];
 }
 

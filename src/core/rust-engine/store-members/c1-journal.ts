@@ -1,6 +1,6 @@
 /**
  * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request (the
- * journal's limit config rows and its counter rows) and a `put_pages` batch reads (its child requests). Each native store member is in gbrain-store; these adapters
+ * journal's limit config rows and its counter rows), a `put_pages` batch reads (its child requests), and the release of a claim that never began to publish. Each native store member is in gbrain-store; these adapters
  * expose them.
  *
  * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
@@ -49,4 +49,20 @@ export const readWriteRequestsByRequestIds: Member<'readWriteRequestsByRequestId
   const rows = await storeCall({ member: 'readWriteRequestsByRequestIds' },
     () => brain.readWriteRequestsByRequestIds({ kind: principalKind, id: principalId }, ids)) as unknown[];
   return rows.map(row => requestRow<WriteRequest>(row)!);
+};
+
+/**
+ * Returns a claim that never began to publish (RELEASE_CLAIM_SQL): request `id`, still running under `token` with no
+ * recovery record, goes back to queued with no token or lease and `reason` as its blocked reason. `charge` counts one
+ * preparation attempt and keeps the claim phase; without it the phase is cleared. Answers nothing, as the statement
+ * does, whether or not a row changed. A NUL byte refuses first (22021), then an id and then a token that `::uuid`
+ * rejects (22P02), in bind order, so a bad id refuses even with no token. `direct` changes nothing: the store runs one
+ * write at a time.
+ */
+export const releaseUnpublishedClaim: Member<'releaseUnpublishedClaim'> = async (brain, release) => {
+  refuseNulText(release.id, release.reason, ...(release.token === null ? [] : [release.token]));
+  const id = uuidText(release.id);
+  const token = release.token === null ? null : uuidText(release.token);
+  await storeCall({ member: 'releaseUnpublishedClaim' },
+    () => brain.releaseUnpublishedClaim({ id, token, reason: release.reason, charge: release.charge }));
 };
