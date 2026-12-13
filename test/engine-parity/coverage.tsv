@@ -842,8 +842,8 @@ replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	91	no	yes	yes	serves
-setConfig	config	yes	211	no	yes	yes	serves
+getConfig	config	yes	92	no	yes	yes	serves
+setConfig	config	yes	212	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
