@@ -783,3 +783,196 @@ describe('GST-6693 Surface C2 — people/synthesize, claude-cli alias, and runTi
     expect(directRes.ok).toBe(true);
   });
 });
+
+describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unreadable/corrupt source', () => {
+  test('refuses before dispatch when configured pricing source cannot be read/parsed (preventing higher-override fallthrough to canonical or local $0), while preserving absent-config, valid overrides, local $0, and --yes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gst6693-a1-ov-'));
+    try {
+      const batchPath = join(dir, 'batch.jsonl');
+      writeFileSync(batchPath, JSON.stringify({ question_id: 'q1', question: 'What tea?', hypothesis: 'Mint tea.', answer: 'Mint' }) + '\n');
+      const missingCfgPath = join(dir, 'nonexistent-config.json');
+      const corruptCfgPath = join(dir, 'corrupt-config.json');
+      writeFileSync(corruptCfgPath, '{not-valid-json');
+      const validNonBrainCfgPath = join(dir, 'skills-only-config.json');
+      writeFileSync(validNonBrainCfgPath, JSON.stringify({ skills: { enabled: true } }));
+
+      const runWithLoader = async (
+        name: string,
+        slots: [string, string, string],
+        maxUsd: string,
+        loader: () => Promise<any>,
+        extraFlags: string[] = [],
+      ) => {
+        setFakeFetch([
+          openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+          openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+          openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+        ], (url) => url.includes('/anthropic/')
+          ? anthropicOk(VALID_CM_JSON, 100, 50)
+          : openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'));
+        const origErr = process.stderr.write.bind(process.stderr);
+        let stderr = '';
+        (process.stderr as any).write = (chunk: any) => { stderr += String(chunk); return true; };
+        try {
+          const exit = await cmCmdMod.runEvalCrossModal([
+            '--batch', batchPath, '--output', join(dir, name + '.json'),
+            '--limit', '1', '--cycles', '1', '--max-tokens', '1000', '--max-usd', maxUsd,
+            '--dimensions', 'CORRECTNESS,DIRECTNESS',
+            '--slot-a-model', slots[0], '--slot-b-model', slots[1], '--slot-c-model', slots[2],
+            ...extraFlags,
+          ], { useConfiguredGateway: true, pricingOverridesLoader: loader });
+          return { exit, dispatches: fetchLog.length, stderr };
+        } finally {
+          (process.stderr as any).write = origErr;
+        }
+      };
+
+      const localSlots: [string, string, string] = ['ollama:llama3', 'llama-server:local-7b', 'ollama:llama3'];
+      const haikuSlots: [string, string, string] = ['anthropic:claude-haiku-5-5', 'anthropic:claude-haiku-5-5', 'anthropic:claude-haiku-5-5'];
+
+      // 1. RED CASE: Higher override on local ollama ($2/$6) falls through to $0 when brain DB is locked/unreadable
+      const lockedLocal = await runWithLoader('locked-local', localSlots, '0', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw new Error('PGLite database locked by live serve');
+        }, missingCfgPath),
+      );
+      expect(lockedLocal.exit).toBe(1);
+      expect(lockedLocal.dispatches).toBe(0);
+      expect(lockedLocal.stderr).toContain('pricing.overrides');
+
+      // 2. RED CASE: Higher override on canonical Haiku ($500/$500) falls through to cheap canonical rate on DB query throw, corrupt JSON, or malformed entry
+      const dbReadFail = await runWithLoader('db-read-fail', haikuSlots, '0.01', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { throw new Error('connection terminated unexpectedly'); },
+          async disconnect() {},
+        }), missingCfgPath),
+      );
+      expect(dbReadFail.exit).toBe(1);
+      expect(dbReadFail.dispatches).toBe(0);
+      expect(dbReadFail.stderr).toContain('pricing.overrides');
+
+      const corruptJson = await runWithLoader('corrupt-json', haikuSlots, '0.01', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return '{corrupt-json'; },
+          async disconnect() {},
+        }), missingCfgPath),
+      );
+      expect(corruptJson.exit).toBe(1);
+      expect(corruptJson.dispatches).toBe(0);
+
+      const badEntry = await runWithLoader('bad-entry', haikuSlots, '0.01', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return JSON.stringify({ 'anthropic:claude-haiku-5-5': { input: '500', output: 500 } }); },
+          async disconnect() {},
+        }), missingCfgPath),
+      );
+      expect(badEntry.exit).toBe(1);
+      expect(badEntry.dispatches).toBe(0);
+
+      // 3. RED CASE: Corrupt brain config.json masked as no_brain must refuse under active cap
+      const corruptCfg = await runWithLoader('corrupt-cfg', localSlots, '0', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
+        }, corruptCfgPath),
+      );
+      expect(corruptCfg.exit).toBe(1);
+      expect(corruptCfg.dispatches).toBe(0);
+
+      // 4. CONTROLS: confirmed absence (no_brain with missing or skills-only config, requires_local_engine thin client, null/empty/{} DB key) preserves local $0 & canonical pricing
+      for (const [label, loader] of [
+        ['no-brain-missing', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
+        }, missingCfgPath)],
+        ['no-brain-skills-only', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
+        }, validNonBrainCfgPath)],
+        ['thin-client', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('thin client'), { name: 'OperationError', code: 'requires_local_engine' });
+        }, missingCfgPath)],
+        ['db-null', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return null; }, async disconnect() {},
+        }), missingCfgPath)],
+        ['db-empty-obj', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return '{}'; }, async disconnect() {},
+        }), missingCfgPath)],
+      ] as const) {
+        const res = await runWithLoader(label, localSlots, '0', loader);
+        expect(res.exit, label).toBe(0);
+        expect(res.dispatches, label).toBe(3);
+      }
+
+      // 5. Valid higher override ($2/$6 on ollama:llama3, $500/$500 on Haiku) blocks before dispatch under cap
+      const highLocal = await runWithLoader('high-local', localSlots, '0', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return JSON.stringify({ 'ollama:llama3': { input: 2, output: 6, source: 'https://example.invalid' } }); },
+          async disconnect() {},
+        }), missingCfgPath),
+      );
+      expect(highLocal.exit).toBe(1);
+      expect(highLocal.dispatches).toBe(0);
+      expect(highLocal.stderr).toContain('exceeds --max-usd');
+
+      const highHaiku = await runWithLoader('high-haiku', haikuSlots, '0.01', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
+          async getConfig() { return JSON.stringify({ 'anthropic:claude-haiku-5-5': { input: 500, output: 500 } }); },
+          async disconnect() {},
+        }), missingCfgPath),
+      );
+      expect(highHaiku.exit).toBe(1);
+      expect(highHaiku.dispatches).toBe(0);
+      expect(highHaiku.stderr).toContain('exceeds --max-usd');
+
+      // 6. Explicit --yes consent with unreadable DB still proceeds with a warning (preserves documented --yes semantics)
+      const yesUnreadable = await runWithLoader('yes-unreadable', localSlots, '0', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw new Error('PGLite database locked by live serve');
+        }, missingCfgPath),
+        ['--yes'],
+      );
+      expect(yesUnreadable.exit).toBe(0);
+      expect(yesUnreadable.dispatches).toBe(3);
+      expect(yesUnreadable.stderr).toContain('pricing.overrides');
+
+      // 7. Keyless no-brain + unpriced paid model STILL refuses no_pricing (unknown stays unknown)
+      const noBrainUnpriced = await runWithLoader('no-brain-unpriced', ['openai:gpt-unpriced-2099', 'ollama:llama3', 'ollama:llama3'], '10', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
+        }, missingCfgPath),
+      );
+      expect(noBrainUnpriced.exit).toBe(1);
+      expect(noBrainUnpriced.dispatches).toBe(0);
+      expect(noBrainUnpriced.stderr).toContain('no pricing');
+
+      // 8. Uncapped single-task mode with unreadable DB warns and proceeds (preserves uncapped semantics)
+      const draftFile = join(dir, 'draft.md');
+      writeFileSync(draftFile, '# Synthetic draft\nConcise answer about mint tea.\n');
+      setFakeFetch([
+        openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+        openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+        openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
+      ]);
+      const origErr2 = process.stderr.write.bind(process.stderr);
+      let singleStderr = '';
+      (process.stderr as any).write = (chunk: any) => { singleStderr += String(chunk); return true; };
+      let singleExit: number;
+      try {
+        singleExit = await cmCmdMod.runEvalCrossModal([
+          '--task', 'Evaluate tea draft', '--output', draftFile,
+          '--cycles', '1', '--max-tokens', '1000', '--receipt-dir', dir,
+          '--dimensions', 'CORRECTNESS,DIRECTNESS',
+          '--slot-a-model', 'ollama:llama3', '--slot-b-model', 'ollama:llama3', '--slot-c-model', 'ollama:llama3',
+        ], {
+          useConfiguredGateway: true,
+          pricingOverridesLoader: () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+            throw new Error('PGLite database locked by live serve');
+          }, missingCfgPath),
+        });
+      } finally {
+        (process.stderr as any).write = origErr2;
+      }
+      expect(singleExit).toBe(0);
+      expect(fetchLog.length).toBe(3);
+      expect(singleStderr).toContain('pricing.overrides');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

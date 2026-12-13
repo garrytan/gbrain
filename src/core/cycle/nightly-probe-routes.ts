@@ -21,9 +21,11 @@
  * report shows what the probe takes.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
 import type { ConfigReader } from '../config-snapshot.ts';
-import { loadPricingOverrides } from '../budget/budget-tracker.ts';
-import type { PricingOverrides } from '../budget/reservation-cost.ts';
+import { configPath } from '../config.ts';
+import { parsePricingOverrides } from '../budget/budget-tracker.ts';
+import { isAllowedPricingOverrideKey, type PricingOverrides } from '../budget/reservation-cost.ts';
 import {
   TIER_DEFAULTS,
   resolveAlias,
@@ -107,14 +109,93 @@ export async function readCrossModalSlotConfigFrom(
   }
 }
 
-export async function readCrossModalPricingOverrides(engine: ConfigReader): Promise<PricingOverrides | undefined> {
-  return await loadPricingOverrides({ getConfig: async (key) => (await engine.getConfig(key)) ?? null });
+export type CrossModalPricingOverridesResult =
+  | { status: 'loaded'; overrides: PricingOverrides }
+  | { status: 'absent' }
+  | { status: 'unreadable'; reason: string };
+
+function isFiniteNonNegRate(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0;
+}
+
+function summarizePricingReadError(err: unknown): string {
+  const msg = (err instanceof Error ? err.message : String(err)).replace(/:\/\/[^/\s@]+@/g, '://***@');
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 180) || 'unknown read error';
+}
+
+function isConfigFileUnreadable(cfgPath: string): boolean {
+  if (!existsSync(cfgPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8'));
+    return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed);
+  } catch {
+    return true;
+  }
+}
+
+export function parseCrossModalPricingOverridesStrict(raw: string | null | undefined): CrossModalPricingOverridesResult {
+  if (raw == null || raw.trim() === '') return { status: 'absent' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: 'unreadable', reason: 'pricing.overrides is not valid JSON' };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { status: 'unreadable', reason: 'pricing.overrides is not a JSON object' };
+  }
+  const entries = Object.entries(parsed as Record<string, unknown>);
+  if (entries.length === 0) return { status: 'absent' };
+  for (const [k, v] of entries) {
+    const key = k.trim().toLowerCase();
+    if (!isAllowedPricingOverrideKey(key)) {
+      return { status: 'unreadable', reason: 'pricing.overrides contains a disallowed or invalid model key' };
+    }
+    if (isFiniteNonNegRate(v)) continue;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      return { status: 'unreadable', reason: 'pricing.overrides contains a malformed rate entry' };
+    }
+    const obj = v as { input?: unknown; output?: unknown; pricePerMTok?: unknown; cache_read?: unknown; cache_write?: unknown };
+    const input = obj.input ?? obj.pricePerMTok;
+    const valid = isFiniteNonNegRate(input)
+      && (obj.output === undefined || isFiniteNonNegRate(obj.output))
+      && (obj.cache_read === undefined || isFiniteNonNegRate(obj.cache_read))
+      && (obj.cache_write === undefined || isFiniteNonNegRate(obj.cache_write));
+    if (!valid) {
+      return { status: 'unreadable', reason: 'pricing.overrides contains a non-numeric or negative rate entry' };
+    }
+  }
+  const overrides = parsePricingOverrides(parsed);
+  return overrides ? { status: 'loaded', overrides } : { status: 'unreadable', reason: 'pricing.overrides could not be parsed' };
+}
+
+export async function readCrossModalPricingOverrides(engine: ConfigReader): Promise<CrossModalPricingOverridesResult> {
+  try {
+    return parseCrossModalPricingOverridesStrict(await engine.getConfig('pricing.overrides'));
+  } catch (err) {
+    return { status: 'unreadable', reason: summarizePricingReadError(err) };
+  }
 }
 
 export async function readCrossModalPricingOverridesFrom(
   connect: () => Promise<ConfigReader & { disconnect(): Promise<void> }>,
-): Promise<PricingOverrides | undefined> {
-  const engine = await connect();
+  cfgPath: string = configPath(),
+): Promise<CrossModalPricingOverridesResult> {
+  let engine: ConfigReader & { disconnect(): Promise<void> };
+  try {
+    engine = await connect();
+  } catch (err) {
+    const code = err && typeof err === 'object'
+      ? ((err as { canonicalCode?: unknown; code?: unknown }).canonicalCode ?? (err as { code?: unknown }).code)
+      : undefined;
+    if (code === 'requires_local_engine') return { status: 'absent' };
+    if (code === 'no_brain') {
+      return isConfigFileUnreadable(cfgPath)
+        ? { status: 'unreadable', reason: 'brain config file could not be read or parsed' }
+        : { status: 'absent' };
+    }
+    return { status: 'unreadable', reason: summarizePricingReadError(err) };
+  }
   try {
     return await readCrossModalPricingOverrides(engine);
   } finally {

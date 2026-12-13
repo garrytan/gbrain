@@ -44,6 +44,7 @@ import {
   unpricedCrossModalCapMessage,
 } from '../core/cross-modal-eval/runner.ts';
 import { priceFor, type PricingOverrides } from '../core/budget/reservation-cost.ts';
+import type { CrossModalPricingOverridesResult } from '../core/cycle/nightly-probe-routes.ts';
 import type {
   ProgressEvent,
   RunEvalOpts,
@@ -458,7 +459,7 @@ async function resolveAvailableDefaultSlots(
 export interface RunCrossModalOpts {
   runEval?: typeof runEval;
   pricingOverrides?: PricingOverrides;
-  pricingOverridesLoader?: () => Promise<PricingOverrides | undefined>;
+  pricingOverridesLoader?: () => Promise<PricingOverrides | CrossModalPricingOverridesResult | undefined>;
   /**
    * #5872: the caller already configured the gateway from its brain (the
    * nightly probe inside the autopilot daemon). Skip configureGatewayForCli(),
@@ -490,9 +491,43 @@ export function resolveSlotModels(flags: SlotFlags, pins: SlotPins): SlotConfig[
 }
 
 /** The pins to consult: none when every slot is flagged, and a throwing reader counts as no pins. */
-async function resolvePricingOverrides(opts: RunCrossModalOpts): Promise<PricingOverrides | undefined> {
-  if (opts.pricingOverrides !== undefined || !opts.pricingOverridesLoader) return opts.pricingOverrides;
-  try { return await opts.pricingOverridesLoader(); } catch { return undefined; }
+function isOverridesResult(value: unknown): value is CrossModalPricingOverridesResult {
+  if (!value || typeof value !== 'object' || !('status' in value)) return false;
+  const s = (value as { status?: unknown }).status;
+  return s === 'loaded' || s === 'absent' || s === 'unreadable';
+}
+
+async function resolvePricingOverrides(opts: RunCrossModalOpts): Promise<CrossModalPricingOverridesResult> {
+  if (opts.pricingOverrides !== undefined) return { status: 'loaded', overrides: opts.pricingOverrides };
+  if (!opts.pricingOverridesLoader) return { status: 'absent' };
+  try {
+    const res = await opts.pricingOverridesLoader();
+    if (res === undefined) return { status: 'absent' };
+    return isOverridesResult(res) ? res : { status: 'loaded', overrides: res };
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).replace(/:\/\/[^/\s@]+@/g, '://***@');
+    return { status: 'unreadable', reason: msg.replace(/\s+/g, ' ').trim().slice(0, 180) || 'unknown read error' };
+  }
+}
+
+async function resolveBatchPricingOverrides(
+  opts: RunCrossModalOpts,
+  maxUsd: number,
+  yes: boolean,
+): Promise<{ ok: true; overrides: PricingOverrides | undefined } | { ok: false }> {
+  const res = await resolvePricingOverrides(opts);
+  if (res.status !== 'unreadable') return { ok: true, overrides: res.status === 'loaded' ? res.overrides : undefined };
+  if (!yes) {
+    process.stderr.write(
+      `Error: cannot verify saved pricing.overrides (${res.reason}), so the $${maxUsd.toFixed(2)} cost cap ` +
+      `can't be safely enforced without risking undercounting a higher configured rate. ` +
+      `Unlock or repair the brain database and inspect overrides with: gbrain pricing list ` +
+      `(or gbrain config get pricing.overrides) — then retry, or pass --yes to bypass cap enforcement.\n`,
+    );
+    return { ok: false };
+  }
+  process.stderr.write(`[eval cross-modal batch] warning: could not read pricing.overrides (${res.reason}); cost estimate may be incomplete.\n`);
+  return { ok: true, overrides: undefined };
 }
 
 async function readSlotPins(flags: SlotFlags, read: RunCrossModalOpts['slotConfig']): Promise<SlotPins> {
@@ -580,7 +615,11 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
 
   // Cost estimate (T11=B).
   const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(parsed.task, dimensions, outputContent));
-  const pricingOverrides = await resolvePricingOverrides(opts);
+  const overridesRes = await resolvePricingOverrides(opts);
+  if (overridesRes.status === 'unreadable') {
+    process.stderr.write(`[eval cross-modal] warning: could not read pricing.overrides (${overridesRes.reason}); cost estimate may be incomplete.\n`);
+  }
+  const pricingOverrides = overridesRes.status === 'loaded' ? overridesRes.overrides : undefined;
   const cost = estimateCost(slots, cycles, maxTokens, inputTokens, pricingOverrides);
   process.stderr.write(
     `[eval cross-modal] estimated cost: ~$${cost.perCycleUSD.toFixed(2)}/cycle, ` +
@@ -1022,7 +1061,9 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     });
   }
 
-  const pricingOverrides = await resolvePricingOverrides(opts);
+  const batchOverrides = await resolveBatchPricingOverrides(opts, maxUsd, parsed.yes);
+  if (!batchOverrides.ok) return 1;
+  const pricingOverrides = batchOverrides.overrides;
   if (!parsed.yes) {
     const missing = slots.find(slot => priceFor(slot.model, 'chat', pricingOverrides) === null);
     if (missing) {
