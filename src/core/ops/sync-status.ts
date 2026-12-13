@@ -9,6 +9,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { ownerMemberId } from '../access/owner.ts';
 
 /** `gbrain sync --source <id>` on the CLI, `source_id: "<id>"` over MCP. */
 function sourceRef(ctx: OperationContext, id: string): string {
@@ -45,8 +46,10 @@ const sync_brain: Operation = {
   scope: 'admin',
   localOnly: true,
   handler: async (ctx, p) => {
-    // A member's key is told there is no such tool: a local --as preview, and any transport but the local stdio pipe (the dispatcher refuses those first).
-    if (ctx.transport !== 'stdio' && appliesHiddenCitationPolicy(ctx)) throw await unknownToTheMember('sync_brain');
+    // A member's key is told there is no such tool: a local --as preview, any transport but the local stdio pipe (the
+    // dispatcher refuses those first), and a stdio server started for a member that is not the owner (fail closed).
+    if (ctx.transport === 'stdio' ? ctx.stdioMember !== undefined && ctx.stdioMember !== await ownerMemberId(ctx.engine)
+      : appliesHiddenCitationPolicy(ctx)) throw await unknownToTheMember('sync_brain');
     const { performSync } = await import('../../commands/sync.ts');
     // #3765 routing precedence: explicit source_id param > repo-derived source
     // (dotfile / registered local_path anchored at the REPO dir, #3765) >
