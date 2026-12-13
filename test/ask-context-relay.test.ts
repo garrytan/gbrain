@@ -19,6 +19,7 @@ import {
   reduceAnswerMessages,
   serializeWireEnvelope,
   sha256Hex,
+  validateLookupRequest,
   verifyExcerptEntry,
 } from '../packages/ask-context-relay/index.mjs';
 import type {
@@ -4867,6 +4868,945 @@ describe('ask-context-relay offline verification suite', () => {
       expect(await pFirst).toEqual({ status: 'pending' });
       expect(sendCalls).toBe(1);
       releaseAck.resolve({ ok: true, id: 'late-ack-p7-4' });
+    });
+
+    test('P8 #1 reference model & generated matrix: expired conflict evidence cannot resurrect across intervening polls, eviction, renewal, or cold replay', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // Small independent reference oracle for a single correlation key's responder lifecycle.
+      // Rules (derived solely from protocol invariants, sharing zero implementation with responder.mjs):
+      //  1. While any observed ask in the active epoch is unexpired (now < epochMaxExpires), all seen digests & conflicts persist even if replies scroll out.
+      //  2. Once now >= epochMaxExpires, the epoch is expired: intervening polls that still see old replies in history MUST NOT resurrect or extend expiry to Infinity.
+      //  3. Once expired AND old replies have scrolled out of history, a fresh grant starts a clean epoch and answers normally (whether or not empty polls ran).
+      //  4. An orphan conflict reply seen with no live ask and no live epoch never creates an unbounded conflict record once it scrolls out.
+      //  5. Grant renewal (same digest before expiry) extends epochMaxExpires cleanly without inducing conflict.
+      interface RefEpoch {
+        digest: string | null;
+        conflicted: boolean;
+        maxExpires: number;
+      }
+      class ResponderKeyReferenceModel {
+        private epoch: RefEpoch | null = null;
+
+        stepPoll(
+          now: number,
+          visibleMessages: readonly RelayHistoryMessage[],
+          keyWireId: string,
+        ): { expectConflict: boolean; expectAnswer: boolean; expectStatus: 'answered' | 'conflict' | null } {
+          let histConflict = false;
+          const histAnswerDigests = new Set<string>();
+          const liveAskDigests = new Set<string>();
+          let liveMaxExpires = 0;
+          let expiredAskSeen = false;
+          let expiredMaxExpires = 0;
+
+          for (const msg of visibleMessages) {
+            const env = parseWireEnvelope(msg.text);
+            if (!env || env.requestId !== keyWireId) continue;
+            if (msg.from === coordinatorPeer && env.kind === 'answer') {
+              if (typeof env.askDigest === 'string') histAnswerDigests.add(env.askDigest);
+              if (env.status === 'conflict') histConflict = true;
+            }
+            if (msg.from === hostPeer && env.kind === 'ask' && typeof env.expires === 'number' && typeof env.askDigest === 'string') {
+              const reqCandidate = {
+                job: env.job,
+                worker: env.worker,
+                requestId: env.requestId,
+                revision: env.targetRevision,
+                question: env.question,
+                reason: env.reason,
+                ...(env.inReplyTo === undefined ? {} : { inReplyTo: env.inReplyTo }),
+                expires: env.expires,
+              };
+              if (!validateLookupRequest(reqCandidate) || computeAskDigest(reqCandidate) !== env.askDigest) continue;
+              if (reqCandidate.expires > now) {
+                liveAskDigests.add(env.askDigest);
+                if (reqCandidate.expires > liveMaxExpires) liveMaxExpires = reqCandidate.expires;
+              } else {
+                expiredAskSeen = true;
+                if (reqCandidate.expires > expiredMaxExpires) expiredMaxExpires = reqCandidate.expires;
+              }
+            }
+          }
+
+          const hasLiveAsk = liveAskDigests.size > 0;
+          const hasHistAnswer = histConflict || histAnswerDigests.size > 0;
+
+          if (this.epoch && this.epoch.maxExpires <= now) {
+            if (hasLiveAsk || !hasHistAnswer) {
+              this.epoch = null;
+            } else {
+              // Expired epoch with lingering old reply in history: remain expired, never resurrect.
+              return { expectConflict: false, expectAnswer: false, expectStatus: null };
+            }
+          }
+
+          if (hasLiveAsk) {
+            if (!this.epoch) {
+              const allDigests = new Set<string>([...histAnswerDigests, ...liveAskDigests]);
+              const firstDigest = [...histAnswerDigests, ...liveAskDigests][0] ?? null;
+              this.epoch = {
+                digest: firstDigest,
+                conflicted: histConflict || allDigests.size > 1,
+                maxExpires: liveMaxExpires,
+              };
+            } else {
+              if (!Number.isFinite(this.epoch.maxExpires) || liveMaxExpires > this.epoch.maxExpires) {
+                this.epoch.maxExpires = liveMaxExpires;
+              }
+              if (histConflict) this.epoch.conflicted = true;
+              for (const d of [...histAnswerDigests, ...liveAskDigests]) {
+                if (this.epoch.digest === null) this.epoch.digest = d;
+                else if (this.epoch.digest !== d) this.epoch.conflicted = true;
+              }
+            }
+          } else if (hasHistAnswer) {
+            // No live ask: orphan conflict reply or expired-ask-accompanied reply never resurrects to Infinity.
+            if (this.epoch && this.epoch.maxExpires > now) {
+              if (histConflict) this.epoch.conflicted = true;
+              for (const d of histAnswerDigests) {
+                if (this.epoch.digest === null) this.epoch.digest = d;
+                else if (this.epoch.digest !== d) this.epoch.conflicted = true;
+              }
+            } else if (!this.epoch && !histConflict && histAnswerDigests.size === 1) {
+              const [onlyDigest] = [...histAnswerDigests];
+              this.epoch = {
+                digest: onlyDigest ?? null,
+                conflicted: false,
+                maxExpires: expiredAskSeen ? expiredMaxExpires : Infinity,
+              };
+            }
+            return { expectConflict: false, expectAnswer: false, expectStatus: null };
+          } else {
+            return { expectConflict: false, expectAnswer: false, expectStatus: null };
+          }
+
+          if (histConflict) {
+            return { expectConflict: false, expectAnswer: false, expectStatus: null };
+          }
+          if (this.epoch.conflicted) {
+            return { expectConflict: true, expectAnswer: true, expectStatus: 'conflict' };
+          }
+          const unanswered = [...liveAskDigests].some((d) => !histAnswerDigests.has(d));
+          if (unanswered) {
+            return { expectConflict: false, expectAnswer: true, expectStatus: 'answered' };
+          }
+          return { expectConflict: false, expectAnswer: false, expectStatus: null };
+        }
+      }
+
+      // Seeded deterministic PRNG (Mulberry32)
+      const makeRng = (seed: number) => {
+        let s = seed >>> 0;
+        return () => {
+          s = (s + 0x6d2b79f5) >>> 0;
+          let t = Math.imul(s ^ (s >>> 15), 1 | s);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      };
+
+      const checkPollMatchesModel = async (
+        label: string,
+        now: number,
+        bus: ReturnType<typeof createFakeRelayBus>,
+        responder: ReturnType<typeof createAskContextResponder>,
+        model: ResponderKeyReferenceModel,
+        wireId: string,
+      ) => {
+        const visible = bus.messages.slice(-100).map((m) => ({
+          id: m.id,
+          from: m.from,
+          text: m.text,
+          thread_id: m.thread_id,
+          created_at: m.created_at,
+        }));
+        const expectedStep = model.stepPoll(now, visible, wireId);
+        const beforeSends = bus.sends.filter((s) => s.sender === coordinatorPeer).length;
+        const actual = await responder.pollOnce();
+        const afterSends = bus.sends.filter((s) => s.sender === coordinatorPeer);
+        const emitted = afterSends.slice(beforeSends);
+
+        expect({ label, answered: actual.answered, conflicts: actual.conflicts }).toEqual({
+          label,
+          answered: expectedStep.expectAnswer ? 1 : 0,
+          conflicts: expectedStep.expectConflict ? 1 : 0,
+        });
+        if (expectedStep.expectStatus !== null) {
+          expect(emitted.length).toBe(1);
+          const env = parseWireEnvelope(emitted[0]!.args.text);
+          if (expectedStep.expectStatus === 'conflict') {
+            expect({ label, status: env?.status }).toEqual({ label, status: 'conflict' });
+          } else {
+            expect({ label, nonConflict: env?.status === 'answered' || env?.status === 'unavailable' }).toEqual({
+              label,
+              nonConflict: true,
+            });
+          }
+        } else {
+          expect(emitted.length).toBe(0);
+        }
+      };
+
+      // A) Exhaustive cartesian matrix covering P8 #1 exact & neighboring event orderings:
+      //    epochMode x interveningPollsAfterExpiryWhileReplyVisible x expiredAsksStillVisible x evictionMode x postEvictionEmptyPolls x freshDigestKind
+      const epochModes = ['conflict_pair', 'answer_then_conflict', 'single_then_renew', 'renew_then_conflict'] as const;
+      const interveningCounts = [0, 1, 3] as const;
+      const evictionModes = ['scroll_noise_105', 'clear_history'] as const;
+      const postEvictionEmptyCounts = [0, 1] as const;
+      const freshDigestKinds = ['same_as_orig', 'distinct_fresh'] as const;
+
+      let scheduleIdx = 0;
+      for (const epochMode of epochModes) {
+        for (const interveningPolls of interveningCounts) {
+          for (const evictionMode of evictionModes) {
+            for (const postEmptyPolls of postEvictionEmptyCounts) {
+              for (const freshDigestKind of freshDigestKinds) {
+                scheduleIdx++;
+                const reqId = 'req-p8-m1-' + scheduleIdx;
+                let nowMs = CONTRACT_FIXTURE.nowMs;
+                const bus = createFakeRelayBus({ maxReturned: 100 });
+                const responder = createAskContextResponder({
+                  transport: bus.transportFor(coordinatorPeer),
+                  hostPeer,
+                  selfPeer: coordinatorPeer,
+                  approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+                  now: () => nowMs,
+                });
+                const model = new ResponderKeyReferenceModel();
+                const askOrig = buildAskEnvelope({ ...baseReq, requestId: reqId, question: baseReq.question, expires: nowMs + 10_000 });
+                const askConflict = buildAskEnvelope({ ...baseReq, requestId: reqId, question: 'Conflicting payload ' + scheduleIdx, expires: nowMs + 10_000 });
+                const wireId = askOrig.requestId;
+                const tag = epochMode + '/int=' + interveningPolls + '/evict=' + evictionMode + '/empty=' + postEmptyPolls + '/fresh=' + freshDigestKind;
+
+                let epochEnd = nowMs + 10_000;
+                if (epochMode === 'conflict_pair') {
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askOrig), thread_id: null, created_at: null });
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askConflict), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p1', nowMs, bus, responder, model, wireId);
+                } else if (epochMode === 'answer_then_conflict') {
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askOrig), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p1-ans', nowMs, bus, responder, model, wireId);
+                  nowMs += 2_000;
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askConflict), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p2-conf', nowMs, bus, responder, model, wireId);
+                } else if (epochMode === 'single_then_renew') {
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askOrig), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p1-orig', nowMs, bus, responder, model, wireId);
+                  nowMs += 4_000;
+                  epochEnd = CONTRACT_FIXTURE.nowMs + 25_000;
+                  const renewed = buildAskEnvelope({ ...baseReq, requestId: reqId, question: baseReq.question, expires: epochEnd });
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(renewed), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p2-renew', nowMs, bus, responder, model, wireId);
+                } else {
+                  // renew_then_conflict: grant renewed to +25s, then short conflicting ask (+12s) arrives -> active conflict must survive +12s expiry until +25s!
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askOrig), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p1-orig', nowMs, bus, responder, model, wireId);
+                  nowMs += 3_000;
+                  epochEnd = CONTRACT_FIXTURE.nowMs + 25_000;
+                  const renewed = buildAskEnvelope({ ...baseReq, requestId: reqId, question: baseReq.question, expires: epochEnd });
+                  const shortConf = buildAskEnvelope({ ...baseReq, requestId: reqId, question: 'Short conflict ' + scheduleIdx, expires: CONTRACT_FIXTURE.nowMs + 12_000 });
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(renewed), thread_id: null, created_at: null });
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(shortConf), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p2-conf', nowMs, bus, responder, model, wireId);
+                  // Active conflict preservation check at +15s (short conflict expired, renewed +25s grant STILL live, conflict reply scrolled out!)
+                  nowMs = CONTRACT_FIXTURE.nowMs + 15_000;
+                  for (let n = 0; n < 105; n += 1) {
+                    bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'mid-evict-' + n, thread_id: null, created_at: null });
+                  }
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(renewed), thread_id: null, created_at: null });
+                  await checkPollMatchesModel(tag + ':p3-active-conflict-preserved', nowMs, bus, responder, model, wireId);
+                }
+
+                // Advance clock strictly past epochEnd while old reply STILL sits in history!
+                nowMs = epochEnd + 2_000;
+                for (let k = 0; k < interveningPolls; k += 1) {
+                  nowMs += 500;
+                  await checkPollMatchesModel(tag + ':intervening-' + k, nowMs, bus, responder, model, wireId);
+                }
+
+                // Now evict old reply from history
+                if (evictionMode === 'scroll_noise_105') {
+                  for (let n = 0; n < 105; n += 1) {
+                    bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'scroll-' + n, thread_id: null, created_at: null });
+                  }
+                } else {
+                  bus.messages.length = 0;
+                }
+
+                for (let e = 0; e < postEmptyPolls; e += 1) {
+                  nowMs += 500;
+                  await checkPollMatchesModel(tag + ':post-empty-' + e, nowMs, bus, responder, model, wireId);
+                }
+
+                // Fresh post-expiry grant arrives -> MUST answer cleanly (never resurrected conflict!)
+                nowMs += 1_000;
+                const freshQuestion = freshDigestKind === 'same_as_orig'
+                  ? baseReq.question
+                  : baseReq.question + ' '; // distinct digest on same question words -> still matches approvedIndex!
+                const freshAsk = buildAskEnvelope({
+                  ...baseReq,
+                  requestId: reqId,
+                  question: freshQuestion,
+                  expires: nowMs + 60_000,
+                });
+                bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(freshAsk), thread_id: null, created_at: null });
+                await checkPollMatchesModel(tag + ':fresh-grant', nowMs, bus, responder, model, wireId);
+                const reduced = reduceAnswerMessages(
+                  bus.messages.slice(-100).map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+                  { ...freshAsk, trustedPeer: coordinatorPeer, expectedAskDigest: freshAsk.askDigest },
+                );
+                expect({ tag, reduced }).toEqual({ tag, reduced: expected });
+              }
+            }
+          }
+        }
+      }
+      expect(scheduleIdx).toBe(96);
+
+      // B) Cold-start / evicted-table orphan conflict reply in history -> scrolls out -> fresh grant MUST answer cleanly (no Infinity resurrection)!
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const staleAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-orphan-conflict', expires: nowMs + 5_000 });
+        const staleConflictAns = buildAnswerEnvelope(staleAsk, { status: 'conflict' });
+        bus.pushRaw({ from: coordinatorPeer, to: hostPeer, text: JSON.stringify(staleConflictAns), thread_id: null, created_at: null });
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const model = new ResponderKeyReferenceModel();
+        await checkPollMatchesModel('orphan-conflict:p1', nowMs, bus, responder, model, staleAsk.requestId);
+        for (let n = 0; n < 105; n += 1) {
+          bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'orphan-scroll-' + n, thread_id: null, created_at: null });
+        }
+        nowMs += 10_000;
+        const freshAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-orphan-conflict', expires: nowMs + 60_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(freshAsk), thread_id: null, created_at: null });
+        await checkPollMatchesModel('orphan-conflict:p2-fresh', nowMs, bus, responder, model, staleAsk.requestId);
+      }
+
+      // C) Deterministic seeded PRNG multi-epoch event fuzzer (24 random 18-step event sequences verified step-by-step against independent reference model)
+      const rng = makeRng(0x5038_4d31);
+      for (let seedRun = 0; seedRun < 24; seedRun += 1) {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const reqId = 'req-p8-fuzz-' + seedRun;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const model = new ResponderKeyReferenceModel();
+        const wireId = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: nowMs + 1000 }).requestId;
+        const questions = [baseReq.question, baseReq.question + ' ', 'Unrelated conflict query ' + seedRun];
+
+        for (let step = 0; step < 18; step += 1) {
+          const op = Math.floor(rng() * 6);
+          if (op === 0) {
+            // Advance time small (within active epoch)
+            nowMs += 1_000 + Math.floor(rng() * 3_000);
+          } else if (op === 1) {
+            // Advance time large (crosses expiry)
+            nowMs += 20_000 + Math.floor(rng() * 30_000);
+          } else if (op === 2) {
+            // Submit a live ask (possibly renewal or conflict)
+            const q = questions[Math.floor(rng() * questions.length)]!;
+            const ttl = (1 + Math.floor(rng() * 15)) * 1_000;
+            const ask = buildAskEnvelope({ ...baseReq, requestId: reqId, question: q, expires: nowMs + ttl });
+            bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(ask), thread_id: null, created_at: null });
+          } else if (op === 3) {
+            // Scroll out old history with 105 noise messages
+            for (let n = 0; n < 105; n += 1) {
+              bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'fuzz-noise-' + step + '-' + n, thread_id: null, created_at: null });
+            }
+          } else if (op === 4) {
+            // Push 50 messages (partial scroll)
+            for (let n = 0; n < 50; n += 1) {
+              bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'fuzz-part-' + step + '-' + n, thread_id: null, created_at: null });
+            }
+          }
+          // Poll on every step (incl. op === 5 pure intervening poll)
+          await checkPollMatchesModel('fuzz-' + seedRun + '-s' + step, nowMs, bus, responder, model, wireId);
+        }
+      }
+    });
+
+    test('P8 #2/#4/#5 reference model & generated matrix: withheld/masked sends never collapse to unresolved transport, unstarted flights clean up, and hung sends keep O(1) listeners', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // Independent reference oracle for lookup outcomes given send result, timing window, and history answer presence
+      type SendKind = 'withheld' | 'credentials_masked' | 'ok_false_withheld' | 'ok_false_masked' | 'ok_true' | 'ok_false' | 'reject';
+      type TimingPoint =
+        | 'immediate'
+        | 'during_reconcile_history'
+        | 'during_reconcile_history_throws'
+        | 'during_poll_sleep'
+        | 'during_final_poll_history'
+        | 'during_poll_history_throws'
+        | 'during_overlap_initial_history';
+
+      const isTerminalUnavailableKind = (k: SendKind) =>
+        k === 'withheld' || k === 'credentials_masked' || k === 'ok_false_withheld' || k === 'ok_false_masked';
+
+      const sendPayloadFor = (k: SendKind): RelaySendResult => {
+        if (k === 'withheld') return { ok: true, withheld: true };
+        if (k === 'credentials_masked') return { ok: true, credentials_masked: true };
+        if (k === 'ok_false_withheld') return { ok: false, withheld: true };
+        if (k === 'ok_false_masked') return { ok: false, credentials_masked: true };
+        if (k === 'ok_true') return { ok: true, id: 'msg-ok' };
+        return { ok: false };
+      };
+
+      const expectedLookupByModel = (kind: SendKind, timing: TimingPoint, answerInHistory: boolean): LookupResult => {
+        if (answerInHistory && timing !== 'during_reconcile_history_throws' && timing !== 'during_poll_history_throws') {
+          return expected;
+        }
+        if (isTerminalUnavailableKind(kind)) return { status: 'unavailable' };
+        return { status: 'pending' };
+      };
+
+      // A) Exhaustive timing x sendKind x historyAnswer matrix (covering P8 #2 exact repro + all neighboring race windows)
+      const sendKinds: readonly SendKind[] = [
+        'withheld', 'credentials_masked', 'ok_false_withheld', 'ok_false_masked', 'ok_true', 'ok_false', 'reject',
+      ];
+      const timingPoints: readonly TimingPoint[] = [
+        'immediate',
+        'during_reconcile_history',
+        'during_reconcile_history_throws',
+        'during_poll_sleep',
+        'during_final_poll_history',
+        'during_poll_history_throws',
+        'during_overlap_initial_history',
+      ];
+      let casesChecked = 0;
+
+      for (const kind of sendKinds) {
+        for (const timing of timingPoints) {
+          for (const answerInHistory of [false, true] as const) {
+            if (timing === 'immediate' && answerInHistory) continue; // read-before-send already returns history answer without sending
+            if (timing === 'during_overlap_initial_history' && !isTerminalUnavailableKind(kind)) continue;
+            casesChecked++;
+
+            const req: LookupRequest = {
+              ...baseReq,
+              requestId: 'req-p8-m2-' + casesChecked,
+              expires: nowMs + 60_000,
+            };
+            const ask = buildAskEnvelope(req);
+            const ans = buildAnswerEnvelope(ask, expected);
+            const settleSend = Promise.withResolvers<RelaySendResult>();
+            const sendStarted = Promise.withResolvers<void>();
+            const triggerSettle = () => {
+              if (kind === 'reject') settleSend.reject(new Error('transport-err'));
+              else settleSend.resolve(sendPayloadFor(kind));
+            };
+
+            let historyCalls = 0;
+            let sendCalls = 0;
+            const lookup = createAskContextLookup({
+              transport: {
+                async relayHistory() {
+                  historyCalls++;
+                  if (timing === 'during_reconcile_history' && historyCalls === 2) {
+                    // Send settles WHILE reconciliation history read is in flight (exact P8 #2 window!)
+                    triggerSettle();
+                    await new Promise((r) => setTimeout(r, 8));
+                    return {
+                      messages: answerInHistory
+                        ? [{ id: 'a-rec', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null }]
+                        : [],
+                    };
+                  }
+                  if (timing === 'during_reconcile_history_throws' && historyCalls === 2) {
+                    triggerSettle();
+                    await new Promise((r) => setTimeout(r, 8));
+                    throw new Error('reconcile-history-failed');
+                  }
+                  if (timing === 'during_poll_sleep' && historyCalls >= 3 && answerInHistory) {
+                    return { messages: [{ id: 'a-poll', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null }] };
+                  }
+                  if (timing === 'during_final_poll_history' && historyCalls === 3) {
+                    // Send settles WHILE the final poll's relayHistory read (pollsUsed === maxPollsPerCall = 1) is in flight!
+                    triggerSettle();
+                    await new Promise((r) => setTimeout(r, 8));
+                    return {
+                      messages: answerInHistory
+                        ? [{ id: 'a-final-poll', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null }]
+                        : [],
+                    };
+                  }
+                  if (timing === 'during_poll_history_throws' && historyCalls === 3) {
+                    triggerSettle();
+                    await new Promise((r) => setTimeout(r, 8));
+                    throw new Error('poll-history-failed');
+                  }
+                  if (timing === 'during_overlap_initial_history' && historyCalls === 2) {
+                    triggerSettle();
+                    await new Promise((r) => setTimeout(r, 8));
+                    return {
+                      messages: answerInHistory
+                        ? [{ id: 'a-ov', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null }]
+                        : [],
+                    };
+                  }
+                  return { messages: [] };
+                },
+                async relaySend() {
+                  sendCalls++;
+                  sendStarted.resolve();
+                  if (timing === 'immediate') {
+                    if (kind === 'reject') throw new Error('immediate-reject');
+                    return sendPayloadFor(kind);
+                  }
+                  if (timing === 'during_poll_sleep') {
+                    // Timeout at callTimeoutMs (15ms), stay unsettled through reconcile history, settle during waitPoll sleep
+                    setTimeout(() => triggerSettle(), 32);
+                  }
+                  return await settleSend.promise;
+                },
+              },
+              coordinatorPeer,
+              selfPeer: hostPeer,
+              callTimeoutMs: timing === 'immediate' || timing === 'during_overlap_initial_history' ? 200 : 15,
+              waitBudgetMs: 120,
+              initialPollMs: 12,
+              maxPollMs: 20,
+              maxPollsPerCall: timing === 'during_final_poll_history' ? 1 : (timing === 'during_reconcile_history' && kind === 'withheld' && !answerInHistory ? 0 : 3),
+              now: () => nowMs,
+            });
+
+            let result: LookupResult;
+            if (timing === 'during_overlap_initial_history') {
+              const p1 = lookup(req);
+              await sendStarted.promise;
+              const p2 = lookup(req);
+              const [r1, r2] = await Promise.all([p1, p2]);
+              result = r2;
+              expect({ kind, timing, answerInHistory, r1 }).toEqual({
+                kind,
+                timing,
+                answerInHistory,
+                r1: answerInHistory ? { status: 'unavailable' } : { status: 'unavailable' },
+              });
+            } else {
+              result = await lookup(req);
+            }
+
+            const expectedOutcome = expectedLookupByModel(kind, timing, answerInHistory);
+            expect({ kind, timing, answerInHistory, result }).toEqual({
+              kind,
+              timing,
+              answerInHistory,
+              result: expectedOutcome,
+            });
+            expect(sendCalls).toBeGreaterThanOrEqual(1);
+            // Clean up any unsettled deferred promise
+            settleSend.resolve({ ok: true, id: 'cleanup' });
+          }
+        }
+      }
+      expect(casesChecked).toBeGreaterThanOrEqual(65);
+
+      // B) P8 #5 structural bound: never-settling hung send attaches O(1) .then() handlers across 50 retries x 8 polls (NEVER scaling with polls!)
+      {
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p8-5-listener-bound', expires: nowMs + 60_000 };
+        const hung = Promise.withResolvers<RelaySendResult>();
+        let thenAttachments = 0;
+        const origThen = hung.promise.then.bind(hung.promise);
+        hung.promise.then = ((...args: Parameters<Promise<RelaySendResult>['then']>) => {
+          thenAttachments++;
+          return origThen(...args);
+        }) as typeof hung.promise.then;
+
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              return { messages: [] };
+            },
+            relaySend() {
+              return hung.promise;
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          callTimeoutMs: 5,
+          waitBudgetMs: 25,
+          initialPollMs: 1,
+          maxPollMs: 2,
+          maxPollsPerCall: 8,
+          sleep: async () => {},
+          now: () => nowMs,
+        });
+
+        for (let retry = 0; retry < 50; retry += 1) {
+          expect(await lookup(req)).toEqual({ status: 'pending' });
+        }
+        // Must remain constant O(1) (at most boundedCall + trackActiveSend = 2), NOT 400+!
+        expect(thenAttachments).toBeLessThanOrEqual(3);
+        hung.resolve({ ok: true, id: 'late-release' });
+      }
+
+      // C) P8 #4 structural cleanup: deadline crossing between active() and flight.join() never leaves a dead unstarted flight pinned
+      {
+        let ticks = 0;
+        let mode: 'cross_at_join' | 'normal' = 'cross_at_join';
+        const history: RelayHistoryMessage[] = [];
+        let histCalls = 0;
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              histCalls++;
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              const ans = buildAnswerEnvelope(parsed, expected);
+              history.push({ id: 'a-join-ok', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null });
+              return { ok: true, id: 'ok-join' };
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 100,
+          callTimeoutMs: 100,
+          initialPollMs: 5,
+          maxPollMs: 10,
+          now: () => {
+            if (mode === 'cross_at_join') {
+              ticks++;
+              // 1: start, 2: active() before isOutOfScope, 3: while(active()), 4: flight.join() -> cross deadline!
+              return ticks >= 4 ? nowMs + 200 : nowMs;
+            }
+            return nowMs;
+          },
+        });
+
+        for (let i = 0; i < 40; i += 1) {
+          ticks = 0;
+          const req: LookupRequest = { ...baseReq, requestId: 'req-p8-4-join-' + i, expires: nowMs + 100 };
+          expect(await lookup(req)).toEqual({ status: 'pending' });
+        }
+        expect(histCalls).toBe(0);
+
+        // Immediately reusing the exact same key under a healthy clock must NOT be wedged by an unstarted flight
+        mode = 'normal';
+        const healthyReq: LookupRequest = { ...baseReq, requestId: 'req-p8-4-join-0', expires: nowMs + 60_000 };
+        expect(await lookup(healthyReq)).toEqual(expected);
+        expect(histCalls).toBeGreaterThanOrEqual(1);
+      }
+    });
+
+    test('P8 #3 reference scheduler & generated arrival matrix: continuously eligible short-deadline asks receive bounded service under sustained later-deadline arrivals', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+
+      // Independent EDF-untried / LRU-attempted reference scheduler oracle
+      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+      interface SchedItem {
+        wireId: string;
+        expires: number;
+        askDigest: string;
+        attemptedSeq: number;
+      }
+      const referenceOrder = (items: readonly SchedItem[]) => {
+        const untried = items
+          .filter((x) => x.attemptedSeq === 0)
+          .sort((a, b) => a.expires - b.expires || cmp(a.wireId, b.wireId) || cmp(a.askDigest, b.askDigest));
+        const tried = items
+          .filter((x) => x.attemptedSeq > 0)
+          .sort((a, b) => a.attemptedSeq - b.attemptedSeq || a.expires - b.expires || cmp(a.wireId, b.wireId));
+        return [...untried, ...tried];
+      };
+
+      // A) Exact P8 #3 repro + generalized matrix across cap={1,2}, warmupCounts={1,3}, arrivalRates={1,2}, urgentOffsets & IDs (< and > warmup)
+      for (const cap of [1, 2] as const) {
+        for (const warmupCount of [1, 3] as const) {
+          for (const arrivalPerPoll of [1, 2] as const) {
+            for (const urgentIdPrefix of ['aaa-urgent-', 'zzz-urgent-'] as const) {
+              let nowMs = CONTRACT_FIXTURE.nowMs;
+              const bus = createFakeRelayBus({ maxReturned: 100 });
+              const responder = createAskContextResponder({
+                transport: bus.transportFor(coordinatorPeer),
+                hostPeer,
+                selfPeer: coordinatorPeer,
+                approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+                maxResponsesPerPoll: cap,
+                now: () => nowMs,
+              });
+
+              // Warmup with long-deadline (60s) asks
+              for (let w = 0; w < warmupCount; w += 1) {
+                const warmAsk = buildAskEnvelope({
+                  ...baseReq,
+                  requestId: 'mmm-warm-' + w,
+                  expires: nowMs + 60_000,
+                });
+                bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(warmAsk), thread_id: null, created_at: null });
+              }
+              for (let p = 0; p < Math.ceil(warmupCount / cap); p += 1) {
+                await responder.pollOnce();
+              }
+
+              // Sustained later-deadline (60s) arrivals every poll, with short-deadline (3s) urgent asks injected at polls 0, 4, 9
+              const urgentPollArrival = new Map<string, number>();
+              const urgentPollServed = new Map<string, number>();
+              let seqLong = 0;
+
+              for (let poll = 0; poll < 16; poll += 1) {
+                nowMs += 200; // 16 * 200ms = 3.2s total; urgent 3s asks stay eligible for 15 polls
+                for (let a = 0; a < arrivalPerPoll; a += 1) {
+                  seqLong++;
+                  const longAsk = buildAskEnvelope({
+                    ...baseReq,
+                    requestId: 'long-arr-' + String(seqLong).padStart(3, '0'),
+                    expires: nowMs + 60_000,
+                  });
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(longAsk), thread_id: null, created_at: null });
+                }
+                if (poll === 0 || poll === 4 || poll === 9) {
+                  const uAsk = buildAskEnvelope({
+                    ...baseReq,
+                    requestId: urgentIdPrefix + poll,
+                    expires: nowMs + 3_000,
+                  });
+                  urgentPollArrival.set(uAsk.requestId, poll);
+                  bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(uAsk), thread_id: null, created_at: null });
+                }
+
+                const before = bus.sends.filter((s) => s.sender === coordinatorPeer).length;
+                const stats = await responder.pollOnce();
+                expect(stats.answered).toBeGreaterThanOrEqual(1);
+                expect(stats.answered).toBeLessThanOrEqual(cap);
+                const newlySent = bus.sends.filter((s) => s.sender === coordinatorPeer).slice(before);
+                for (const s of newlySent) {
+                  const env = parseWireEnvelope(s.args.text);
+                  if (env && typeof env.requestId === 'string' && urgentPollArrival.has(env.requestId)) {
+                    urgentPollServed.set(env.requestId, poll);
+                  }
+                }
+              }
+
+              // Every single urgent short-deadline ask MUST have been served on the EXACT poll it arrived (0-poll delay)!
+              for (const [wireId, arrivalPoll] of urgentPollArrival.entries()) {
+                expect({ cap, warmupCount, arrivalPerPoll, urgentIdPrefix, wireId, servedAt: urgentPollServed.get(wireId) }).toEqual({
+                  cap,
+                  warmupCount,
+                  arrivalPerPoll,
+                  urgentIdPrefix,
+                  wireId,
+                  servedAt: arrivalPoll,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // B) Step-by-step parity with independent EDF-untried / LRU-attempted oracle mixing failures + scrolled-out replays + urgent arrivals + sustained 60s arrivals!
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const lanes = ['lane-1', 'lane-2', 'lane-3'] as const;
+        const laneHist = new Map<string, RelayHistoryMessage[]>(lanes.map((l) => [l, []]));
+        const failingWireIds = new Set<string>();
+        const oracleAttemptSeq = new Map<string, number>();
+        let oracleSeq = 0;
+
+        const addAsk = (lane: string, reqId: string, ttlMs: number, failing = false) => {
+          const ask = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: nowMs + ttlMs });
+          if (failing) failingWireIds.add(ask.requestId);
+          const list = laneHist.get(lane)!;
+          list.push({ id: 'm-' + reqId, from: hostPeer, lane, text: JSON.stringify(ask), thread_id: null, created_at: null });
+          if (list.length > 100) list.shift();
+          return ask;
+        };
+
+        // Seed 5 failing asks + 55 healthy asks on lane-2 + 50 healthy asks on lane-3 (110 asks -> replies on lane-1 will scroll out after 100!)
+        for (let i = 0; i < 5; i += 1) addAsk('lane-2', 'fail-init-' + i, 20_000 + i * 100, true);
+        for (let i = 0; i < 55; i += 1) addAsk('lane-2', 'ok-l2-' + String(i).padStart(3, '0'), 60_000 + i * 100);
+        for (let i = 0; i < 50; i += 1) addAsk('lane-3', 'ok-l3-' + String(i).padStart(3, '0'), 70_000 + i * 100);
+
+        const actualPicked: string[] = [];
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory(args) {
+              return { messages: [...(laneHist.get(args.lane ?? 'lane-1') ?? [])].slice(-100) };
+            },
+            async relaySend({ text, lane }) {
+              const parsed = JSON.parse(text);
+              actualPicked.push(parsed.requestId);
+              if (failingWireIds.has(parsed.requestId)) return { ok: false };
+              const target = laneHist.get(lane ?? 'lane-1')!;
+              target.push({ id: 'rep-' + actualPicked.length, from: coordinatorPeer, lane: lane ?? 'lane-1', text, thread_id: null, created_at: null });
+              if (target.length > 100) target.shift();
+              return { ok: true, id: 'rep-' + actualPicked.length };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          laneMode: { kind: 'explicit', lanes: [...lanes] },
+          maxResponsesPerPoll: 1,
+          now: () => nowMs,
+        });
+
+        const urgentExpected: string[] = [];
+        for (let poll = 0; poll < 118; poll += 1) {
+          if (poll === 10 || poll === 60 || poll === 105) {
+            const u = addAsk('lane-3', 'urgent-burst-' + poll, 2_000);
+            urgentExpected.push(u.requestId);
+          }
+          // Compute independent oracle's exact pick from visible history across lanes
+          const allMsgs = lanes.flatMap((l) => laneHist.get(l)!.slice(-100));
+          const answeredPairs = new Set<string>();
+          const visibleLive = new Map<string, SchedItem>();
+          for (const m of allMsgs) {
+            const env = parseWireEnvelope(m.text);
+            if (!env) continue;
+            if (m.from === coordinatorPeer && env.kind === 'answer') {
+              answeredPairs.add(env.requestId + '|' + env.askDigest);
+            }
+            if (m.from === hostPeer && env.kind === 'ask' && typeof env.requestId === 'string' && typeof env.expires === 'number' && typeof env.askDigest === 'string') {
+              const reqCandidate = {
+                job: env.job,
+                worker: env.worker,
+                requestId: env.requestId,
+                revision: env.targetRevision,
+                question: env.question,
+                reason: env.reason,
+                ...(env.inReplyTo === undefined ? {} : { inReplyTo: env.inReplyTo }),
+                expires: env.expires,
+              };
+              if (validateLookupRequest(reqCandidate) && computeAskDigest(reqCandidate) === env.askDigest && reqCandidate.expires > nowMs) {
+                visibleLive.set(env.requestId, {
+                  wireId: env.requestId,
+                  expires: reqCandidate.expires,
+                  askDigest: env.askDigest,
+                  attemptedSeq: oracleAttemptSeq.get(env.requestId) ?? 0,
+                });
+              }
+            }
+          }
+          const pendingWork = [...visibleLive.values()].filter((w) => !answeredPairs.has(w.wireId + '|' + w.askDigest));
+          const oraclePick = referenceOrder(pendingWork)[0];
+          expect(oraclePick).toBeDefined();
+          oracleAttemptSeq.set(oraclePick!.wireId, ++oracleSeq);
+
+          const beforeLen = actualPicked.length;
+          await responder.pollOnce();
+          expect(actualPicked.length).toBe(beforeLen + 1);
+          expect({ poll, picked: actualPicked[actualPicked.length - 1] }).toEqual({ poll, picked: oraclePick!.wireId });
+        }
+        // Every urgent ask injected during failing + scrolled-out traffic was picked immediately!
+        for (const uId of urgentExpected) {
+          expect(actualPicked.includes(uId)).toBe(true);
+        }
+      }
+    });
+
+    test('P8 #4 combined end-to-end lifecycle schedule: all three invariants exercised together across lookup and responder', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      const bus = createFakeRelayBus({ maxReturned: 100 });
+      const responder = createAskContextResponder({
+        transport: bus.transportFor(coordinatorPeer),
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        maxResponsesPerPoll: 1,
+        now: () => nowMs,
+      });
+
+      // Phase 1: Conflicting asks on key-shared (10s TTL) -> responder answers conflict
+      const cA = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-e2e-shared', question: baseReq.question, expires: nowMs + 10_000 });
+      const cB = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-e2e-shared', question: 'Conflicting E2E question', expires: nowMs + 10_000 });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(cA), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(cB), thread_id: null, created_at: null });
+      expect((await responder.pollOnce()).conflicts).toBe(1);
+
+      // Phase 2: Warmup with a 60s ask, then cross conflict expiry (+12s) and run 2 intervening polls while old conflict reply is STILL in history
+      const warmAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-e2e-warm', expires: nowMs + 60_000 });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(warmAsk), thread_id: null, created_at: null });
+      expect((await responder.pollOnce()).answered).toBe(1);
+
+      nowMs += 12_000;
+      expect((await responder.pollOnce()).answered).toBe(0);
+      expect((await responder.pollOnce()).answered).toBe(0);
+
+      // Phase 3: 105 unrelated messages scroll old conflict reply out; then sustained 60s asks arrive alongside a 3s urgent fresh grant on req-p8-e2e-shared!
+      for (let i = 0; i < 105; i += 1) {
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: 'e2e-scroll-' + i, thread_id: null, created_at: null });
+      }
+      const longBg = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-e2e-long-bg', expires: nowMs + 60_000 });
+      const urgentFresh = buildAskEnvelope({ ...baseReq, requestId: 'req-p8-e2e-shared', question: baseReq.question, expires: nowMs + 3_000 });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(longBg), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(urgentFresh), thread_id: null, created_at: null });
+
+      // Single cap=1 poll MUST pick urgentFresh FIRST (not longBg!) AND return answered (not resurrected conflict!)
+      const pFresh = await responder.pollOnce();
+      expect(pFresh.conflicts).toBe(0);
+      expect(pFresh.answered).toBe(1);
+      const reducedFresh = reduceAnswerMessages(
+        bus.messages.slice(-100).map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+        { ...urgentFresh, trustedPeer: coordinatorPeer, expectedAskDigest: urgentFresh.askDigest },
+      );
+      expect(reducedFresh).toEqual(expected);
+
+      // Phase 4: Lookup side simultaneously handles withheld-during-reconciliation -> terminal unavailable (never pending!) alongside normal lookup -> answered
+      let histStep = 0;
+      const deferredWithheld = Promise.withResolvers<RelaySendResult>();
+      const withheldReq: LookupRequest = { ...baseReq, requestId: 'req-p8-e2e-withheld', expires: nowMs + 60_000 };
+      const withheldLookup = createAskContextLookup({
+        transport: {
+          async relayHistory() {
+            histStep++;
+            if (histStep === 2) {
+              deferredWithheld.resolve({ ok: true, withheld: true });
+              await new Promise((r) => setTimeout(r, 8));
+            }
+            return { messages: [] };
+          },
+          relaySend() {
+            return deferredWithheld.promise;
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        callTimeoutMs: 15,
+        waitBudgetMs: 120,
+        initialPollMs: 10,
+        maxPollMs: 20,
+        maxPollsPerCall: 3,
+        now: () => nowMs,
+      });
+      expect(await withheldLookup(withheldReq)).toEqual({ status: 'unavailable' });
+
+      // Normal lookup for longBg reads responder's next poll answer cleanly
+      const normalLookup = createAskContextLookup({
+        transport: bus.transportFor(hostPeer),
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 200,
+        initialPollMs: 10,
+        maxPollMs: 20,
+        maxPollsPerCall: 4,
+        now: () => nowMs,
+      });
+      expect((await responder.pollOnce()).answered).toBe(1);
+      expect(await normalLookup({ ...baseReq, requestId: 'req-p8-e2e-long-bg', expires: nowMs + 60_000 })).toEqual(expected);
     });
   });
 });

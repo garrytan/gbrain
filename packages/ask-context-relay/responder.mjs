@@ -110,19 +110,12 @@ function compare(a, b) {
 }
 
 /** @typedef {{ req: LookupRequest, ask: import('./index.mjs').AskEnvelope, key: string, conflict: boolean, effectiveExpires: number }} WorkItem */
-/** @typedef {{ expires: number, requestId: string, key: string, askDigest: string }} ServiceCursor */
 /** @typedef {{ digest: string, conflicted: boolean, maxExpires: number, fallbackDigests: Set<string>, attemptSeqByPhase: Map<string, number> }} RequestRecord */
 
 /** @param {WorkItem} a @param {WorkItem} b */
 function byUrgency(a, b) {
   return a.req.expires - b.req.expires || compare(a.req.requestId, b.req.requestId)
     || compare(a.key, b.key) || compare(a.ask.askDigest, b.ask.askDigest);
-}
-
-/** @param {WorkItem} item @param {ServiceCursor} cursor */
-function compareToCursor(item, cursor) {
-  return item.req.expires - cursor.expires || compare(item.req.requestId, cursor.requestId)
-    || compare(item.key, cursor.key) || compare(item.ask.askDigest, cursor.askDigest);
 }
 
 /**
@@ -142,6 +135,8 @@ function collectAsks(messages, opts, now, stats) {
   const groups = new Map();
   /** @type {Map<string, number>} */
   const keyMaxExpires = new Map();
+  /** @type {Map<string, number>} */
+  const expiredKeyMaxExpires = new Map();
   for (const msg of messages) {
     if (!msg || !Object.hasOwn(msg, 'from') || !Object.hasOwn(msg, 'text')
       || (msg.from !== opts.hostPeer && msg.from !== opts.selfPeer)) continue;
@@ -172,7 +167,12 @@ function collectAsks(messages, opts, now, stats) {
     if (msg.from !== opts.hostPeer || env.kind !== 'ask') continue;
     stats.seen++;
     const valid = verifiedAsk(env);
-    if (!valid || valid.req.expires <= now) continue;
+    if (!valid) continue;
+    if (valid.req.expires <= now) {
+      const prevExpiredMax = expiredKeyMaxExpires.get(key) ?? 0;
+      if (valid.req.expires > prevExpiredMax) expiredKeyMaxExpires.set(key, valid.req.expires);
+      continue;
+    }
     const prevKeyMax = keyMaxExpires.get(key) ?? 0;
     if (valid.req.expires > prevKeyMax) keyMaxExpires.set(key, valid.req.expires);
     const group = groups.get(key) ?? new Map();
@@ -187,7 +187,7 @@ function collectAsks(messages, opts, now, stats) {
     }
     groups.set(key, group);
   }
-  return { conflictAnswered, answered, answeredDigests, groups, keyMaxExpires };
+  return { conflictAnswered, answered, answeredDigests, groups, keyMaxExpires, expiredKeyMaxExpires };
 }
 
 /** @param {import('./index.mjs').RelaySendResult | undefined} sent */
@@ -236,39 +236,25 @@ export function createAskContextResponder(opts) {
   let activePoll = Promise.resolve();
   /** @type {Map<string, RequestRecord>} */
   const requests = new Map();
-  /** @type {ServiceCursor | null} */
-  let serviceCursor = null;
   let attemptSeq = 0;
 
   /** @param {number} nowMs @param {Set<string>} activeKeys */
   const evictIfFull = (nowMs, activeKeys) => {
     if (requests.size < MAX_TRACKED_STATE) return;
-    for (const [k, rec] of requests.entries()) {
-      if (rec.maxExpires <= nowMs && !activeKeys.has(k)) requests.delete(k);
-      if (requests.size < MAX_TRACKED_STATE) return;
-    }
-    for (const [k, rec] of requests.entries()) {
-      if (!rec.conflicted && !activeKeys.has(k)) {
-        requests.delete(k);
+    /** @type {Array<(k: string, r: RequestRecord) => boolean>} */
+    const tiers = [
+      (k, r) => r.maxExpires <= nowMs && !activeKeys.has(k),
+      (k, r) => !r.conflicted && !activeKeys.has(k),
+      (_k, r) => r.maxExpires <= nowMs,
+      (_k, r) => !r.conflicted,
+      k => !activeKeys.has(k),
+      () => true,
+    ];
+    for (const match of tiers) {
+      for (const [k, rec] of requests.entries()) {
+        if (match(k, rec)) requests.delete(k);
         if (requests.size < MAX_TRACKED_STATE) return;
       }
-    }
-    for (const [k, rec] of requests.entries()) {
-      if (!rec.conflicted) {
-        requests.delete(k);
-        if (requests.size < MAX_TRACKED_STATE) return;
-      }
-    }
-    for (const k of requests.keys()) {
-      if (!activeKeys.has(k)) {
-        requests.delete(k);
-        if (requests.size < MAX_TRACKED_STATE) return;
-      }
-    }
-    while (requests.size >= MAX_TRACKED_STATE) {
-      const oldest = requests.keys().next().value;
-      if (oldest === undefined) break;
-      requests.delete(oldest);
     }
   };
 
@@ -314,12 +300,6 @@ export function createAskContextResponder(opts) {
 
   /** @param {WorkItem} item @param {number} nowMs @param {Set<string>} activeKeys */
   const recordAttempt = (item, nowMs, activeKeys) => {
-    serviceCursor = {
-      expires: item.req.expires,
-      requestId: item.req.requestId,
-      key: item.key,
-      askDigest: item.ask.askDigest,
-    };
     const rec = observeRequest(item.key, item.ask.askDigest, item.conflict, item.effectiveExpires, nowMs, activeKeys);
     rec.attemptSeqByPhase.set(phaseKeyOf(item), ++attemptSeq);
   };
@@ -343,12 +323,9 @@ export function createAskContextResponder(opts) {
         }
         if (signal?.aborted) return stats;
         const pollNow = relay.now();
-        for (const [key, rec] of requests.entries()) {
-          if (rec.maxExpires <= pollNow) {
-            requests.delete(key);
-          }
-        }
-        const { conflictAnswered, answered, answeredDigests, groups, keyMaxExpires } = collectAsks(messages, opts, pollNow, stats);
+        const {
+          conflictAnswered, answered, answeredDigests, groups, keyMaxExpires, expiredKeyMaxExpires,
+        } = collectAsks(messages, opts, pollNow, stats);
 
         /** @type {Set<string>} */
         const activeKeys = new Set();
@@ -356,12 +333,38 @@ export function createAskContextResponder(opts) {
         for (const key of answeredDigests.keys()) activeKeys.add(key);
         for (const key of groups.keys()) activeKeys.add(key);
 
+        /** @type {Set<string>} */
+        const expiredLingering = new Set();
+        for (const [key, rec] of requests.entries()) {
+          if (rec.maxExpires <= pollNow) {
+            if (groups.has(key) || (!conflictAnswered.has(key) && !answeredDigests.has(key))) {
+              requests.delete(key);
+            } else {
+              rec.fallbackDigests.clear();
+              rec.attemptSeqByPhase.clear();
+              expiredLingering.add(key);
+            }
+          }
+        }
+
         for (const key of conflictAnswered) {
-          observeRequest(key, null, true, keyMaxExpires.get(key), pollNow, activeKeys);
+          if (expiredLingering.has(key)) continue;
+          const liveMax = keyMaxExpires.get(key);
+          const existing = requests.get(key);
+          if (liveMax !== undefined || (existing && existing.maxExpires > pollNow)) {
+            observeRequest(key, null, true, liveMax, pollNow, activeKeys);
+          }
         }
         for (const [key, digests] of answeredDigests.entries()) {
-          const maxExp = keyMaxExpires.get(key);
-          for (const digest of digests) observeRequest(key, digest, false, maxExp, pollNow, activeKeys);
+          if (expiredLingering.has(key)) continue;
+          const liveMax = keyMaxExpires.get(key);
+          const existing = requests.get(key);
+          if (liveMax !== undefined || (existing && existing.maxExpires > pollNow)) {
+            for (const digest of digests) observeRequest(key, digest, false, liveMax, pollNow, activeKeys);
+          } else if (!conflictAnswered.has(key) && digests.size === 1) {
+            const [onlyDigest] = digests;
+            observeRequest(key, onlyDigest, false, expiredKeyMaxExpires.get(key), pollNow, activeKeys);
+          }
         }
         for (const [key, group] of groups.entries()) {
           const maxExp = keyMaxExpires.get(key);
@@ -392,23 +395,16 @@ export function createAskContextResponder(opts) {
         work.sort(byUrgency);
 
         /** @type {WorkItem[]} */
-        const unservedAfter = [];
-        /** @type {WorkItem[]} */
-        const unservedBefore = [];
+        const unserved = [];
         /** @type {Array<{ item: WorkItem, seq: number }>} */
         const attemptedItems = [];
         for (const item of work) {
           const seq = requests.get(item.key)?.attemptSeqByPhase.get(phaseKeyOf(item)) ?? 0;
-          if (seq > 0) {
-            attemptedItems.push({ item, seq });
-          } else if (serviceCursor && compareToCursor(item, serviceCursor) <= 0) {
-            unservedBefore.push(item);
-          } else {
-            unservedAfter.push(item);
-          }
+          if (seq > 0) attemptedItems.push({ item, seq });
+          else unserved.push(item);
         }
         attemptedItems.sort((a, b) => a.seq - b.seq || byUrgency(a.item, b.item));
-        const orderedWork = [...unservedAfter, ...unservedBefore, ...attemptedItems.map(entry => entry.item)];
+        const orderedWork = [...unserved, ...attemptedItems.map(entry => entry.item)];
 
         let attempts = 0;
         for (const item of orderedWork) {

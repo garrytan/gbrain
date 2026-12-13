@@ -91,7 +91,7 @@ export function relayForPair(opts, peer) {
         const page = await boundedCall(rem, signal, () => now() >= getDeadline(), s => transport.relayHistory(args, { signal: s }));
         signal?.throwIfAborted();
         if (now() >= getDeadline()) throw new Error('History deadline reached');
-        if (page.messages) messages.push(...page.messages);
+        if (Array.isArray(page?.messages)) messages.push(...page.messages);
       }
       return messages;
     },
@@ -130,7 +130,22 @@ function findLiveAskMaxExpires(messages, ask, opts, now) {
   return maxExpires;
 }
 
-/** @typedef {{ promise: Promise<import('./index.mjs').RelaySendResult>, settled: boolean, rejected: boolean, result: import('./index.mjs').RelaySendResult | undefined, askExpires: number }} SendAttempt */
+/** @param {import('./index.mjs').RelaySendResult | undefined} res */
+function isSendTerminalUnavailable(res) {
+  return Boolean(res && (res.credentials_masked === true || res.withheld === true));
+}
+
+/** @param {import('./index.mjs').RelaySendResult | undefined} res */
+function isSendTransportFailure(res) {
+  return Boolean(res && (res.ok === false || res.delivered_whole === false));
+}
+
+/** @typedef {{ promise: Promise<import('./index.mjs').RelaySendResult>, settled: boolean, rejected: boolean, result: import('./index.mjs').RelaySendResult | undefined, askExpires: number, waiters: Set<() => void> }} SendAttempt */
+
+/** @param {SendAttempt | null | undefined} send */
+function isSettledUnavailable(send) {
+  return Boolean(send && send.settled && !send.rejected && isSendTerminalUnavailable(send.result));
+}
 /** @typedef {{ outcome: 'result', result: LookupResult } | { outcome: 'poll', askExpires: number, pendingSend?: SendAttempt | null } | { outcome: 'recheck' } | { outcome: 'failed' }} InitialPhaseOutcome */
 /** @typedef {{ ask: AskEnvelope, signal: AbortSignal, deadline: number }} FlightCaller */
 /** @typedef {{ join: (caller: FlightCaller) => Promise<InitialPhaseOutcome | null>, finished: () => boolean }} InitialFlight */
@@ -196,20 +211,23 @@ export function createAskContextLookup(opts) {
   /** @param {string} key @param {RequestSlot} slot @param {SendAttempt} rec */
   const trackActiveSend = (key, slot, rec) => {
     slot.activeSend = rec;
+    const finishSend = () => {
+      if (slot.activeSend === rec) slot.activeSend = null;
+      if (!slot.activeFlight && !slot.activeSend && slots.get(key) === slot) slots.delete(key);
+      for (const wake of rec.waiters) wake();
+      rec.waiters.clear();
+      notifyCapacity();
+    };
     rec.promise.then(
       res => {
         rec.settled = true;
         rec.result = res;
-        if (slot.activeSend === rec) slot.activeSend = null;
-        if (!slot.activeFlight && !slot.activeSend && slots.get(key) === slot) slots.delete(key);
-        notifyCapacity();
+        finishSend();
       },
       () => {
         rec.settled = true;
         rec.rejected = true;
-        if (slot.activeSend === rec) slot.activeSend = null;
-        if (!slot.activeFlight && !slot.activeSend && slots.get(key) === slot) slots.delete(key);
-        notifyCapacity();
+        finishSend();
       },
     );
   };
@@ -248,19 +266,19 @@ export function createAskContextLookup(opts) {
     }
     const wake = new AbortController();
     const combined = AbortSignal.any([signal, wake.signal]);
-    watchedSend.promise.then(
-      res => {
-        if (res && (res.ok === false || res.delivered_whole === false || res.credentials_masked === true || res.withheld === true)) {
-          wake.abort();
-        }
-      },
-      () => wake.abort(),
-    );
+    const onSettled = () => {
+      if (watchedSend.rejected || isSendTerminalUnavailable(watchedSend.result) || isSendTransportFailure(watchedSend.result)) {
+        wake.abort();
+      }
+    };
+    watchedSend.waiters.add(onSettled);
     try {
       await boundedCall(remaining, combined, isExpired, s => sleep(waitMs, s));
     } catch (err) {
       if (wake.signal.aborted && !signal.aborted && !isExpired()) return;
       throw err;
+    } finally {
+      watchedSend.waiters.delete(onSettled);
     }
   };
 
@@ -333,75 +351,70 @@ export function createAskContextLookup(opts) {
 
     const getFlightDeadline = () => maxDeadline();
 
+    const finalizeFlight = () => {
+      clearTimer();
+      isFinished = true;
+      if (slot.activeFlight === flight) slot.activeFlight = null;
+      releaseSlotIfIdle(inFlightKey, slot, relay.now());
+    };
+
     /** @returns {Promise<InitialPhaseOutcome>} */
     const run = async () => {
+      /** @type {SendAttempt | null} */
+      let currentSend = null;
+      /** @type {SendAttempt | null} */
+      let observedSend = null;
+      /** @returns {Promise<InitialPhaseOutcome | null>} */
+      const readHistoryPhase = async () => {
+        const messages = await relay.history(controller.signal, getFlightDeadline);
+        if (!syncFlight()) return { outcome: 'recheck' };
+        const answer = reduceAnswerMessages(messages, match);
+        if (answer) return { outcome: 'result', result: answer };
+        if (isSettledUnavailable(observedSend)) return { outcome: 'result', result: { status: 'unavailable' } };
+        const liveAskExpires = findLiveAskMaxExpires(messages, initialAsk, opts, relay.now());
+        if (liveAskExpires !== null) {
+          const active = slot.activeSend && !slot.activeSend.settled ? slot.activeSend : null;
+          return { outcome: 'poll', askExpires: liveAskExpires, pendingSend: active };
+        }
+        return null;
+      };
+      /** @returns {InitialPhaseOutcome | null} */
+      const checkPriorSend = () => {
+        const prior = slot.activeSend;
+        if (!prior) return null;
+        if (prior.settled || prior.askExpires <= relay.now()) {
+          slot.activeSend = null;
+          return isSettledUnavailable(prior) ? { outcome: 'result', result: { status: 'unavailable' } } : null;
+        }
+        return { outcome: 'poll', askExpires: prior.askExpires, pendingSend: prior };
+      };
       try {
         if (!syncFlight()) return { outcome: 'recheck' };
-        const priorBeforeHistory = slot.activeSend;
-        let messages = await relay.history(controller.signal, getFlightDeadline);
-        if (!syncFlight()) return { outcome: 'recheck' };
-        let answer = reduceAnswerMessages(messages, match);
-        if (answer) return { outcome: 'result', result: answer };
-
-        let liveAskExpires = findLiveAskMaxExpires(messages, initialAsk, opts, relay.now());
-        if (liveAskExpires !== null) {
-          return { outcome: 'poll', askExpires: liveAskExpires, pendingSend: null };
+        observedSend = slot.activeSend;
+        let phase = await readHistoryPhase();
+        if (phase) return phase;
+        if (observedSend?.settled) {
+          phase = await readHistoryPhase();
+          if (phase) return phase;
         }
+        phase = checkPriorSend();
+        if (phase) return phase;
 
-        // If a send that was active when history started settled during that history read,
-        // our snapshot may predate its commit: honor masked/withheld or re-read post-settlement.
-        if (priorBeforeHistory && priorBeforeHistory.settled) {
-          if (!priorBeforeHistory.rejected && priorBeforeHistory.result
-            && (priorBeforeHistory.result.credentials_masked === true || priorBeforeHistory.result.withheld === true)) {
-            return { outcome: 'result', result: { status: 'unavailable' } };
-          }
-          messages = await relay.history(controller.signal, getFlightDeadline);
-          if (!syncFlight()) return { outcome: 'recheck' };
-          answer = reduceAnswerMessages(messages, match);
-          if (answer) return { outcome: 'result', result: answer };
-          liveAskExpires = findLiveAskMaxExpires(messages, initialAsk, opts, relay.now());
-          if (liveAskExpires !== null) {
-            return { outcome: 'poll', askExpires: liveAskExpires, pendingSend: null };
-          }
-        }
-
-        // Suppress duplicate sends when an unexpired send for this exact key is still unsettled,
-        // without ever blocking history reads.
-        const prior = slot.activeSend;
-        if (prior) {
-          if (prior.settled || prior.askExpires <= relay.now()) {
-            slot.activeSend = null;
-          } else {
-            return { outcome: 'poll', askExpires: prior.askExpires, pendingSend: prior };
-          }
-        }
-
-        // Backpressure when at live unsettled send capacity: never evict an active send record.
         for (;;) {
           const stats = liveSendStats(relay.now());
           if (stats.count < MAX_PENDING_SENDS) break;
           if (!syncFlight()) return { outcome: 'recheck' };
           const flightDeadline = getFlightDeadline();
-          const waitUntil = Math.min(flightDeadline, stats.earliestExpiry);
-          const rem = waitUntil - relay.now();
+          const rem = Math.min(flightDeadline, stats.earliestExpiry) - relay.now();
           if (!(rem > 0)) {
             if (relay.now() >= flightDeadline) return { outcome: 'recheck' };
             continue;
           }
+          observedSend = slot.activeSend;
           await waitForSendCapacity(rem, controller.signal, () => relay.now() >= getFlightDeadline());
           if (!syncFlight()) return { outcome: 'recheck' };
-          messages = await relay.history(controller.signal, getFlightDeadline);
-          if (!syncFlight()) return { outcome: 'recheck' };
-          answer = reduceAnswerMessages(messages, match);
-          if (answer) return { outcome: 'result', result: answer };
-          liveAskExpires = findLiveAskMaxExpires(messages, initialAsk, opts, relay.now());
-          if (liveAskExpires !== null) {
-            return { outcome: 'poll', askExpires: liveAskExpires, pendingSend: null };
-          }
-          const currentPrior = slot.activeSend;
-          if (currentPrior && !currentPrior.settled && currentPrior.askExpires > relay.now()) {
-            return { outcome: 'poll', askExpires: currentPrior.askExpires, pendingSend: currentPrior };
-          }
+          phase = await readHistoryPhase() ?? checkPriorSend();
+          if (phase) return phase;
         }
 
         const beforeSend = syncFlight();
@@ -414,8 +427,6 @@ export function createAskContextLookup(opts) {
         if (!wire.ok) return { outcome: 'result', result: { status: 'unavailable' } };
         if (!syncFlight()) return { outcome: 'recheck' };
 
-        /** @type {SendAttempt | null} */
-        let currentSend = null;
         let needsReconcile = false;
         try {
           const sent = await relay.send(wire.text, controller.signal, getFlightDeadline, work => {
@@ -425,15 +436,16 @@ export function createAskContextLookup(opts) {
               rejected: false,
               result: undefined,
               askExpires: bestAsk.expires,
+              waiters: new Set(),
             };
             trackActiveSend(inFlightKey, slot, currentSend);
             if (slot.activeFlight === flight) slot.activeFlight = null;
           });
           if (!syncFlight()) return { outcome: 'recheck' };
-          if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
+          if (isSendTerminalUnavailable(sent)) {
             return { outcome: 'result', result: { status: 'unavailable' } };
           }
-          if (sent && (sent.ok === false || sent.delivered_whole === false)) {
+          if (isSendTransportFailure(sent)) {
             needsReconcile = true;
           }
         } catch {
@@ -449,41 +461,43 @@ export function createAskContextLookup(opts) {
           if (reconciled) return { outcome: 'result', result: reconciled };
         }
         if (!syncFlight()) return { outcome: 'recheck' };
+        if (isSettledUnavailable(currentSend)) return { outcome: 'result', result: { status: 'unavailable' } };
         const unsettled = currentSend && !/** @type {SendAttempt} */ (currentSend).settled ? currentSend : null;
         return { outcome: 'poll', askExpires: bestAsk.expires, pendingSend: unsettled };
       } catch {
+        if (isSettledUnavailable(currentSend) || isSettledUnavailable(observedSend)) {
+          return syncFlight() ? { outcome: 'result', result: { status: 'unavailable' } } : { outcome: 'recheck' };
+        }
         return syncFlight() ? { outcome: 'failed' } : { outcome: 'recheck' };
       } finally {
-        clearTimer();
-        isFinished = true;
-        if (slot.activeFlight === flight) slot.activeFlight = null;
-        releaseSlotIfIdle(inFlightKey, slot, relay.now());
+        finalizeFlight();
       }
     };
 
     /** @type {Promise<InitialPhaseOutcome> | null} */
     let done = null;
+    const leaveEntry = (/** @type {FlightCaller} */ entry) => {
+      callers.delete(entry);
+      if (!syncFlight() && done === null) finalizeFlight();
+    };
 
     /** @type {InitialFlight} */
     const flight = {
       finished: () => isFinished || controller.signal.aborted,
       async join(entry) {
         if (entry.signal.aborted || relay.now() >= entry.deadline) {
-          callers.delete(entry);
-          syncFlight();
+          leaveEntry(entry);
           return null;
         }
         const stopped = /** @type {PromiseWithResolvers<null>} */ (Promise.withResolvers());
         const onAbort = () => {
-          callers.delete(entry);
-          syncFlight();
+          leaveEntry(entry);
           stopped.resolve(null);
         };
         entry.signal.addEventListener('abort', onAbort, { once: true });
         try {
           if (entry.signal.aborted || relay.now() >= entry.deadline) {
-            callers.delete(entry);
-            syncFlight();
+            leaveEntry(entry);
             return null;
           }
           callers.add(entry);
@@ -493,8 +507,7 @@ export function createAskContextLookup(opts) {
           return entry.signal.aborted || relay.now() >= entry.deadline ? null : res;
         } finally {
           entry.signal.removeEventListener('abort', onAbort);
-          callers.delete(entry);
-          syncFlight();
+          leaveEntry(entry);
         }
       },
     };
@@ -523,6 +536,16 @@ export function createAskContextLookup(opts) {
     const match = { ...ask, trustedPeer: opts.coordinatorPeer, expectedAskDigest: ask.askDigest };
     const inFlightKey = JSON.stringify([ask.requestId, ask.askDigest]);
 
+    /** @type {SendAttempt | null} */
+    let watchedSend = null;
+    const inspectWatched = () => {
+      if (!watchedSend?.settled) return 'pending';
+      const settled = watchedSend;
+      watchedSend = null;
+      if (!settled.rejected && isSendTerminalUnavailable(settled.result)) return 'unavailable';
+      if (settled.rejected || isSendTransportFailure(settled.result)) return 'retry';
+      return 'ok';
+    };
     try {
       let pollsUsed = 0;
       let delay = Math.min(initialPollMs, maxPollMs);
@@ -541,40 +564,23 @@ export function createAskContextLookup(opts) {
         if (shared.outcome === 'failed') return pending;
         if (shared.outcome === 'result') return finish(shared.result);
 
-        let watchedSend = shared.pendingSend ?? null;
+        watchedSend = shared.pendingSend ?? null;
+        const preStatus = inspectWatched();
+        if (preStatus === 'unavailable') return finish({ status: 'unavailable' });
+        if (preStatus === 'retry') continue;
+
         let needResendCheck = false;
         while (pollsUsed < maxPollsPerCall && active()) {
-          if (watchedSend?.settled) {
-            const settled = watchedSend;
-            watchedSend = null;
-            if (!settled.rejected && settled.result && (settled.result.credentials_masked === true || settled.result.withheld === true)) {
-              return finish({ status: 'unavailable' });
-            }
-            if (settled.rejected || (settled.result && (settled.result.ok === false || settled.result.delivered_whole === false))) {
-              needResendCheck = true;
-              break;
-            }
-          }
-          if (shared.askExpires <= relay.now()) {
-            needResendCheck = true;
-            break;
-          }
+          const beforeStatus = inspectWatched();
+          if (beforeStatus === 'unavailable') return finish({ status: 'unavailable' });
+          if (beforeStatus === 'retry' || shared.askExpires <= relay.now()) { needResendCheck = true; break; }
           const remaining = deadline - relay.now();
           const untilAskExpiry = Number.isFinite(shared.askExpires) ? Math.max(1, shared.askExpires - relay.now()) : remaining;
-          const waitMs = Math.min(delay, remaining, untilAskExpiry);
-          await waitPoll(remaining, waitMs, signal, () => relay.now() >= deadline, watchedSend);
+          await waitPoll(remaining, Math.min(delay, remaining, untilAskExpiry), signal, () => relay.now() >= deadline, watchedSend);
           if (!active()) return pending;
-          if (watchedSend?.settled) {
-            const settled = watchedSend;
-            watchedSend = null;
-            if (!settled.rejected && settled.result && (settled.result.credentials_masked === true || settled.result.withheld === true)) {
-              return finish({ status: 'unavailable' });
-            }
-            if (settled.rejected || (settled.result && (settled.result.ok === false || settled.result.delivered_whole === false))) {
-              needResendCheck = true;
-              break;
-            }
-          }
+          const afterStatus = inspectWatched();
+          if (afterStatus === 'unavailable') return finish({ status: 'unavailable' });
+          if (afterStatus === 'retry') { needResendCheck = true; break; }
           pollsUsed++;
           const snapshot = await relay.history(signal, deadline);
           if (!active()) return pending;
@@ -582,11 +588,12 @@ export function createAskContextLookup(opts) {
           if (answer) return finish(answer);
           delay = Math.min(delay * 2, maxPollMs);
         }
+        if (inspectWatched() === 'unavailable') return finish({ status: 'unavailable' });
         if (needResendCheck) continue;
         break;
       }
     } catch {
-      return pending;
+      return isSettledUnavailable(watchedSend) ? finish({ status: 'unavailable' }) : pending;
     }
     return pending;
   };
