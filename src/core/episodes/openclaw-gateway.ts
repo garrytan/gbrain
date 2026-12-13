@@ -132,7 +132,7 @@ function sealChildKey(req: EpisodeRead, rootKeyHash: string, childKey: string, c
   const plain = Buffer.from(childKey, 'utf8');
   if (plain.length === 0 || plain.length > MAX_SEALED_KEY_BYTES) return undefined;
   const iv = randomBytes(SEAL_IV_BYTES);
-  const cipher = createCipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv);
+  const cipher = createCipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv, { authTagLength: SEAL_TAG_BYTES });
   cipher.setAAD(buildChildAad(req, rootKeyHash, childHash, depth));
   const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -147,7 +147,7 @@ function unsealChildKey(req: EpisodeRead, rootKeyHash: string, token: string | u
     const iv = raw.subarray(0, SEAL_IV_BYTES);
     const tag = raw.subarray(SEAL_IV_BYTES, SEAL_IV_BYTES + SEAL_TAG_BYTES);
     const ct = raw.subarray(SEAL_IV_BYTES + SEAL_TAG_BYTES);
-    const decipher = createDecipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv);
+    const decipher = createDecipheriv('aes-256-gcm', req.cursorKey ?? ephemeralSealKey, iv, { authTagLength: SEAL_TAG_BYTES });
     decipher.setAAD(buildChildAad(req, rootKeyHash, childHash, depth));
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
