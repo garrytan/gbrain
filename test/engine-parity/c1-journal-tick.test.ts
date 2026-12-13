@@ -33,6 +33,13 @@ import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { admitWrite, seedDrainingRefresh, seedImportHold, seedWorktree } from './persistence-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
+import { newMirrorCounters } from '../../src/shadow/mirror.ts';
+import { memberKind } from '../../src/shadow/write-map.ts';
+import { sqlWrites } from '../../src/shadow/sql-writes.ts';
+import type { Invalidation } from '../../src/shadow/invalidations.ts';
+import { OVERDUE_HELD_WRITES_SQL } from '../../src/core/engine-sql/persistence-owner-scans.ts';
+import { followerEffect } from './shadow-follower-effect.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -173,11 +180,48 @@ describe('engine parity: C1 journal deferred-write expiry (owner tick)', () => {
     expect(afterImport).toEqual(before);
     return { refreshHold, importHold, before };
   }));
+
+  parityTest('the shadow follows an expiry as master did: the hold locks and the wait-limit and scan reads publish nothing', {
+    methods: ['readRefreshBarrierMaxWaitMs', 'listOverdueHeldWrites', 'lockOverdueHold', 'completeWriteRow', 'setConfig', 'transaction'],
+    timeout: 60_000,
+  }, (engine) => strictly(async () => {
+    // Master sent the wait-limit read, both scans and both hold locks as raw SQL; the follow wrapper parses raw SQL and
+    // publishes what it writes, and none of these statements writes, so master published nothing for them.
+    const masterTexts = [REFRESH_BARRIER_MAX_WAIT_MS_SQL, OVERDUE_HELD_WRITES_SQL.refresh, OVERDUE_HELD_WRITES_SQL.import, OVERDUE_HOLD_LOCK_SQL.refresh, OVERDUE_HOLD_LOCK_SQL.import];
+    expect(masterTexts.map(sql => sqlWrites(sql))).toEqual([[], [], [], [], []]);
+    const labels = new Map<string, string>();
+    const worktree = await seedWorktree(engine, HOST);
+    const refresh = await seedDrainingRefresh(engine, worktree);
+    labels.set(refresh, 'refresh');
+    labels.set(await admit(engine, worktree, requestId(40), 'put', { kind: 'put' }, { refreshId: refresh }), 'behind-refresh');
+    const held = await admit(engine, worktree, requestId(41), 'remember', { kind: 'remember', entity_slug: 'people/alice-example' });
+    await seedImportHold(engine, held, 'e2000000-0000-4000-8000-0000000000aa');
+    labels.set(held, 'import-remember-entity');
+    await engine.setConfig(KEY, '1200');
+    await Bun.sleep(1300);
+    const batches: Array<{ items: Invalidation[] }> = [];
+    const shadowed = wrapShadowEngine(engine, { counters: newMirrorCounters(), offer: () => {}, active: () => true } as never,
+      { sampleRate: 0, follow: { sink: { publish: (b: { items: Invalidation[] }) => { batches.push(b); } } } } as never) as BrainEngine;
+    const expired = (await expireDeferredWrites(shadowed, HOST)).map(row => shape(row, labels));
+    await new Promise(resolve => setImmediate(resolve));
+    // Master's batches: the same expiry with the hold lock publishing nothing, as its raw text did.
+    const lockItem = (item: Invalidation) => item.kind === 'invalid' && item.reason === 'unmapped_write:lockOverdueHold';
+    const master = batches.map(b => ({ items: b.items.filter(item => !lockItem(item)) }));
+    const plans = { journalFollowed: ['persistence_requests', 'persistence_effects', 'pages'], pagesOnly: ['pages'] };
+    const answers = { expired, batches: batches.map(b => b.items), effect: await followerEffect(batches, plans), masterEffect: await followerEffect(master, plans) };
+    expect(expired.map(row => [row?.request, row?.state, row?.error_code])).toEqual([['behind-refresh', 'failed', 'refresh_barrier_expired'], ['import-remember-entity', 'conflict', 'source_changed']]);
+    expect(answers.effect).toEqual(answers.masterEffect);
+    expect(answers.batches).toEqual(master.map(b => b.items));
+    // The shadow classifies all three as reads (write-map.ts READ_ONLY_MEMBERS or a read prefix), so the writer observer does not note them either.
+    expect(['readRefreshBarrierMaxWaitMs', 'listOverdueHeldWrites', 'lockOverdueHold'].map(memberKind)).toEqual(['read_name', 'read_name', 'read_name']);
+    return answers;
+  }));
+
 });
 
 // Every case compares on the Rust arm.
 test('the Rust arm compares every deferred-write expiry case', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-tick.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

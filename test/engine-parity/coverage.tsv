@@ -1072,9 +1072,9 @@ lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	3	no	yes	yes	serves
 holdPageEmbedding	source_creation_holds_direct	yes	3	no	yes	yes	serves
-listOverdueHeldWrites	owner_scans_direct	yes	3	no	yes	yes	serves
-readRefreshBarrierMaxWaitMs	owner_scans_direct	yes	1	no	yes	yes	serves
-lockOverdueHold	owner_scans_direct	yes	3	no	yes	yes	serves
+listOverdueHeldWrites	owner_scans_direct	yes	4	no	yes	yes	serves
+readRefreshBarrierMaxWaitMs	owner_scans_direct	yes	2	no	yes	yes	serves
+lockOverdueHold	owner_scans_direct	yes	4	no	yes	yes	serves
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	serves
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
 readBeliefRedactions	belief_suppressions_direct	yes	2	no	yes	yes	serves
@@ -1281,7 +1281,7 @@ insertWriteRequest	persistence_journal	yes	39	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	21	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
-completeWriteRow	persistence_journal	yes	12	no	yes	yes	serves
+completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
@@ -1383,7 +1383,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	112	no	yes	yes	serves
+transaction	lifecycle	yes	113	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1684,7 +1684,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	16	no	yes	yes	serves
-setConfig	config	yes	45	no	yes	yes	serves
+setConfig	config	yes	46	no	yes	yes	serves
 unsetConfig	config	yes	5	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
