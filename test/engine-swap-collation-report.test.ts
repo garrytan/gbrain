@@ -78,6 +78,14 @@ describe('the collation_order_differs report', () => {
     expect(r.sites.reordered.map(s => s.command)).toContain('gbrain serve --http admin clients list (GET /admin/api/clients)');
   });
 
+  test('the unbound client list of access serves is a listed site: master sorts client ids by the database collation', () => {
+    const command = 'gbrain access serves several --owner (unbound clients)';
+    const site = COLLATION_SITES.find(s => s.command === command);
+    expect(site).toMatchObject({ key: 'client_id', class: 'reordered', site: 'src/core/engine-sql/access-setup.ts:6' });
+    const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
+    expect(r.sites.reordered.map(s => s.command)).toContain(command);
+  });
+
   test('every site names its command, its sort and one class; the unchanged sites are counted, not listed', () => {
     for (const s of COLLATION_SITES) {
       expect(s.command.length).toBeGreaterThan(3);
