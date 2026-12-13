@@ -548,7 +548,7 @@ listRestorableGenerationRows	part7b_74_c1_repair_reads	yes	2	no	yes	yes	serves
 readHeldGenerationProposal	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readLastFinishedJobAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readOldestSyncHoldAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
-readRepairBusyRows	part7b_74_c2	yes	3	no	yes	yes	serves
+readRepairBusyRows	part7b_74_c2	yes	4	no	yes	yes	serves
 readReindexSpendInputs	part7b_74_c2	yes	1	no	yes	yes	serves
 listFactRowsByIds	part7b_74_c2	yes	7	no	yes	yes	serves
 readEmbeddingColumnTypmod	embedding_catalog_p8_82	no	0	no	-	-	-
@@ -1282,7 +1282,7 @@ appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
-readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	11	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	yes	1	no	yes	yes	refuses:transactions
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	refuses:transactions

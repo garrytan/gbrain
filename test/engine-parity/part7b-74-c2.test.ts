@@ -9,7 +9,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../../src/core/chunkers/recursive.ts';
-import { loadRepairBusySet, repairBusy } from '../../src/core/persistence/repair-busy.ts';
+import { loadRepairBusySet, repairBusy, repairBusyMessage } from '../../src/core/persistence/repair-busy.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
@@ -91,6 +91,26 @@ parityTest('readRepairBusyRows reads the open sync cursors of one incarnation an
   expect(stale.cursors).toEqual([{ run_id: 'r-stale', index: '1' }]);
   expect(stale.held).toEqual(['y.md']);
   return { closed, open, stale };
+});
+
+// Preservation pin: C order puts a-1 first; en_US order puts a0 first. Master specified no cursor order.
+parityTest('two missing sync manifests name the first run in fingerprint byte order', { methods: ['readRepairBusyRows', 'readOpCheckpointRecord'] }, async (e, backend) => {
+  const inc = await incarnationOf(e, backend);
+  for (const [fingerprint, runId] of [['a0', 'run-locale-first'], ['a-1', 'run-byte-first']] as const) {
+    await checkpoint(e, backend, 'managed-sync', fingerprint, [{ runId, index: 0, sourceId: 'default', incarnation: inc, done: false }]);
+  }
+  const rows = await strict(backend, 'readRepairBusyRows', () => e.readRepairBusyRows('default', inc));
+  expect(rows.cursors.map(row => row.run_id)).toEqual(['run-byte-first', 'run-locale-first']);
+  for (const run of ['run-byte-first', 'run-locale-first']) {
+    expect(await strict(backend, 'readOpCheckpointRecord', () => e.readOpCheckpointRecord('managed-sync-manifest', run))).toBeNull();
+  }
+  const busy = await loadRepairBusySet(e, 'default', inc);
+  const unknown = 'the busy set could not be read (the manifest of sync run run-byte-first is missing), so every candidate of the source is treated as in flight';
+  expect(busy.unknown).toBe(unknown);
+  const message = repairBusyMessage(busy, 'default', 'notes/candidate');
+  expect(message).toBe(`notes/candidate was not repaired: ${unknown}. The next run reads it again.`);
+  expect(repairBusy(busy, { path: 'anything.md' })).toBe(true);
+  return { cursors: rows.cursors, unknown: busy.unknown, message };
 });
 
 const entry = (path: string, slug: string, extra: Record<string, unknown> = {}) => ({ path, slug, sourcePath: `src/${path}`, ...extra });
