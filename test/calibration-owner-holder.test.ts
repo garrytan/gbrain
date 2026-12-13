@@ -550,15 +550,19 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
     const fallbackV308 = await resolveOwnerHolders(preV308, { remote: false, configValue: 'people/alice-example' });
     expect(fallbackV308.canonical).toBe('people/alice-example');
 
-    // RustEngine (capabilities without 'raw_sql') never invokes executeRaw
+    // RustEngine (capabilities without 'raw_sql'): the owner identity is typed reads, but the owner's alias holders read
+    // raw SQL, so a configured holder with a slash-shaped slug stops with a named capability error (it used to drop the
+    // aliases silently and return fewer holders than pglite and postgres).
     const rustLike = Object.create(engine) as PGLiteEngine;
     Object.defineProperty(rustLike, 'capabilities', { value: new Set(['config', 'pages']), configurable: true });
-    rustLike.executeRaw = (async () => {
-      throw new Error('engine_capability_missing: executeRaw');
+    const sqlSeen: string[] = [];
+    rustLike.executeRaw = (async (sql: string, params?: unknown[]) => {
+      sqlSeen.push(String(sql));
+      return engine.executeRaw(sql, params);
     }) as PGLiteEngine['executeRaw'];
-    const rustResolved = await resolveOwnerHolders(rustLike, { remote: false, configValue: 'people/alice-example' });
-    expect(rustResolved.canonical).toBe('people/alice-example');
-    expect(rustResolved.holders).toContain('self');
+    await expect(resolveOwnerHolders(rustLike, { remote: false, configValue: 'people/alice-example' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'raw_sql' });
+    expect(sqlSeen.some((sql) => sql.includes('page_aliases'))).toBe(false);
   });
 
   test('rejects slash-shaped aliases on owner page, allows holder: null in MCP op, and omits existing_holders on remote cold-start', async () => {
