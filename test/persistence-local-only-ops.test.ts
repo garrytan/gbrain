@@ -107,6 +107,21 @@ describe('localOnly skill administration through a resident owner', () => {
     } finally { clearTimeout(timeout); }
   };
 
+  test('call refuses a trailing CLI preview before the resident owner can write', async () => {
+    const slug = 'notes/resident-preview';
+    const request_id = crypto.randomUUID();
+    const params = { slug, request_id, content: '# Example\n\nResident preview.\n' };
+    const denied = await cli(['call', 'put_page', JSON.stringify(params), '--dry-run']);
+    expect({ exit: denied.code, ...JSON.parse(denied.stdout) }).toMatchObject({ exit: 2, code: 'invalid_params' });
+    const preview = await call('put_page', { ...params, dry_run: true });
+    expect(JSON.parse(preview.stdout)).toMatchObject({ dry_run: true, action: 'put_page' });
+    expect(await engine.executeRaw('SELECT id FROM persistence_requests WHERE request_id=$1', [request_id])).toEqual([]);
+    expect(await engine.executeRaw('SELECT id FROM pages WHERE slug=$1', [slug])).toEqual([]);
+    const real = await call('put_page', params);
+    expect(real.code, real.stderr).toBe(0);
+    expect(await engine.executeRaw('SELECT id FROM pages WHERE slug=$1', [slug])).toHaveLength(1);
+  }, 60_000);
+
   test('gbrain takes remove (#5167) removes a row through the resident owner', async () => {
     const slug = 'notes/ipc-takes-remove';
     expect((await call('put_page', { slug, content: '---\ntitle: IPC takes remove\ntype: note\n---\nAbout the remove path.\n' })).code).toBe(0);

@@ -1,6 +1,7 @@
-**Asking for a dry run no longer publishes a skill.**
+**A dry-run flag on `gbrain call` now stops the command instead of letting a write go through.**
 
 ### Fixed
-- `put_skill` now refuses unsupported preview requests before queuing a write. Use `gbrain skills check` to check a folder locally or `gbrain skills share --dry-run` to preview a team proposal.
+- `gbrain call` refuses `--dry-run` before running any operation. Operations that support a JSON preview, such as `put_page`, still accept `"dry_run": true` in the request.
+- `put_skill` refuses unsupported preview requests before queuing a write. Use `gbrain skills check` to check a folder locally or `gbrain skills share --dry-run` to preview a team proposal.
 
 <!-- behavior-change: put_skill_refuse_preview -->
