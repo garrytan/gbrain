@@ -2305,6 +2305,8 @@ const MANIFEST_BATCH_ROWS: usize = 500;
 const MANIFEST_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// A manifest row as the statement's JSON document spells it (`stageManifestRows`' row encoder), for its length only.
+/// The four opaque JSON columns are written as `null` here and counted apart (`js_json_len`), because `serde_json` spells
+/// a number other than `JSON.stringify` does (`10000000000.0` for `10000000000`).
 #[derive(Serialize)]
 struct ManifestWireRow<'a> {
     page_id: i64,
@@ -2319,12 +2321,12 @@ struct ManifestWireRow<'a> {
     line_start: i64,
     line_count: i64,
     cut_kind: &'a str,
-    entry_state: &'a Value,
-    protected_regions: &'a Value,
-    facts_slots: &'a Value,
+    entry_state: (),
+    protected_regions: (),
+    facts_slots: (),
     static_proj_bytes: i64,
     static_proj_lines: i64,
-    outline: &'a Value,
+    outline: (),
     date_min: Option<&'a str>,
     date_max: Option<&'a str>,
     hash_state: &'a str,
@@ -2360,12 +2362,12 @@ fn manifest_wire_len(row: &ManifestRow) -> usize {
         line_start: row.line_start,
         line_count: row.line_count,
         cut_kind: &row.cut_kind,
-        entry_state: &row.entry_state,
-        protected_regions: &row.protected_regions,
-        facts_slots: &row.facts_slots,
+        entry_state: (),
+        protected_regions: (),
+        facts_slots: (),
         static_proj_bytes: row.static_proj_bytes,
         static_proj_lines: row.static_proj_lines,
-        outline: &row.outline,
+        outline: (),
         date_min: row.date_min.as_deref(),
         date_max: row.date_max.as_deref(),
         hash_state: &row.hash_state,
@@ -2374,7 +2376,17 @@ fn manifest_wire_len(row: &ManifestRow) -> usize {
     let mut count = ByteCount(0);
     // Counting cannot fail, and a row that cannot be written as JSON has no size to count.
     let _ = serde_json::to_writer(&mut count, &wire);
-    count.0 + 1
+    let opaque: usize = [
+        &row.entry_state,
+        &row.protected_regions,
+        &row.facts_slots,
+        &row.outline,
+    ]
+    .into_iter()
+    .map(crate::js_number::js_json_len)
+    .sum();
+    // Each opaque column was counted as the 4 bytes of `null`.
+    count.0 - 4 * 4 + opaque + 1
 }
 
 /// The rows split into the statements' batches, in order.

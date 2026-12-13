@@ -12,6 +12,7 @@ fingerprint_fixture	core
 fjall_kv	core
 format	core
 journal	core
+js_number	core
 jsonb	core
 jsonb_exact	core
 keyed_index	core
