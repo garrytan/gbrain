@@ -94,6 +94,29 @@ async function publish(engine: BrainEngine, opts: { chunks?: boolean } = {}) {
 }
 
 describe('engine parity: segmented page bodies', () => {
+  for (const [label, frontmatter] of [
+    ['string-max', { note: '$serde_json::private::RawValue', max: Number.MAX_VALUE }],
+    ['key-max', { '$serde_json::private::RawValue': '0', max: Number.MAX_VALUE }],
+    ['string-fractions', { note: '$serde_json::private::RawValue', wide: 29149138723805094000, fraction: 123456789.12345679 }],
+  ] as const) {
+    for (const path of ['shell', 'flip'] as const) {
+      parityTest(`reserved-name frontmatter floats survive segmented ${path} ${label}`,
+        { methods: ['createSegmentedPageShell', 'getPage', 'allocateBodyOccurrenceIds', 'openBodyStaging',
+          'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState'] }, async (engine) => {
+          const slug = `notes/reserved-float-${path}-${label}`;
+          const meta = { ...pageMeta('Reserved float'), frontmatter };
+          const { id: pageId } = await engine.createSegmentedPageShell(slug, path === 'shell' ? meta : pageMeta(), { sourceId: 'default' });
+          if (path === 'flip') {
+            const occurrences = await engine.allocateBodyOccurrenceIds(1);
+            const { stagingId } = await stageApart(engine, { slug, pageId, genFrom: 1, texts: [ONE], occurrences });
+            await engine.flipBodyGeneration(flipInput(pageId, 0, stagingId, [ONE], { meta }));
+            await engine.setBodyStagingState(stagingId, 'committed');
+          }
+          return JSON.stringify((await engine.getPage(slug))!.frontmatter);
+        });
+    }
+  }
+
   parityTest(
     'a segmented page publishes generation 1 from staged texts and manifest rows',
     { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows',

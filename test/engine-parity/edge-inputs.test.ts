@@ -210,6 +210,20 @@ describe('engine parity: edge inputs', () => {
     },
   );
 
+  for (const [label, frontmatter] of [
+    ['string-max', { note: '$serde_json::private::RawValue', max: Number.MAX_VALUE }],
+    ['key-max', { '$serde_json::private::RawValue': '0', max: Number.MAX_VALUE }],
+    ['string-fractions', { note: '$serde_json::private::RawValue', wide: 29149138723805094000, fraction: 123456789.12345679 }],
+  ] as const) {
+    parityTest(`reserved-name frontmatter floats survive inline ${label}`,
+      { methods: ['putPage', 'getPage'] }, async (engine) => {
+        const slug = `notes/reserved-float-${label}`;
+        await engine.putPage(slug, page('Reserved float', { frontmatter }));
+        const stored = (await engine.getPage(slug))!.frontmatter;
+        return JSON.stringify(stored);
+      });
+  }
+
   // Frontmatter numbers: -0 stores as 0 and NaN as null in JSON, so every arm must answer the same.
   parityTest(
     'frontmatter -0 is stored the same on every arm',
