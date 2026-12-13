@@ -40,7 +40,8 @@ import {
 } from '../src/core/behavior-change-notice.ts';
 import { cliRenderContext, renderNotice } from '../src/core/agent-output.ts';
 import { VERSION } from '../src/version.ts';
-import { checkBehaviorChanges } from '../src/commands/doctor/checks/behavior-changes.ts';
+import { behaviorChangesEntry, checkBehaviorChanges } from '../src/commands/doctor/checks/behavior-changes.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 
 // Expectations derive from the BEHAVIOR_CHANGES table, so adding a release's
@@ -251,6 +252,27 @@ for (const backend of testBackends()) {
       });
     });
 
+    test('routine doctor summarizes an old brain and explicitly selecting the check still gives every change', async () => {
+      await setCreated(engine, 2 * DAY);
+      const home = freshHome();
+      await withEnv({ GBRAIN_HOME: home, ...NO_CHAIN }, async () => {
+        const run = async (only: Set<string> | null) => {
+          const checks = await behaviorChangesEntry.run({ engine, only } as DoctorContext);
+          if (!Array.isArray(checks)) throw new Error('behavior_changes stopped doctor');
+          return checks[0];
+        };
+        const summary = await run(null);
+        expect(summary.status).toBe('ok');
+        expect(summary.message.length).toBeLessThan(512);
+        expect(summary.message).toContain(noticeHeader('0'));
+        expect(summary.message).toContain('gbrain doctor --only behavior_changes');
+        const full = await run(new Set(['behavior_changes']));
+        expect(full.message === behaviorChangesNotice(null)!.why).toBe(true);
+        expect(full.details).toEqual(summary.details);
+        expect(existsSync(noticeDir(home))).toBe(false);
+      });
+    });
+
     test('doctor shows the disclosure and records nothing', async () => {
       await setCreated(engine, 2 * DAY);
       const home = freshHome();
@@ -336,6 +358,9 @@ describe('per-release content', () => {
     const all = behaviorChangesNotice(chain)!;
     expect(all.why).toContain(noticeHeader('0', true));
     expect(all.fix?.argv).toEqual(['unset', 'GBRAIN_CHAT_FALLBACK_CHAIN']);
+    const summary = behaviorChangesNotice(chain, { summary: true })!;
+    expect(summary.why).toContain(noticeHeader('0', true));
+    expect(summary.fix?.argv).toEqual(['gbrain', 'doctor', '--only', 'behavior_changes', '--json']);
   });
 
   // Value: protects=the verbs-listing notice only promises the request_tools reveal where it exists; fails_when=the text says a described tool joins the session's list with no transport, and HTTP has no reveal; why_new=#7983 item 7; seam=none; no_claim=the reveal itself (mcp server tests)
