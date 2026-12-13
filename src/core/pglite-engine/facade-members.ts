@@ -560,6 +560,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listLexicalContestCandidates(this.rawRead, opts); }
     listRestatedPrivateCopies(opts: { sourceId: string; claim: string; entity: string | null; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listRestatedPrivateCopies(this.rawRead, opts); }
     findActiveSingleFact(opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }) { return factsPurgeImpl.findActiveSingleFact(this.rawRead, opts); }
+    findActiveUnlinkedFactCopy(opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }) { return factsPurgeImpl.findActiveUnlinkedFactCopy(this.rawRead, opts); }
     listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }) { return factsPurgeImpl.listSingleFactMetadata(this.rawRead, opts); }
     readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string) { return factsTrustImpl.readPendingWriteReceipt(this.rawRead, principalKind, principalId, requestId); }
     lockSourceShared(sourceId: string) { return factsTrustImpl.lockSourceShared(this.rawRead, sourceId); }

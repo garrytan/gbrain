@@ -221,6 +221,21 @@ export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId:
   return exact ?? null;
 }
 
+/**
+ * remember's linking read (persistence/memory-prepare.ts): the newest active copy of a claim with no entity in this source
+ * and visibility, on `pageSlug` or, with no `pageSlug`, on no owned memory page (an empty `pageSlug` matches nothing).
+ * `excludePrivate` adds the remote provenance floor when no `pageSlug` is set. The text is master's statement byte for
+ * byte, so PGLite and Postgres run the statement they ran before.
+ */
+export async function findActiveUnlinkedFactCopy(raw: EngineRawRead, opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }): Promise<{ id: number } | null> {
+  const [row] = await raw<{ id: number }>(`SELECT id FROM facts
+    WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3)${opts.excludePrivate && !opts.pageSlug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+      AND ${opts.pageSlug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+    ORDER BY id DESC LIMIT 1`, [opts.sourceId, opts.visibility, opts.fact, opts.pageSlug]);
+  return row ?? null;
+}
+
 export interface SingleFactMetadataRow {
   id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
   claim_metric: string | null; claim_unit: string | null; claim_period: string | null;

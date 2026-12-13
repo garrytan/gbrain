@@ -52,6 +52,10 @@ import { startClaimPhase } from '../../src/core/persistence/claim-phase.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
 import { configureGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+import { findActiveUnlinkedFactCopy } from '../../src/core/engine-sql/facts-purge.ts';
+import type { EngineRawRead } from '../../src/core/engine-sql/facts-purge.ts';
+import { remoteProvenanceFloorSql } from '../../src/core/search/private-visibility.ts';
+import { onOwnedMemoryPageSql } from '../../src/core/access/member-facts.ts';
 
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 
@@ -418,6 +422,93 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     return { answers, metadata, decision: decision.status };
   });
 
+  parityTest('findActiveUnlinkedFactCopy, remember\'s linking read, finds the newest active copy of a claim with no entity', {
+    methods: ['insertFacts', 'putPage', 'findActiveUnlinkedFactCopy'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    await engine.putPage('notes/private', { type: 'note', title: 'Private', compiled_truth: 'Hidden.', timeline: '', frontmatter: { visibility: 'private' } });
+    const claim = 'Alice prefers green tea';
+    const nfc = 'Zoë likes café'.normalize('NFC');
+    const from = new Date('2026-01-02T00:00:00Z');
+    type Seed = { fact?: string; entity_slug?: string | null; visibility?: 'world' | 'private'; source_markdown_slug?: string | null;
+      valid_from?: Date; valid_until?: Date | null; expired_at?: Date | null; source_id?: string };
+    const seeds: Array<[string, Seed]> = [
+      ['first', {}],
+      ['folded', { fact: 'ALICE   prefers Green TEA' }],
+      ['future', { valid_until: new Date('2999-01-01T00:00:00Z') }],
+      ['linked', { entity_slug: 'people/alice-example' }],
+      ['expired', { expired_at: new Date('2026-01-03T00:00:00Z') }],
+      ['past', { valid_from: new Date('2019-01-01T00:00:00Z'), valid_until: new Date('2020-01-01T00:00:00Z') }],
+      ['private', { visibility: 'private' }],
+      ['member', { source_markdown_slug: 'memory/members/bob-example' }],
+      ['scope', { source_markdown_slug: 'memory/scope' }],
+      ['onPage', { source_markdown_slug: 'notes/plain' }],
+      ['hidden', { source_markdown_slug: 'notes/private' }],
+      ['elsewhere', { source_id: 'other' }],
+      ['nfc', { fact: nfc }],
+      ['upper', { fact: 'ZOË LIKES CAFÉ'.normalize('NFC') }],
+      ['nfd', { fact: nfc.normalize('NFD') }],
+    ];
+    // Fact ids are serial (a Postgres sequence is not reset with the brain), so rows are compared by name.
+    const label = new Map<number, string>();
+    for (const [name, { source_id = 'default', ...s }] of seeds) {
+      // `as never`: insertFacts' type names fence rows, and these are pageless copies with a provenance slug.
+      const { ids } = await strictly(() => engine.insertFacts([{ fact: claim, source: 'parity', kind: 'preference', valid_from: from,
+        entity_slug: null, visibility: 'world', source_markdown_slug: null, row_num: null, ...s } as never], { source_id }));
+      label.set(Number(ids[0]), name);
+    }
+    const find = (over: Partial<Parameters<BrainEngine['findActiveUnlinkedFactCopy']>[0]>) => strictly(() => engine.findActiveUnlinkedFactCopy({
+      sourceId: 'default', visibility: 'world', fact: '  alice PREFERS green   tea ', pageSlug: null, excludePrivate: false, ...over }))
+      .then(row => row && label.get(Number(row.id)));
+    const answers = {
+      newest: await find({}),
+      floor: await find({ excludePrivate: true }),
+      privatePageNamed: await find({ pageSlug: 'notes/private', excludePrivate: true }),
+      privatePageNoFloor: await find({ pageSlug: 'notes/private' }),
+      memberPage: await find({ pageSlug: 'memory/members/bob-example' }),
+      scopePage: await find({ pageSlug: 'memory/scope', excludePrivate: true }),
+      plainPage: await find({ pageSlug: 'notes/plain' }),
+      missingPage: await find({ pageSlug: 'notes/missing' }),
+      emptyPage: await find({ pageSlug: '' }),
+      emptyPageFloor: await find({ pageSlug: '', excludePrivate: true }),
+      privateVisibility: await find({ visibility: 'private' }),
+      otherSource: await find({ sourceId: 'other' }),
+      missingSource: await find({ sourceId: 'missing' }),
+      otherClaim: await find({ fact: 'Alice prefers coffee' }),
+      nfc: await find({ fact: nfc }),
+      nfd: await find({ fact: nfc.normalize('NFD') }),
+      lowerNfc: await find({ fact: 'zoë likes café'.normalize('NFC') }),
+    };
+    expect(answers).toEqual({ newest: 'hidden', floor: 'onPage', privatePageNamed: 'hidden', privatePageNoFloor: 'hidden',
+      memberPage: 'member', scopePage: 'scope', plainPage: 'onPage', missingPage: null, emptyPage: null, emptyPageFloor: null,
+      privateVisibility: 'private', otherSource: 'elsewhere', missingSource: null, otherClaim: null,
+      nfc: 'upper', nfd: 'nfd', lowerNfc: 'upper' });
+    return answers;
+  });
+
+  parityTest('a remember with an entity links the unlinked copy of its claim when it prepares and when it validates', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'insertFacts', 'findActiveUnlinkedFactCopy', 'transaction'],
+  }, async engine => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const label = new Map<number, string>();
+    for (const name of ['older', 'unlinked']) {
+      const { ids } = await strictly(() => engine.insertFacts([{ fact: 'Alice prefers green tea', source: 'parity', kind: 'preference',
+        valid_from: new Date('2026-01-02T00:00:00Z'), entity_slug: null, visibility: 'world', source_markdown_slug: null, row_num: null } as never], { source_id: 'default' }));
+      label.set(Number(ids[0]), name);
+    }
+    const source = (await engine.readSourceMembership('default'))!;
+    const p = { fact: 'alice prefers GREEN tea', provenance: 'parity', entity_slug: 'people/alice-example', visibility: 'world', valid_from: '2026-01-02T00:00:00.000Z', valid_until: null };
+    await strictly(() => admitWrite(engine, rememberAdmission(source.incarnation, ADMITTED, { callerIntent: p, intent: p })));
+    const row = (await getWriteRequest(engine, local(WRITER), ADMITTED))!;
+    const reads: string[] = [];
+    const spied = linkingReads(engine, reads, label);
+    const prepared = await strictly(() => prepareMemoryMutation(spied, row, { engine: engine.kind } as never));
+    const validated = await outcome(() => spied.transaction(tx => prepared.validate!(tx)));
+    const answers = { reads, noop: prepared.noop === true, validated };
+    expect(answers).toEqual({ reads: ['engine:unlinked', 'tx:unlinked'], noop: false, validated: 'ok' });
+    return answers;
+  });
+
   parityTest('a prepared remember re-reads the embedding config inside its publication transaction and refuses a changed generation', {
     methods: ['getConfigValues', 'setConfig', 'transaction', 'insertLocalWriterRow', 'readSourceMembership', 'readWriteRequest'],
   }, async engine => {
@@ -457,6 +548,28 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     }
   });
 });
+
+/** `engine` with each `findActiveUnlinkedFactCopy` answer recorded in `reads` as `<handle>:<row name>`, on it and its transaction handles. */
+function linkingReads(engine: BrainEngine, reads: string[], label: Map<number, string>, handle = 'engine'): BrainEngine {
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      if (prop === 'findActiveUnlinkedFactCopy') {
+        return async (...args: unknown[]) => {
+          const row = await (value as (...a: unknown[]) => Promise<{ id: number } | null>).apply(target, args);
+          reads.push(`${handle}:${row ? label.get(Number(row.id)) : 'none'}`);
+          return row;
+        };
+      }
+      if (prop === 'transaction') {
+        return (fn: (tx: BrainEngine) => unknown, ...rest: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(target, [(tx: BrainEngine) => fn(linkingReads(tx, reads, label, 'tx')), ...rest]);
+      }
+      return value.bind(target);
+    },
+  });
+}
 
 /** `engine` with every member call on it, and on its transaction handles, recorded in `seen`. */
 function observed(engine: BrainEngine, seen: string[]): BrainEngine {
@@ -523,9 +636,35 @@ test('a remember preparation reads the embedding config with no deadline, even a
   }
 });
 
+// Master c643da363d src/core/persistence/memory-prepare.ts activeUnlinkedCopy: the statement and binds remember's linking
+// read sent, for each of its three forms, with the two fragments it interpolates (remoteProvenanceFloorSql('facts'),
+// onOwnedMemoryPageSql('facts')) filled in. PGLite and Postgres send it through findActiveUnlinkedFactCopy unchanged.
+test('findActiveUnlinkedFactCopy sends master\'s statement and binds in each of its three forms', async () => {
+  const head = `SELECT id FROM facts
+    WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3)`;
+  const tail = `
+    ORDER BY id DESC LIMIT 1`;
+  const sent: Array<{ text: string; params: unknown[] }> = [];
+  const raw = (async (text: string, params: unknown[] = []) => { sent.push({ text, params }); return []; }) as unknown as EngineRawRead;
+  const base = { sourceId: 'default', visibility: 'world', fact: 'Alice prefers green tea' };
+  const onPage = await findActiveUnlinkedFactCopy(raw, { ...base, pageSlug: 'memory/members/bob-example', excludePrivate: true });
+  const floored = await findActiveUnlinkedFactCopy(raw, { ...base, pageSlug: null, excludePrivate: true });
+  const plain = await findActiveUnlinkedFactCopy(raw, { ...base, pageSlug: null, excludePrivate: false });
+  expect([onPage, floored, plain]).toEqual([null, null, null]);
+  expect(sent).toEqual([
+    { text: `${head}
+      AND source_markdown_slug=$4${tail}`, params: ['default', 'world', 'Alice prefers green tea', 'memory/members/bob-example'] },
+    { text: `${head} AND ${remoteProvenanceFloorSql('facts')}
+      AND ($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})${tail}`, params: ['default', 'world', 'Alice prefers green tea', null] },
+    { text: `${head}
+      AND ($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})${tail}`, params: ['default', 'world', 'Alice prefers green tea', null] },
+  ]);
+});
+
 // Every helper must run on the Rust store: a refusal in any of them fails here and in the cases.
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 12, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 14, refused: 0, diverged: 0 });
 });

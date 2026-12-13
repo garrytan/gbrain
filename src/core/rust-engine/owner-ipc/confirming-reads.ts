@@ -382,6 +382,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listLexicalContestCandidates',
   'listRestatedPrivateCopies',
   'findActiveSingleFact',
+  'findActiveUnlinkedFactCopy',
   'listSingleFactMetadata',
   'readPendingWriteReceipt',
   'listFactsToRetireFromPage',

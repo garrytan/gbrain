@@ -4279,6 +4279,7 @@
         "failEffectRow": "none",
         "filterUnarchivedSourceIds": "none",
         "findActiveSingleFact": "none",
+        "findActiveUnlinkedFactCopy": "none",
         "findAnomalies": "none",
         "findByTitleFuzzy": "none",
         "findCandidateDuplicates": "none",

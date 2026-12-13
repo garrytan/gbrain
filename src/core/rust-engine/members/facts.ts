@@ -149,6 +149,8 @@ export const FACTS_MEMBERS = {
   listRestatedPrivateCopies: 'facts',
   // decideSingleFact's exact match and candidate metadata reads (remember's duplicate check).
   findActiveSingleFact: 'facts',
+  // remember's linking read: the newest unlinked copy of a claim (served by the same store match).
+  findActiveUnlinkedFactCopy: 'facts',
   listSingleFactMetadata: 'facts',
   readPendingWriteReceipt: 'facts',
   lockSourceShared: 'facts',

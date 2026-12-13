@@ -81,3 +81,15 @@ export const findActiveSingleFact: Member<'findActiveSingleFact'> = async (brain
     attributedTo: opts.attributedTo, pageSlug: opts.pageSlug, remoteFloor, newest: opts.newest === true }));
   return row === null ? null : withDates(row, FACT_DATES) as never;
 };
+
+/**
+ * `findActiveUnlinkedFactCopy`: the store's single-fact match with no entity and no speaker slot, newest first. The
+ * remote provenance floor applies only with `excludePrivate` and no `pageSlug`, as the SQL renders it (storeFloorPolicy).
+ */
+export const findActiveUnlinkedFactCopy: Member<'findActiveUnlinkedFactCopy'> = async (brain, opts) => {
+  const remoteFloor = opts.excludePrivate && !opts.pageSlug ? storeFloorPolicy('findActiveUnlinkedFactCopy') : undefined;
+  const row: Row | null = await storeCall({ member: 'findActiveUnlinkedFactCopy' }, () => brain.findActiveSingleFact({
+    sourceId: opts.sourceId, entitySlug: null, visibility: opts.visibility, fact: opts.fact,
+    attributedTo: null, pageSlug: opts.pageSlug, remoteFloor, newest: true }));
+  return row === null ? null : { id: Number(row.id) };
+};

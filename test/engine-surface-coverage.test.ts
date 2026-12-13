@@ -329,6 +329,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // decideSingleFact's exact match and candidate fence reads (engine-sql/facts-purge.ts; Rust adapters in
   // store-members/facts-purge.ts and facts-trust-reads.ts).
   'findActiveSingleFact', 'listSingleFactMetadata',
+  // remember's linking read (engine-sql/facts-purge.ts; Rust adapter in store-members/facts-purge.ts).
+  'findActiveUnlinkedFactCopy',
 ];
 
 /**

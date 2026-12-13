@@ -67,6 +67,8 @@ export interface FactsStatementMembers {
   listRestatedPrivateCopies(opts: { sourceId: string; claim: string; entity: string | null; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; visibility: string; trust_tier: string }>>;
   /** decideSingleFact's exact match: the first active copy of a claim (engine-sql/facts-purge.ts findActiveSingleFact). */
   findActiveSingleFact(opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<FactsPurgeSql.ExactFactRow | null>;
+  /** remember's linking read: the newest active copy of a claim with no entity (engine-sql/facts-purge.ts findActiveUnlinkedFactCopy). */
+  findActiveUnlinkedFactCopy(opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }): Promise<{ id: number } | null>;
   /** decideSingleFact's candidate read: the fence position, trust tier and claim slot of the facts `ids`. */
   listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
   readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.MemberTokenGrant | undefined>;

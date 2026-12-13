@@ -428,7 +428,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Exact-21 (7.1b) served reads: the held-move planners' page and due reads.
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
-  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'findActiveSingleFact', 'listSingleFactMetadata',
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'findActiveSingleFact', 'findActiveUnlinkedFactCopy', 'listSingleFactMetadata',
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
