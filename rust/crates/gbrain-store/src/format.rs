@@ -230,7 +230,21 @@ pub(crate) fn read_in_as(
     let path = dir.join(FORMAT_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symbolic link reads as missing, but no build writes one: it is not a brain without FORMAT.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                let target = fs::read_link(&path)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_else(|e| format!("a target that does not read ({e})"));
+                return Err(StoreError::new(
+                    STORE_CORRUPT,
+                    format!(
+                        "FORMAT is a symbolic link to {target}, which is missing; nothing was changed"
+                    ),
+                ));
+            }
+            return Ok(None);
+        }
         Err(e) if malformed != FORMAT_UNKNOWN && path.is_dir() => {
             return Err(StoreError::new(
                 malformed,
