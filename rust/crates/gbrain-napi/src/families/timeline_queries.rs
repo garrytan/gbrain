@@ -204,7 +204,12 @@ impl Brain {
         input: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let ids: Vec<i64> = arg(input, "storedTimelineRowsByPageIds input")?;
+            // The query binds bigint, so an id past int4 is an id that names no page; the bridge sends a
+            // negative one past int4 as a float.
+            #[derive(serde::Deserialize)]
+            struct PageId(#[serde(deserialize_with = "gbrain_store::int4::whole")] i64);
+            let ids: Vec<PageId> = arg(input, "storedTimelineRowsByPageIds input")?;
+            let ids: Vec<i64> = ids.into_iter().map(|PageId(id)| id).collect();
             s.stored_timeline_rows_by_page_ids(&ids)
         })
     }
@@ -286,7 +291,10 @@ impl Brain {
         version_id: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_timeline_version_body(int4_id(page_id, "pageId")?, int4_id(version_id, "versionId")?)
+            s.read_timeline_version_body(
+                int4_id(page_id, "pageId")?,
+                int4_id(version_id, "versionId")?,
+            )
         })
     }
 
