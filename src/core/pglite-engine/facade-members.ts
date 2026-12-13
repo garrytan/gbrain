@@ -591,6 +591,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readRankCoverage(opts: RankCoverageStatementOpts, timeoutMs: number) { return cliReadsRankingImpl.readRankCoverage(this.rawRead, opts, timeoutMs); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
+    countEmbeddingHeldPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countEmbeddingHeldPages(this.rawRead, scope, relevance); }
     countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.rawRead, scope, relevance); }
     projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.rawRead, scope); }
     readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.rawRead); }

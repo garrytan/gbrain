@@ -9,7 +9,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
-  ["members/content.ts", "93389d596069a0fd46cf6e763bb13ff2c4da09a5f4fb26d393c7cda613ca0c26"],
+  ["members/content.ts", "48fe3d49caa897630a27a1aaa5183ecc1836ce958515edef955f0eab651da6f7"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -389,7 +389,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/retention-purge.ts", "9277bfa67acd4b3fc649d1201c00ed5b14a3dc2ccc423214d4beddfef99c77da"],
 
-  ["store-members/retrieval-coverage.ts", "202ef4a1d9c8bc8add8bc5a48deb58039095c8b3418804f52e34d78c25e4dfc9"],
+  ["store-members/retrieval-coverage.ts", "4235f31f8f48b75ab6564ecf1b2b4f9e3b60fd991ba40cbaa4cd4432f95ec4d5"],
 
   ["store-members/retrieval-feedback.ts", "fe11103f6182a51db5298e3977c03898f615406d8451e8f183fbe97df169d265"],
 

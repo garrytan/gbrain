@@ -96,7 +96,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-76
   // 7.6 write journal: test/engine-parity/part7b-76.test.ts.
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon',
-  'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
+  'countPageChunks', 'countEmbeddingHeldPages', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
   // C1 retrieval-state members, pinned by engine-parity/c1-carry-retrieval-state.test.ts.
   'readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.

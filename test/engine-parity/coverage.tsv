@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1504/1687
+# covered: 1505/1688
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -58,7 +58,7 @@
 # part7b_74_d: 8/8
 # part7b_76_journal: 11/11
 # c1a_page_delivery: 6/6
-# c1a_readiness: 4/4
+# c1a_readiness: 5/5
 # dream_config_direct: 4/4
 # chunk_input_hashes: 3/3
 # dream_cycle_reads: 2/2
@@ -683,6 +683,7 @@ readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
 readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
 readRetirementHop	c1a_page_delivery	yes	5	no	yes	yes	serves
+countEmbeddingHeldPages	c1a_readiness	yes	4	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
 readProjectionReadinessGeneration	c1a_readiness	yes	1	no	yes	yes	serves
@@ -1110,7 +1111,7 @@ listGenerationSourceIncarnations	generation_ledger_members	yes	1	no	yes	yes	serv
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	3	no	yes	yes	serves
-holdPageEmbedding	source_creation_holds_direct	yes	3	no	yes	yes	serves
+holdPageEmbedding	source_creation_holds_direct	yes	4	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves

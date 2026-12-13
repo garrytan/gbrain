@@ -105,6 +105,7 @@ const C1A_ALLOWED = [
   'advanceEffectRow',
   'bumpPageRetrievals',
   'countPageChunks',
+  'countEmbeddingHeldPages',
   'countPendingProjectionPages',
   'findPagesByTitles',
   'hasGuestSource',
