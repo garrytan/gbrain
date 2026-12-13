@@ -1,0 +1,117 @@
+diff --git a/rust/crates/gbrain-store/src/jobs.rs b/rust/crates/gbrain-store/src/jobs.rs
+index 2d956f15be..b54757bc2b 100644
+--- a/rust/crates/gbrain-store/src/jobs.rs
++++ b/rust/crates/gbrain-store/src/jobs.rs
+@@ -581,7 +581,7 @@ pub struct JobInsert {
+     pub queue: String,
+     pub status: String,
+     pub priority: i32,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
+     pub data: Value,
+     pub max_attempts: i32,
+     pub backoff_type: String,
+@@ -602,11 +602,11 @@ pub struct JobInsert {
+     pub remove_on_fail: bool,
+     #[serde(default)]
+     pub idempotency_key: Option<String>,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
+     pub quiet_hours: Option<Value>,
+     #[serde(default)]
+     pub stagger_key: Option<String>,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
+     pub submission_authority: Option<Value>,
+     /// The spend record as JSON text, or null.
+     #[serde(default)]
+@@ -1144,9 +1144,9 @@ impl Store {
+         let spend =
+             match &v.spend_authorization {
+                 None => None,
+-                Some(text) => Some(serde_json::from_str::<Value>(text).map_err(|e| {
+-                    StoreError::invalid(format!("admitJob spend_authorization: {e}"))
+-                })?),
++                Some(text) => Some(crate::jsonb::plain::from_slice(text.as_bytes()).map_err(
++                    |e| StoreError::invalid(format!("admitJob spend_authorization: {e}")),
++                )?),
+             };
+         let delay_until = parse_time("admitJob delay_until", &v.delay_until)?;
+         let lease_until = parse_time(
+diff --git a/rust/crates/gbrain-store/src/persistence.rs b/rust/crates/gbrain-store/src/persistence.rs
+index 382898c82a..acca9da8d2 100644
+--- a/rust/crates/gbrain-store/src/persistence.rs
++++ b/rust/crates/gbrain-store/src/persistence.rs
+@@ -813,9 +813,9 @@ pub struct WriteRequestInsert {
+     #[serde(default)]
+     pub topology_generation: Option<Value>,
+     pub digest: String,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
+     pub intent: Value,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
+     pub authority: Value,
+     pub intent_bytes: i64,
+     pub terminal_reservation: i64,
+@@ -1078,7 +1078,7 @@ pub(crate) fn stamp_write_claim_in(
+ pub struct WriteCompletion {
+     pub id: String,
+     pub state: String,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
+     pub outcome: Value,
+     #[serde(default)]
+     pub error_code: Option<String>,
+@@ -1087,7 +1087,7 @@ pub struct WriteCompletion {
+     pub consumer_version: String,
+     #[serde(default)]
+     pub consumer_host_id: Option<String>,
+-    #[serde(default)]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
+     pub error_detail: Value,
+     pub result_bytes: i64,
+     pub counter_keys: Vec<String>,
+diff --git a/rust/crates/gbrain-store/src/persistence/effect_worker.rs b/rust/crates/gbrain-store/src/persistence/effect_worker.rs
+index 61832bc2af..36c842c29b 100644
+--- a/rust/crates/gbrain-store/src/persistence/effect_worker.rs
++++ b/rust/crates/gbrain-store/src/persistence/effect_worker.rs
+@@ -335,7 +335,7 @@ fn claim_effect_in(
+ ) -> Result<Option<Value>> {
+     let id = effect_id(&claim.id)?;
+     let token = pg_uuid(&claim.token)?;
+-    let owner: Value = serde_json::from_str(&claim.owner_json)
++    let owner = crate::jsonb::plain::from_slice(claim.owner_json.as_bytes())
+         .map_err(|e| StoreError::invalid(format!("invalid input syntax for type json: {e}")))?;
+     let Some(mut e) = effect_by_id(&*tx, id)? else {
+         return Ok(None);
+diff --git a/rust/crates/gbrain-store/src/persistence/effects.rs b/rust/crates/gbrain-store/src/persistence/effects.rs
+index ec65921abd..6c2256074e 100644
+--- a/rust/crates/gbrain-store/src/persistence/effects.rs
++++ b/rust/crates/gbrain-store/src/persistence/effects.rs
+@@ -41,7 +41,7 @@ pub(crate) struct EffectRecord {
+     pub request_id: String,
+     pub kind: String,
+     pub revision: Option<String>,
+-    #[serde(deserialize_with = "crate::jsonb::de_value")]
++    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
+     pub data: Value,
+     pub state: String,
+     pub execution_token: Option<String>,
+@@ -58,7 +58,7 @@ pub(crate) struct EffectRecord {
+     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
+     pub recovery: Option<Value>,
+     pub recovery_bytes: i64,
+-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
++    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
+     pub claim_owner: Option<Value>,
+ }
+ 
+@@ -407,6 +407,7 @@ const WITHDRAWAL_EFFECT_KINDS: [&str; 3] = ["withdrawal-mirror", "git", "embeddi
+ pub struct WithdrawalEffectsSpec {
+     pub request_id: String,
+     pub source_id: String,
++    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
+     pub data: Value,
+ }
+ 

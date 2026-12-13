@@ -1,0 +1,51 @@
+head cc7e87a685, fix uncommitted
+ rust/crates/gbrain-store/src/jobs.rs                      | 12 ++++++------
+ rust/crates/gbrain-store/src/persistence.rs               |  8 ++++----
+ rust/crates/gbrain-store/src/persistence/effect_worker.rs |  2 +-
+ rust/crates/gbrain-store/src/persistence/effects.rs       |  1 +
+ 4 files changed, 12 insertions(+), 11 deletions(-)
+red tree:
+build-red rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-store)
+fix tree:
+ rust/crates/gbrain-store/src/jobs.rs                      | 12 ++++++------
+ rust/crates/gbrain-store/src/persistence.rs               |  8 ++++----
+ rust/crates/gbrain-store/src/persistence/effect_worker.rs |  2 +-
+ rust/crates/gbrain-store/src/persistence/effects.rs       |  1 +
+ 4 files changed, 12 insertions(+), 11 deletions(-)
+parity-red rc=1
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 33 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 33 pass, 39 fail, rc=1 (1 shared + 0 serial processes)
+build rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-store)
+parity-green rc=1
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1872.11ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1839.34ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1859.56ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1850.43ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first only after jsonb ordering: reads back as written after a reopen [1849.22ms]
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 67 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1872.11ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1839.34ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1859.56ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1850.43ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first only after jsonb ordering: reads back as written after a reopen [1849.22ms]
+=== TOTAL: 67 pass, 5 fail, rc=1 (1 shared + 0 serial processes)
+parity-related rc=0
+[rust arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-settle-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-admission-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remirror-effects-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-group-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 74 pass, 0 fail, rc=0 (14 shared + 0 serial processes)

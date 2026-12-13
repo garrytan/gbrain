@@ -1,0 +1,16 @@
+rc=0
+[rust arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-settle-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-admission-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remirror-effects-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-group-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 74 pass, 0 fail, rc=0 (14 shared + 0 serial processes)

@@ -1,0 +1,13 @@
+rc=1
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1872.11ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1839.34ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1859.56ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1850.43ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first only after jsonb ordering: reads back as written after a reopen [1849.22ms]
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 67 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1872.11ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1839.34ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1859.56ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1850.43ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first only after jsonb ordering: reads back as written after a reopen [1849.22ms]
+=== TOTAL: 67 pass, 5 fail, rc=1 (1 shared + 0 serial processes)

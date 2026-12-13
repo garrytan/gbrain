@@ -1,0 +1,194 @@
+=== process: 14 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/checkpoint-validation-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) sync checkpoint validation selects a matching open receipt and excludes other worktrees [205.15ms]
+(pass) checkpoint reads accept brace-wrapped and compact UUIDs, including self-request exclusion [117.95ms]
+[pglite arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-journal-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) page purge journal scans retain source fences and keyset bounds [196.62ms]
+(pass) page purge receipt redaction clears intent and clamps terminal byte release [100.41ms]
+[pglite arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/lane-claim-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane claim reads preserve absent rows and released request reclamation refuses missing ids [180.67ms]
+(pass) lane claim stamps preserve row identity and token-fenced transient charges increment once [101.38ms]
+[pglite arm] test/engine-parity/lane-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/lane-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/sync-routing-job-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) an idempotency key returns the row that holds it and a freed key inserts again [190.05ms]
+(pass) identical payloads coalesce on their hash, a name over its waiting quota is refused and a source at its cap gets the waiting row [133.91ms]
+(pass) a child joins a live parent, counts against its max_children and is refused under a missing or finished parent [107.63ms]
+[pglite arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/retained-sources-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) retained source probe returns no rows for empty input [155.52ms]
+(pass) retained source probe does not invent recovery state for existing or missing sources [90.07ms]
+(pass) retained source probe returns a bound source with a real recovery record [108.53ms]
+[pglite arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/worktree-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) unknown worktrees have no binding or refresh and refresh completion changes nothing [172.59ms]
+(pass) import-held counts exclude absent requests for each principal scope [84.82ms]
+(pass) a bound source passes only its own incarnation and generation during an active refresh [102.47ms]
+(pass) admission refuses unmodelled consumer capability and counts a real deferred import hold [105.56ms]
+[pglite arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/persistence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: write journal > readJournalLimitRows returns the persistence.limits.* and page-body config rows, then the segmented-page row [169.88ms]
+(pass) engine parity: write journal > readGitHoldRecords finds no git sync holds on a brain with no held files, for every source, one source or one run [80.83ms]
+(pass) engine parity: write journal > readGitHoldRetryRequest finds no pending retry-held request on a brain that never asked for one [77.59ms]
+(pass) engine parity: write journal > readGitHoldReportInputs finds no hold summary and reads the source mirror flag as text [83.91ms]
+(pass) engine parity: write journal > readWriteWatermarkRow reads the sync point and the outstanding requests of the source incarnation [101.07ms]
+(pass) engine parity: write journal > readSourceCheckoutRoot reads the source incarnation and its own path when this host binds no checkout [82.96ms]
+(pass) engine parity: write journal > readUnembeddedPageSummary counts the live pages of one source with a chunk that has no vector, skipping embed_skip [214.51ms]
+(pass) engine parity: write journal > the held fence read is empty on a brain with no held fence result [79.99ms]
+(pass) engine parity: write journal > readSourcePurgeEpoch reads a fresh source as 0 and an unknown source as null; readReasonPurgeTombstones finds none [77.49ms]
+(pass) engine parity: write journal > readReasonPurgeTombstones reads only the named source; readSourcePurgeEpoch reads a bumped epoch [84.10ms]
+(pass) engine parity: write journal > a readable fence clears its page's hold under the generation key lock [83.04ms]
+(pass) engine parity: write journal > one request is admitted, read, claimed, locked and completed, and its counters are charged then released [94.70ms]
+(pass) engine parity: write journal > readSourcePurgeEpoch reads a fresh source as 0 and an unknown source as null; readReasonPurgeTombstones finds none [78.16ms]
+(pass) engine parity: write journal > each journal member works on its own, outside a transaction [89.85ms]
+(pass) engine parity: write journal > readWriteRequestProgress returns the progress columns of a queued, running and finished request, and null for an unknown id [88.20ms]
+(pass) engine parity: write journal > a consumer heartbeat renews and stops without a failure, and leaves the host with no live owner [80.02ms]
+(pass) engine parity: write journal > countOutstandingBySource counts one principal's unfinished requests per source, most first and a tie in byte order [107.20ms]
+(pass) engine parity: write journal > the managed-worktree admission reads answer no worktree, no refresh and no held write on a brain with none [90.49ms]
+(pass) engine parity: write journal > readCounterRows reads the existing counter rows in key byte order without creating or locking any [81.63ms]
+(pass) engine parity: write journal > readAdmissionRate samples the latest admissions of one principal or the brain, with the brain's first request id [95.14ms]
+(pass) engine parity: write journal > readSourceMembership returns the incarnation and archive flag, locked or not, and null for an unknown source [82.54ms]
+(pass) engine parity: write journal > readLedgerSource reports no purges or coverage on a fresh brain, and the batch view adds the managed rows and plan mode [80.84ms]
+(pass) engine parity: write journal > findTopologyChanges finds nothing for requests that changed no topology [74.81ms]
+(pass) engine parity: write journal > a lifecycle receipt is stored, read back by (writer, request id), and a second one with the same id is refused [87.50ms]
+(pass) engine parity: write journal > readTopologyChangeDigest reads the digest a request id recorded for a source, whichever writer recorded it [87.65ms]
+(pass) engine parity: write journal > findTopologyChanges finds the request id a lifecycle receipt of the same writer used [87.98ms]
+(pass) engine parity: write journal > hasClaimableWrite is false on an empty journal and true once a queued request waits [129.37ms]
+(pass) engine parity: write journal > readHeadBlockerRows names the earlier head a queued request waits behind, queued then running, readRecoveringHeadRow finds no recovering head, and a malformed uuid refuses [129.50ms]
+(pass) engine parity: write journal > a withdrawal queued under an uppercase request id is stored and found by the mirror gate as Postgres reads a uuid [96.85ms]
+(pass) engine parity: write journal > completeWrite with no lock held asks for synchronous commit, declares, locks and ends the claimed request [101.20ms]
+(pass) engine parity: write journal > renewWriteClaim extends a claim held under its token and refuses any other token [95.17ms]
+(pass) engine parity: write journal > releaseUnpublishedClaim returns a claim to queued under its token so the writer claims it again [94.70ms]
+(pass) engine parity: write journal > expireStaleWriteClaims returns an expired claim to queued, charges a preparing one when asked, and frees a dead owner's claim [105.96ms]
+(pass) engine parity: write-journal housekeeping > claimHousekeepingTurn leases a free turn once, and completeHousekeepingTurn frees it after its interval [112.39ms]
+(pass) engine parity: write-journal housekeeping > readReceiptBudget reads the retention setting, the brain's reserved terminal bytes and the cutoff [87.40ms]
+(pass) engine parity: write-journal housekeeping > listCompactableReceipts lists finished receipts older than the retention, oldest first [105.41ms]
+(pass) engine parity: write-journal housekeeping > readCapacityForecastInputs buckets the window per writer and day, with the history and what compaction frees [112.77ms]
+(pass) engine parity: write-journal housekeeping > readCapacityForecastInputs lists the counters in byte order of their keys, whatever the server locale [82.22ms]
+[pglite arm] test/engine-parity/persistence.test.ts: 38 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence.test.ts: 38 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/effect-settle-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the claim read finds a due queued effect, and a claimed effect leaves it until released [181.40ms]
+(pass) retry requeues the claimed effect with the reason and a wait, and only under its own token [127.47ms]
+(pass) a busy retry keeps the busy streak and writer_busy, and an advance records the scan cursor [113.41ms]
+(pass) a requeue replaces the data and reason, and a park fails the effect as targets_parked [101.09ms]
+(pass) the mirror gate read lists the unsettled withdrawal mirror of a request and nothing for an unknown one [96.12ms]
+[pglite arm] test/engine-parity/effect-settle-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/effect-settle-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/effect-settle-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/claim-lifecycle-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) claim selection returns a queued request and stale claim recovery retains its identity [234.79ms]
+(pass) host consumer reads preserve empty state [82.61ms]
+(pass) stale claim expiry aborts before it can write [77.85ms]
+(pass) heartbeat writes abort before writes independently of consumer reads [112.81ms]
+[pglite arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/sync-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) admission reads select each named request once and fence the admitting principal [172.48ms]
+(pass) sync admission stamps preserve value and database time with isolated effect probes [87.73ms]
+[pglite arm] test/engine-parity/sync-admission-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-admission-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-admission-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/remirror-effects-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) remirror and withdrawal effect inserts are idempotent per kind and preserve first stored data [177.47ms]
+(pass) effects for an absent source insert nothing and unknown request reads stay empty [84.46ms]
+[pglite arm] test/engine-parity/remirror-effects-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/remirror-effects-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/remirror-effects-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/journal-group-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) grouped journal admission and receipt lists preserve order and filters [173.32ms]
+(pass) journal cancellation checks state and result size before releasing a reservation [102.47ms]
+[pglite arm] test/engine-parity/journal-group-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/journal-group-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/journal-group-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/journal-receipt-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) writer registrations paginate without secrets and remain visible after revocation [163.13ms]
+(pass) missing requests and topology receipts do not invent principal state [80.69ms]
+(pass) journal progress, outstanding counts and recovery scans return populated typed rows [98.16ms]
+[pglite arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/effect-claim-stamp-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) effect claim stamps the selected row token owner and attempt count [174.63ms]
+(pass) effect claim returns no row for a missing effect ID [84.95ms]
+[pglite arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 74 pass
+ 0 fail
+ 1092 expect() calls
+Ran 74 tests across 14 files. [44.69s]
+=== TOTAL: 74 pass, 0 fail, rc=0 (14 shared + 0 serial processes)

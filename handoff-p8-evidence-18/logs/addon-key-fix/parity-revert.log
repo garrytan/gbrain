@@ -1,0 +1,318 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-addon-key.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first: reads back as written after a reopen [2049.80ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first: reads back as written after a reopen [1910.20ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first and refused as JSON: reads back as written after a reopen [1934.75ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first and refused as JSON: reads back as written after a reopen [1902.95ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertWriteRequestGroup intent, reserved key first only after jsonb ordering: reads back as written after a reopen [1875.16ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertWriteRequestGroup authority, reserved key first only after jsonb ordering: reads back as written after a reopen [1906.46ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup intent, reserved key nested in an array: reads back as written after a reopen [1887.74ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequestGroup rows: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequestGroup authority, reserved key nested in an array: reads back as written after a reopen [1863.13ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest intent, reserved key first: reads back as written after a reopen [1864.63ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest authority, reserved key first: reads back as written after a reopen [1904.07ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest intent, reserved key first and refused as JSON: reads back as written after a reopen [1869.37ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest authority, reserved key first and refused as JSON: reads back as written after a reopen [1850.52ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertWriteRequest intent, reserved key first only after jsonb ordering: reads back as written after a reopen [1884.75ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertWriteRequest authority, reserved key first only after jsonb ordering: reads back as written after a reopen [1858.09ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest intent, reserved key nested in an array: reads back as written after a reopen [2524.77ms]
+  Setting up brain schema (v350)...
+error: [rust] insertWriteRequest row: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertWriteRequest authority, reserved key nested in an array: reads back as written after a reopen [1848.98ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: invalid length 2, expected 1 element in map
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow outcome, reserved key first: reads back as written after a reopen [1942.42ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: invalid length 2, expected 1 element in map
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first: reads back as written after a reopen [1918.77ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow outcome, reserved key first and refused as JSON: reads back as written after a reopen [1883.32ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first and refused as JSON: reads back as written after a reopen [1914.21ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct cancelWriteRow outcome, reserved key first only after jsonb ordering: reads back as written after a reopen [1910.36ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct cancelWriteRow errorDetail, reserved key first only after jsonb ordering: reads back as written after a reopen [1869.81ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: invalid length 2, expected 1 element in map
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow outcome, reserved key nested in an array: reads back as written after a reopen [1840.31ms]
+  Setting up brain schema (v350)...
+error: [rust] cancelWriteRow cancellation: invalid length 2, expected 1 element in map
+ code: "invalid_argument"
+
+(fail) addon-struct cancelWriteRow errorDetail, reserved key nested in an array: reads back as written after a reopen [1889.90ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow outcome, reserved key first: reads back as written after a reopen [1886.96ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow errorDetail, reserved key first: reads back as written after a reopen [1921.62ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow outcome, reserved key first and refused as JSON: reads back as written after a reopen [1875.43ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow errorDetail, reserved key first and refused as JSON: reads back as written after a reopen [1894.78ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow outcome, reserved key first only after jsonb ordering: reads back as written after a reopen [1876.11ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow errorDetail, reserved key first only after jsonb ordering: reads back as written after a reopen [1902.98ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow outcome, reserved key nested in an array: reads back as written after a reopen [1856.66ms]
+  Setting up brain schema (v350)...
+(pass) json-text redactWriteRequestRow errorDetail, reserved key nested in an array: reads back as written after a reopen [1899.77ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampWriteClaim phaseJson, reserved key first: the claim phase reads back as written after a reopen [1915.53ms]
+  Setting up brain schema (v350)...
+(pass) json-text renewWriteClaim phaseJson, reserved key first: the renewed claim phase reads back as written after a reopen [1863.85ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampLaneHeadClaim phaseJson, reserved key first: the claim phase reads back as written after a reopen [1905.18ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampWriteClaim phaseJson, reserved key first and refused as JSON: the claim phase reads back as written after a reopen [1886.97ms]
+  Setting up brain schema (v350)...
+(pass) json-text renewWriteClaim phaseJson, reserved key first and refused as JSON: the renewed claim phase reads back as written after a reopen [1901.92ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampLaneHeadClaim phaseJson, reserved key first and refused as JSON: the claim phase reads back as written after a reopen [1903.35ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampWriteClaim phaseJson, reserved key first only after jsonb ordering: the claim phase reads back as written after a reopen [1901.63ms]
+  Setting up brain schema (v350)...
+(pass) json-text renewWriteClaim phaseJson, reserved key first only after jsonb ordering: the renewed claim phase reads back as written after a reopen [1845.92ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampLaneHeadClaim phaseJson, reserved key first only after jsonb ordering: the claim phase reads back as written after a reopen [1892.77ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampWriteClaim phaseJson, reserved key nested in an array: the claim phase reads back as written after a reopen [1875.29ms]
+  Setting up brain schema (v350)...
+(pass) json-text renewWriteClaim phaseJson, reserved key nested in an array: the renewed claim phase reads back as written after a reopen [1891.93ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampLaneHeadClaim phaseJson, reserved key nested in an array: the claim phase reads back as written after a reopen [1867.99ms]
+  Setting up brain schema (v350)...
+error: [rust] invalid input syntax for type json: trailing comma at line 1 column 38
+ code: "invalid_argument"
+
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1880.71ms]
+  Setting up brain schema (v350)...
+error: [rust] invalid input syntax for type json: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1879.37ms]
+  Setting up brain schema (v350)...
+(pass) json-text stampEffectClaim ownerJson, reserved key first only after jsonb ordering: the claim owner reads back as written [1869.89ms]
+  Setting up brain schema (v350)...
+error: [rust] invalid input syntax for type json: trailing comma at line 1 column 48
+ code: "invalid_argument"
+
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1868.91ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: invalid length 3, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first: reads back as written after a reopen [1877.59ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first: reads back as written after a reopen [1894.77ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first and refused as JSON: reads back as written after a reopen [1874.88ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1863.03ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first only after jsonb ordering: reads back as written after a reopen [1893.82ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct insertRemirrorEffects data.skipped, reserved key first only after jsonb ordering: reads back as written after a reopen [1900.55ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key nested in an array: reads back as written after a reopen [1866.31ms]
+  Setting up brain schema (v350)...
+error: [rust] insertRemirrorEffects spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key nested in an array: reads back as written after a reopen [1837.10ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob data, reserved key first: reads back as written after a reopen [1877.79ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob quiet_hours, reserved key first: reads back as written after a reopen [1872.32ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob submission_authority, reserved key first: reads back as written after a reopen [1866.97ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spend_authorization: trailing comma at line 1 column 38
+ code: "invalid_argument"
+
+(fail) json-text admitJob spend_authorization, reserved key first: reads back as written after a reopen [1842.91ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob data, reserved key first and refused as JSON: reads back as written after a reopen [1855.06ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob quiet_hours, reserved key first and refused as JSON: reads back as written after a reopen [1870.12ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob submission_authority, reserved key first and refused as JSON: reads back as written after a reopen [1865.72ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spend_authorization: expected ident at line 1 column 2
+ code: "invalid_argument"
+
+(fail) json-text admitJob spend_authorization, reserved key first and refused as JSON: reads back as written after a reopen [1880.68ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct admitJob data, reserved key first only after jsonb ordering: reads back as written after a reopen [1891.47ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct admitJob quiet_hours, reserved key first only after jsonb ordering: reads back as written after a reopen [1877.70ms]
+  Setting up brain schema (v350)...
+(pass) addon-struct admitJob submission_authority, reserved key first only after jsonb ordering: reads back as written after a reopen [1880.63ms]
+  Setting up brain schema (v350)...
+(pass) json-text admitJob spend_authorization, reserved key first only after jsonb ordering: reads back as written after a reopen [1878.34ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob data, reserved key nested in an array: reads back as written after a reopen [1891.19ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob quiet_hours, reserved key nested in an array: reads back as written after a reopen [1794.70ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spec: invalid length 2, expected fewer elements in map
+ code: "invalid_argument"
+
+(fail) addon-struct admitJob submission_authority, reserved key nested in an array: reads back as written after a reopen [1910.62ms]
+  Setting up brain schema (v350)...
+error: [rust] admitJob spend_authorization: trailing comma at line 1 column 48
+ code: "invalid_argument"
+
+(fail) json-text admitJob spend_authorization, reserved key nested in an array: reads back as written after a reopen [1883.69ms]
+[pglite arm] test/engine-parity/part8-addon-key.test.ts: 72 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-addon-key.test.ts: 72 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 33 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+39 tests failed:
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first: reads back as written after a reopen [2049.80ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first: reads back as written after a reopen [1910.20ms]
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first and refused as JSON: reads back as written after a reopen [1934.75ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first and refused as JSON: reads back as written after a reopen [1902.95ms]
+(fail) addon-struct insertWriteRequestGroup intent, reserved key nested in an array: reads back as written after a reopen [1887.74ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key nested in an array: reads back as written after a reopen [1863.13ms]
+(fail) addon-struct insertWriteRequest intent, reserved key first: reads back as written after a reopen [1864.63ms]
+(fail) addon-struct insertWriteRequest authority, reserved key first: reads back as written after a reopen [1904.07ms]
+(fail) addon-struct insertWriteRequest intent, reserved key first and refused as JSON: reads back as written after a reopen [1869.37ms]
+(fail) addon-struct insertWriteRequest authority, reserved key first and refused as JSON: reads back as written after a reopen [1850.52ms]
+(fail) addon-struct insertWriteRequest intent, reserved key nested in an array: reads back as written after a reopen [2524.77ms]
+(fail) addon-struct insertWriteRequest authority, reserved key nested in an array: reads back as written after a reopen [1848.98ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key first: reads back as written after a reopen [1942.42ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first: reads back as written after a reopen [1918.77ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key first and refused as JSON: reads back as written after a reopen [1883.32ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first and refused as JSON: reads back as written after a reopen [1914.21ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key nested in an array: reads back as written after a reopen [1840.31ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key nested in an array: reads back as written after a reopen [1889.90ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [1880.71ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [1879.37ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [1868.91ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first: reads back as written after a reopen [1877.59ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first: reads back as written after a reopen [1894.77ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first and refused as JSON: reads back as written after a reopen [1874.88ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [1863.03ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key nested in an array: reads back as written after a reopen [1866.31ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key nested in an array: reads back as written after a reopen [1837.10ms]
+(fail) addon-struct admitJob data, reserved key first: reads back as written after a reopen [1877.79ms]
+(fail) addon-struct admitJob quiet_hours, reserved key first: reads back as written after a reopen [1872.32ms]
+(fail) addon-struct admitJob submission_authority, reserved key first: reads back as written after a reopen [1866.97ms]
+(fail) json-text admitJob spend_authorization, reserved key first: reads back as written after a reopen [1842.91ms]
+(fail) addon-struct admitJob data, reserved key first and refused as JSON: reads back as written after a reopen [1855.06ms]
+(fail) addon-struct admitJob quiet_hours, reserved key first and refused as JSON: reads back as written after a reopen [1870.12ms]
+(fail) addon-struct admitJob submission_authority, reserved key first and refused as JSON: reads back as written after a reopen [1865.72ms]
+(fail) json-text admitJob spend_authorization, reserved key first and refused as JSON: reads back as written after a reopen [1880.68ms]
+(fail) addon-struct admitJob data, reserved key nested in an array: reads back as written after a reopen [1891.19ms]
+(fail) addon-struct admitJob quiet_hours, reserved key nested in an array: reads back as written after a reopen [1794.70ms]
+(fail) addon-struct admitJob submission_authority, reserved key nested in an array: reads back as written after a reopen [1910.62ms]
+(fail) json-text admitJob spend_authorization, reserved key nested in an array: reads back as written after a reopen [1883.69ms]
+
+ 33 pass
+ 39 fail
+ 605 expect() calls
+Ran 72 tests across 1 file. [139.73s]
+=== TOTAL: 33 pass, 39 fail, rc=1 (1 shared + 0 serial processes)

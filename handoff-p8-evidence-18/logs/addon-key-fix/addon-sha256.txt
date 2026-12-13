@@ -1,0 +1,3 @@
+c7428e8aed6488780f1142d9f2063a0b1311d02876d8e21cb29ec44971a9a1af  /var/tmp/p8/addons/p8-ak-red.node
+697cbbeeb8c59ec24722303229027b06fa1c21b2703c0ed3dcdbb98bb12e9160  /var/tmp/p8/addons/p8-ak.node
+c7428e8aed6488780f1142d9f2063a0b1311d02876d8e21cb29ec44971a9a1af  /var/tmp/p8/addons/p8-ak-rev.node

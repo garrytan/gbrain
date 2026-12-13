@@ -1,0 +1,68 @@
+head cc7e87a685, fix uncommitted
+ rust/crates/gbrain-store/src/jobs.rs                      | 12 ++++++------
+ rust/crates/gbrain-store/src/persistence.rs               |  8 ++++----
+ rust/crates/gbrain-store/src/persistence/effect_worker.rs |  2 +-
+ rust/crates/gbrain-store/src/persistence/effects.rs       |  5 +++--
+ 4 files changed, 14 insertions(+), 13 deletions(-)
+build rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-store)
+parity-green rc=0
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 72 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 72 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+parity-related rc=0
+[rust arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-routing-job-admission-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-settle-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-admission-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remirror-effects-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-group-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 74 pass, 0 fail, rc=0 (14 shared + 0 serial processes)
+revert tree:
+build-rev rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-store)
+restored:
+ rust/crates/gbrain-store/src/jobs.rs                      | 12 ++++++------
+ rust/crates/gbrain-store/src/persistence.rs               |  8 ++++----
+ rust/crates/gbrain-store/src/persistence/effect_worker.rs |  2 +-
+ rust/crates/gbrain-store/src/persistence/effects.rs       |  5 +++--
+ 4 files changed, 14 insertions(+), 13 deletions(-)
+restored-identical
+parity-revert rc=1
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 33 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 33 pass, 39 fail, rc=1 (1 shared + 0 serial processes)
+store-all rc=101
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ak/rust/crates/gbrain-store)
+passed=2708 failed=1
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+---- the_scan_sees_the_kinds_it_exists_to_tell_apart stdout ----
+fmt rc=0
+clippy rc=101
+error: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+error: could not compile `gbrain-store` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `gbrain-store` (lib test) due to 1 previous error
+store-boundaries rc=0
+ok: 558 files, 8920 cross-domain imports, all on the allowlist
+store-boundary tests rc=1
+ 280 pass
+ 1 fail
+module-size rc=0
+function-size rc=0
+regen rc=0
+tsc rc=0
+ M rust/crates/gbrain-store/src/jobs.rs
+ M rust/crates/gbrain-store/src/persistence.rs
+ M rust/crates/gbrain-store/src/persistence/effect_worker.rs
+ M rust/crates/gbrain-store/src/persistence/effects.rs
+?? rust/target
