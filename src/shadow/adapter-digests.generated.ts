@@ -393,7 +393,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/retrieval-feedback.ts", "fe11103f6182a51db5298e3977c03898f615406d8451e8f183fbe97df169d265"],
 
-  ["store-members/retrieval-state.ts", "15e5e1b15000d19b90551f8fe54e5318f56ff829b43b1909dc3be34c0fcaaacd"],
+  ["store-members/retrieval-state.ts", "fa9135f6e3075f3123ba6e362fe1542ca1379823201aacc7986597bac06a1e57"],
 
   ["store-members/salience.ts", "64a7f80d01350dfa68ce86962a6711deb4f4d5906198a2041303bb01b82d22cf"],
 
