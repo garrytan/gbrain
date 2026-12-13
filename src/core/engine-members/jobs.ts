@@ -38,6 +38,6 @@ export interface JobsMembers {
   readOauthClient(clientId: string): Promise<OauthClientRow | null>;
   /** `{ data }` of the job holding the idempotency key, whatever its status, or null (serve-http-webhooks.ts legacyIngestJob). */
   readJobDataByIdempotencyKey(key: string): Promise<{ data: unknown } | null>;
-  /** Every OAuth client, deleted ones included, as its inspection columns: newest `created_at` first, then by byte order of client id (serve-http-clients.ts). */
+  /** Every OAuth client, deleted ones included, as its inspection columns: newest `created_at` first, then by client id in the engine's text order (serve-http-clients.ts). */
   listAdminClientRows(): Promise<Array<Record<string, unknown>>>;
 }

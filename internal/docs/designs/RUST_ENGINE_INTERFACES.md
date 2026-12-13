@@ -857,6 +857,7 @@ Postgres keeps its collation's order, PGLite keeps byte order):
 - the symbol chunk ids of the two-pass walk (`listSymbolChunkIds`, `src/core/engine-sql/chunk-reads.ts`, `ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C", cc.chunk_index, cc.id LIMIT 50`; master's statement had no `ORDER BY`, so this is an added byte-order sort). `listWalkChunkRows` returns its rows in the order of the ids it was given on every engine; master had no `ORDER BY`.
 - the per-source queue counts of source health and the embed-backfill state (`readSourceJobCounts`, `readEmbedBackfillBySource`, `src/core/engine-sql/jobs-status.ts`, `ORDER BY source_id COLLATE "C"`) and the status counts (`countJobsByStatus`, `ORDER BY status COLLATE "C"`); master's statements had no `ORDER BY`, and the callers build maps from the rows.
 - the OAuth clients bound to no member that `gbrain access serves` lists (`listUnboundClientIds`, `src/core/engine-sql/access-setup.ts`, `ORDER BY client_id`, master's text from `src/commands/access-serves.ts`).
+- the member keys that still read a source, which `gbrain sources unfederate` prints (`listKeysReadingSource`, `src/core/engine-sql/access-setup.ts`, `ORDER BY name`, master's text from `src/commands/access-serves.ts`).
 
 ### Scores
 

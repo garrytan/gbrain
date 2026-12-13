@@ -44,6 +44,8 @@ export const COLLATION_SITES: readonly CollationSite[] = [
     note: 'clients created in the same instant whose ids differ in case or punctuation change order' },
   { command: 'gbrain access serves several --owner (unbound clients)', site: 'src/core/engine-sql/access-setup.ts:6', key: 'client_id', class: 'reordered',
     note: 'OAuth client ids bound to no member that differ in case or punctuation change order' },
+  { command: 'gbrain sources unfederate (member keys still reading the source)', site: 'src/core/engine-sql/access-setup.ts:9', key: 'name', class: 'reordered',
+    note: 'member key names that differ in case or punctuation change order' },
   { command: 'decide review lane (internal queue)', site: 'src/core/engine-sql/decide-proposals.ts:272', key: 'next_attempt_at, created_at, a_ref, b_ref', class: 'untraced',
     note: 'internal review queue; ties on time break on text refs' },
 ];
