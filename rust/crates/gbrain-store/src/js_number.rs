@@ -134,6 +134,28 @@ mod tests {
         assert!(seen > 350, "only {seen} cases");
     }
 
+    /// A double exactly halfway between two shortest texts: JavaScript takes the even last digit. The texts are what
+    /// `String(n)` printed in Node for each double's bits. A subnormal cannot sit on such a tie (its exact decimal
+    /// expansion runs to hundreds of digits), so the two subnormal rows are boundary controls, not ties.
+    #[test]
+    fn a_halfway_tie_takes_the_even_digit_as_javascript_does() {
+        let cases: [(u64, &str); 8] = [
+            (0x42d6_bcc4_1e90_0008, "100000000000000.12"),
+            (0x42d6_bcc4_1e90_0018, "100000000000000.38"),
+            (0x42d6_bcc4_1e90_0028, "100000000000000.62"),
+            (0x42d6_bcc4_1e90_0038, "100000000000000.88"),
+            (0xc2d6_bcc4_1e90_0008, "-100000000000000.12"),
+            (0xc2d6_bcc4_1e90_0018, "-100000000000000.38"),
+            (0x0000_0000_0000_0001, "5e-324"),
+            (0x000f_ffff_ffff_ffff, "2.225073858507201e-308"),
+        ];
+        for (bits, text) in cases {
+            let value = f64::from_bits(bits);
+            assert_eq!(js_number_text(value), text, "bits {bits:016x}");
+            assert_eq!(js_number_len(value), text.len(), "length of {text}");
+        }
+    }
+
     #[test]
     fn counts_json_strings_and_containers_as_stringify_does() {
         // The lengths are those of `Buffer.byteLength(JSON.stringify(value))` in Bun.
