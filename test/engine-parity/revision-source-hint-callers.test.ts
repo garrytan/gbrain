@@ -6,8 +6,8 @@
  * existed; the grant check (`federatedSearchScope`) still decides what a remote key may be told.
  *
  * Each case compares the hint text each caller gets, byte for byte, against the sentence the refusal has always carried.
- * The remote member's key leg runs where the store keeps access tokens for the case (not on the served arm, whose wire
- * admits only the owner's key); the stdio and preview legs run on every arm.
+ * The two remote legs (the granted key and the stdio pipe) run off the served arm, whose wire refuses a remote caller's write by design;
+ * the --as and local legs run on every arm.
  */
 import { expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -86,8 +86,9 @@ async function scenario(engine: BrainEngine, backend: ParityBackend, personal: b
       expect(await revision(other)).not.toBe(await revision('default'));
       return revision(other);
     };
-    // The granted remote key is the member's own key: the served arm's wire admits only the owner's, so that leg runs off it.
-    const whos: Who[] = rustServedRequested() ? ['stdio', 'as', 'local'] : ['granted', 'stdio', 'as', 'local'];
+    // A remote caller's write is refused on the served arm's wire by design (readWriteRequest: principal_not_caller; the wire admits only the
+    // owner's key), so both remote legs run off the served arm. The preview and the local caller run on every arm.
+    const whos: Who[] = rustServedRequested() ? ['as', 'local'] : ['granted', 'stdio', 'as', 'local'];
     const out: Record<string, unknown> = {};
     for (const op of OPS) {
       for (const [label, other] of (personal ? [['personal', PERSONAL]] : [['team', TEAM]]) as ReadonlyArray<readonly ['personal' | 'team', string]>) {
