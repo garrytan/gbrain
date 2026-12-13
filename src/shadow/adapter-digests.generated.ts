@@ -55,7 +55,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-fanout-reads.ts", "859c8b2368f0d108022b311d13db6d981cbf828161ad42d96694192f2e7261f4"],
 
-  ["store-members/aliases.ts", "b64731ccbdcb411c3c54f0e26b82e47b3df3e04e6cd091b994ff010b9f27c91e"],
+  ["store-members/aliases.ts", "78bd52561f4eb81bceff57980684566aae7c4cf36ff7b8a603ccf5201471dbf5"],
 
   ["store-members/belief-ledger.ts", "f6b0c555fa13df0663756dc700f49605435f3b9d7ef8dafeab82fbcd4534c6e8"],
 
@@ -219,7 +219,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "2e5cc5b11040ebb43578b646ed94eb837d6c781857d9cbca9730e60b256d01a4"],
+  ["store-members/keyword.ts", "a0a07376e7b72a4982d45c7c91fa142b9a8faea0169acd7e0fb7b113d38e899f"],
 
   ["store-members/label-line.ts", "b5ea6e47ca54c72fe34f19fc24b1954b2f2bbafacdbc37f4c6ae24ba69b90fc7"],
 

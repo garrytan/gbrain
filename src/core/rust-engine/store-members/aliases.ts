@@ -16,7 +16,7 @@ import { validateSlug, warnOncePerProcess } from '../../utils.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 type AliasRef = { slug: string; source_id: string };
 type SlugAliasMatch = { canonical_slug: string; source_id: string; matches: number };
@@ -72,7 +72,9 @@ export const resolveAliases: StoreMember<[aliasNorms: string[], opts?: PageReadS
   const o = takeOptions('resolveAliases', opts, ['sourceId', 'sourceIds'], ['requireSafeChunks', 'excludePrivate', ...ALIAS_HOP_KEYS]);
   if (aliasNorms.length === 0) return new Map();
   // `excludePrivate` is the page policy `readAliases` adds for the page an alias names and for a title that shadows one.
-  const excludePrivate = await storePagePolicy(brain, 'resolveAliases', opts?.excludePrivate);
+  // It names pages, so a remote caller's readers, grant and record are served as the page-row reads serve them.
+  const excludePrivate = await storePagePolicy(brain, 'resolveAliases', opts?.excludePrivate,
+    await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'resolveAliases', excludePrivate);
   const rows: Array<[string, AliasRef[]]> = await storeCall({ member: 'resolveAliases', sourceId: o.sourceId as string | undefined }, () =>
     brain.resolveAliases(aliasNorms, excludePrivate ? { ...o, excludePrivate } : o));

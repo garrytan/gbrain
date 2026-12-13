@@ -187,7 +187,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    the lineage port. A caller record on a restricted brain (one with members, a folder rule or pending folder coverage, or a page that names readers) refuses
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such
    a brain stay uncompared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
-   caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A store seeded before
+   caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A remote member reading with lineage (`access.members_read_lineage` on, or an owner read) refuses `resolveAliases`, `searchKeyword` and `searchTitles`, as the store does not model the lineage form of the page policy. A store seeded before
    this build has no record of the owner-only global marks and held flag the seed dropped, and these reads refuse until you reseed it. This build also moves the shadow adapter version, so it opens a new evidence epoch and counts start again from zero. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
    capability alone), and criterion 2 prints the counts beside `capability_missing_7d`. A read with no remote policy
    (callerless, or a local `--as` record) records the schema version it was rendered under, so the shadow child and the
