@@ -241,7 +241,7 @@ export function lintRoutingFixtures(
       issues.push({
         fixture: f,
         reason: 'unknown_expected_skill',
-        detail: `expected_skill '${f.expected_skill}' is not in the resolver`,
+        detail: `expected_skill '${f.expected_skill}' is absent from the structural trigger index. Check the skill slug, SKILL.md triggers and resolver rows. This check does not index references/*.md.`,
       });
       continue;
     }
@@ -368,7 +368,7 @@ export function runRoutingEval(
       note =
         result.matched.length > 0
           ? `matched instead: ${result.matched.join(', ')}`
-          : 'no matches';
+          : 'no structural trigger matched';
     } else {
       // expected_skill matched; check for ambiguity beyond the allow-list.
       const allowed = new Set([
