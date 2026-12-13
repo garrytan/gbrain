@@ -232,13 +232,37 @@ describe('a refusal must be attributed to the call that raised it', () => {
     }), tally())).rejects.toThrow();
   });
 
+  // The terminal refusal is raised by a recorded call of an unserved member, so it is accepted on its own (the control
+  // passes); the only difference in the negative is a refusal of a served member, caught on the way and not listed.
+  const endsOnAcceptedRefusal = (caught: boolean, declines?: { member: string; option: string }[]) => {
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    const engine = recordingEngine({
+      getPage: async () => { if (caught) throw refusal(capabilityOf(SERVED), SERVED); return 'row'; },
+      executeRaw: async () => { throw refusal(capabilityOf(REFUSED)); },
+    } as never, calls, refusals) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    return rustCase({
+      opts: { methods: [REFUSED] as never, ...(declines ? { declines } : {}) }, calls, refusals,
+      run: async () => { await engine.getPage!('a').catch(() => undefined); return engine.executeRaw!('select 1'); },
+    });
+  };
+
+  test('control: the same case with no refusal caught on the way passes on its accepted terminal refusal', async () => {
+    const t = tally();
+    await checkRustArm(endsOnAcceptedRefusal(false), t);
+    expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+  });
+
   test('NEGATIVE: a refusal caught on the way that the case does not list fails the case that ends on an accepted refusal', async () => {
-    const capability = rustMemberCapability(REFUSED)!;
-    await expect(checkRustArm(rustCase({
-      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED, SERVED]),
-      refusals: [refusal('some_other_capability', SERVED)],
-      run: async () => { throw refusal(capability); },
-    }), tally())).rejects.toThrow();
+    const t = tally();
+    await expect(checkRustArm(endsOnAcceptedRefusal(true), t)).rejects.toThrow(/refused: raw_sql \(the case had caught \d+ typed refusal\(s\) before this\)/);
+    expect(t.refused).toBe(0);
+  });
+
+  test('control: listing that caught refusal under its member and option makes the same case pass', async () => {
+    const t = tally();
+    await checkRustArm(endsOnAcceptedRefusal(true, [{ member: SERVED, option: '(none)' }]), t);
+    expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
   });
 });
 
