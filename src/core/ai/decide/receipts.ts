@@ -5,7 +5,7 @@
  * but not dictionary-reversible. Writes are buffered and fire-and-forget.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { holdUntilSettled } from '../../background-work.ts';
+import { holdUntilSettled, registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../../background-work.ts';
 import { hmacRef, receiptSalt, recordReceipts, type ReceiptRow } from './store.ts';
 import type { SlotPolicy } from './policy.ts';
 import { thresholdValue, type DecideLane, type DecidePartial, type DecideQuestion, type DecideResult, type DecideSlot, type EvidenceItem } from './types.ts';
@@ -79,13 +79,42 @@ export async function buildReceiptRows(engine: BrainEngine, input: ReceiptInput)
   });
 }
 
+/** Receipt builds a held call let go once it answered; the exit and disconnect drains wait for them (drainHeldReceiptBuilds). */
+const heldBuilds = new Set<Promise<void>>();
+const HELD_BUILD_DRAIN_BOUND_MS = 500;
+
 /** Fire-and-forget receipt write; never throws into the caller. A held call that refuses drops it, and the promise settles then too. */
 export function writeReceipts(engine: BrainEngine | null | undefined, input: ReceiptInput): Promise<void> {
   if (!engine) return Promise.resolve();
   // A held call (a Rust search or query, background-work.ts holdWritesUntilSettled) writes them only once it answers.
-  return new Promise<void>((resolve) => holdUntilSettled(() => {
-    void buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
+  let now = true;
+  const written = new Promise<void>((resolve) => holdUntilSettled(() => {
+    const build = buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
       // Receipts never break the caller (a vocabulary violation is pinned by unit tests on recordReceipts).
-    }).then(resolve);
+    });
+    // A build that starts later than this call was held; it may still be reading the salt when the CLI exits.
+    if (!now) { heldBuilds.add(build); void build.finally(() => heldBuilds.delete(build)); }
+    void build.then(resolve);
   }, resolve));
+  now = false;
+  return written;
 }
+
+/**
+ * Waits, within its bound, for the receipt builds held calls let go, so their rows are buffered before the receipts
+ * flush (store.ts drainDecideWrites, order 6) at CLI exit, and no salt read is still running at disconnect. A build
+ * not held already ran during its call, as before; spend rows never wait on a build.
+ */
+export async function drainHeldReceiptBuilds(timeoutMs: number, _mode: BackgroundWorkDrainMode): Promise<{ unfinished: number }> {
+  if (heldBuilds.size === 0) return { unfinished: 0 };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), Math.min(timeoutMs, HELD_BUILD_DRAIN_BOUND_MS)); timer.unref?.(); });
+  try {
+    const done = Promise.all([...heldBuilds]).then(() => 'done' as const);
+    return (await Promise.race([done, timedOut])) === 'timeout' ? { unfinished: heldBuilds.size } : { unfinished: 0 };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+registerBackgroundWorkDrainer({ name: 'decide-held-receipt-builds', order: 5.9, drain: drainHeldReceiptBuilds });

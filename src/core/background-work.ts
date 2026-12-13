@@ -93,7 +93,7 @@ function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean,
     }
     if (s.hold) held = true; // a released held call or accepted request hands its writes up as held ones
   }
-  start();
+  (scope ? boundToCaller(start, scope) : start)(); // a late write too starts without a held call's cleared stores
 }
 
 const HOLD_ONLY = new WeakSet<() => void>();
