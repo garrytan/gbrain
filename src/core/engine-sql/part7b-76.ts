@@ -43,6 +43,14 @@ export async function listHorizonScanRows(exec: SqlExecutor, sourceId: string | 
   return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
+/** Master's positional filters of the prediction read: each of $1..$5 is used twice, so they stay one static string. */
+const PREDICTION_FILTERS_SQL = `AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
+        AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
+        AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)
+        AND ($4::text IS NULL OR t.since_date >= $4)
+        AND ($5::text IS NULL OR t.since_date <= $5)
+      ORDER BY p.source_id, p.slug, t.row_num`;
+
 export function readForecastPredictions(exec: SqlExecutor, q: PredictionQuery): Promise<PredictionRow[]> {
   return exec.executeRaw<PredictionRow>(
     `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
@@ -50,12 +58,7 @@ export function readForecastPredictions(exec: SqlExecutor, q: PredictionQuery): 
        FROM takes t JOIN pages p ON p.id = t.page_id JOIN sources s ON s.id = p.source_id
       WHERE NOT s.archived AND p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
         ${q.excludePrivate ? `AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}` : ''}
-        AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
-        AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
-        AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)
-        AND ($4::text IS NULL OR t.since_date >= $4)
-        AND ($5::text IS NULL OR t.since_date <= $5)
-      ORDER BY p.source_id, p.slug, t.row_num`,
+        ${PREDICTION_FILTERS_SQL}`,
     [q.sourceIds, q.holders, q.about, q.since, q.until]);
 }
 
