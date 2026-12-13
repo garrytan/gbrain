@@ -62,6 +62,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as body from '../../src/core/conversation-parser/body.ts';
 import * as locks from '../../src/core/db-lock.ts';
+import * as extraction from '../../src/commands/extract-conversation-facts.ts';
 import { runIngestFacts } from '../../src/core/transcripts/ingest-facts.ts';
 import { runPhaseConversationFactsBackfill } from '../../src/core/cycle/conversation-facts-backfill.ts';
 
@@ -527,6 +528,9 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       const restore = __setMaintenanceWriteWaitForTests(300);
       let release!: () => void;
       const stalled = new Promise<void>(resolve => { release = resolve; });
+      const currentVersion = extraction.currentConversationVersionToken;
+      const version = spyOn(extraction, 'currentConversationVersionToken').mockImplementation(async (db, page) =>
+        scenario === 'skipped' ? 'page-changed-before-publication' : currentVersion(db, page));
       installFaultHook(async point => {
         if (point !== 'consumer:prepared') return;
         await stalled;
@@ -538,7 +542,6 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
         expect(held?.pending_request_id).toBeString();
         if (scenario === 'unstamped') await engine.executeRaw(`UPDATE page_extraction_state SET input_truncated = input_truncated - 'pending_request_id' WHERE pipeline='conversation_facts'`);
         expect((await run()).pages_pending).toBe(1);
-        if (scenario === 'skipped') await engine.executeRaw('UPDATE pages SET knowledge_revision=gen_random_uuid() WHERE slug=$1', [slug]);
         __setMaintenanceWriteWaitForTests(20_000);
         const change = async () => {
           await new Promise(resolve => setTimeout(resolve, 300));
@@ -562,6 +565,7 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
         expect(calls).toBe(4);
       } finally {
         release();
+        version.mockRestore();
         restore();
         installFaultHook(undefined);
       }
