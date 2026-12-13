@@ -13,7 +13,6 @@
 //! An apply runs in one `Store::write`, so the decision rows and the identity rows change together
 //! or not at all, and applies run one at a time (the advisory lock of the SQL).
 
-use crate::alias_fanout_reads::reject_nul;
 use crate::cli_reads::entities::is_collapsed;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::entity_identities::{
@@ -29,6 +28,7 @@ use crate::identity_auto::{
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
+use crate::pg_input::reject_nul;
 use crate::sources::read_source;
 use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};

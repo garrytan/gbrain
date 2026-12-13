@@ -26,12 +26,12 @@
 //! Each read sorts in byte order, as PGLite's `C` collation does; a Postgres brain with a locale
 //! collation can order punctuation and case differently (TODOS.md).
 
-use crate::alias_fanout_reads::reject_nul;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, read_page, read_page_by_id};
+use crate::pg_input::reject_nul;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

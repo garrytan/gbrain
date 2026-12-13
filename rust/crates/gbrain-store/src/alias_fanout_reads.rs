@@ -28,7 +28,7 @@ use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::read_page;
-use crate::pg_input::no_nul_pg;
+use crate::pg_input::reject_nul;
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,12 +75,6 @@ pub(crate) fn alias_row_exists(
         },
     )?;
     Ok(found)
-}
-
-/// Refuses text holding a NUL byte with the error Postgres gives for a text parameter (SQLSTATE 22021, its own message,
-/// no member name): `pg_input::no_nul_pg` for each text.
-pub(crate) fn reject_nul<'a>(items: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    items.into_iter().try_for_each(|item| no_nul_pg(&[item]))
 }
 
 /// One alias key under a scan prefix: the text parts after the prefix, and the value.

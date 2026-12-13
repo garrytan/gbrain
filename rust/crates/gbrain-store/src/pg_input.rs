@@ -30,6 +30,11 @@ pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// `no_nul_pg` for each text of a list, in order.
+pub(crate) fn reject_nul<'a>(items: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    items.into_iter().try_for_each(|item| no_nul_pg(&[item]))
+}
+
 /// The white space Postgres skips around a date or time field (`isspace` in the C locale: bytes 9 to 13 and 32). U+0085
 /// and the other Unicode spaces are not.
 fn is_c_space(c: char) -> bool {

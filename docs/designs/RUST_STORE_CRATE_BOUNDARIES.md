@@ -86,8 +86,8 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
-**8,938 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **680 module pairs** with
+**8,922 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -96,7 +96,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | core | **21** | **9** | **2** | **10** | **1** | **2** | **5** |
 | pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **16** |
-| links | 27 | 1 | · | **5** | **13** | **1** | **6** |
+| links | 25 | 1 | · | **5** | **13** | **1** | **6** |
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
 | facts | 46 | 33 | 16 | 9 | · | **1** | **20** |
 | sync | 23 | 14 | 6 | 8 | 8 | · | **11** |
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 384 | 6,457 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 382 | 6,441 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -648,7 +648,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `write_scope` | `jobs` | 7 | `jobs::LockAcquire`, `jobs::LockHolder`, `jobs::live_lock_token`, `jobs::lock_key` | facade (call moves up) |
 | `write_scope` | `persistence` | 3 | `persistence::brain_managed_in`, `persistence::is_brain_mode_key` | facade (call moves up) |
 
-### links → pages (27 module pairs, allowed direction)
+### links → pages (25 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -656,10 +656,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `code_edges` | `sources` | 5 | `sources::SourceInput`, `sources::read_source` | dep links → pages |
 | `edge_proposals` | `extraction` | 1 | `extraction::links_extracted_at_us` | dep links → pages |
 | `edge_proposals` | `pages` | 16 | `pages::PageRecord`, `pages::next_id`, `pages::read_page_by_id` | dep links → pages |
-| `entity_identities` | `alias_fanout_reads` | 7 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `entity_identities` | `pages` | 10 | `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id` | dep links → pages |
 | `identity_auto` | `pages` | 10 | `pages::PageRecord`, `pages::read_page_by_id` | dep links → pages |
-| `identity_reviews` | `alias_fanout_reads` | 9 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `identity_reviews` | `pages` | 16 | `pages::PageRecord`, `pages::all_pages` | dep links → pages |
 | `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
 | `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
