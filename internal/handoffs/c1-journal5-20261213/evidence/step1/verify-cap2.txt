@@ -1,0 +1,21 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/var/tmp/gbrain-verify-X2YQnQ)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 121s, check:search-path 48s, check:newlines 29s, check:module-size 27s, check:test-placeholders 19s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: typecheck
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- typecheck (TIMED OUT after 120s) ---
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+error: script "typecheck" was terminated by signal SIGTERM (Polite quit request)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=127s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /var/tmp/gbrain-verify-X2YQnQ (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
+rc=1

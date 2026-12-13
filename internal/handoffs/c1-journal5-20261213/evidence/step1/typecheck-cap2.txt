@@ -1,0 +1,5 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+
+real	2m5.401s
+user	3m13.323s
+sys	0m5.121s

@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-pass-capacity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: effect pass capacity > one pass per step: clamp, shared recovery budget, writer pool, Git group, skipped-target cap, recovery bytes [3743.42ms]
+(pass) the Rust arm stops the pass-capacity case on its typed refusal, comparing none yet [0.11ms]
+(pass) effect pass capacity on Rust > the pass refuses at its entry before any storage call or clamp (pinned until the links worker is served) [29.24ms]
+[pglite arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-pass-capacity.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [605.58ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [470.22ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [22.09ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [25.31ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [20.60ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [20.54ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [24.02ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [303.92ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.40ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.14ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.10ms]
+
+ 14 pass
+ 0 fail
+ 4429 expect() calls
+Ran 14 tests across 2 files. [9.52s]
