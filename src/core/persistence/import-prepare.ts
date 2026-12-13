@@ -126,6 +126,10 @@ export function managedImportContent(sourcePath: string, bytes: Buffer, activePa
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
+  // Refused here, per file: a NUL reaching admission makes the database reject the whole publication batch.
+  const nul = content.indexOf('\u0000');
+  if (nul >= 0) throw opError('content_null_bytes', `${sourcePath} holds a NUL byte (U+0000) on line ${content.slice(0, nul).split('\n').length}, so it was not imported.`,
+    'gbrain stores page text as UTF-8 without NUL bytes. Save a UTF-16 file as UTF-8, remove the NUL bytes, or leave a binary file out, then import again. The other files import.');
   if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
     `${sourcePath} is not a Markdown (.md, .mdx), code or supported image file, so it was not imported. Convert it to Markdown or leave it out.`);
