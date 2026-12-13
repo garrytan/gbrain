@@ -18,6 +18,8 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // C1 retrieval-state members.
+  'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'getChunkReuseRows',
   // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
   // attendance matches, pending pages, the kind rollup and the atom backlog count.
@@ -463,6 +465,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // C1 retrieval-state members.
+  'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // The import adapters (rust/docs/store/import-members.md): derived aliases, chunk moves, text seal, keep-set delete, origin refresh.
   'replaceDerivedAliases', 'moveChunkIndexes', 'writeTextProjectionSeal', 'deleteChunksExcept', 'refreshPageOrigin',
   // part8-82: the embedding install batch and the evals' managed-persistence pause and restore.
