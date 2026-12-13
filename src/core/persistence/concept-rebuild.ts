@@ -53,8 +53,8 @@ const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-r
  *
  * `add_link` defaults `link_source` to 'manual' and `link_type` to empty, so an untyped 'manual' row is what a script
  * that did not choose a verb leaves behind. Counting those as *stated* keeps a page held forever over links nobody
- * wrote on purpose: on this brain 809 of the 811 'manual' edges pointing at a retired concept carry no type at all
- * (the rest are 2 typed `relates_to`), and the same holds across the graph (6,338 of 7,852 'manual' rows are untyped).
+ * wrote on purpose, and the same class of over-classification is #11211 (a `page_label_guards` row and a legacy
+ * `created` key both mark a purely machine-synthesized concept as stated).
  *
  * A TYPED 'manual' edge is still a stated claim and still holds the page — this changes nothing for the edges a person
  * or an agent deliberately typed.
