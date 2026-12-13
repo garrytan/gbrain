@@ -503,10 +503,10 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
   }
 });
 
-// The embedding config read a remember preparation makes runs under the preparation's deadline, as its other bounded
-// reads do: on Postgres a clock that has run out ends it with preparation_deadline, and nothing after it runs. PGLite and
-// Rust have no statement deadline (config-values.ts), so the read finishes there and the preparation race ends the work.
-test('a preparation clock that has run out ends the remember embedding config read on Postgres', async () => {
+// The embedding config read a remember preparation makes carries no statement or read deadline, as on master: the
+// preparation-budget race ends the work, not the read. With a clock that has run out, the read still finishes and the
+// preparation returns on all three engines. A bound added to this read on Postgres fails here.
+test('a remember preparation reads the embedding config with no deadline, even after its clock has run out', async () => {
   expect(arms().length).toBeGreaterThan(0);
   for (const arm of arms()) {
     await resetArm(arm);
@@ -519,10 +519,7 @@ test('a preparation clock that has run out ends the remember embedding config re
     const seen: string[] = [];
     const clock = startClaimPhase(Date.now() - 10_000, undefined, 1);
     const result = await outcome(() => prepareMemoryMutation(observed(engine, seen), row, { engine: engine.kind } as never, undefined, clock));
-    const answer = { backend: arm.backend, result: result.split(':')[0], read: seen.includes('getConfigValues'), lastCall: seen.at(-1) };
-    expect(answer).toEqual(arm.backend === 'postgres'
-      ? { backend: arm.backend, result: 'preparation_deadline', read: true, lastCall: 'getConfigValues' }
-      : { backend: arm.backend, result: 'ok', read: true, lastCall: expect.any(String) });
+    expect({ backend: arm.backend, result, read: seen.includes('getConfigValues') }).toEqual({ backend: arm.backend, result: 'ok', read: true });
   }
 });
 

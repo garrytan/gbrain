@@ -31,7 +31,6 @@ import { withoutBody } from '../page-body/page-shape.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { pageFactDate } from '../facts/extract-from-fence.ts';
 import { readConfigRows } from '../config-values.ts';
-import { boundedReads } from './bounded-reads.ts';
 
 /** The embedding generation a prepared fact vector belongs to, read at preparation and again under lock at publication. */
 const EMBEDDING_CONFIG_KEYS = ['embedding_dimensions', 'embedding_model'] as const;
@@ -113,7 +112,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const excludePrivate = await resolveExcludePrivatePages(engine, row.authority.remote === true);
   await assertFactNotWithdrawn(engine, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
   signal?.throwIfAborted();
-  const observedEmbeddingConfig = embeddingConfigText(await readConfigRows(boundedReads(engine, clock), EMBEDDING_CONFIG_KEYS));
+  const observedEmbeddingConfig = embeddingConfigText(await readConfigRows(engine, EMBEDDING_CONFIG_KEYS));
   const { embedding, embedding_model, degraded } = await prepareFactEmbedding(input.fact, signal, await factEmbeddingDisabled(engine, config), clock?.deadlineAt);
   signal?.throwIfAborted();
   // #5836: an inferred link dedups exact text only, so it never supersedes or drops a similar fact.
