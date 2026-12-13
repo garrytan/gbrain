@@ -209,7 +209,12 @@ export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
     if (dmy && MONTHS[dmy[2].toLowerCase()]) return utcCalendarDate(+dmy[3], MONTHS[dmy[2].toLowerCase()], +dmy[1]);
     const ms = Date.parse(trimmed);
     if (!Number.isFinite(ms)) return null;
-    return new Date(ms);
+    const parsed = new Date(ms);
+    // Date.parse reads most non-ISO dates with no time in the host's timezone: keep their calendar day.
+    if (!/:|GMT|UTC/i.test(trimmed) && parsed.getHours() === 0 && parsed.getMinutes() === 0) {
+      return utcCalendarDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+    }
+    return parsed;
   }
   if (typeof value === 'number') {
     // Plausibility: numbers are usually ms since epoch but YAML can yield
