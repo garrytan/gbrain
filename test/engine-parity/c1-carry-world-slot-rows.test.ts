@@ -11,6 +11,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { operations } from '../../src/core/operations.ts';
 import { runRecall } from '../../src/commands/recall.ts';
+import { withTrustPromotion } from '../../src/core/persistence/context.ts';
 
 const { parityTest } = parityArms(testBackends());
 const ENTITY = 'people/alice-example';
@@ -31,13 +32,15 @@ parityTest('world slot reads keep private and other-source rows hidden for an an
     source: 'cli:extract-conversation-facts:test', valid_from: new Date('2024-01-10T00:00:00Z'),
     dimension: 'employer', value, row_num: visibility === 'private' ? 2 : 1, source_markdown_slug: 'meetings/example',
   }], { source_id: sourceId });
+  await engine.putPage('meetings/private-example', { type: 'note', title: 'Private holding page', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+  await engine.insertFacts([{ fact: 'Alice Example works at Hidden Provenance Example.', entity_slug: ENTITY, visibility: 'world', source: 'cli:extract-conversation-facts:test', valid_from: new Date('2024-01-10T00:00:00Z'), dimension: 'employer', value: 'Hidden Provenance Example', row_num: 1, source_markdown_slug: 'meetings/private-example' }], { source_id: 'default' });
   const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
   const rows = await strict(() => withCallerAccess(record, () => engine.listSlotRows(scope, [
     ...slots, { ...slots[0]!, source_id: 'other' },
   ])));
   expect(rows.map(row => row.fact)).toEqual(['Alice Example works at Open Example.']);
   const local = await strict(() => engine.listSlotRows({ ...scope, worldOnly: false, excludePrivate: false }, slots));
-  expect(local.map(row => row.fact).sort()).toEqual(['Alice Example works at Open Example.', 'Alice Example works at Secret Example.']);
+  expect(local.map(row => row.fact).sort()).toEqual(['Alice Example works at Hidden Provenance Example.', 'Alice Example works at Open Example.', 'Alice Example works at Secret Example.']);
   if (backend === 'rust') {
     expect(await engine.listSlotRows({ ...scope, sourceIds: [] }, slots)).toEqual([]);
   }
@@ -58,8 +61,12 @@ parityTest('anonymous remote recall returns the same readable claim as CLI recal
   const { quoteFacts } = await import('../../src/core/search/transcript-quote.ts');
   const saved = await engine.listFactsByEntity('default', ENTITY, { visibility: ['world'] });
   expect(saved).toHaveLength(1);
-  const quoted = await strict(() => quoteFacts(engine, saved.map(row => ({ ...row, trust_tier: 'owner_authored' })), true));
+  const quoted = await strict(() => quoteFacts(engine, saved.map(row => ({ ...row, trust_tier: 'operator_curated' })), true));
   expect(quoted[0]!.quoted).toBe('transcript');
+  await engine.transaction(tx => withTrustPromotion(tx, 'operator_curated', () => tx.setRowTrustTier('facts', saved[0]!.id, 'operator_curated', '{"tier":"operator_curated"}')));
+  const ownerQuoted = await strict(() => quoteFacts(engine, saved, true));
+  expect(ownerQuoted[0]!.quoted).toBeUndefined();
+  await engine.setRowTrustTier('facts', saved[0]!.id, 'agent_written', '{"tier":"agent_written"}');
   const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
   const op = operations.find(operation => operation.name === 'recall')!;
   const result = await strict(() => withCallerAccess(record, () => op.handler({
@@ -79,7 +86,7 @@ for (const [name, access] of [
 ] as const) parityTest(`world slot boundary retains named refusal for ${name}`, {
   methods: ['listSlotRows'],
 }, async (engine, backend) => {
-  const read = () => withCallerAccess(access, () => engine.listSlotRows(scope, slots));
+  const read = () => withCallerAccess(access, () => engine.listSlotRows({ ...scope, worldOnly: name !== 'lineage' }, slots));
   if (backend !== 'rust') { await read(); return []; }
   try { await read(); } catch (error) {
     expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
