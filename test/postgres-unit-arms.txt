@@ -103,6 +103,7 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/concurrent-facts-consistency.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
@@ -709,6 +710,7 @@ test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts
 test/link-origin-scope.test.ts
+test/link-preparation-batch-metadata-gst6684.test.ts
 test/link-preparation-shared-index.test.ts
 test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts

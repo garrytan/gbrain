@@ -44,6 +44,7 @@ use crate::kv::{KvRead, KvWrite, for_each_prefix_paged, scan_prefix};
 use crate::links::no_nul;
 use crate::owner_only::OwnerOnlyForm;
 use crate::pages::{PageRecord, next_id, read_page_by_id};
+use crate::sources::read_source;
 use crate::trust::{RowTrust, TrustPolicy, TrustTable, check_insert, stamp_row};
 
 use crate::write_receipt::WriteReceipt;
@@ -936,6 +937,7 @@ fn in_scope(scope: &Option<Vec<Option<String>>>, source_id: &str) -> bool {
 struct PageCache<'a> {
     read: &'a dyn KvRead,
     pages: HashMap<u64, Option<PageRecord>>,
+    live_sources: HashMap<String, bool>,
 }
 
 impl<'a> PageCache<'a> {
@@ -943,6 +945,7 @@ impl<'a> PageCache<'a> {
         PageCache {
             read,
             pages: HashMap::new(),
+            live_sources: HashMap::new(),
         }
     }
 
@@ -952,6 +955,28 @@ impl<'a> PageCache<'a> {
             self.pages.insert(id, page);
         }
         Ok(self.pages.get(&id).and_then(|p| p.as_ref()))
+    }
+
+    fn scoring_page(&mut self, take: &TakeRecord) -> Result<Option<&PageRecord>> {
+        if !take.active || take.kind == "fact" {
+            return Ok(None);
+        }
+        let Some(page) = self
+            .get(take.page_id)?
+            .filter(|p| p.deleted_at_us.is_none())
+        else {
+            return Ok(None);
+        };
+        let source_id = page.source_id.clone();
+        let live = match self.live_sources.get(&source_id) {
+            Some(live) => *live,
+            None => {
+                let live = read_source(self.read, &source_id)?.is_some_and(|s| !s.archived);
+                self.live_sources.insert(source_id, live);
+                live
+            }
+        };
+        Ok(self.pages[&take.page_id].as_ref().filter(|_| live))
     }
 }
 
@@ -1716,23 +1741,18 @@ impl Store {
             {
                 continue;
             }
-            if pattern.is_some()
-                || options.source_ids.is_some()
-                || options.exclude_private.is_some()
+            let Some(page) = pages.scoring_page(&take)? else {
+                continue;
+            };
+            if let Some(p) = &pattern
+                && !like(&page.slug, p)?
             {
-                let Some(page) = pages.get(take.page_id)? else {
-                    continue;
-                };
-                if let Some(p) = &pattern
-                    && !like(&page.slug, p)?
-                {
-                    continue;
-                }
-                if !in_scope(&options.source_ids, &page.source_id)
-                    || private_take(&*read, &take, page, &options.exclude_private)?
-                {
-                    continue;
-                }
+                continue;
+            }
+            if !in_scope(&options.source_ids, &page.source_id)
+                || private_take(&*read, &take, page, &options.exclude_private)?
+            {
+                continue;
             }
             if take.kind == "bet" {
                 total_bets += 1;
@@ -1806,15 +1826,13 @@ impl Store {
             {
                 continue;
             }
-            if options.source_ids.is_some() || options.exclude_private.is_some() {
-                let Some(page) = pages.get(take.page_id)? else {
-                    continue;
-                };
-                if !in_scope(&options.source_ids, &page.source_id)
-                    || private_take(&*read, &take, page, &options.exclude_private)?
-                {
-                    continue;
-                }
+            let Some(page) = pages.scoring_page(&take)? else {
+                continue;
+            };
+            if !in_scope(&options.source_ids, &page.source_id)
+                || private_take(&*read, &take, page, &options.exclude_private)?
+            {
+                continue;
             }
             let floor = floor_div(Decimal::of_real(take.weight), bucket);
             if floor > i128::from(i32::MAX) {

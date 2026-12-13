@@ -115,32 +115,32 @@ describe('install routes on a one-person brain', () => {
     const root = tmp();
     const home = join(root, 'home');
     mkdirSync(home, { recursive: true });
-    const env = { HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), HERMES_HOME: undefined, OPENCLAW_STATE_DIR: undefined,
+    const env = { CLAUDE_CONFIG_DIR: join(home, '.claude'), HERMES_HOME: undefined, OPENCLAW_STATE_DIR: undefined,
       OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_AGENT_INSTRUCTIONS: undefined };
     const bin = join(root, 'gbrain');
-    writeFileSync(bin, '#!/bin/sh\nexec \'' + process.execPath + '\' \'' + join(import.meta.dir, '..', 'src', 'cli.ts') + '\' "$@"\n');
+    writeFileSync(bin, '#!/bin/sh\nexec \'' + process.execPath + '\' --no-env-file \'' + join(import.meta.dir, '..', 'src', 'cli.ts') + '\' "$@"\n');
     chmodSync(bin, 0o755);
-    return { root, home, env, bin };
+    return { home, bin, cli: { cwd: root, home, env } };
   }
 
   test('auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent', async () => {
     const b = box();
-    expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { env: b.env, cwd: b.root, timeoutMs: 120_000 })).exitCode).toBe(0);
-    for (const [i, title] of ['#alpha-team, Jul 2', '#beta-team, Jul 3'].entries()) {
-      const file = join(b.root, 'p' + i + '.md');
-      writeFileSync(file, page(title));
-      const put = Bun.spawnSync(['sh', '-c', '\'' + b.bin + '\' put chats/p' + i + ' < \'' + file + '\''], { env: Object.fromEntries(Object.entries({ ...process.env, ...b.env }).filter(([, v]) => v !== undefined)) as Record<string, string> });
-      expect(put.exitCode).toBe(0);
-    }
-    const token = await runCli(['auth', 'create', 'owner-bot'], { env: b.env, cwd: b.root });
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { ...b.cli, timeoutMs: 120_000 })).exitCode).toBe(0);
+    await withEnv({ DATABASE_URL: 'not-a-database-url', GBRAIN_DATABASE_URL: 'not-a-gbrain-database-url' }, async () => {
+      for (const [i, title] of ['#alpha-team, Jul 2', '#beta-team, Jul 3'].entries()) {
+        const put = await runCli(['put', `chats/p${i}`], { ...b.cli, stdin: page(title) });
+        expect(put.exitCode).toBe(0);
+      }
+    });
+    const token = await runCli(['auth', 'create', 'owner-bot'], b.cli);
     expect(token.stdout).toMatch(/gbrain_[0-9a-f]+/);
     expect(token.stderr).not.toContain(CODE);
     const ws = join(b.home, '.openclaw', 'workspace');
     mkdirSync(ws, { recursive: true });
-    const setup = JSON.parse((await runCli(['setup', 'openclaw', '--workspace', ws, '--gbrain-bin', b.bin, '--dry-run', '--json'], { env: b.env, cwd: b.root })).stdout);
+    const setup = JSON.parse((await runCli(['setup', 'openclaw', '--workspace', ws, '--gbrain-bin', b.bin, '--dry-run', '--json'], b.cli)).stdout);
     expect((setup.notices ?? []).map((n: any) => n.code)).not.toContain(CODE);
-    const several = await runCli(['config', 'set', 'access.serves', 'several'], { env: b.env, cwd: b.root });
+    const several = await runCli(['config', 'set', 'access.serves', 'several'], b.cli);
     expect(several.exitCode).toBe(0);
-    expect((await runCli(['auth', 'create', 'shared-bot', '--reads-unscoped', '--yes'], { env: b.env, cwd: b.root })).stderr).toContain(CODE);
+    expect((await runCli(['auth', 'create', 'shared-bot', '--reads-unscoped', '--yes'], b.cli)).stderr).toContain(CODE);
   }, 240_000);
 });

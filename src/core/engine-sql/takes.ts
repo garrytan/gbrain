@@ -590,14 +590,25 @@ export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: num
     `)).rows;
   }
 
+function scoringCohort(opts: TakesScorecardOpts | CalibrationCurveOpts, allowList: string[] | undefined) {
+  const sources = opts.sourceIds?.length
+    ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
+    : opts.sourceId ? sqlFragment`AND p.source_id = ${opts.sourceId}` : sqlFragment``;
+  return sqlFragment`active AND kind <> 'fact'
+    ${opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``}
+    ${allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``}
+    AND EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id
+      WHERE p.id = takes.page_id AND p.deleted_at IS NULL AND NOT s.archived ${sources}
+      ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``})
+    ${opts.excludePrivate ? trustedSql(ownerOnlyTakeAllowedSql('takes')) : sqlFragment``}`;
+}
+
   /**
    * v0.30.0: aggregate scorecard. SQL-level allow-list filter (D4 fail-closed).
    * Hidden-holder rows contribute zero to aggregates. NULL allowList means
    * trusted caller (no filtering). Empty array → zero results.
    */
 export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecardOpts, allowList: string[] | undefined): Promise<TakesScorecard> {
-    const allowed = allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``;
-    const holderClause = opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``;
     const domainClause = opts.domainPrefix && opts.domainPrefixAlso?.length
       ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.slug LIKE ANY(${[opts.domainPrefix, ...opts.domainPrefixAlso].map(prefix => prefix + '%')}::text[]))`
       : opts.domainPrefix
@@ -605,14 +616,6 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
       : sqlFragment``;
     const sinceClause = opts.since ? sqlFragment`AND since_date >= ${opts.since}` : sqlFragment``;
     const untilClause = opts.until ? sqlFragment`AND since_date <= ${opts.until}` : sqlFragment``;
-    // #2200-class: takes carry no source_id; scope via the take's page via EXISTS
-    // (this query has no pages JOIN). Array wins over scalar (sourceScopeOpts shape).
-    const sourceFilter =
-      opts.sourceIds && opts.sourceIds.length > 0
-        ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ANY(${opts.sourceIds}::text[]))`
-        : opts.sourceId
-          ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ${opts.sourceId})`
-          : sqlFragment``;
     // v0.36.1.1 T1c: `resolved` deliberately filters to the 3-state subset
     // (correct|incorrect|partial) — NOT `resolved_quality IS NOT NULL` — so
     // historical comparisons against pre-v74 scorecards stay valid.
@@ -631,8 +634,7 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
           END
         )::float                                                                               AS brier
       FROM takes
-      WHERE 1=1 ${holderClause} ${domainClause} ${sinceClause} ${untilClause} ${allowed} ${sourceFilter}
-        ${opts.excludePrivate ? trustedSql(`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND ${privatePagesFilterForCaller('p')})${ownerOnlyTakeAllowedSql('takes')}`) : sqlFragment``}
+      WHERE ${scoringCohort(opts, allowList)} ${domainClause} ${sinceClause} ${untilClause}
     `)).rows;
     const r = rows[0] as { total_bets: number; resolved: number; correct: number; incorrect: number; partial: number; unresolvable_count: number; brier: number | null };
     return finalizeScorecard(r);
@@ -651,14 +653,6 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
 export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: CalibrationCurveOpts, allowList: string[] | undefined): Promise<CalibrationBucket[]> {
     const bucketSize = opts.bucketSize && opts.bucketSize > 0 && opts.bucketSize <= 1 ? opts.bucketSize : 0.1;
     const maxIdx = Math.floor(1 / bucketSize) - 1;
-    const allowed = allowList ? sqlFragment`AND holder = ANY(${allowList}::text[])` : sqlFragment``;
-    const holderClause = opts.holder ? sqlFragment`AND holder = ${opts.holder}` : sqlFragment``;
-    const sourceFilter =
-      opts.sourceIds && opts.sourceIds.length > 0
-        ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ANY(${opts.sourceIds}::text[]))`
-        : opts.sourceId
-          ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.source_id = ${opts.sourceId})`
-          : sqlFragment``;
     // Bucketing uses NUMERIC for exact decimal arithmetic. Going through
     // FLOAT introduces IEEE 754 rounding (e.g. 0.7/0.1 = 6.9999..., FLOOR=6
     // instead of the expected 7), which makes Postgres and PGLite diverge
@@ -672,8 +666,7 @@ export async function getCalibrationCurve(exec: LegacyUnscopedRead, opts: Calibr
           (resolved_quality = 'correct')::int AS hit
         FROM takes
         WHERE resolved_quality IN ('correct','incorrect')
-          ${holderClause} ${allowed} ${sourceFilter}
-          ${opts.excludePrivate ? trustedSql(`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND ${privatePagesFilterForCaller('p')})${ownerOnlyTakeAllowedSql('takes')}`) : sqlFragment``}
+          AND ${scoringCohort(opts, allowList)}
       )
       SELECT
         (bucket_idx::numeric * ${bucketSize}::numeric)::float       AS bucket_lo,
