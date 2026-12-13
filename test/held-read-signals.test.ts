@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { Notice } from '../src/core/agent-output.ts';
+import { degradedStampFor } from '../src/core/degraded-stamp.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { performSync } from '../src/commands/sync.ts';
@@ -98,12 +99,13 @@ function call(sourceId: string, remote: boolean): Call {
 }
 
 /** Counts the hold-store reads a call makes (an own-property shadow, so transaction handles keep their connection). */
-async function countHoldReads<T>(run: () => Promise<T>): Promise<{ value: T; reads: number }> {
+async function countHoldReads<T>(run: () => Promise<T>, failSummary = false): Promise<{ value: T; reads: number }> {
   const target = engine as unknown as { executeRaw: (this: unknown, sql: string, params?: unknown[]) => Promise<unknown> };
   const inherited = Object.getPrototypeOf(engine).executeRaw as typeof target.executeRaw;
   let reads = 0;
   target.executeRaw = function (sql, params) {
     if (Array.isArray(params) && (params[0] === 'sync-hold' || params[0] === 'sync-hold-summary')) reads++;
+    if (failSummary && params?.[0] === 'sync-hold-summary') return Promise.reject(new Error('synthetic summary timeout'));
     return inherited.call(this, sql, params);
   };
   try { return { value: await run(), reads }; }
@@ -206,6 +208,36 @@ test('a clean source adds no held_files, no notice and no stale hit, with one su
   expect((c.meta.retrieval as Record<string, unknown>).held_files).toBeUndefined();
   expect(c.notices.find(n => n.code === 'held_files')).toBeUndefined();
   expect(reads).toBe(1);
+}), 120_000);
+
+test('search and query distinguish an unavailable hold summary from a clean source', () => eachEngine(async () => {
+  const s = await source({ 'notes/a.md': note('Alpha') });
+  await sync(s.id, s.root);
+  await engine.setConfig('sync.on_commit', 'true');
+  try {
+    for (const op of [search, operations.find(op => op.name === 'query')!]) {
+      for (const failed of [false, true]) {
+        const c = call(s.id, op === search);
+        const { value: results, reads } = await countHoldReads(() => op.handler(c.ctx, {
+          query: 'quarterly widget roadmap', expand: false,
+        }) as Promise<Array<{ slug: string }>>, failed);
+        expect(reads).toBe(1);
+        expect(results.map(row => row.slug)).toEqual(['notes/a']);
+        const meta = c.meta.retrieval as { freshness: { source_id: string; held_count?: number }[] };
+        expect(meta.freshness.map(row => row.source_id)).toEqual([s.id]);
+        expect(meta.freshness[0].held_count).toBe(failed ? undefined : 0);
+        const notice = c.notices.find(n => n.code === 'held_files');
+        const reasons = degradedStampFor(op.name, results, c.meta, c.notices)?.reasons ?? [];
+        expect(reasons.includes('held_files')).toBe(failed);
+        if (failed) {
+          expect(notice?.why).toContain('could not check');
+          expect(JSON.stringify([results, c.meta, c.notices])).not.toContain('synthetic summary timeout');
+        } else expect(notice).toBeUndefined();
+      }
+    }
+  } finally {
+    await engine.unsetConfig('sync.on_commit');
+  }
 }), 120_000);
 
 test('reads cost one indexed hold lookup and one summary read per request, never one per hit', () => eachEngine(async () => {
