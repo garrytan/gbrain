@@ -18,6 +18,7 @@ import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { toCreatedVersion, toGetPage, toListPage, toVersion } from '../src/core/rust-engine/store-codec.ts';
+import { rowToPage } from '../src/core/utils.ts';
 import { PageRevisionConflictError } from '../src/core/page-state/types.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { ENGINE_CAPABILITIES } from '../src/core/engine-capabilities.ts';
@@ -333,6 +334,24 @@ describe('Rust store page codec', () => {
       expect(() => page.compiled_truth).toThrow(expect.objectContaining({ code: 'page_body_segmented' }));
       expect(() => page.timeline).toThrow(expect.objectContaining({ code: 'page_body_segmented' }));
     }
+  });
+
+  test('getPage keeps the key order of PGLite rowToPage, so `get --json` prints the same bytes', () => {
+    // The store's column order (id, slug, source_id, ...) without the defaulted columns, as `get --json` received it.
+    const native = {
+      id: 3, slug: 'people/alice-example', source_id: 'default', type: 'person', page_kind: 'markdown', title: 'Alice',
+      compiled_truth: 'body', timeline: '', frontmatter: {}, content_hash: 'abc', source_path: 'people/alice-example.md',
+      knowledge_revision: '11111111-1111-4111-8111-111111111111', text_projection_revision: null,
+      created_at: '2026-01-01T00:00:00.000000Z', updated_at: '2026-01-01T00:00:00.000000Z',
+      updated_at_iso: '2026-01-01T00:00:00.000000Z', deleted_at: null, effective_date: null, effective_date_source: null,
+      import_filename: null, source_kind: null, source_uri: null, ingested_via: null, ingested_at: null,
+    };
+    const pgRow = { ...native, emotional_weight: 0, salience_touched_at: null, withheld_source_path: null, contextual_retrieval_mode: null };
+    // PGLite's getPage SELECT has no updated_at_iso; the guarded body getters are never read here.
+    const keysOf = (page: object) => Object.keys(page).filter(key => key !== 'updated_at_iso');
+    expect(keysOf(toGetPage(native))).toEqual(keysOf(rowToPage(pgRow)));
+    const segmented = { ...native, compiled_truth: null, timeline: null, body_storage: 'segmented', body_bytes: 9 };
+    expect(keysOf(toGetPage(segmented))).toEqual(keysOf(rowToPage({ ...pgRow, ...segmented })));
   });
 
   test('an inline page reads its body and content_hash unchanged', () => {
