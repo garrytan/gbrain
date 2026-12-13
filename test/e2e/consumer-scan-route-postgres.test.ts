@@ -6,6 +6,8 @@
  * - Postgres, direct route configured: each statement runs once on the direct pool; with the consumer lane switched off
  *   (`GBRAIN_CONSUMER_DIRECT_LANE=0`) each runs once on the ordinary pool.
  * - Postgres and PGLite: the statement text is master's text, byte for byte.
+ * The one-shot housekeeping turn's claim and completion (claimHousekeepingTurn, completeHousekeepingTurn) moved the same
+ * way and carry the same pin, on the path a one-shot command takes at shutdown.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -40,28 +42,64 @@ const MASTER_EXPIRED_CLAIMS = `WITH expired AS (
           preparation_attempts=r.preparation_attempts+CASE WHEN $2::boolean THEN CASE WHEN r.claim_phase->>'phase'='preparing' AND r.claim_phase->>'token'=r.execution_token::text THEN 1 ELSE 0 END ELSE 0 END
         FROM expired WHERE r.id=expired.id`;
 
-const PINNED = { recovery_scan: MASTER_RECOVERY_SCAN, expired_claims: MASTER_EXPIRED_CLAIMS } as const;
+// Master c643da363d src/core/persistence/housekeeping-turn.ts: the one-shot housekeeping turn's claim and completion, as
+// sent (also the text at 730c7208ac's parent, which still ran them through the consumer's statement engine).
+const MASTER_HOUSEKEEPING_CLAIM = `WITH claim AS (
+      INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+      SELECT $1::text, $2::text, '["leased"]'::jsonb, now() WHERE NOT EXISTS (SELECT 1 FROM persistence_consumers WHERE host_id=$2::text::uuid
+        AND kind=ANY($4::text[]) AND mode IN ('full','promoted') AND renewed_at > now() - ($5::integer * interval '1 millisecond'))
+      ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys='["leased"]'::jsonb
+      WHERE op_checkpoints.updated_at <= now() - (CASE WHEN op_checkpoints.completed_keys='["done"]'::jsonb THEN $3::bigint ELSE $6::bigint END
+        * interval '1 millisecond') RETURNING 1)
+    SELECT EXISTS (SELECT 1 FROM claim) AS claimed`;
+const MASTER_HOUSEKEEPING_COMPLETE = `UPDATE op_checkpoints SET completed_keys='["done"]'::jsonb, updated_at=now()
+    WHERE op=$1 AND fingerprint=$2 AND completed_keys='["leased"]'::jsonb`;
+
+const PINNED = { recovery_scan: MASTER_RECOVERY_SCAN, expired_claims: MASTER_EXPIRED_CLAIMS,
+  housekeeping_claim: MASTER_HOUSEKEEPING_CLAIM, housekeeping_complete: MASTER_HOUSEKEEPING_COMPLETE } as const;
 type Pinned = keyof typeof PINNED;
 
 /** A marker for each pinned statement, so a near miss (indentation, a dropped line) still finds its statement. */
-const marker: Record<Pinned, string> = { recovery_scan: 'ORDER BY r.updated_at,r.sequence LIMIT 16', expired_claims: 'WITH expired AS (' };
+const marker: Record<Pinned, string> = { recovery_scan: 'ORDER BY r.updated_at,r.sequence LIMIT 16', expired_claims: 'WITH expired AS (',
+  housekeeping_claim: 'INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)', housekeeping_complete: `UPDATE op_checkpoints SET completed_keys='["done"]'` };
 
 function pinnedOf(sql: string): Pinned | null {
   for (const name of Object.keys(PINNED) as Pinned[]) if (sql.includes(marker[name])) return name;
   return null;
 }
 
+function consumerFor(engine: BrainEngine, kind: 'postgres' | 'pglite', errors: unknown[], oneShot?: { waiting: () => boolean }): PersistenceConsumer {
+  return new PersistenceConsumer(engine, { engine: kind } as never, async () => { throw new Error('unexpected preparation'); },
+    { hostId: randomUUID(), pollMs: 60_000, onError: error => errors.push(error), ...(oneShot ? { oneShot } : {}) });
+}
+
 /** One real consumer tick: the first tick of a new consumer is a full tick (`fullTickRequested` starts true). */
 async function oneTick(engine: BrainEngine, kind: 'postgres' | 'pglite'): Promise<unknown[]> {
   const errors: unknown[] = [];
-  const consumer = new PersistenceConsumer(engine, { engine: kind } as never, async () => { throw new Error('unexpected preparation'); },
-    { hostId: randomUUID(), pollMs: 60_000, onError: error => errors.push(error) });
+  const consumer = consumerFor(engine, kind, errors);
   (consumer as unknown as { fullTickRequested: boolean }).fullTickRequested = true;
   try { await consumer.tick(); } finally { await consumer.stop(); }
   return errors;
 }
 
-describe('the consumer recovery scan and expired-claims statement', () => {
+/**
+ * A one-shot command's shutdown housekeeping (`runOneShotHousekeeping`, the public path a one-shot command's consumer
+ * takes after its reply, with no write awaited): it claims the host's housekeeping turn, runs one housekeeping tick and
+ * marks the turn done once that tick's upkeep settles. A resident consumer never takes the turn.
+ */
+async function oneShotHousekeeping(engine: BrainEngine, kind: 'postgres' | 'pglite'): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  const consumer = consumerFor(engine, kind, errors, { waiting: () => false });
+  try { await consumer.runOneShotHousekeeping(60_000); } finally { await consumer.stop(); }
+  return errors;
+}
+
+const SCENARIOS = [
+  { name: 'a full tick', statements: ['recovery_scan', 'expired_claims'] as Pinned[], run: oneTick },
+  { name: 'one-shot shutdown housekeeping', statements: ['housekeeping_claim', 'housekeeping_complete'] as Pinned[], run: oneShotHousekeeping },
+] as const;
+
+describe('consumer statements that moved to typed engine members', () => {
   let pglite: PGLiteEngine | null = null;
   beforeAll(async () => {
     if (!testBackends().includes('pglite')) return;
@@ -71,33 +109,36 @@ describe('the consumer recovery scan and expired-claims statement', () => {
   }, 60_000);
   afterAll(async () => { if (pglite) await pglite.disconnect(); });
 
-  test('pglite: each runs once with master text', async () => {
-    if (!pglite) return;
-    const db = pglite.db as unknown as { query: (sql: string, params?: unknown[]) => Promise<unknown> };
-    const query = db.query.bind(db);
-    const seen: { name: Pinned; sql: string }[] = [];
-    db.query = (sql: string, params?: unknown[]) => {
-      const name = pinnedOf(sql);
-      if (name) seen.push({ name, sql });
-      return query(sql, params);
-    };
-    try { expect(await oneTick(pglite, 'pglite')).toEqual([]); }
-    finally { delete (db as { query?: unknown }).query; }
-    for (const name of Object.keys(PINNED) as Pinned[]) {
-      const runs = seen.filter(row => row.name === name);
-      expect(runs.length).toBe(1);
-      expect(runs[0]!.sql).toBe(PINNED[name]);
-    }
-  }, 60_000);
+  for (const scenario of SCENARIOS) {
+    test(`pglite, ${scenario.name}: each statement runs once with master text`, async () => {
+      if (!pglite) return;
+      const db = pglite.db as unknown as { query: (sql: string, params?: unknown[]) => Promise<unknown> };
+      const query = db.query.bind(db);
+      const seen: { name: Pinned; sql: string }[] = [];
+      db.query = (sql: string, params?: unknown[]) => {
+        const name = pinnedOf(sql);
+        if (name) seen.push({ name, sql });
+        return query(sql, params);
+      };
+      try { expect(await scenario.run(pglite, 'pglite')).toEqual([]); }
+      finally { delete (db as { query?: unknown }).query; }
+      for (const name of scenario.statements) {
+        const runs = seen.filter(row => row.name === name);
+        expect(runs.length).toBe(1);
+        expect(runs[0]!.sql).toBe(PINNED[name]);
+      }
+    }, 60_000);
+  }
 
   if (testBackends().includes('postgres') && process.env.DATABASE_URL) {
-    for (const arm of ['direct', 'pool'] as const) {
-      test(`postgres with a direct route, consumer lane ${arm}: each runs once on the ${arm} handle with master text`, async () => {
+    for (const scenario of SCENARIOS) for (const arm of ['direct', 'pool'] as const) {
+      test(`postgres with a direct route, ${scenario.name}, consumer lane ${arm}: each statement runs once on the ${arm} handle with master text`, async () => {
         const brain = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
         const engine = new PostgresEngine();
         try {
           await withEnv({ GBRAIN_DIRECT_DATABASE_URL: brain.databaseUrl, GBRAIN_DIRECT_POOL_SIZE: undefined, GBRAIN_DIRECT_POOL_BY_COMMAND: undefined,
-            GBRAIN_DISABLE_DIRECT_POOL: undefined, GBRAIN_CONSUMER_DIRECT_LANE: arm === 'pool' ? '0' : undefined }, async () => {
+            GBRAIN_DISABLE_DIRECT_POOL: undefined, GBRAIN_ONESHOT_HOUSEKEEPING_INTERVAL_MS: undefined,
+            GBRAIN_CONSUMER_DIRECT_LANE: arm === 'pool' ? '0' : undefined }, async () => {
             setDirectPoolProfile('resident');
             await engine.connect({ database_url: brain.databaseUrl, poolSize: 2 });
             const manager = engine.connectionManager!;
@@ -111,16 +152,16 @@ describe('the consumer recovery scan and expired-claims statement', () => {
             const target = engine as unknown as { runUnsafe: (conn: unknown, sql: string, ...rest: unknown[]) => Promise<unknown> };
             const runUnsafe = target.runUnsafe.bind(engine);
             // runUnsafe receives the pool handle itself (executeRawDirect passes `connectionManager.ddl()`, the pool
-            // executor passes `engine.sql`); a reserved connection is taken inside runUnsafe, after this point.
+            // executors pass `engine.sql`); a reserved connection is taken inside runUnsafe, after this point.
             target.runUnsafe = (conn: unknown, sql: string, ...rest: unknown[]) => {
               const name = pinnedOf(sql);
               if (name) seen.push({ name, sql, handle: conn === direct ? 'direct' : conn === pool ? 'pool' : 'other' });
               return runUnsafe(conn, sql, ...rest);
             };
-            try { expect(await oneTick(engine, 'postgres')).toEqual([]); }
+            try { expect(await scenario.run(engine, 'postgres')).toEqual([]); }
             finally { delete (target as { runUnsafe?: unknown }).runUnsafe; }
             expect(consumerConnectionRoute(engine).lane).toBe(arm);
-            for (const name of Object.keys(PINNED) as Pinned[]) {
+            for (const name of scenario.statements) {
               const runs = seen.filter(row => row.name === name);
               expect(runs.map(row => row.handle)).toEqual([arm]);
               expect(runs[0]!.sql).toBe(PINNED[name]);
