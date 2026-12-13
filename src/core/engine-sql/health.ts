@@ -69,6 +69,7 @@ export interface HealthDeps {
 }
 
 interface LinkableTypeGroup {
+  source_id: string | null;
   type: string;
   linkable: number;
   islanded: number;
@@ -101,10 +102,9 @@ export async function getHealth(
 ): Promise<BrainHealth> {
   const requested = opts?.sourceIds ?? (opts?.sourceId ? [opts.sourceId] : null);
   const scope = requested === null ? null : [...new Set(requested)];
-  const [column, orphanOverrides, isTimelineGraded, entityTypes] = await Promise.all([
+  const [column, orphanOverrides, entityTypes] = await Promise.all([
     deps.embeddingColumn(),
     loadOrphanPolicyOverrides(deps),
-    loadTimelineGradedPredicate(deps),
     deps.entityTypes(scope),
   ]);
   const col = trustedSql(quoteIdentifier(column));
@@ -172,7 +172,8 @@ export async function getHealth(
 
   const { rows: linkableGroups } = await exec.run<LinkableTypeGroup>(sqlFragment`
     WITH linkable_pages AS MATERIALIZED (
-      SELECT p.type,
+      SELECT p.source_id,
+             p.type,
              (NOT EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND ${liveSrc})
               AND NOT EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND ${liveTgt})) AS islanded,
              EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id) AS has_timeline
@@ -182,12 +183,12 @@ export async function getHealth(
          ${inScope.p}
          AND NOT ${orphanExclusionSql('p', orphanOverrides)}
     )
-    SELECT type, count(*)::int AS linkable,
+    SELECT source_id, type, count(*)::int AS linkable,
            (count(*) FILTER (WHERE islanded))::int AS islanded,
            (count(*) FILTER (WHERE has_timeline))::int AS with_timeline
       FROM linkable_pages
-     GROUP BY type
-     ORDER BY type
+     GROUP BY source_id, type
+     ORDER BY source_id, type
   `);
 
   const { rows: connected } = await exec.run<{ slug: string; link_count: number }>(sqlFragment`
@@ -220,6 +221,16 @@ export async function getHealth(
         deps.countStalePagesForExtraction({ sourceId, versionTs: watermark }),
       ))).reduce((a, b) => a + b, 0);
 
+  const distinctSources = [...new Set(linkableGroups.map((g) => g.source_id ?? null))];
+  const timelinePredicates = new Map<string | null, (type: string) => boolean>(
+    await Promise.all(
+      distinctSources.map(
+        async (sourceId) =>
+          [sourceId, await loadTimelineGradedPredicate(deps, sourceId ? { sourceId } : undefined)] as const,
+      ),
+    ),
+  );
+
   let linkablePageCount = 0;
   let orphanPages = 0;
   let timelineGradedCount = 0;
@@ -227,6 +238,7 @@ export async function getHealth(
   for (const group of linkableGroups) {
     linkablePageCount += Number(group.linkable);
     orphanPages += Number(group.islanded);
+    const isTimelineGraded = timelinePredicates.get(group.source_id ?? null)!;
     if (!isTimelineGraded(group.type)) continue;
     timelineGradedCount += Number(group.linkable);
     linkableTimelinePages += Number(group.with_timeline);
