@@ -24,6 +24,7 @@ import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
 import { innermostNestedChild, insideNestedCallback, refusedNestedCall, type NestedScope } from './nested-callback.ts';
 import { throughEnclosingError } from '../page-state/transactions.ts';
+import { isTemporalLinkType } from '../link-validity.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
 export interface CloneCalls {
@@ -71,17 +72,66 @@ const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTr
 
 /**
  * Members that open a nested transaction of their own on PGLite and Postgres (each runs its body in `this.transaction` or
- * a page transaction; the derived-link writes open theirs as `atomically` does). Called through an enclosing handle from
- * inside a nested callback they refuse as `transaction` does (page-state/transactions.ts `openNested`): they would run
- * inside that nested transaction but count for the enclosing one. `lockPageKeys` refuses in its own code, and
+ * a page transaction; the derived-link writes open theirs as `atomically` does), whatever their arguments. Called through an
+ * enclosing handle from inside a nested callback they refuse as `transaction` does (page-state/transactions.ts `openNested`):
+ * they would run inside that nested transaction but count for the enclosing one. `lockPageKeys` refuses in its own code, and
  * `removeLinksByPagesAndSource` is one statement there, so neither is listed.
+ *
+ * `deletePages` and `replaceDerivedLinksBatch` stay here for a caller that still decides by name (served/engine.ts): SQL
+ * answers an empty list before it opens anything, so `opensNestedTransaction` is the rule that decides, with the arguments.
+ * Members that open one only for some arguments are in `OPENS_FOR_SOME_ARGUMENTS`, not here.
  */
 export const NESTED_OPENING_MEMBERS: ReadonlySet<string> = new Set([
   'putPage', 'addTag', 'removeTag', 'createVersion', 'updateSlug', 'restorePage', 'deletePages', 'upsertChunks', 'sealChunks',
   'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'setPageAliases', 'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'applyIdentityDecisions',
   'admitJob', 'completeJob', 'failJob', 'reclaimStalledJobs', 'cancelJobs', 'killTimedOutJobs', 'killWallClockJobs', 'retryJob',
   'reserveClientSpend', 'reserveGroupSpend', 'settleSpendWithLog', 'recordSubagentToolExecutions', 'failSubagentToolExecution',
+  // Round 24 (engine-sql: facts-trust.ts, takes.ts, access-members.ts, page-embedding-budget.ts, chronicle-ledger.ts,
+  // eval-harness-reads.ts, entity-identities.ts, pglite-engine.ts and postgres-engine.ts searchVector).
+  'countUncomparableFacts', 'supersedeTake', 'insertAccessMember', 'tombstoneAccessMember', 'addAccessGroupMembers',
+  'reservePageEmbedding', 'reserveChronicleJudgeSlot', 'pauseManagedPersistence', 'restoreManagedPersistence', 'searchVector',
+  'linkEntityIdentityRow',
 ]);
+
+type CallArgs = readonly unknown[];
+const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
+const record = (value: unknown): Record<string, unknown> => (value !== null && typeof value === 'object' ? value as Record<string, unknown> : {});
+
+/**
+ * Members whose SQL body opens a nested transaction for some arguments only, each with the rule that decides it (the check
+ * the SQL body makes before its `transaction` call; the file and condition are in the round 24 sweep of the matrix). An
+ * argument that is not what the member takes opens, so the member's own validation answers it.
+ */
+const OPENS_FOR_SOME_ARGUMENTS: ReadonlyMap<string, (args: CallArgs) => boolean> = new Map<string, (args: CallArgs) => boolean>([
+  // engine-sql/pages.ts and link-queries: an empty list is answered before anything opens.
+  ['deletePages', args => !isEmptyList(args[0])],
+  ['replaceDerivedLinksBatch', args => !isEmptyList(args[0])],
+  // engine-sql/facts.ts: no rows returns before the transaction; a plain insert opens one only with `supersedeId`.
+  ['insertFacts', args => !isEmptyList(args[0])],
+  ['insertFact', args => record(args[1]).supersedeId !== undefined],
+  // engine-sql/pages.ts: a dry run only reads.
+  ['purgeDeletedPages', args => !record(args[1]).dryRun],
+  // engine-sql/page-body.ts: no chunks returns before the transaction; a flip that is not generation + 1 throws first.
+  ['stageSegmentChunks', args => !isEmptyList(args[2])],
+  ['flipBodyGeneration', args => { const input = record(args[0]); return input.newGeneration === Number(input.expectedGeneration) + 1; }],
+  // engine-sql/facts-trust.ts and facts-recall.ts: only the keyword arm, and only a read with an iterative scan, wrap theirs.
+  ['listFactsForRelevance', args => record(args[0]).arm === 'keyword'],
+  ['listNearestFacts', args => !!record(args[0]).hnswIterativeScan],
+  // engine-sql/links.ts: only a batch with a temporal relation type refreshes its relationship state in one.
+  ['addLinksBatch', args => !Array.isArray(args[0]) || args[0].some(link => isTemporalLinkType(record(link).link_type as string | undefined))],
+  // engine-sql/rename-alias-rows.ts: a slug that did not change records nothing.
+  ['recordRenameAlias', args => args[1] !== args[2]],
+]);
+
+/**
+ * True when a call of `member` with `args` opens a nested transaction on PGLite and Postgres: a member that always does, or
+ * one that does for these arguments (`OPENS_FOR_SOME_ARGUMENTS`). Not listed: `insertFact` without `supersedeId` and
+ * `searchKeyword`, which Postgres wraps in a transaction and PGLite does not (the SQL engines disagree).
+ */
+export function opensNestedTransaction(member: string, args: CallArgs = []): boolean {
+  const rule = OPENS_FOR_SOME_ARGUMENTS.get(member);
+  return rule ? rule(args) : NESTED_OPENING_MEMBERS.has(member);
+}
 
 export function newCloneCalls(scope?: NestedScope): CloneCalls {
   return { pending: 0, running: 0, waiters: [], next: 0, ordered: new Set(), nested: new Set(), ...(scope ? { scope } : {}) };
@@ -90,13 +140,13 @@ export function newCloneCalls(scope?: NestedScope): CloneCalls {
 /**
  * Why a call of `member` made now on `engine` is refused before it counts, or undefined: its nested transaction's handle
  * has ended, it is a continuation of a nested callback that rolled back, or it opens a nested transaction through an
- * enclosing handle from inside a nested callback (`NESTED_OPENING_MEMBERS`).
+ * enclosing handle from inside a nested callback (`opensNestedTransaction`).
  */
-export function refusedCloneCall(engine: object, member: string): Error | undefined {
+export function refusedCloneCall(engine: object, member: string, args: CallArgs = []): Error | undefined {
   const own = cloneOf(engine);
   if (!own) return undefined;
   return refusedNestedCall(engine, own._cloneCalls.scope)
-    ?? (insideNestedCallback(engine) && NESTED_OPENING_MEMBERS.has(member) ? throughEnclosingError('Opening a nested transaction') : undefined);
+    ?? (insideNestedCallback(engine) && opensNestedTransaction(member, args) ? throughEnclosingError('Opening a nested transaction') : undefined);
 }
 
 function cloneOf(engine: object): Clone | null {
@@ -116,10 +166,10 @@ async function until(calls: CloneCalls, done: () => boolean): Promise<void> {
  * Runs one served call of `member` on `engine`. On the engine itself it returns `call()` at once; on a clone it
  * counts the call from here and, for a write, first waits for the clone's pending nested transactions.
  */
-export function runServedCall<T>(engine: object, member: string, call: () => Promise<T>): Promise<T> {
+export function runServedCall<T>(engine: object, member: string, call: () => Promise<T>, args: CallArgs = []): Promise<T> {
   const own = cloneOf(engine);
   if (!own) return call();
-  const refusal = refusedCloneCall(engine, member);
+  const refusal = refusedCloneCall(engine, member, args);
   if (refusal) return Promise.reject(refusal);
   if (member === 'transaction' || member === 'transactionDirect') return call();
   // From inside a nested callback a call through this enclosing clone runs inside the innermost open nested transaction, as a

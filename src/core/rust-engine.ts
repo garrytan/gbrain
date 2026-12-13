@@ -1204,7 +1204,7 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
           // A seeded store (the shadow's) runs each call in the seeded-store scope, which the members that read tables the seed leaves behind consult.
           return this.seeded ? withSeededStore(call) : call();
         });
-      });
+      }, args);
       // A store returned on a transaction refuses its method calls once the transaction is failed (failed-statement.ts), and
       // keeps its method calls in order with the transaction's nested transactions (clone-calls.ts).
       const scope = this._txScope;

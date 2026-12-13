@@ -34,6 +34,7 @@ import { applyTemporalEvidence } from '../../link-temporal-apply.ts';
 import { possibleWantedRows } from '../../wanted-links-store.ts';
 import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
 import type { RustEngine } from '../../rust-engine.ts';
+import { innermostNestedChild, insideNestedCallback } from '../nested-callback.ts';
 import { assertPageRevision, PageRevisionConflictError, type PageSnapshot } from '../../page-state/types.ts';
 import type {
   AdjacencyRow, ChainHopEdge, ChainHopOpts, PageReadPolicy, PageReadScope, RelationalFanoutOpts, RelationalFanoutRow,
@@ -280,7 +281,12 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
  * relationship state commit together, or none do, even when a caller catches the failure inside its own transaction.
  */
 function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain, engine: RustEngine) => Promise<T>): Promise<T> {
-  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain, tx as unknown as RustEngine));
+  // `removeLinksByPagesAndSource` is one statement on PGLite and Postgres: called through an enclosing handle from inside a
+  // nested callback it runs inside the innermost open nested transaction, as any statement on their one connection does,
+  // where a transaction opened on the enclosing handle would be refused. (The members that open their own refuse before
+  // they get here: clone-calls.ts `opensNestedTransaction`.)
+  const host = member === 'removeLinksByPagesAndSource' && insideNestedCallback(engine) ? innermostNestedChild(engine) ?? engine : engine;
+  return (host as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain, tx as unknown as RustEngine));
 }
 
 export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, _brain: StoreBrain, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {

@@ -84,7 +84,7 @@ describe('engine parity: which members a nested callback refuses through the enc
       await engine.putPage(SEED, note('Seed'));
       await engine.putPage(OTHER, note('Other'));
       const page = (await engine.getPage(SEED))!;
-      let seen: 'refused' | 'ran' | 'not run' = 'not run';
+      let seen = 'not run' as 'refused' | 'ran' | 'not run';
       await engine.transaction(async (tx) => {
         await tx.transaction(async () => { seen = await reach(() => c.call(tx, { id: page.id })); });
       });
