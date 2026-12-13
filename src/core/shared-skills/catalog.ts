@@ -4,6 +4,8 @@ import { hostFix } from '../ops/op-fix.ts';
 import { catalogFix, skillHeadFix } from './fixes.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { skillReadSourceIds } from './read-policy.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { configBooleanFlag } from '../pg-boolean-input.ts';
 import { authGrantRevision } from '../grants/token-revision.ts';
 import { grantFromTokenRow } from '../grants/model.ts';
 import { stableJson } from '../persistence/digest.ts';
@@ -102,12 +104,6 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
   const view = opaque(brain.token_secret, { auth, skills });
   return { brain, auth, view, skills, enabled, principal, observed, legacy };
 }
-/** The source config's `owner_only` flag as `COALESCE((config->>'owner_only')::boolean, false)` reads it: true for a JSON true or a text that Postgres reads as true. */
-function sourceConfigOwnerOnly(config: unknown): boolean {
-  const value = typeof config === 'string' ? (() => { try { return JSON.parse(config) as unknown; } catch { return null; } })() : config;
-  const flag = value && typeof value === 'object' ? (value as Record<string, unknown>).owner_only : undefined;
-  return flag === true || (typeof flag === 'string' && ['true', 't', 'yes', 'y', 'on', '1'].includes(flag.trim().toLowerCase())) || flag === 1;
-}
 async function catalogRead<T>(ctx: OperationContext, operation: string, run: (ctx: OperationContext) => Promise<T>): Promise<T> {
   try {
     return await ctx.engine.transaction(async tx => run(await authorizeSkillRead({ ...ctx, engine: tx }, operation)));
@@ -143,12 +139,20 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
       const permitted = (activeAllowed === null || activeAllowed.includes(params.source_id))
         && (!appliesHiddenCitationPolicy(active) || snapshot.enabled);
       if (permitted) {
-        // Two typed reads (a Rust brain refuses raw SQL): the live source's incarnation and the config's owner_only flag.
-        const membership = await active.engine.readSourceMembership(params.source_id);
-        const srcRow = membership && !membership.archived
-          ? { id: params.source_id, incarnation: membership.incarnation, config: (await active.engine.readSourceIncarnation(params.source_id))?.config,
-            current_policy: (await active.engine.readSharedSkillPolicyRow(params.source_id, membership.incarnation, false))?.policy as SharedSkillPolicy | undefined }
-          : null;
+        // A SQL engine reads the live source, its `owner_only` flag and its current policy in one statement, as Postgres casts the flag.
+        // A Rust brain refuses raw SQL, so it takes three typed reads and casts the flag in JS the same way (a refused text throws 22P02).
+        const srcRow: { id: string; incarnation: string; owner_only: boolean; current_policy?: SharedSkillPolicy | null } | null = lacksRawSql(active.engine)
+          ? await (async () => {
+            const membership = await active.engine.readSourceMembership(params.source_id!);
+            if (!membership || membership.archived) return null;
+            const config = (await active.engine.readSourceIncarnation(params.source_id!))?.config;
+            return { id: params.source_id!, incarnation: membership.incarnation, owner_only: configBooleanFlag(config, 'owner_only'),
+              current_policy: (await active.engine.readSharedSkillPolicyRow(params.source_id!, membership.incarnation, false))?.policy as SharedSkillPolicy | undefined };
+          })()
+          : (await active.engine.executeRaw<{ id: string; incarnation: string; owner_only: boolean; current_policy: SharedSkillPolicy | null }>(
+            `SELECT s.id, s.incarnation, COALESCE((s.config->>'owner_only')::boolean, false) AS owner_only, p.policy AS current_policy
+               FROM sources s LEFT JOIN shared_skill_policies p ON p.source_id=s.id AND p.source_incarnation=s.incarnation
+              WHERE s.id=$1 AND NOT s.archived LIMIT 1`, [params.source_id]))[0] ?? null;
         if (srcRow) {
           const effectivePolicy = srcRow.current_policy
             ? normalizePolicy(srcRow.current_policy)
@@ -156,7 +160,7 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
           sourceStatus = {
             source_id: srcRow.id,
             source_incarnation: srcRow.incarnation,
-            owner_only: sourceConfigOwnerOnly(srcRow.config),
+            owner_only: srcRow.owner_only === true,
             policy_enabled: effectivePolicy.enabled === true,
             allow_follow: effectivePolicy.allow_follow === true,
           };
