@@ -212,11 +212,14 @@ export type ExactFactRow = FactRow & { source_markdown_slug: string | null; row_
  * (`$5` is bound once and read twice), so PGLite and Postgres run the statement they ran before.
  */
 export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<ExactFactRow | null> {
-  const [exact] = await raw<ExactFactRow>(`SELECT * FROM facts WHERE source_id=$1
+  const head = `SELECT * FROM facts WHERE source_id=$1
     AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
     AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
-    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
-    AND ${opts.pageSlug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)`;
+  const onPage = 'source_markdown_slug=$6';
+  const noPage = '($6::text IS NULL AND NOT ';
+  const [exact] = await raw<ExactFactRow>(`${head}${opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+    AND ${opts.pageSlug ? onPage : `${noPage}${onOwnedMemoryPageSql('facts')})`}
     ORDER BY id${opts.newest ? ' DESC' : ''} LIMIT 1`, [opts.sourceId, opts.entitySlug, opts.visibility, opts.fact, opts.attributedTo, opts.pageSlug]);
   return exact ?? null;
 }
@@ -228,10 +231,13 @@ export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId:
  * byte, so PGLite and Postgres run the statement they ran before.
  */
 export async function findActiveUnlinkedFactCopy(raw: EngineRawRead, opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }): Promise<{ id: number } | null> {
-  const [row] = await raw<{ id: number }>(`SELECT id FROM facts
+  const head = `SELECT id FROM facts
     WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
-      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3)${opts.excludePrivate && !opts.pageSlug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
-      AND ${opts.pageSlug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3)`;
+  const onPage = 'source_markdown_slug=$4';
+  const noPage = '($4::text IS NULL AND NOT ';
+  const [row] = await raw<{ id: number }>(`${head}${opts.excludePrivate && !opts.pageSlug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+      AND ${opts.pageSlug ? onPage : `${noPage}${onOwnedMemoryPageSql('facts')})`}
     ORDER BY id DESC LIMIT 1`, [opts.sourceId, opts.visibility, opts.fact, opts.pageSlug]);
   return row ?? null;
 }

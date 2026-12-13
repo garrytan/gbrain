@@ -51,11 +51,12 @@ export async function readRefreshBarrierMaxWaitMs(exec: LegacyUnscopedRead, opts
  * or the request still deferred on the same import, that import still pending and the hold still past its limit
  * (the sources row FOR SHARE). Master's statements.
  */
+const IMPORT_HOLD_LOCK_HEAD = `SELECT 1 FROM persistence_requests r JOIN sources s ON s.id=r.source_id
+        WHERE r.id=$1::uuid AND r.state='deferred' AND r.deferred_import_from=$2 AND COALESCE(s.last_commit,'')=r.deferred_import_from
+          AND `;
 export const OVERDUE_HOLD_LOCK_SQL: Record<OverdueHoldKind, string> = {
   refresh: 'SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid AND released_at IS NULL FOR NO KEY UPDATE',
-  import: `SELECT 1 FROM persistence_requests r JOIN sources s ON s.id=r.source_id
-        WHERE r.id=$1::uuid AND r.state='deferred' AND r.deferred_import_from=$2 AND COALESCE(s.last_commit,'')=r.deferred_import_from
-          AND ${holdOverdue('$3::double precision')} FOR SHARE OF s`,
+  import: `${IMPORT_HOLD_LOCK_HEAD}${holdOverdue('$3::double precision')} FOR SHARE OF s`,
 };
 
 /** A refresh hold names the refresh row; an import hold names the request, the import it waits on and the wait limit. */
