@@ -390,6 +390,8 @@ export async function runPhaseConversationFactsBackfill(
     windows_declined: 0,
     facts_inserted: 0,
     pages_pending: 0,
+    pages_retry_paused: 0,
+    pages_skipped_retry_paused: 0,
     fallback_slugify_count: 0,
     resolution_errors: 0,
     sources_processed: 0,
@@ -410,6 +412,8 @@ export async function runPhaseConversationFactsBackfill(
     totals.windows_declined += r.windows_declined ?? 0;
     totals.facts_inserted += r.facts_inserted;
     totals.pages_pending += r.pages_pending ?? 0;
+    totals.pages_retry_paused += r.pages_retry_paused ?? 0;
+    totals.pages_skipped_retry_paused += r.pages_skipped_retry_paused ?? 0;
     totals.fallback_slugify_count += r.fallback_slugify_count;
     totals.resolution_errors += r.resolution_errors;
   }
@@ -417,10 +421,11 @@ export async function runPhaseConversationFactsBackfill(
   const anyError = Object.values(perSourceResults).some(
     (r) => r.error || r.pages_failed > 0 || r.budget_reason === 'no_pricing',
   );
-  const status = anyError ? 'warn' : 'ok';
+  const status = anyError || totals.pages_retry_paused ? 'warn' : 'ok';
   const noPricing = [...new Map(Object.values(perSourceResults)
     .flatMap((r) => r.budget_pricing ? [[r.budget_pricing.model, r.budget_pricing] as const] : [])).values()];
   const summary = `${totals.facts_inserted} facts inserted across ${totals.sources_processed}/${sources.length} sources, ~$${totalSpent.toFixed(4)} spent` +
+    (totals.pages_retry_paused || totals.pages_skipped_retry_paused ? `. ${totals.pages_retry_paused} newly paused, ${totals.pages_skipped_retry_paused} paused and skipped` : '') +
     (totals.pages_pending ? `. ${totals.pages_pending} page(s) accepted and still publishing; their facts commit after this run and are not counted here` : '') +
     noPricing.map((g) => `. ${noPricingMessage(g)}`).join('') + notOwnedNote(sourcesNotOwned)
     + (excluded.length ? `. Skipped ${excluded.length} source(s) listed in ${CFG_PREFIX}.exclude_sources (${excluded.join(', ')})` : '');
@@ -447,6 +452,9 @@ export async function runPhaseConversationFactsBackfill(
       windows_declined: totals.windows_declined,
       facts_inserted: totals.facts_inserted,
       pages_pending: totals.pages_pending,
+      pages_retry_paused: totals.pages_retry_paused,
+      pages_skipped_retry_paused: totals.pages_skipped_retry_paused,
+      retry_paused_pages: Object.values(perSourceResults).flatMap(r => r.retry_paused_pages ?? []).slice(0, 50),
       fallback_slugify_count: totals.fallback_slugify_count,
       resolution_errors: totals.resolution_errors,
       spent_usd: totalSpent,

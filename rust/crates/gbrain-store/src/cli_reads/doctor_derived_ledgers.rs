@@ -27,6 +27,44 @@ const SAMPLES: usize = 3;
 /// The `LIMIT 20` of the ambiguous-input statement.
 const AMBIGUOUS_LIMIT: usize = 20;
 
+#[test]
+fn whole_page_retry_receipts_only_show_current_pauses() {
+    let dir = std::env::temp_dir().join(format!("retry-receipts-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let store = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let slug = "conversations/example";
+    let page = serde_json::from_value(json!({
+        "type": "conversation", "title": slug, "compiled_truth": "body"
+    }))
+    .unwrap();
+    let options = serde_json::from_value(json!({"sourceId":"default"})).unwrap();
+    store.put_page(slug, &page, &options).unwrap();
+    let id = store
+        .read_page_id_in_source(slug, "default")
+        .unwrap()
+        .unwrap();
+    let saved = read_page_by_id(&*store.read().unwrap(), id)
+        .unwrap()
+        .unwrap();
+    let token = format!("page-{}-none", saved.content_hash.unwrap());
+    let report = |kind: &str, version: &str| {
+        let receipt = json!({"kind":kind, "version_token":version, "attempts":3,
+            "limit":3, "last_error_code":"malformed_output","last_window":{"ordinal":2}});
+        store
+            .write_page_extraction_receipt(id, "conversation_facts", 1, &receipt)
+            .unwrap();
+        store.list_extraction_input_receipts().unwrap()
+    };
+    assert!(report("extraction_retry_pending", &token).is_empty());
+    assert!(report("extraction_retry_paused", "page-stale-none").is_empty());
+    assert_eq!(
+        report("extraction_retry_paused", &token)[0]["samples"],
+        json!(["default:conversations/example malformed_output 3/3 window 2"])
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A receipt group member: `(updated_at_us, page id, "source:slug" plus its detail)`.
 type Sample = (i64, u64, String);
 
@@ -184,16 +222,57 @@ impl Store {
             let kind = receipt_text(receipt, "kind");
             if matches!(
                 kind.as_deref(),
-                Some("detection_ambiguous" | "grammar_chosen")
+                Some("detection_ambiguous" | "grammar_chosen" | "extraction_retry_pending")
             ) {
                 continue;
             }
+            let detail = if kind.as_deref() == Some("extraction_retry_paused") {
+                let Some(page) = read_page_by_id(&*read, s.page_id)? else {
+                    continue;
+                };
+                let token = receipt_text(receipt, "version_token").unwrap_or_default();
+                if token.starts_with("page-")
+                    && let Some(hash) = page.content_hash.as_deref()
+                {
+                    let date = page.effective_date_us.map(crate::env::iso);
+                    let day = date.as_deref().and_then(|d| d.get(..10)).unwrap_or("none");
+                    if token != format!("page-{hash}-{day}") {
+                        continue;
+                    }
+                }
+                if crate::facts::page_rows(&*read, &page.source_id, &page.slug)?
+                    .iter()
+                    .any(|f| {
+                        f.expired_at_us.is_none()
+                            && matches!(
+                                f.source.as_str(),
+                                "cli:extract-conversation-facts:terminal:v2"
+                                    | "cli:extract-conversation-facts:non-extractable:v2"
+                            )
+                            && f.source_session.as_deref()
+                                == Some(format!("{}:{}:{token}", f.source, page.slug).as_str())
+                    })
+                {
+                    continue;
+                }
+                let field = |key| receipt_text(receipt, key).unwrap_or_else(|| "?".into());
+                let ordinal = receipt_text(&receipt["last_window"], "ordinal")
+                    .unwrap_or_else(|| "all".into());
+                Some(format!(
+                    " {} {}/{} window {ordinal}",
+                    field("last_error_code"),
+                    field("attempts"),
+                    field("limit")
+                ))
+            } else {
+                None
+            };
             rows.push((
                 s.pipeline.clone(),
                 kind.unwrap_or_else(|| "unknown".into()),
                 s.page_id,
                 s.record.updated_at_us(),
-                None,
+                detail,
             ));
         }
         // `GROUP BY page_id, pipeline, kind`: newest update, and the smallest failed-window detail.

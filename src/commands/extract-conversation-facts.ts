@@ -64,7 +64,7 @@
  *   `--override-disabled` to force-run.
  */
 
-import { extractExitCode, extractRunStatus, listRunPage, recordFailedPage, unparsedCause, type UnparsedReason } from '../core/facts/conversation-run-status.ts';
+import { extractExitCode, extractRunStatus, listRunPage, recordFailedPage, unparsedCause } from '../core/facts/conversation-run-status.ts';
 import type { BrainEngine, NewFact } from '../core/engine.ts';
 import type { Page } from '../core/types.ts';
 import {
@@ -76,9 +76,9 @@ import {
 import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from '../core/ai/gateway.ts';
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { countConversationFacts, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
+import { confirmManagedRetry, countConversationFacts, enqueueManagedPage, flushManagedBatch, managedPendingId, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
-import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type BudgetReason, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
+import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
 import { noPricingMessage } from '../core/budget/no-pricing.ts';
 import { conversationEstimateLine, conversationFactsCostCap, conversationRunEstimate } from '../core/facts/conversation-budget.ts';
 import { listSources } from '../core/sources-ops.ts';
@@ -98,7 +98,10 @@ import { runSlidingPool } from '../core/worker-pool.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
 import { withRefreshingLock, LockUnavailableError } from '../core/db-lock.ts';
 import { assertFactsEmbeddingDimMatchesConfig } from '../core/embedding-dim-check.ts';
-import { writeReceipt, shortRunId } from '../core/extract/receipt-writer.ts';
+import { catalogueError } from '../core/error-catalogue.ts';
+import { providerItemRefusal } from '../core/ai/errors.ts';
+import { StructuredAgentError } from '../core/errors.ts';
+import { writeReceipt } from '../core/extract/receipt-writer.ts';
 import { upsertExtractRollup, classifyRunStop } from '../core/extract/rollup-writer.ts';
 import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
 import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/facts/audit-sources.ts';
@@ -111,7 +114,7 @@ import {
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
 import { extractConversationWindowOrHalves, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
-import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
+import { processSegmentedConversationPage } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../core/transcripts/agent-noise-scrubber.ts';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
@@ -219,177 +222,9 @@ import {
   DEFAULT_SEGMENT_GAP_MINUTES, MAX_PAGE_SEGMENT_GAP_MINUTES, splitIntoSegments,
 } from '../core/facts/conversation-windows.ts';
 
-/**
- * Core function opts. Strict — `sourceId` is always required (Eng-v2 A1).
- * Multi-source iteration is the caller's job.
- */
-export interface ExtractConversationFactsCoreOpts {
-  /** REQUIRED. Strict per-source contract. */
-  sourceId: string;
-  /**
-   * Page types to walk. Reads cycle config when omitted.
-   * Allowlist enforced via ALLOWED_TYPES.
-   */
-  types?: AllowedType[];
-  /** Process a single page; otherwise iterate all matching pages in the source. */
-  slug?: string;
-  /**
-   * cathedral-4 batch selector: process exactly these pages (serial, with
-   * the same per-page advisory lock + durable-outcome gates as enumeration).
-   * ONE core invocation per caller run — per-slug invocations multiply
-   * config resolution, checkpoint IO, and receipt writes by page count.
-   * Takes precedence over `slug`.
-   */
-  slugs?: string[];
-  /** Show would-do counts without writing facts or advancing checkpoint. */
-  dryRun?: boolean;
-  /** Cap pages processed in this invocation (enumeration path only; ignored when `slugs` is set). */
-  limit?: number;
-  /** ISO watermark; messages older than this are filtered out. */
-  sinceIso?: string;
-  /** Clear this page's resume entry before processing. */
-  force?: boolean;
-  /** Delay between extractor calls. */
-  sleepMs?: number;
-  /** Max segments to process per page (0 = unlimited). */
-  segmentLimit?: number;
-  /**
-   * Cost cap (USD). Used when budgetTracker is NOT passed; core
-   * creates a fresh tracker. Default DEFAULT_MAX_COST_USD.
-   */
-  maxCostUsd?: number;
-  /**
-   * Externally-managed BudgetTracker (Eng-v2 C5). If present, core
-   * uses it as-is — no `withBudgetTracker` wrap. Cycle phase passes
-   * a brain-wide tracker; CLI/Minion pass nothing.
-   */
-  budgetTracker?: BudgetTracker;
-  /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
-  overrideDisabled?: boolean;
-  skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number;
-  lockPageGuard?: (page: Page, revision: string) => boolean;
-  /**
-   * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
-   * fan-out. Default 1 (back-compat). Recommended 5-20 for LLM-bound
-   * work; PGLite engines silently clamp to 1 with a stderr warn. Cross-
-   * process safety is structurally guaranteed by D2's per-page advisory
-   * lock + D11's delete-orphans-first replay.
-   *
-   * Worst-case overshoot on `--max-cost-usd`: D3 documented overshoot is
-   * `N × avg_per_call_cost` over the configured cap because per-worker
-   * `reserve()` calls aren't serialized. At workers=20 × ~$0.02/page,
-   * expect up to ~$0.40 over the cap. Tighten the cap or pin workers=1
-   * if you need exact-ceiling compliance.
-   */
-  workers?: number;
-  /**
-   * Injectable per-segment extractor (BrainBench decision 15). When unset,
-   * the production path is `extractFactsFromTurnWithOutcome` (fail-hard: a
-   * per-segment extraction failure aborts the page). The bench's deterministic
-   * CI mode injects a gold-facts extractor here so segmentation → insertFacts →
-   * dedup → provenance all execute THIS production pipeline with zero LLM calls.
-   */
-  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
-  /**
-   * PR 4 (Wave B incremental derivation, transcripts): the operator's conversation format for the page (--grammar; null:
-   * none, the page is not a transcript) for a page stored in segments on an unmanaged brain (the CLI refuses it otherwise:
-   * resolveGrammarSource). Recorded for the page's current version (later plain runs follow it until the page changes)
-   * unless dryRun; bypasses the fresh-outcome skip.
-   */
-  grammar?: string | null;
-  /**
-   * #7068: given a copy of the run's counters when the run ends in a thrown error, taken after the managed flush published
-   * the pages that finished, so a caller can report work that committed. The error is still thrown.
-   */
-  onInterrupted?: (partial: ExtractConversationFactsResult) => void;
-  /** GST-5464 (B1): override facts.extract_cron_jobs for this run (true = 'all', or comma-separated job slugs). */
-  includeCron?: boolean | string;
-}
-
+import type { ExtractConversationFactsCoreOpts, ExtractConversationFactsResult } from './conversation-facts-types.ts';
+export type { ExtractConversationFactsCoreOpts, ExtractConversationFactsResult };
 export { extractExitCode, extractRunStatus };
-
-export interface ExtractConversationFactsResult {
-  pages_considered: number;
-  pages_processed: number;
-  pages_skipped: number;
-  pages_skipped_unparsed: number;
-  pages_skipped_type_mismatch: number;
-  pages_skipped_insufficient_turns: number;
-  pages_skipped_since: number;
-  pages_skipped_too_large: number;
-  pages_skipped_disappeared: number;
-  /** Fresh terminal outcomes skipped before parsing or model work. */
-  pages_skipped_completed: number;
-  /** Fresh scanned-not-extractable outcomes skipped before parser work. */
-  pages_skipped_non_extractable: number;
-  /** Durable scanned-not-extractable outcomes written by this run. */
-  pages_marked_non_extractable: number;
-  /** #4136 — pages declined because the winning heading pattern folded a
-   *  speaker-shaped unrecognized heading and the parse had fewer than two
-   *  distinct speakers (attribution would be wrong). Non-terminal: no
-   *  durable audit row is written, so a future parser/pattern fix retries. */
-  pages_skipped_unrecognized_speaker: number;
-  /** Pages whose claim reached extraction but failed before durable outcome. */
-  pages_failed: number;
-  /** The failed pages (first 50) with the error each one hit; they stay unfinished and retry next run. */
-  failed_pages: Array<{ slug: string; error: string }>;
-  /** GST-3251: the pages counted in pages_skipped_unparsed (first 50), each with why no speaker turns parsed (GST-3347: `reason` is its code). */
-  unparsed_pages: Array<{ slug: string; reason: UnparsedReason; cause: string }>;
-  /** GST-3347: windows still declined after the halves retry (first 50), dropped while their page completes; a page where nothing read fails. */
-  declined_windows: Array<{ slug: string } & DeclinedWindow>;
-  windows_declined: number;
-  /**
-   * Pages whose built-in parse returned `no_match` and whose messages were
-   * recovered by the explicitly enabled LLM fallback.
-   */
-  pages_llm_fallback: number;
-  /**
-   * v0.41.15.0 (D6): pages we attempted to claim but skipped because
-   * another worker / parallel process held the advisory lock. The pages
-   * stay in the backlog; the next enumeration cycle picks them up once
-   * the holder writes its terminal row. Operator surfaces this via the
-   * exit summary; exit code 3 when non-zero AND no hard failures.
-   */
-  pages_lock_skipped: number;
-  /**
-   * v0.41.15.0 (D11): facts deleted by the per-page delete-orphans-first
-   * replay safety pass. Non-zero means a prior run crashed mid-extract;
-   * the current worker cleaned up and re-extracted from scratch. Always
-   * safe; surfaced for operator observability.
-   */
-  orphan_facts_cleaned: number;
-  segments_processed: number;
-  facts_extracted: number;
-  facts_inserted: number;
-  /** #7438: extracted claims left out because they match a purge tombstone (the rest of the page still publishes). */
-  facts_skipped_purged?: number;
-  /** Entity values that reached the shipped deterministic fallback slug path; GBRA-574 `unbacked_keys` of them kept a name key with no page. */
-  fallback_slugify_count: number; unbacked_keys?: number;
-  /** Entity values kept raw after a best-effort resolution failure. */
-  resolution_errors: number;
-  /** GBRA-574: windows whose slot-tagging call failed; their facts were kept without slots (--force tags them again). */ slot_tagging_failed?: number;
-  /** Managed brains: pages whose publication was accepted but is still pending (retried next run). */
-  pages_pending?: number;
-  /** Managed brains: pages whose extraction generation is blocked until the page changes (no model call). */
-  pages_blocked?: number;
-  /** Pages the run listed more than once and extracted once (#6500). */
-  pages_skipped_duplicate_listing?: number;
-  /** PR 4 (Wave B incremental derivation, transcripts): pages held because no format is detected over them yet some format parses a message. */
-  pages_detection_ambiguous?: number;
-  /** PR 4 (Wave B incremental derivation, transcripts): --grammar --dry-run, what a run under the chosen format would extract and collect. */
-  grammar_previews?: GrammarPreview[];
-  /** GST-5464 (B1): OpenClaw cron day pages skipped non-durably by facts.extract_cron_jobs policy. */
-  pages_skipped_cron_policy?: number;
-  /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
-  windows_noise_skipped?: number;
-  windows_would_noise_skip?: number; shadow_stripped_bytes?: number;
-  budget_exhausted?: boolean;
-  budget_reason?: BudgetReason;
-  budget_model?: string;
-  /** no_pricing halt: the lookup-and-register guidance (model, provider, kind, units, command, docs). */
-  budget_pricing?: NoPricingGuidance;
-  spent_usd?: number;
-}
 
 // ---------------------------------------------------------------------------
 // Message parsing — v0.41.13.0 delegates to the new
@@ -412,10 +247,10 @@ import {
 } from '../core/conversation-parser/parse.ts';
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
-import { setExtractionReceipt } from '../core/extraction-watermark.ts';
+import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
+import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, recordWindowFailure, retryGate, retryReceipts, retrySettings, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
-import { resolveModel, resolveTierDefault } from '../core/model-config.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
@@ -509,42 +344,13 @@ export function decodeCheckpointEntry(entry: string): DecodedEntry | null {
   };
 }
 
-/** Returns the newest endIso for a given (sourceId, slug), or null if absent. */
-function findCompletedEndIso(
-  entries: string[],
-  sourceId: string,
-  slug: string,
-): string | null {
-  let best: string | null = null;
-  for (const e of entries) {
-    const d = decodeCheckpointEntry(e);
-    if (!d) continue;
-    if (d.sourceId !== sourceId) continue;
-    if (d.slug !== slug) continue;
-    if (best === null || d.endIso > best) best = d.endIso;
-  }
-  return best;
-}
-
-/** Returns entries with all (sourceId, slug)-matching rows stripped. */
-function filterOutSlug(entries: string[], sourceId: string, slug: string): string[] {
-  return entries.filter((e) => {
-    const d = decodeCheckpointEntry(e);
-    if (!d) return true;
-    return !(d.sourceId === sourceId && d.slug === slug);
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Body cap (Eng A2).
-// ---------------------------------------------------------------------------
 
 /**
  * The body cap, pre-parse: a skip leaves a durable receipt (doctor: extraction_input_truncated); a page under the cap
  * clears an earlier one. A segmented page over the window cap is extracted from its newest window only when it has no
  * conversation facts (the run clears them all; lossless until PR 4's anchors): one with any arrives unread (window.priorFacts).
  */
-async function skippedForSize(state: ExtractCoreState, snapshot: ConversationPageSnapshot): Promise<boolean> {
+async function skippedForSize(state: ExtractCoreState, snapshot: ConversationPageSnapshot, gate: RetryGate): Promise<boolean> {
   const origin = snapshot.oversizedSidecarBytes === undefined ? 'page' : 'sidecar';
   const bytes = snapshot.oversizedSidecarBytes ?? Buffer.byteLength(snapshot.body, 'utf8');
   const over = bytes > MAX_PAGE_BODY_BYTES;
@@ -556,13 +362,18 @@ async function skippedForSize(state: ExtractCoreState, snapshot: ConversationPag
       + `${(bytes / 1024 / 1024).toFixed(1)}MB exceeds ${MAX_PAGE_BODY_BYTES / 1024 / 1024}MB cap` : `${(window!.totalBytes / 1024 / 1024).toFixed(1)}MB is over the `
       + `${CONVERSATION_WINDOW_BYTES / 1024 / 1024}MB window and its ${priorFacts} conversation fact(s) may lie outside it; they were kept`}\n`);
   }
-  if (!state.dryRun) await setExtractionReceipt(state.engine, snapshot.page.id, 'conversation_facts', over
+  const size: InputTruncated | null = over
     ? { kind: 'skipped_too_large', pipeline: 'conversation_facts', processed_chars: 0, total_bytes: bytes, cap_bytes: MAX_PAGE_BODY_BYTES, origin }
     : !window ? null : priorFacts > 0
       ? { kind: 'skipped_too_large', pipeline: 'conversation_facts', processed_chars: 0, total_bytes: window.totalBytes, cap_bytes: CONVERSATION_WINDOW_BYTES,
         origin: 'page', window_rule: 'prior_facts_kept', prior_facts: priorFacts }
       : { kind: 'tail_window', pipeline: 'conversation_facts', processed_chars: snapshot.body.length, total_bytes: window.totalBytes,
-        cap_bytes: CONVERSATION_WINDOW_BYTES, origin: 'page', window_rule: 'no_prior_facts' });
+        cap_bytes: CONVERSATION_WINDOW_BYTES, origin: 'page', window_rule: 'no_prior_facts' };
+  if (size?.kind === 'tail_window') gate.tail = size;
+  if (!state.dryRun && (size || gate.observed) && (!isRetry(gate.observed) || (state.full && size?.kind === 'skipped_too_large'))) {
+    if (!await setExtractionReceiptChecked(state.engine, snapshot.page.id, 'conversation_facts', size, gate.observed)) throw new Error('Extraction receipt changed');
+    gate.observed = size;
+  }
   return over || priorFacts > 0;
 }
 
@@ -649,14 +460,24 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  */
 function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
   scope: ConversationScope): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number }> {
-  return writeDerivedFacts(state.engine, state.sourceId, slug, db => publishConversationFacts(db, state.sourceId, slug, rows, { scope }));
+  return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
+    const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope });
+    const gate = state.gate;
+    if (state.full && gate?.observed && isRetry(gate.observed) && rows.some(r => r.source === TERMINAL_AUDIT_SOURCE || r.source === NON_EXTRACTABLE_AUDIT_SOURCE)) {
+      await setExtractionReceiptChecked(db, gate.page.id, 'conversation_facts', gate.tail ?? null, gate.observed);
+    }
+    return published;
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Core extraction loop (single source).
 // ---------------------------------------------------------------------------
 
-interface ExtractCoreState {
+interface ExtractCoreState extends RetryRun {
+  gate?: RetryGate;
+  windowOwner?: RetryGate['owner'];
+  windowSettings?: RetryGate['context']['windowSettings'];
   result: ExtractConversationFactsResult;
   engine: BrainEngine;
   sourceId: string;
@@ -776,10 +597,10 @@ export async function findFreshExtractionOutcomes(
   engine: BrainEngine,
   sourceId: string,
   pages: readonly Page[],
-  opts: { allowSidecar?: boolean; scrubberMode?: 'on' | 'off' | 'shadow' } = {},
+  opts: { allowSidecar?: boolean; scrubberMode?: 'on' | 'off' | 'shadow'; tokens?: Map<string, string> } = {},
 ): Promise<Map<string, DurableExtractionOutcome>> {
   if (pages.length === 0) return new Map();
-  const expected = new Map<string, string>();
+  const expected = opts.tokens ?? new Map<string, string>();
   for (const page of pages) {
     // Batch enumeration can already be stale. Refresh before deciding to skip
     // so an edit between listPages and this check cannot match an old marker.
@@ -839,7 +660,7 @@ async function snapshotIsCurrent(
   opts: { allowSidecar?: boolean } = {},
 ): Promise<boolean> {
   const current = await engine.getPage(snapshot.page.slug, { sourceId });
-  if (!current) return false;
+  if (!current || current.id !== snapshot.page.id || current.deleted_at) return false;
   const currentSnapshot = await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar });
   return currentSnapshot.versionToken === snapshot.versionToken;
 }
@@ -849,16 +670,148 @@ export async function currentConversationVersionToken(engine: BrainEngine, page:
   return (await preparePageSnapshot(engine, page)).versionToken;
 }
 
+async function isActivePause(state: ExtractCoreState, slug: string) {
+  const page = await state.engine.getPage(slug, { sourceId: state.sourceId });
+  if (!page || page.deleted_at) return false;
+  const observed = (await retryReceipts(state.engine, [page])).get(page.id);
+  if (observed?.kind !== 'extraction_retry_paused') return false;
+  const { versionToken } = await preparePageSnapshot(state.engine, page, { allowSidecar: !state.disableSidecarRead });
+  return !!(await retryGate(state, page, versionToken, observed, hasRawTranscriptSidecar(page))).prior;
+}
+
+async function filterClaimable(state: ExtractCoreState, pages: Page[]) {
+  if (state.force || !pages.length) return pages;
+  const receipts = await retryReceipts(state.engine, pages);
+  if (state.retryPaused) pages = pages.filter(p => receipts.get(p.id)?.kind === 'extraction_retry_paused');
+  const tokens = new Map<string, string>();
+  const fresh = await findFreshExtractionOutcomes(state.engine, state.sourceId, pages, {
+    allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode, tokens,
+  });
+  const claimable: Page[] = [];
+  for (const page of pages) {
+    const outcome = fresh.get(page.slug);
+    if (outcome) {
+      await clearCompletedRetry(state, page, receipts.get(page.id), tokens.get(page.slug));
+      recordDurableOutcomeSkip(state, outcome);
+      continue;
+    }
+    const observed = receipts.get(page.id);
+    const version = tokens.get(page.slug);
+    if (observed?.kind === 'extraction_retry_paused' && version && (!isSegmentedPage(page) || state.managed || hasRawTranscriptSidecar(page))) {
+      const gate = await retryGate(state, page, version, observed, hasRawTranscriptSidecar(page));
+      if (!gate.prior && state.retryPaused) continue;
+      if (gate.prior && !state.retryPaused && (!state.managed || !await managedPendingId(state.managed, gate))) {
+        state.result.pages_considered++;
+        notePaused(state, page.slug, gate.prior, true);
+        continue;
+      }
+    }
+    claimable.push(page);
+  }
+  return claimable;
+}
+
+async function processLockedPage(state: ExtractCoreState, opts: ExtractConversationFactsCoreOpts, claims: ConversationRunClaims, page: Page): Promise<void> {
+  const { engine, sourceId } = state;
+  if (!claims.claim(sourceId, page.slug)) {
+    state.result.pages_skipped_duplicate_listing = (state.result.pages_skipped_duplicate_listing ?? 0) + 1;
+    return;
+  }
+  const lockId = extractConversationFactsLockId(sourceId, page.slug);
+  if (opts.force) {
+    state.cpMap.delete(cpMapKey(sourceId, page.slug));
+  }
+
+  try {
+    await withRefreshingLock(
+      engine,
+      lockId,
+      async lease => {
+        // Re-fetch under the advisory lock. Batch enumeration is only a
+        // candidate list; it must never become the snapshot we certify.
+        const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
+        const currentPage = opts.lockPageGuard ? (currentSnap?.page ?? null) : await engine.getPage(page.slug, { sourceId });
+        if (!currentPage || currentPage.deleted_at) { state.result.pages_skipped_disappeared++; return { newEndIso: null }; }
+        if ((opts.lockPageGuard && (!currentSnap || !opts.lockPageGuard(currentPage, currentSnap.revision))) || (state.disableSidecarRead && hasRawTranscriptSidecar(currentPage))) { state.result.pages_skipped++; return { newEndIso: null }; }
+
+        // Close the race between batch selection and lock acquisition.
+        const segmented = isSegmentedPage(currentPage) && !state.managed && !hasRawTranscriptSidecar(currentPage);
+        if (segmented && state.retryPaused) return { newEndIso: null };
+        const observed = segmented ? null : (await retryReceipts(engine, [currentPage])).get(currentPage.id) ?? null;
+        if (state.retryPaused && !observed) return { newEndIso: null };
+        if (!opts.force && opts.grammar === undefined) {
+          const tokens = new Map<string, string>();
+          const outcome = (
+            await findFreshExtractionOutcomes(engine, sourceId, [currentPage], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.noisePolicy.scrubberMode, tokens })
+          ).get(currentPage.slug);
+          if (outcome) {
+            await clearCompletedRetry(state, currentPage, observed, tokens.get(currentPage.slug));
+            recordDurableOutcomeSkip(state, outcome);
+            return { newEndIso: null };
+          }
+        }
+
+        // A checkpoint without a matching durable v2 outcome cannot prove
+        // which page snapshot it describes. Clear it and replay safely;
+        // delete-orphans-first makes that replay deterministic.
+        if (skipCronPageByPolicy(currentPage, state.noisePolicy, state.result)) return { newEndIso: null };
+        state.cpMap.delete(cpMapKey(sourceId, currentPage.slug));
+        if (segmented) {
+          const { newestEnd } = await processSegmentedConversationPage(state, currentPage, { gapMinutes: pageSegmentGapMinutes(currentPage) ?? null, sinceIso: opts.sinceIso, retryFailed: opts.force, grammar: opts.grammar });
+          if (newestEnd) state.cpMap.set(cpMapKey(sourceId, currentPage.slug), newestEnd);
+          return { newEndIso: newestEnd };
+        }
+        const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
+        const gate = await retryGate(state, currentPage, snapshot.versionToken, observed, hasRawTranscriptSidecar(currentPage),
+          !!(opts.retryPaused && opts.slug && opts.explicitRetrySource !== false));
+        const paused = gate.prior?.kind === 'extraction_retry_paused';
+        if (opts.retryPaused && !paused && !gate.corrupt) return { newEndIso: null };
+        const signal = state.signal ? AbortSignal.any([state.signal, lease]) : lease;
+        const local = { ...state, signal, gate, windowOwner: gate.owner, windowSettings: gate.context.windowSettings };
+        if (state.managed && (isRetry(observed) || state.llmFallbackModel) && await confirmManagedRetry(local, gate)) {
+          state.result.pages_considered++;
+          return { newEndIso: null };
+        }
+        if (paused && (state.dryRun || (!opts.force && !opts.retryPaused))) {
+          state.result.pages_considered++;
+          notePaused(state, currentPage.slug, gate.prior!, true);
+          return { newEndIso: null };
+        }
+        if (state.full && observed && !gate.prior && (gate.corrupt || isRetry(observed))) {
+          const changed = !gate.corrupt && isRetry(observed) ? Object.keys(gate.context.summary).filter(k => observed.context_summary[k] !== gate.context.summary[k]) : ['receipt'];
+          process.stderr.write(`[extract-conversation-facts] reopened ${sourceId}:${page.slug}: ${changed.join(', ') || 'page input or speaker'} changed\n`);
+          if (!await setExtractionReceiptChecked(engine, currentPage.id, 'conversation_facts', null, observed)) throw new Error('Extraction receipt changed');
+          gate.observed = null;
+        }
+        return processPage(local, snapshot, opts.sinceIso, gate);
+      },
+      { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
+    ).then(() => undefined);
+  } catch (err) {
+    if (err instanceof LockUnavailableError) {
+      // D6: skip-and-continue. Page stays in backlog; next
+      // enumeration picks it up after the holder's terminal row
+      // lands. Rate-limited log so contention doesn't spam stderr.
+      state.result.pages_lock_skipped++;
+      logLockBusyRateLimited(sourceId, page.slug);
+      return;
+    }
+    throw err;
+  }
+}
+
 async function processPage(
   state: ExtractCoreState,
   snapshot: ConversationPageSnapshot,
   sinceIso: string | undefined,
+  gate: RetryGate,
 ): Promise<{ newEndIso: string | null }> {
   const { page, body } = snapshot;
   state.result.pages_considered++;
 
   // Body cap check first — pre-parse, pre-segment, pre-extraction.
-  if (await skippedForSize(state, snapshot)) return { newEndIso: null };
+  if (await skippedForSize(state, snapshot, gate)) return { newEndIso: null };
+  const narrowed = !state.full && isRetry(gate.observed);
 
   // v0.41.13.0: thread the full Page through the orchestrator so D8
   // date-derivation chain (frontmatter.date > effective_date >
@@ -953,7 +906,7 @@ async function processPage(
       else state.result.pages_skipped_since++;
     }
     if (
-      !state.dryRun &&
+      !state.dryRun && !narrowed &&
       (parseResult.phase !== 'no_match' || skip !== null) &&
       allSegments.length === 0 &&
       // #4136 — a decline must stay NON-TERMINAL. The audit row is keyed by
@@ -1005,11 +958,23 @@ async function processPage(
 
   const declined: DeclinedWindow[] = [];
   let anyRead = false, noiseSkippedWindows = 0, noiseScrubbedWindows = 0;
+  const currentInput = () => snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead });
   for (const seg of segments) {
     if (state.segmentLimit > 0 && segmentsThisPage >= state.segmentLimit) break;
     if (state.signal?.aborted) throw new Error('aborted');
 
-    const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints);
+    let window;
+    try {
+      window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints);
+    } catch (error) {
+      if (!isAbortError(error) && !(error instanceof BudgetExhausted) &&
+          await recordWindowFailure(state, gate, currentInput, { seg, ordinal: segmentsThisPage + 1, error })) {
+        state.result.pages_failed++;
+        recordFailedPage(state.result, page.slug, `Window ${segmentsThisPage + 1} failed [paused: extraction_retry_paused]`);
+        return { newEndIso: null };
+      }
+      throw error;
+    }
     declined.push(...window.declined);
     anyRead ||= window.read;
     if (window.noiseSkipped) { noiseSkippedWindows++; state.result.windows_noise_skipped = (state.result.windows_noise_skipped ?? 0) + 1; }
@@ -1034,9 +999,11 @@ async function processPage(
   const declinedSpans = declined.map(w => `${w.start}..${w.end} (${w.reason})`).join(', ');
   const retry = `gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}`;
   if (declined.length > 0 && !anyRead) {
-    const note = `the extraction model declined every window: ${declinedSpans}; the page stays unfinished and retries next run`;
+    const paused = await recordWindowFailure(state, gate, currentInput, null);
+    const note = `the extraction model declined every window: ${declinedSpans}; the page stays unfinished` +
+      (paused ? ' [paused: extraction_retry_paused]' : ' and retries next run');
     state.result.pages_failed++; recordFailedPage(state.result, page.slug, note);
-    process.stderr.write(`[extract-conversation-facts] ${page.slug}: ${note}; retry: ${retry}\n`);
+    process.stderr.write(`[extract-conversation-facts] ${page.slug}: ${note}${paused ? '' : `; retry: ${retry}`}\n`);
     return { newEndIso: null };
   }
   if (declined.length > 0) {
@@ -1050,10 +1017,10 @@ async function processPage(
   const fullyProcessed = segmentsThisPage === segments.length;
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
   const allNoisePage = noiseSkippedWindows === segments.length && !anyRead;
-  const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : (declined.length > 0 || allNoisePage) ? 'window' : 'full'; // #9956: cut/declined/all-noise stays a window; mixed noise+substantive retires stale facts
+  const scope: ConversationScope = narrowed || inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : (declined.length > 0 || allNoisePage) ? 'window' : 'full'; // #9956: cut/declined/all-noise stays a window; mixed noise+substantive retires stale facts
   // #9956: a cut --since window publishes its facts, so an unmanaged one checks the page too (managed batches check at publish).
   const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }) : null;
-  if (fullyProcessed && current) {
+  if (fullyProcessed && current && !narrowed) {
     // The terminal row publishes in the same transaction as the page's facts.
     // A publication failure propagates, so bulk accounting, CLI exit status,
     // cycle status, and rollups all report the page as unfinished.
@@ -1127,11 +1094,14 @@ export async function runExtractConversationFactsCore(
   signal?: AbortSignal,
 ): Promise<ExtractConversationFactsResult> {
   const sourceId = opts.sourceId;
+  if (opts.force && opts.retryPaused) throw usageError('Choose either --force or --retry-paused', ECF_HELP_HINT);
   if (!sourceId) {
     throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
   }
+  if (engine.kind === 'rust') throw new StructuredAgentError({ class: 'ExtractionReceiptError', code: 'extraction_receipt_unreadable',
+    message: 'The Rust engine does not support raw_sql for conversation extraction. No model calls were made.', hint: 'Use Postgres or PGLite.' });
   const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
-  const managed = await managedConversationPublisher(engine, sourceId, { ...opts, excludeCron: (noisePolicy.scrubberMode === 'on' || noisePolicy.explicitIncludeCron) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
+  const managed = await managedConversationPublisher(engine, sourceId, { ...opts, isPaused: slug => isActivePause(state, slug), excludeCron: (noisePolicy.scrubberMode === 'on' || noisePolicy.explicitIncludeCron) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
 
   const result = emptyExtractConversationFactsResult();
 
@@ -1178,17 +1148,13 @@ export async function runExtractConversationFactsCore(
   // Privacy boundary: the parser never sends page content to an LLM unless
   // this exact DB-plane key is explicitly true. Resolve the model once rather
   // than probing configuration for every page.
-  const llmFallbackEnabled =
-    (await engine.getConfig('conversation_parser.llm_fallback_enabled')) === 'true';
-  const llmFallbackModel = llmFallbackEnabled
-    ? await resolveModel(engine, {
-        tier: 'utility',
-        // #3813: last-resort fallback stays key-aware, never hardcoded Anthropic.
-        fallback: resolveTierDefault('utility'),
-      })
-    : null;
+  const llmFallbackModel = await conversationFallbackModel(engine);
 
+  let settings: ReturnType<typeof retrySettings> | undefined;
   const state: ExtractCoreState = {
+    force: opts.force, retryPaused: opts.retryPaused,
+    full: !dryRun && opts.grammar === undefined && segmentLimit === 0 && opts.sinceIso === undefined,
+    settings: () => settings ??= retrySettings(engine, sourceId, noisePolicy.scrubberMode, llmFallbackModel, !!opts.extractor),
     result, engine, sourceId, managed, dryRun, sleepMs, segmentLimit, types, factVisibility, signal,
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
     cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
@@ -1214,66 +1180,7 @@ export async function runExtractConversationFactsCore(
      * up; the pool's onError='continue' captures it into failures[].
      */
     const claims = new ConversationRunClaims();
-    const processPageWithLock = async (page: Page): Promise<void> => {
-      if (!claims.claim(sourceId, page.slug)) {
-        state.result.pages_skipped_duplicate_listing = (state.result.pages_skipped_duplicate_listing ?? 0) + 1;
-        return;
-      }
-      const lockId = extractConversationFactsLockId(sourceId, page.slug);
-      if (opts.force) {
-        state.cpMap.delete(cpMapKey(sourceId, page.slug));
-      }
-
-      try {
-        await withRefreshingLock(
-          engine,
-          lockId,
-          async () => {
-            // Re-fetch under the advisory lock. Batch enumeration is only a
-            // candidate list; it must never become the snapshot we certify.
-            const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
-            const currentPage = opts.lockPageGuard ? (currentSnap?.page ?? null) : await engine.getPage(page.slug, { sourceId });
-            if (!currentPage || currentPage.deleted_at) { state.result.pages_skipped_disappeared++; return { newEndIso: null }; }
-            if ((opts.lockPageGuard && (!currentSnap || !opts.lockPageGuard(currentPage, currentSnap.revision))) || (state.disableSidecarRead && hasRawTranscriptSidecar(currentPage))) { state.result.pages_skipped++; return { newEndIso: null }; }
-
-            // Close the race between batch selection and lock acquisition.
-            if (!opts.force && opts.grammar === undefined) {
-              const outcome = (
-                await findFreshExtractionOutcomes(engine, sourceId, [currentPage], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.noisePolicy.scrubberMode })
-              ).get(currentPage.slug);
-              if (outcome) {
-                recordDurableOutcomeSkip(state, outcome);
-                return { newEndIso: null };
-              }
-            }
-
-            // A checkpoint without a matching durable v2 outcome cannot prove
-            // which page snapshot it describes. Clear it and replay safely;
-            // delete-orphans-first makes that replay deterministic.
-            if (skipCronPageByPolicy(currentPage, state.noisePolicy, state.result)) return { newEndIso: null };
-            state.cpMap.delete(cpMapKey(sourceId, currentPage.slug));
-            if (isSegmentedPage(currentPage) && !state.managed && !hasRawTranscriptSidecar(currentPage)) {
-              const { newestEnd } = await processSegmentedConversationPage(state, currentPage, { gapMinutes: pageSegmentGapMinutes(currentPage) ?? null, sinceIso: opts.sinceIso, retryFailed: opts.force, grammar: opts.grammar });
-              if (newestEnd) state.cpMap.set(cpMapKey(sourceId, currentPage.slug), newestEnd);
-              return { newEndIso: newestEnd };
-            }
-            const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
-            return processPage(state, snapshot, opts.sinceIso);
-          },
-          { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
-        ).then(() => undefined);
-      } catch (err) {
-        if (err instanceof LockUnavailableError) {
-          // D6: skip-and-continue. Page stays in backlog; next
-          // enumeration picks it up after the holder's terminal row
-          // lands. Rate-limited log so contention doesn't spam stderr.
-          state.result.pages_lock_skipped++;
-          logLockBusyRateLimited(sourceId, page.slug);
-          return;
-        }
-        throw err;
-      }
-    };
+    const processPageWithLock = (page: Page) => processLockedPage(state, opts, claims, page);
 
     // Expand logical types (conversation/meeting/slack/email) to the concrete
     // `pages.type` values to enumerate, so brains on the granular collector
@@ -1335,20 +1242,7 @@ export async function runExtractConversationFactsCore(
           claimable = filterCronExcludedPages(claimable, state.noisePolicy, result);
           // Checkpoints are an intra-page cursor; fresh durable outcomes are
           // the page-level selection authority and survive checkpoint GC.
-          if (!opts.force && claimable.length > 0) {
-            const fresh = await findFreshExtractionOutcomes(
-              engine,
-              sourceId,
-              claimable,
-              { allowSidecar: !state.disableSidecarRead, scrubberMode: state.noisePolicy.scrubberMode },
-            );
-            claimable = claimable.filter((page) => {
-              const outcome = fresh.get(page.slug);
-              if (!outcome) return true;
-              recordDurableOutcomeSkip(state, outcome);
-              return false;
-            });
-          }
+          claimable = await filterClaimable(state, claimable);
 
           // Apply --limit after durable filtering. The limit caps pages that
           // need work, not already-completed pages scanned to find that work.
@@ -1496,6 +1390,7 @@ async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, r
         summary:
           `Extracted ${result.facts_inserted} facts from ` +
           `${result.pages_processed}/${result.pages_considered} eligible pages` +
+          (result.retry_paused_pages?.length ? `; ${result.pages_retry_paused ?? 0} newly paused, ${result.pages_skipped_retry_paused ?? 0} paused and skipped` : '') +
           (result.pages_failed > 0
             ? `; ${result.pages_failed} page(s) failed and remain unfinished.`
             : '.'),
@@ -1534,6 +1429,7 @@ async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, r
 // ---------------------------------------------------------------------------
 
 interface ParsedArgs {
+  retryPaused?: boolean;
   sourceId?: string;
   types?: AllowedType[];
   slug?: string;
@@ -1566,6 +1462,7 @@ export function parseArgs(args: string[]): ParsedArgs {
     if (a === '--dry-run') { out.dryRun = true; continue; }
     if (a === '--json') { out.json = true; continue; }
     if (a === '--force') { out.force = true; continue; }
+    if (a === '--retry-paused') { out.retryPaused = true; continue; }
     if (a === '--yes' || a === '-y') { out.yes = true; continue; }
     if (a === '--override-disabled') { out.overrideDisabled = true; continue; }
     if (a === '--include-cron') { const c = parseIncludeCronFlag(args, i); if (c.error) { out.error = c.error; return out; } out.includeCron = c.value; i += c.consume; continue; }
@@ -1620,6 +1517,7 @@ export function parseArgs(args: string[]): ParsedArgs {
       return out;
     }
   }
+  if (out.retryPaused && out.force) out.error = 'Choose either --force or --retry-paused.';
   if (out.grammar !== undefined && (!out.slug || out.slugs?.length)) out.error = '--grammar chooses the format of one page: pass it with --slug <slug>';
   if (out.sinceIso) {
     const ms = Date.parse(out.sinceIso);
@@ -1658,6 +1556,7 @@ Options:
   --limit <N>            Cap pages processed (default: all).
   --since <iso>          Only consider messages newer than this ISO timestamp.
   --force                Re-process the target page (clears its resume entry).
+  --retry-paused         Retry only pages paused after three failed runs. Preview with --dry-run.
   --sleep <ms>           Delay between extractor calls (default ${DEFAULT_INTER_CALL_SLEEP_MS}).
   --segment-limit <N>    Max segments per page (0 = unlimited).
   --max-cost-usd <FLOAT> Cost cap for this run (default ${DEFAULT_MAX_COST_USD}).
@@ -1726,6 +1625,7 @@ function buildJobParams(args: string[]): Record<string, unknown> {
     limit: parsed.limit,
     sinceIso: parsed.sinceIso,
     force: parsed.force,
+    retryPaused: parsed.retryPaused,
     sleepMs: parsed.sleepMs,
     segmentLimit: parsed.segmentLimit,
     maxCostUsd: parsed.maxCostUsd,
@@ -1799,6 +1699,8 @@ export async function runExtractConversationFacts(
         limit: parsed.limit,
         sinceIso: parsed.sinceIso,
         force: parsed.force,
+        retryPaused: parsed.retryPaused,
+        explicitRetrySource: !!parsed.sourceId,
         sleepMs: parsed.sleepMs,
         segmentLimit: parsed.segmentLimit,
         maxCostUsd: parsed.maxCostUsd,
@@ -1808,6 +1710,9 @@ export async function runExtractConversationFacts(
       });
 
       aggregate.pages_considered += perSource.pages_considered;
+      if (perSource.pages_skipped_retry_paused) aggregate.pages_skipped_retry_paused = (aggregate.pages_skipped_retry_paused ?? 0) + perSource.pages_skipped_retry_paused;
+      if (perSource.pages_retry_paused) aggregate.pages_retry_paused = (aggregate.pages_retry_paused ?? 0) + perSource.pages_retry_paused;
+      for (const entry of perSource.retry_paused_pages ?? []) listRunPage(aggregate.retry_paused_pages ??= [], entry);
       aggregate.pages_processed += perSource.pages_processed;
       aggregate.pages_skipped += perSource.pages_skipped;
       aggregate.pages_skipped_unparsed += perSource.pages_skipped_unparsed;
@@ -1857,12 +1762,30 @@ export async function runExtractConversationFacts(
   // expecting an envelope. Emit the same counters as the Done: summary as one
   // JSON object on stdout; progress and diagnostics stay on stderr.
   const runStatus = extractRunStatus(aggregate);
+  const paused = aggregate.retry_paused_pages?.map(page => {
+    const argv = ['gbrain', 'extract-conversation-facts', '--source-id', page.source_id, '--slug', page.slug, '--retry-paused'];
+    const preview = [...argv, '--dry-run', '--json'];
+    return { ...page, fix: parsed.dryRun
+      ? { argv: preview, consent: [], requires_exclusive: false }
+      : { argv, preview_argv: preview, ask_user: true as const, actor: 'user' as const, consent: ['paid' as const],
+        requires_exclusive: false, why: 'The page is unfinished. Retrying it can incur model charges.' } };
+  });
+  if (paused?.length && (parsed.slug || parsed.slugs) && !parsed.dryRun && !aggregate.pages_pending && !aggregate.pages_processed &&
+      !aggregate.pages_failed && aggregate.pages_skipped_retry_paused) {
+    const error = catalogueError('extraction_retry_paused', 'Repeated extraction failures paused this work. Prior facts were kept.',
+      'Preview the paused page and ask before retrying it.');
+    error.fix = { ...paused[0]!.fix, actor: 'user', why: 'Only this page will be retried. Model charges may apply.' };
+    error.detail = JSON.stringify(paused);
+    throw error;
+  }
   const estimate = parsed.dryRun ? await conversationRunEstimate(engine, aggregate.segments_processed) : null;
   if (parsed.json) {
     console.log(JSON.stringify({
       ...aggregate, ...(estimate ? { estimate } : {}),
       status: runStatus,
-      ...(aggregate.pages_failed > 0 ? { next: { action: 'rerun', why: 'Failed pages stay unfinished and are retried by re-running the same command; pages that succeeded are not redone.' } } : {}),
+      ...(paused?.length ? { next: { action: aggregate.pages_pending ? 'confirm_pending' : 'per_page', paused,
+        retryable: aggregate.failed_pages.filter(p => !p.error.includes('[paused:')) } }
+        : aggregate.pages_failed > 0 ? { next: { action: 'rerun', why: 'Failed pages stay unfinished and are retried by re-running the same command; pages that succeeded are not redone.' } } : {}),
       sources: sourceIds,
       dry_run: parsed.dryRun ?? false,
       outcome,
@@ -1904,8 +1827,10 @@ export async function runExtractConversationFacts(
     if (aggregate.pages_marked_non_extractable > 0) {
       console.log(`  Marked ${aggregate.pages_marked_non_extractable} page(s) as scanned, not extractable.`);
     }
+    if (paused?.length) console.log(`  ${aggregate.pages_retry_paused ?? 0} newly paused; ${aggregate.pages_skipped_retry_paused ?? 0} paused pages skipped. Preview a retry with --source-id <source> --slug <slug> --retry-paused --dry-run.`);
     if (aggregate.pages_failed > 0) {
-      console.error(`  Failed ${aggregate.pages_failed} page(s); they remain unfinished and will retry. Re-run the same command to retry them:`);
+      console.error(paused?.length ? `  Failed ${aggregate.pages_failed} page(s); paused pages will not retry automatically:`
+        : `  Failed ${aggregate.pages_failed} page(s); they remain unfinished and will retry. Re-run the same command to retry them:`);
       for (const failed of aggregate.failed_pages) console.error(`    ${failed.slug}: ${failed.error}`);
     }
     if (aggregate.pages_pending) console.log(`  ${aggregate.pages_pending} page(s) were accepted and are still pending; rerun the same command to confirm them (no model call).`);
@@ -1978,9 +1903,11 @@ function sleep(ms: number): Promise<void> {
 
 // The log names only the closed extraction reason, never provider or error text.
 function recordPageFailure(result: ExtractConversationFactsResult, sourceId: string, slug: string, error: unknown): void {
+  if (error instanceof StructuredAgentError && error.envelope.class === 'ExtractionReceiptError') throw error;
   result.pages_failed++;
-  recordFailedPage(result, slug, error instanceof Error ? error.message : String(error));
   const reason = (error as { extractionReason?: ExtractFailureReason } | null)?.extractionReason ?? 'page_error';
+  const refused = reason === 'provider_error' && error instanceof Error && providerItemRefusal(error.cause);
+  recordFailedPage(result, slug, refused ? `provider_item_refusal:${refused}` : error instanceof Error ? error.message : String(error));
   process.stderr.write(`[extract-conversation-facts] ${slug} failed (${reason}) and stays unfinished; retry: gbrain extract-conversation-facts --source-id ${sourceId} --slug ${slug}\n`);
 }
 

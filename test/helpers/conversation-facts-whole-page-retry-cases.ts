@@ -1,0 +1,985 @@
+/**
+ * GST-6699 / gbrain#11579: deterministic offline regression suite for bounded
+ * whole-page conversation extraction retries. Shared by the PGLite wrapper
+ * (test/conversation-facts-whole-page-retry-bound.serial.test.ts) and the
+ * Postgres wrapper (test/e2e/conversation-facts-whole-page-retry-bound-postgres.test.ts).
+ *
+ * Exercises the real production extractor (extractFactsFromTurnWithOutcome)
+ * through the fake gateway transport seam (__setChatTransportForTests) with
+ * zero live provider calls and no mock.module().
+ *
+ * 1. Protects: persistently malformed whole-page windows (3w/W2 and 10w/W10)
+ *    stop after 3 qualifying failed runs ([3,3,3,0,0] and [11,11,11,0,0]
+ *    extractor calls across 5 runs), write 0 terminal/non-extractable/partial
+ *    facts, preserve prior active facts, record extraction_retry_paused in
+ *    page_extraction_state, and recover cleanly under retryPaused: true
+ *    without rebilling completed or unpaused healthy siblings; preserves 2-run
+ *    transient auto-recovery, valid empty {"facts":[]} completion, and
+ *    rotating-window non-pause controls.
+ * 2. Fails when: whole-page malformed runs keep re-billing healthy earlier
+ *    windows past run 3, write terminal/partial rows on failure, retire prior
+ *    facts before full commit, rebill healthy siblings under retryPaused,
+ *    prematurely pause after 1-2 transient runs or rotating windows, or treat
+ *    valid empty extractions as failures.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, spyOn } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import {
+  __setChatTransportForTests,
+  __setEmbedTransportForTests,
+  configureGateway,
+  resetGateway,
+  type ChatOpts,
+  type ChatResult,
+} from '../../src/core/ai/gateway.ts';
+import { resolveActiveEmbeddingColumnFromEngine } from '../../src/core/search/embedding-column.ts';
+import {
+  NON_EXTRACTABLE_AUDIT_SOURCE,
+  PER_SEGMENT_SOURCE_PREFIX,
+  TERMINAL_AUDIT_SOURCE,
+  parseConversationMessages,
+  parseArgs,
+  runExtractConversationFacts,
+  runExtractConversationFactsCore as runCore,
+  splitIntoSegments,
+  type ExtractConversationFactsCoreOpts,
+  type ExtractConversationFactsResult,
+} from '../../src/commands/extract-conversation-facts.ts';
+import { SLOT_TAG_SYSTEM } from '../../src/core/facts/slot-tagging.ts';
+import { extractionInputTruncatedEntry } from '../../src/commands/doctor/checks/extraction-input.ts';
+import { computeConversationFactsBacklogCheck } from '../../src/commands/doctor/checks/search-eval.ts';
+import type { DoctorContext } from '../../src/commands/doctor/context.ts';
+import { listExtractionInputReceipts } from '../../src/core/engine-sql/doctor-derived.ts';
+import { managedBrain } from './managed-brain.ts';
+import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
+import { __setMaintenanceWriteWaitForTests } from '../../src/core/persistence/maintenance-wait.ts';
+import { makeExtractConversationFactsHandler } from '../../src/core/minions/handlers/extract-conversation-facts.ts';
+import { exitCodeForCode } from '../../src/core/error-catalogue.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as body from '../../src/core/conversation-parser/body.ts';
+import * as locks from '../../src/core/db-lock.ts';
+import { runIngestFacts } from '../../src/core/transcripts/ingest-facts.ts';
+import { runPhaseConversationFactsBackfill } from '../../src/core/cycle/conversation-facts-backfill.ts';
+
+const TEST_MODEL = 'anthropic:claude-haiku-4-5-20251001';
+const TEST_SLUG_PREFIX = 'conversations/whole-page-retry-';
+const MARKER_RE = /\[([^\]#]+)#W(\d+)\]/;
+
+interface RecordedCall {
+  slug: string;
+  windowNum: number;
+  isInlineRetry: boolean;
+}
+
+function fmtTurn(speaker: string, date: string, time: string, body: string): string {
+  return `**${speaker}** (${date} ${time}): ${body}`;
+}
+
+/** Build a deterministic inline whole-page transcript with exactly `windowCount` gap-separated windows. */
+function buildWindowedTranscript(slug: string, windowCount: number): string {
+  const lines: string[] = [];
+  for (let w = 1; w <= windowCount; w++) {
+    const day = String(w).padStart(2, '0');
+    const date = `2026-04-${day}`;
+    lines.push(fmtTurn('Alice Example', date, '9:00 AM', `[${slug}#W${w}] Let us lock schedule option ${w} for Acme Example.`));
+    lines.push(fmtTurn('Bob Demo', date, '9:01 AM', `[${slug}#W${w}] Confirmed schedule option ${w} for Acme Example.`));
+  }
+  return lines.join('\n');
+}
+
+function makeChatResult(text: string): ChatResult {
+  return {
+    text,
+    blocks: [{ type: 'text', text }],
+    stopReason: 'end',
+    model: TEST_MODEL,
+    providerId: 'anthropic',
+    usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
+  };
+}
+
+function promptTextOf(opts: ChatOpts): string {
+  return opts.messages
+    .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+    .join('\n');
+}
+
+async function seedConversationPage(engine: BrainEngine, slug: string, title: string, windowCount: number): Promise<void> {
+  const body = buildWindowedTranscript(slug, windowCount);
+  const segs = splitIntoSegments(parseConversationMessages(body), { pageTitle: title });
+  expect(segs).toHaveLength(windowCount);
+  await engine.putPage(slug, {
+    type: 'conversation',
+    title,
+    compiled_truth: body,
+    timeline: '',
+    frontmatter: {},
+  });
+  const rows = await engine.executeRaw<{ body_storage: string }>(
+    `SELECT body_storage FROM pages WHERE source_id = 'default' AND slug = $1`,
+    [slug],
+  );
+  expect(rows[0]?.body_storage).toBe('inline');
+}
+
+async function seedPriorActiveFact(engine: BrainEngine, slug: string, fact: string): Promise<number> {
+  const inserted = await engine.insertFacts(
+    [{
+      fact,
+      kind: 'preference',
+      entity_slug: null,
+      source: PER_SEGMENT_SOURCE_PREFIX,
+      source_session: `${PER_SEGMENT_SOURCE_PREFIX}:${slug}:prior`,
+      source_markdown_slug: slug,
+      row_num: 1,
+      confidence: 0.9,
+      visibility: 'world',
+    }],
+    { source_id: 'default' },
+  );
+  const id = Number(inserted.ids[0]);
+  expect(await activeExtractorFacts(engine, slug)).toEqual([{ id, fact }]);
+  return id;
+}
+
+async function activeExtractorFacts(engine: BrainEngine, slug: string): Promise<Array<{ id: number; fact: string }>> {
+  const rows = await engine.executeRaw<{ id: number | string; fact: string }>(
+    `SELECT id, fact FROM facts
+      WHERE source_id = 'default'
+        AND source_markdown_slug = $1
+        AND source = $2
+        AND expired_at IS NULL
+      ORDER BY id`,
+    [slug, PER_SEGMENT_SOURCE_PREFIX],
+  );
+  return rows.map(r => ({ id: Number(r.id), fact: r.fact }));
+}
+
+async function auditCounts(engine: BrainEngine, slug: string): Promise<{ terminal: number; nonExtractable: number }> {
+  const rows = await engine.executeRaw<{ source: string; n: number | string }>(
+    `SELECT source, COUNT(*)::int AS n FROM facts
+      WHERE source_id = 'default'
+        AND source_markdown_slug = $1
+        AND source IN ($2, $3)
+        AND expired_at IS NULL
+      GROUP BY source`,
+    [slug, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE],
+  );
+  const bySource = new Map(rows.map(r => [r.source, Number(r.n)]));
+  return {
+    terminal: bySource.get(TERMINAL_AUDIT_SOURCE) ?? 0,
+    nonExtractable: bySource.get(NON_EXTRACTABLE_AUDIT_SOURCE) ?? 0,
+  };
+}
+
+async function readConversationReceipt(engine: BrainEngine, slug: string): Promise<Record<string, unknown> | null> {
+  const rows = await engine.executeRaw<{ input_truncated: unknown }>(
+    `SELECT pes.input_truncated
+       FROM page_extraction_state pes
+       JOIN pages p ON p.id = pes.page_id
+      WHERE p.source_id = 'default'
+        AND p.slug = $1
+        AND pes.pipeline = 'conversation_facts'`,
+    [slug],
+  );
+  const raw = rows[0]?.input_truncated;
+  if (raw == null) return null;
+  return (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+}
+
+/**
+ * Install a deterministic fake chat transport through the gateway seam.
+ * Every call must be a real extractor prompt (never slot-tagging or parser
+ * fallback); `decide` picks 'ok' (1 preference fact), 'empty' (valid
+ * {"facts":[]}), or 'malformed' (invalid JSON triggering extract.ts's built-in
+ * inline JSON retry).
+ */
+function installFakeExtractorTransport(
+  decide: (slug: string, windowNum: number, isInlineRetry: boolean) => 'ok' | 'empty' | 'malformed',
+): { calls: RecordedCall[]; reset: () => void; countFor: (slug: string) => number } {
+  const calls: RecordedCall[] = [];
+  __setChatTransportForTests(async (opts: ChatOpts): Promise<ChatResult> => {
+    const sys = String(opts.system ?? '');
+    expect(sys).not.toBe(SLOT_TAG_SYSTEM);
+    expect(sys).not.toContain('You parse messages out of a chat-log body');
+    const text = promptTextOf(opts);
+    const match = MARKER_RE.exec(text);
+    if (!match) throw new Error(`Unexpected extractor prompt without window marker: ${text.slice(0, 120)}`);
+    const slug = match[1]!;
+    const windowNum = Number(match[2]!);
+    const isInlineRetry = sys.includes('The previous attempt returned invalid JSON');
+    calls.push({ slug, windowNum, isInlineRetry });
+
+    const mode = decide(slug, windowNum, isInlineRetry);
+    if (mode === 'malformed') return makeChatResult('not valid json {{{');
+    if (mode === 'empty') return makeChatResult(JSON.stringify({ facts: [] }));
+    return makeChatResult(
+      JSON.stringify({
+        facts: [
+          {
+            fact: `Alice Example prefers schedule option ${windowNum} for ${slug}`,
+            kind: 'preference',
+            entity: null,
+            confidence: 0.9,
+            notability: 'high',
+          },
+        ],
+      }),
+    );
+  });
+  return {
+    calls,
+    reset: () => { calls.length = 0; },
+    countFor: (slug: string) => calls.filter(c => c.slug === slug).length,
+  };
+}
+
+export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEngine; databaseUrl?: () => string }): void {
+  beforeAll(async () => {
+    const engine = opts.getEngine();
+    const dims = (await resolveActiveEmbeddingColumnFromEngine(engine)).dimensions;
+    configureGateway({
+      chat_model: TEST_MODEL,
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_dimensions: dims,
+      env: {},
+    });
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({
+      embeddings: values.map(() => Array.from({ length: dims }, (_, i) => (i === 0 ? 1 : 0))),
+      usage: { tokens: values.length },
+    })) as never);
+  }, 60_000);
+
+  afterAll(() => {
+    __setChatTransportForTests(null);
+    __setEmbedTransportForTests(null);
+    resetGateway();
+  });
+
+  beforeEach(async () => {
+    const engine = opts.getEngine();
+    __setChatTransportForTests(null);
+    await engine.executeRaw(`DELETE FROM facts WHERE source_id = 'default' AND source_markdown_slug LIKE $1`, [`${TEST_SLUG_PREFIX}%`]);
+    await engine.executeRaw(
+      `DELETE FROM page_extraction_state
+        WHERE page_id IN (SELECT id FROM pages WHERE source_id = 'default' AND slug LIKE $1)`,
+      [`${TEST_SLUG_PREFIX}%`],
+    );
+    await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = 'extract-conversation-facts'`);
+    await engine.executeRaw(`DELETE FROM extract_rollup_7d`);
+    await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug LIKE $1`, [`${TEST_SLUG_PREFIX}%`]);
+    await engine.setConfig('facts.extraction_enabled', 'true');
+    await engine.setConfig('facts.extraction_model', TEST_MODEL);
+    await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
+    await engine.setConfig('facts.agent_noise_scrubber', 'off');
+  });
+
+  afterEach(() => {
+    __setChatTransportForTests(null);
+  });
+
+  test('unchanged sidecar pauses, an actual parser-input edit resets the budget', async () => {
+    const engine = opts.getEngine();
+    const root = mkdtempSync(join(tmpdir(), 'retry-sidecar-'));
+    const slug = `${TEST_SLUG_PREFIX}sidecar`;
+    try {
+      await engine.setConfig('sync.repo_path', root);
+      await engine.putPage(slug, { type: 'conversation', title: 'Example', compiled_truth: 'Summary', timeline: '',
+        frontmatter: { raw_transcript: 'transcript.txt' } });
+      const path = join(root, 'transcript.txt');
+      writeFileSync(path, buildWindowedTranscript(slug, 2));
+      const spy = installFakeExtractorTransport(() => 'malformed');
+      const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], noEmbed: true, sleepMs: 0 });
+      for (let i = 0; i < 3; i++) await run();
+      spy.reset();
+      expect((await run()).pages_skipped_retry_paused).toBe(1);
+      expect(spy.calls).toHaveLength(0);
+      writeFileSync(path, buildWindowedTranscript(slug, 3));
+      expect((await run()).pages_failed).toBe(1);
+      expect(spy.calls).toHaveLength(2);
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_pending', attempts: 1 });
+    } finally {
+      await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('all declines, item refusals and nonterminal stops pause separately without revealing response bodies', async () => {
+    const engine = opts.getEngine();
+    for (const reason of ['refusal', 'provider_error', 'non_terminal_stop']) {
+      const slug = `${TEST_SLUG_PREFIX}${reason}`;
+      await seedConversationPage(engine, slug, 'Example', 1);
+      let calls = 0;
+      const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, extractor: async () => {
+        calls++;
+        throw Object.assign(new Error('synthetic opaque response', { cause: { status: 413 } }), { extractionReason: reason });
+      } });
+      for (let i = 0; i < 3; i++) {
+        const result = await run();
+        expect(result.pages_failed).toBe(1);
+        if (reason === 'provider_error') expect(JSON.stringify(result.failed_pages)).not.toContain('synthetic opaque response');
+      }
+      const expected = reason === 'refusal' ? 'all_windows_declined' : reason === 'provider_error' ? 'provider_item_refusal' : reason;
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_paused', last_error_code: expected });
+      calls = 0;
+      expect((await run()).pages_skipped_retry_paused).toBe(1);
+      expect(calls).toBe(0);
+    }
+  });
+
+  test('corrupt state blocks automated calls; only an explicit single-page repair replaces it', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}corrupt`;
+    await seedConversationPage(engine, slug, 'Example', 1);
+    await engine.executeRaw(`INSERT INTO page_extraction_state (page_id,pipeline,pipeline_version,input_truncated)
+      SELECT id,'conversation_facts',1,'{"kind":"extraction_retry_paused"}'::jsonb FROM pages WHERE slug=$1`, [slug]);
+    const spy = installFakeExtractorTransport(() => 'empty');
+    const run = (extra: Partial<ExtractConversationFactsCoreOpts>) => runCore(engine, { sourceId: 'default', slug, sleepMs: 0, noEmbed: true, ...extra });
+    await expect(run({})).rejects.toMatchObject({ envelope: { code: 'extraction_receipt_corrupt' } });
+    await expect(run({ force: true })).rejects.toMatchObject({ envelope: { code: 'extraction_receipt_corrupt' } });
+    expect(spy.calls).toHaveLength(0);
+    expect((await run({ retryPaused: true })).pages_processed).toBe(1);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+    expect(spy.calls).toHaveLength(1);
+  });
+
+  test('CLI and background repair only paused targets; twelve pauses do not starve the next limited run', async () => {
+    const engine = opts.getEngine();
+    const slugs = Array.from({ length: 12 }, (_, i) => `${TEST_SLUG_PREFIX}batch-${i}`);
+    for (const slug of slugs) await seedConversationPage(engine, slug, slug, 1);
+    const run = (limit?: number) => runCore(engine, { sourceId: 'default', types: ['conversation'], limit, noEmbed: true, sleepMs: 0 });
+    await engine.setConfig('cycle.conversation_facts_backfill.enabled', 'true');
+    let fail = true;
+    const spy = installFakeExtractorTransport(() => fail ? 'malformed' : 'empty');
+    for (let i = 0; i < 3; i++) expect((await run()).pages_failed).toBe(12);
+    expect(await computeConversationFactsBacklogCheck(engine)).toMatchObject({ status: 'ok', details: { backlog: 0, retry_paused: 12 } });
+    fail = false;
+    spy.reset();
+    const slug = slugs[0]!;
+    const argv = ['--source-id', 'default', '--slug', slug, '--sleep', '0', '--json'];
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const exit = spyOn(process, 'exit').mockImplementation(((code: number) => { throw new Error(`exit:${code}`); }) as never);
+    try {
+      expect(parseArgs(['--retry-paused', '--force']).error).toContain('either');
+      expect(exitCodeForCode('extraction_retry_paused')).toBe(3);
+      await expect(runExtractConversationFacts(engine, argv)).rejects.toMatchObject({ code: 'extraction_retry_paused',
+        fix: { ask_user: true, consent: ['paid'], preview_argv: ['gbrain', 'extract-conversation-facts', '--source-id', 'default', '--slug', slug, '--retry-paused', '--dry-run', '--json'] } });
+      await runExtractConversationFacts(engine, [...argv, '--retry-paused', '--dry-run']);
+      const preview = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      expect(preview.next.paused[0]).toMatchObject({ action: 'would_bypass_retry_pause', fix: { consent: [] } });
+      expect(spy.calls).toHaveLength(0);
+    } finally {
+      exit.mockRestore();
+      log.mockRestore();
+    }
+    const healthy = `${TEST_SLUG_PREFIX}z-healthy`;
+    await seedConversationPage(engine, healthy, 'Healthy page', 1);
+    const handler = makeExtractConversationFactsHandler(engine);
+    await handler({ id: 1, name: 'extract-conversation-facts', data: { sourceId: 'default', slugs: [slug, healthy], retryPaused: true, sleepMs: 0 },
+      attempts_made: 0, idempotency_key: null, signal: new AbortController().signal, deadlineAtMs: null, shutdownSignal: new AbortController().signal,
+      updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] });
+    expect(spy.countFor(slug)).toBe(1);
+    expect(spy.countFor(healthy)).toBe(0);
+    expect((await run(1)).pages_processed).toBe(1);
+    expect(spy.countFor(healthy)).toBe(1);
+    expect(spy.calls).toHaveLength(2);
+  }, 60_000);
+
+  test('failed receipt reads block paid work; failed writes retain the original error without announcing a pause', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}storage`;
+    await seedConversationPage(engine, slug, 'Storage', 1);
+    const spy = installFakeExtractorTransport(() => 'malformed');
+    const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], noEmbed: true, sleepMs: 0 });
+    await run();
+    await run();
+    const prior = await readConversationReceipt(engine, slug);
+    const raw = engine.executeRaw.bind(engine);
+    let fault = 'read';
+    const sql = spyOn(engine, 'executeRaw').mockImplementation(async (query, params, options) => {
+      if (fault === 'read' && query.includes('input_truncated::text AS receipt')) throw new Error('read refused');
+      if (fault === 'write' && query.includes('INSERT INTO page_extraction_state')) throw new Error('write refused');
+      return raw(query, params, options);
+    });
+    try {
+      spy.reset();
+      await expect(run()).rejects.toMatchObject({ envelope: { code: 'extraction_receipt_unreadable' } });
+      expect(spy.calls).toHaveLength(0);
+      fault = 'write';
+      const failed = await run();
+      expect(failed.failed_pages[0]?.error).toContain('malformed_output');
+      expect(failed.pages_retry_paused ?? 0).toBe(0);
+      expect(await readConversationReceipt(engine, slug)).toEqual(prior);
+    } finally {
+      sql.mockRestore();
+    }
+    expect((await run()).pages_retry_paused).toBe(1);
+  });
+
+  test('an edited input or a lost lease cannot write the third failure', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}fenced`;
+    await seedConversationPage(engine, slug, 'Lease', 1);
+    const lease = new AbortController();
+    const real = locks.withRefreshingLock;
+    const lock = spyOn(locks, 'withRefreshingLock').mockImplementation((db, id, work, options) =>
+      real(db, id, (signal, handle) => work(AbortSignal.any([signal, lease.signal]), handle), options));
+    try {
+      let action: 'none' | 'lease' | 'edit' = 'none';
+      const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], noEmbed: true, sleepMs: 0,
+        extractor: async () => {
+          if (action === 'lease') lease.abort(new locks.LockStolenError(slug));
+          if (action === 'edit') await seedConversationPage(engine, slug, 'New version', 2);
+          throw Object.assign(new Error('bad answer'), { extractionReason: 'malformed_output' });
+        } });
+      await run();
+      await run();
+      const pending = await readConversationReceipt(engine, slug);
+      expect(pending).toMatchObject({ attempts: 2 });
+      action = 'lease';
+      await run();
+      expect(await readConversationReceipt(engine, slug)).toEqual(pending);
+      lock.mockRestore();
+      action = 'edit';
+      await run();
+      expect(await readConversationReceipt(engine, slug)).toEqual(pending);
+      action = 'none';
+      await run();
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ attempts: 1 });
+    } finally { lock.mockRestore(); }
+  });
+
+  test('a tail receipt survives an unsuccessful repair and replaces the pause on commit', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}tail`;
+    await seedConversationPage(engine, slug, 'Tail', 1);
+    const real = body.readConversationInput;
+    const read = spyOn(body, 'readConversationInput').mockImplementation(async (...args) => ({
+      ...await real(...args), window: { totalBytes: 32 * 1024 * 1024, fallbackDate: null },
+    }));
+    try {
+      let failure = 'malformed_output';
+      let calls = 0;
+      const run = (retryPaused = false) => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, retryPaused,
+        extractor: async () => {
+          calls++;
+          if (failure) throw Object.assign(new Error('synthetic'), { extractionReason: failure });
+          return [];
+        } });
+      await run();
+      await run();
+      await run();
+      const held = await readConversationReceipt(engine, slug);
+      expect(held).toMatchObject({ kind: 'extraction_retry_paused', preserved_tail_receipt: { kind: 'tail_window' } });
+      failure = 'provider_error';
+      await run(true);
+      expect(await readConversationReceipt(engine, slug)).toEqual(held);
+      expect((await run()).pages_skipped_retry_paused).toBe(1);
+      expect(calls).toBe(4);
+      failure = '';
+      await run(true);
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'tail_window' });
+    } finally { read.mockRestore(); }
+  });
+
+  for (const explicit of [false, true]) test(`one remaining admission pays for one healthy page beside ten pauses (explicit: ${explicit})`, async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const slugs = Array.from({ length: 11 }, (_, i) => `${TEST_SLUG_PREFIX}room-${i}`);
+      for (const slug of slugs) await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+        content: `---\ntitle: Example\ntype: conversation\n---\n\n${buildWindowedTranscript(slug, 1)}\n` } });
+      await disposePersistenceConsumer(engine);
+      let calls = 0;
+      const run = (targets?: string[]) => runCore(engine, { sourceId: 'default', slugs: targets, sleepMs: 0, noEmbed: true,
+        overrideDisabled: true, extractor: async () => {
+          if (++calls <= 30) throw Object.assign(new Error('bad answer'), { extractionReason: 'malformed_output' });
+          return [];
+        } });
+      for (let i = 0; i < 3; i++) expect((await run(slugs.slice(0, 10))).pages_failed).toBe(10);
+      const [usage] = await engine.executeRaw<{ used: number }>("SELECT COALESCE(max(lifetime_ids),0)::int AS used FROM persistence_counters WHERE key LIKE 'principal:local_cli:%'");
+      const limit = Math.ceil((usage!.used + 1) / 0.8);
+      expect(Math.floor(limit * 0.8) - usage!.used).toBe(1);
+      await engine.setConfig('persistence.limits.principal_lifetime_ids', String(limit));
+      expect(await run(explicit ? slugs : undefined)).toMatchObject({ pages_processed: 1, pages_skipped_retry_paused: 10 });
+      expect(calls).toBe(31);
+    }, { databaseUrl: opts.databaseUrl?.() });
+  }, 120_000);
+
+  for (const scenario of ['unstamped', 'stamped', 'failed', 'skipped', 'delayed']) test(`pending managed retry at zero headroom: ${scenario}`, async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const slug = `${TEST_SLUG_PREFIX}pending`;
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+        content: `---\ntitle: Example\ntype: conversation\n---\n\n${buildWindowedTranscript(slug, 1)}\n` } });
+      await disposePersistenceConsumer(engine);
+      let calls = 0;
+      const run = (retryPaused = false) => runCore(engine, { sourceId: 'default', slugs: [slug], retryPaused,
+        sleepMs: 0, noEmbed: true, overrideDisabled: true, extractor: async () => {
+          if (++calls <= 3) throw Object.assign(new Error('invalid output'), { extractionReason: 'malformed_output' });
+          return [];
+        } });
+      await run();
+      await run();
+      expect((await run()).pages_retry_paused).toBe(1);
+      await engine.setConfig('persistence.limits.principal_outstanding', '2');
+      const restore = __setMaintenanceWriteWaitForTests(300);
+      let release!: () => void;
+      const stalled = new Promise<void>(resolve => { release = resolve; });
+      installFaultHook(async point => {
+        if (point !== 'consumer:prepared') return;
+        await stalled;
+        if (scenario === 'failed') throw Object.assign(new Error('test failed request'), { code: 'revision_conflict' });
+      });
+      try {
+        expect((await run(true)).pages_pending).toBe(1);
+        const held = await readConversationReceipt(engine, slug);
+        expect(held?.pending_request_id).toBeString();
+        if (scenario === 'unstamped') await engine.executeRaw(`UPDATE page_extraction_state SET input_truncated = input_truncated - 'pending_request_id' WHERE pipeline='conversation_facts'`);
+        expect((await run()).pages_pending).toBe(1);
+        if (scenario === 'skipped') await engine.executeRaw('UPDATE pages SET knowledge_revision=gen_random_uuid() WHERE slug=$1', [slug]);
+        __setMaintenanceWriteWaitForTests(20_000);
+        const change = async () => {
+          await new Promise(resolve => setTimeout(resolve, 300));
+          if (scenario === 'delayed') await engine.executeRaw(`UPDATE page_extraction_state SET input_truncated =
+            (input_truncated - 'pending_request_id') || '{"revision":99}'::jsonb WHERE pipeline='conversation_facts'`);
+          release();
+        };
+        const [result] = await Promise.all([run(), change()]);
+        if (scenario === 'failed' || scenario === 'skipped') {
+          expect(result.pages_failed).toBe(1);
+          const retry = await readConversationReceipt(engine, slug);
+          expect(retry).toMatchObject({ kind: 'extraction_retry_paused' });
+          expect(retry?.pending_request_id).toBeUndefined();
+          expect((await run()).pages_skipped_retry_paused).toBe(1);
+        } else if (scenario === 'delayed') {
+          expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_paused', revision: 99 });
+        } else {
+          expect(result.pages_processed).toBe(1);
+          expect(await readConversationReceipt(engine, slug)).toBeNull();
+        }
+        expect(calls).toBe(4);
+      } finally {
+        release();
+        restore();
+        installFaultHook(undefined);
+      }
+    }, { databaseUrl: opts.databaseUrl?.() });
+  }, 90_000);
+
+  test('doctor explains a pause without treating it as completion; changed settings put it back in the backlog', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}doctor`;
+    await seedConversationPage(engine, slug, 'Doctor', 3);
+    const spy = installFakeExtractorTransport((_, n) => n === 2 ? 'malformed' : 'ok');
+    const run = () => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true });
+    const doctor = async () => {
+      const checks = await extractionInputTruncatedEntry.run({ engine } as DoctorContext);
+      if (!Array.isArray(checks)) throw new Error('doctor stopped early');
+      return checks.find(c => c.name === 'extraction_input_truncated')!;
+    };
+    await engine.setConfig('cycle.conversation_facts_backfill.enabled', 'true');
+    await engine.setConfig('facts.extraction_max_tokens', '4000');
+    try {
+      await run();
+      expect((await doctor()).status).toBe('ok');
+      await run();
+      await run();
+      spy.reset();
+      const sample = `default:${slug} malformed_output 3/3 window 2`;
+      expect((await doctor())).toMatchObject({ status: 'warn', details: { groups: [
+        { kind: 'extraction_retry_paused', samples: [sample], fix: { consent: [] } },
+      ] } });
+      expect(await listExtractionInputReceipts(engine.executeRaw.bind(engine))).toMatchObject([{ samples: [sample] }]);
+      expect((await computeConversationFactsBacklogCheck(engine)).details).toMatchObject({ backlog: 0, retry_paused: 1, completed: 0 });
+      expect(await runIngestFacts(engine, { sourceId: 'default', slugs: [slug] })).toMatchObject({ pagesSkippedRetryPaused: 1 });
+      const phase = await runPhaseConversationFactsBackfill(engine, { once: true });
+      expect(phase.details).toMatchObject({ pages_skipped_retry_paused: 1 });
+      await engine.setConfig('facts.extraction_max_tokens', '8000');
+      expect((await doctor()).status).toBe('ok');
+      expect((await computeConversationFactsBacklogCheck(engine)).details).toMatchObject({ backlog: 1, completed: 0 });
+      expect(spy.calls).toHaveLength(0);
+    } finally {
+      await engine.setConfig('facts.extraction_max_tokens', '4000');
+    }
+  });
+
+  test('a preview does not spend, and only an effective settings change reopens a pause', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}settings`;
+    await seedConversationPage(engine, slug, 'Changing settings', 3);
+    const spy = installFakeExtractorTransport((_, n) => n === 2 ? 'malformed' : 'ok');
+    const run = (extra: Partial<ExtractConversationFactsCoreOpts> = {}) => runCore(engine, {
+      sourceId: 'default', slug, sleepMs: 0, noEmbed: true, ...extra,
+    });
+    await engine.setConfig('facts.extraction_max_tokens', '4000');
+    try {
+      for (let i = 0; i < 3; i++) await run({ slug: undefined, slugs: [slug] });
+      const held = await readConversationReceipt(engine, slug);
+      spy.reset();
+      expect((await run({ dryRun: true })).retry_paused_pages?.[0]?.action).toBe('would_skip_retry_paused');
+      expect((await run({ dryRun: true, retryPaused: true })).retry_paused_pages?.[0]?.action).toBe('would_bypass_retry_pause');
+      await engine.setConfig('facts.extraction_max_tokens', '04000');
+      expect((await run()).pages_skipped_retry_paused).toBe(1);
+      expect(spy.calls).toHaveLength(0);
+      expect(await readConversationReceipt(engine, slug)).toEqual(held);
+      await engine.setConfig('facts.extraction_max_tokens', '8000');
+      await run({ slug: undefined, slugs: [slug] });
+      expect(spy.calls).toHaveLength(3);
+      expect(await readConversationReceipt(engine, slug)).toMatchObject({ kind: 'extraction_retry_pending', attempts: 1 });
+    } finally {
+      await engine.setConfig('facts.extraction_max_tokens', '4000');
+    }
+  });
+
+  test('a transient provider failure never counts, including on an explicit retry of a paused page', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}upstream`;
+    await seedConversationPage(engine, slug, 'Transient provider', 3);
+    let failure = 'provider_error';
+    let calls = 0;
+    const run = (extra: Partial<ExtractConversationFactsCoreOpts> = {}) => runCore(engine, {
+      sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true,
+      extractor: async () => {
+        calls++;
+        if (failure) throw Object.assign(new Error('upstream 503'), { extractionReason: failure });
+        return [];
+      }, ...extra,
+    });
+    for (let i = 0; i < 4; i++) expect((await run()).pages_failed).toBe(1);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+    failure = 'truncated_output';
+    await run();
+    const pending = await readConversationReceipt(engine, slug);
+    failure = '';
+    await run({ sinceIso: '2025-01-01T00:00:00Z', force: true });
+    expect(await readConversationReceipt(engine, slug)).toEqual(pending);
+    expect(await auditCounts(engine, slug)).toEqual({ terminal: 0, nonExtractable: 0 });
+    failure = 'truncated_output';
+    await run();
+    expect((await run()).pages_retry_paused).toBe(1);
+    const paused = await readConversationReceipt(engine, slug);
+    failure = 'provider_error';
+    calls = 0;
+    expect((await run({ retryPaused: true })).pages_failed).toBe(1);
+    expect((await run()).pages_skipped_retry_paused).toBe(1);
+    expect(calls).toBe(1);
+    expect(await readConversationReceipt(engine, slug)).toEqual(paused);
+  });
+
+  test('3w/W2 malformed bounds calls to [3,3,3,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
+    const engine = opts.getEngine();
+    const poisoned = `${TEST_SLUG_PREFIX}3w-w2`;
+    const healthyDone = `${TEST_SLUG_PREFIX}3w-healthy-done`;
+    const healthyUnpaused = `${TEST_SLUG_PREFIX}3w-healthy-unpaused`;
+    const priorText = 'Alice Example previously preferred Friday morning reviews (prior 3w fact)';
+
+    await seedConversationPage(engine, healthyDone, 'Healthy Sibling Done 3w', 1);
+    const seedTransport = installFakeExtractorTransport(() => 'ok');
+    const seededDone = await runCore(engine, { sourceId: 'default', slugs: [healthyDone], sleepMs: 0, noEmbed: true });
+    expect(seededDone.pages_processed).toBe(1);
+    expect(seedTransport.countFor(healthyDone)).toBe(1);
+    const doneFactsBefore = await activeExtractorFacts(engine, healthyDone);
+    expect(doneFactsBefore).toHaveLength(1);
+
+    await seedConversationPage(engine, poisoned, 'Poisoned 3w W2', 3);
+    const priorId = await seedPriorActiveFact(engine, poisoned, priorText);
+
+    let failW2 = true;
+    const spy = installFakeExtractorTransport((slug, windowNum) =>
+      slug === poisoned && windowNum === 2 && failW2 ? 'malformed' : 'ok',
+    );
+
+    const poisonedCallsPerRun: number[] = [];
+    const doneSiblingCallsPerRun: number[] = [];
+    const runResults: ExtractConversationFactsResult[] = [];
+
+    for (let run = 0; run < 5; run++) {
+      spy.reset();
+      const res = await runCore(engine, {
+        sourceId: 'default',
+        types: ['conversation'],
+        sleepMs: 0,
+        noEmbed: true,
+      });
+      poisonedCallsPerRun.push(spy.countFor(poisoned));
+      doneSiblingCallsPerRun.push(spy.countFor(healthyDone));
+      runResults.push(res);
+    }
+
+    expect(poisonedCallsPerRun).toEqual([3, 3, 3, 0, 0]);
+    expect(doneSiblingCallsPerRun).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults.map(r => r.pages_failed)).toEqual([1, 1, 1, 0, 0]);
+    expect(runResults.map(r => r.pages_processed)).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults.map(r => r.facts_inserted)).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults[2]?.pages_retry_paused).toBe(1);
+    expect(runResults[3]?.pages_skipped_retry_paused).toBe(1);
+    expect(runResults[4]?.pages_skipped_retry_paused).toBe(1);
+    expect(runResults[3]?.pages_skipped).toBe(0);
+    expect(runResults[4]?.pages_skipped).toBe(0);
+    expect(runResults[3]?.retry_paused_pages?.find(p => p.slug === poisoned)).toMatchObject({
+      source_id: 'default',
+      slug: poisoned,
+      attempts: 3,
+      limit: 3,
+      last_error_code: 'malformed_output',
+    });
+
+    expect(await auditCounts(engine, poisoned)).toEqual({ terminal: 0, nonExtractable: 0 });
+    expect(await activeExtractorFacts(engine, poisoned)).toEqual([{ id: priorId, fact: priorText }]);
+    expect(await readConversationReceipt(engine, poisoned)).toMatchObject({
+      kind: 'extraction_retry_paused',
+      pipeline: 'conversation_facts',
+      attempts: 3,
+      limit: 3,
+      last_error_code: 'malformed_output',
+    });
+
+    // Targeted recovery with retryPaused: true heals only the paused page and bills 0 calls on completed & unpaused siblings.
+    await seedConversationPage(engine, healthyUnpaused, 'Healthy Sibling Unpaused 3w', 1);
+    failW2 = false;
+    spy.reset();
+    const recovered = await runCore(engine, {
+      sourceId: 'default',
+      types: ['conversation'],
+      retryPaused: true,
+      sleepMs: 0,
+      noEmbed: true,
+    });
+
+    expect({
+      poisonedCalls: spy.countFor(poisoned),
+      completedSiblingCalls: spy.countFor(healthyDone),
+      unpausedSiblingCalls: spy.countFor(healthyUnpaused),
+      processed: recovered.pages_processed,
+      failed: recovered.pages_failed,
+    }).toEqual({
+      poisonedCalls: 3,
+      completedSiblingCalls: 0,
+      unpausedSiblingCalls: 0,
+      processed: 1,
+      failed: 0,
+    });
+    expect(await auditCounts(engine, poisoned)).toEqual({ terminal: 1, nonExtractable: 0 });
+    const recoveredFacts = await activeExtractorFacts(engine, poisoned);
+    expect(recoveredFacts).toHaveLength(3);
+    expect(recoveredFacts.some(f => f.id === priorId)).toBe(false);
+    expect(await readConversationReceipt(engine, poisoned)).toBeNull();
+    expect(await activeExtractorFacts(engine, healthyDone)).toEqual(doneFactsBefore);
+    expect(await activeExtractorFacts(engine, healthyUnpaused)).toEqual([]);
+    expect(await auditCounts(engine, healthyUnpaused)).toEqual({ terminal: 0, nonExtractable: 0 });
+  });
+
+  test('10w/W10 malformed bounds calls to [11,11,11,0,0], preserves prior facts with 0 terminal/partial rows, then retryPaused recovers without rebilling healthy siblings', async () => {
+    const engine = opts.getEngine();
+    const poisoned = `${TEST_SLUG_PREFIX}10w-w10`;
+    const healthyDone = `${TEST_SLUG_PREFIX}10w-healthy-done`;
+    const healthyUnpaused = `${TEST_SLUG_PREFIX}10w-healthy-unpaused`;
+    const priorText = 'Bob Demo previously preferred Tuesday afternoon standups (prior 10w fact)';
+
+    await seedConversationPage(engine, healthyDone, 'Healthy Sibling Done 10w', 1);
+    installFakeExtractorTransport(() => 'ok');
+    const seededDone = await runCore(engine, { sourceId: 'default', slugs: [healthyDone], sleepMs: 0, noEmbed: true });
+    expect(seededDone.pages_processed).toBe(1);
+    const doneFactsBefore = await activeExtractorFacts(engine, healthyDone);
+    expect(doneFactsBefore).toHaveLength(1);
+
+    await seedConversationPage(engine, poisoned, 'Poisoned 10w W10', 10);
+    const priorId = await seedPriorActiveFact(engine, poisoned, priorText);
+
+    let failW10 = true;
+    const spy = installFakeExtractorTransport((slug, windowNum) =>
+      slug === poisoned && windowNum === 10 && failW10 ? 'malformed' : 'ok',
+    );
+
+    const poisonedCallsPerRun: number[] = [];
+    const doneSiblingCallsPerRun: number[] = [];
+    const runResults: ExtractConversationFactsResult[] = [];
+
+    for (let run = 0; run < 5; run++) {
+      spy.reset();
+      const res = await runCore(engine, {
+        sourceId: 'default',
+        slugs: [poisoned, healthyDone],
+        sleepMs: 0,
+        noEmbed: true,
+      });
+      poisonedCallsPerRun.push(spy.countFor(poisoned));
+      doneSiblingCallsPerRun.push(spy.countFor(healthyDone));
+      runResults.push(res);
+    }
+
+    expect(poisonedCallsPerRun).toEqual([11, 11, 11, 0, 0]);
+    expect(doneSiblingCallsPerRun).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults.map(r => r.pages_failed)).toEqual([1, 1, 1, 0, 0]);
+    expect(runResults.map(r => r.pages_processed)).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults.map(r => r.facts_inserted)).toEqual([0, 0, 0, 0, 0]);
+    expect(runResults[2]?.pages_retry_paused).toBe(1);
+    expect(runResults[3]?.pages_skipped_retry_paused).toBe(1);
+    expect(runResults[4]?.pages_skipped_retry_paused).toBe(1);
+    expect(runResults[3]?.pages_skipped).toBe(0);
+    expect(runResults[4]?.pages_skipped).toBe(0);
+
+    expect(await auditCounts(engine, poisoned)).toEqual({ terminal: 0, nonExtractable: 0 });
+    expect(await activeExtractorFacts(engine, poisoned)).toEqual([{ id: priorId, fact: priorText }]);
+    expect(await readConversationReceipt(engine, poisoned)).toMatchObject({
+      kind: 'extraction_retry_paused',
+      pipeline: 'conversation_facts',
+      attempts: 3,
+      limit: 3,
+      last_error_code: 'malformed_output',
+    });
+
+    await seedConversationPage(engine, healthyUnpaused, 'Healthy Sibling Unpaused 10w', 1);
+    failW10 = false;
+    spy.reset();
+    const recovered = await runCore(engine, {
+      sourceId: 'default',
+      slugs: [poisoned, healthyDone, healthyUnpaused],
+      retryPaused: true,
+      sleepMs: 0,
+      noEmbed: true,
+    });
+
+    expect({
+      poisonedCalls: spy.countFor(poisoned),
+      completedSiblingCalls: spy.countFor(healthyDone),
+      unpausedSiblingCalls: spy.countFor(healthyUnpaused),
+      processed: recovered.pages_processed,
+      failed: recovered.pages_failed,
+    }).toEqual({
+      poisonedCalls: 10,
+      completedSiblingCalls: 0,
+      unpausedSiblingCalls: 0,
+      processed: 1,
+      failed: 0,
+    });
+    expect(await auditCounts(engine, poisoned)).toEqual({ terminal: 1, nonExtractable: 0 });
+    const recoveredFacts = await activeExtractorFacts(engine, poisoned);
+    expect(recoveredFacts).toHaveLength(10);
+    expect(recoveredFacts.some(f => f.id === priorId)).toBe(false);
+    expect(await readConversationReceipt(engine, poisoned)).toBeNull();
+    expect(await activeExtractorFacts(engine, healthyDone)).toEqual(doneFactsBefore);
+    expect(await activeExtractorFacts(engine, healthyUnpaused)).toEqual([]);
+    expect(await auditCounts(engine, healthyUnpaused)).toEqual({ terminal: 0, nonExtractable: 0 });
+  });
+
+  test('control: transient W2 failure across 2 runs still recovers automatically on run 3 without force or retryPaused', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}transient-recovery`;
+    await seedConversationPage(engine, slug, 'Transient Recovery Control', 3);
+
+    let failW2 = true;
+    const spy = installFakeExtractorTransport((s, windowNum) =>
+      s === slug && windowNum === 2 && failW2 ? 'malformed' : 'ok',
+    );
+
+    const callsPerRun: number[] = [];
+    const results: ExtractConversationFactsResult[] = [];
+    for (let run = 1; run <= 4; run++) {
+      if (run === 3) failW2 = false;
+      spy.reset();
+      const res = await runCore(engine, {
+        sourceId: 'default',
+        slugs: [slug],
+        sleepMs: 0,
+        noEmbed: true,
+      });
+      callsPerRun.push(spy.countFor(slug));
+      results.push(res);
+    }
+
+    expect(callsPerRun).toEqual([3, 3, 3, 0]);
+    expect(results.map(r => r.pages_failed)).toEqual([1, 1, 0, 0]);
+    expect(results.map(r => r.pages_processed)).toEqual([0, 0, 1, 0]);
+    expect(results[1]?.pages_retry_paused ?? 0).toBe(0);
+    expect(results[2]?.pages_skipped_retry_paused ?? 0).toBe(0);
+    expect(results[3]?.pages_skipped_completed).toBe(1);
+    expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+    expect(await activeExtractorFacts(engine, slug)).toHaveLength(3);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+  });
+
+  test('control: valid empty {"facts":[]} extraction completes cleanly without retry state and skips on rerun', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}valid-empty`;
+    await seedConversationPage(engine, slug, 'Valid Empty Control', 3);
+
+    const spy = installFakeExtractorTransport(() => 'empty');
+    const first = await runCore(engine, {
+      sourceId: 'default',
+      slugs: [slug],
+      sleepMs: 0,
+      noEmbed: true,
+    });
+    const firstCalls = spy.countFor(slug);
+
+    spy.reset();
+    const second = await runCore(engine, {
+      sourceId: 'default',
+      slugs: [slug],
+      sleepMs: 0,
+      noEmbed: true,
+    });
+    const secondCalls = spy.countFor(slug);
+
+    expect({
+      firstCalls,
+      secondCalls,
+      firstProcessed: first.pages_processed,
+      firstFailed: first.pages_failed,
+      firstInserted: first.facts_inserted,
+      firstPaused: first.pages_retry_paused ?? 0,
+      secondSkippedCompleted: second.pages_skipped_completed,
+      secondSkippedPaused: second.pages_skipped_retry_paused ?? 0,
+    }).toEqual({
+      firstCalls: 3,
+      secondCalls: 0,
+      firstProcessed: 1,
+      firstFailed: 0,
+      firstInserted: 0,
+      firstPaused: 0,
+      secondSkippedCompleted: 1,
+      secondSkippedPaused: 0,
+    });
+    expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+    expect(await activeExtractorFacts(engine, slug)).toEqual([]);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+  });
+
+  test('control: rotating window failures (W1 -> W2 -> W3) do not pause on run 3 and auto-recover on run 4', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}rotating-windows`;
+    await seedConversationPage(engine, slug, 'Rotating Windows Control', 3);
+
+    let failingWindow: number | null = 1;
+    const spy = installFakeExtractorTransport((s, windowNum) =>
+      s === slug && failingWindow === windowNum ? 'malformed' : 'ok',
+    );
+
+    const callsPerRun: number[] = [];
+    const results: ExtractConversationFactsResult[] = [];
+    for (const bad of [1, 2, 3, null] as const) {
+      failingWindow = bad;
+      spy.reset();
+      const res = await runCore(engine, {
+        sourceId: 'default',
+        slugs: [slug],
+        sleepMs: 0,
+        noEmbed: true,
+      });
+      callsPerRun.push(spy.countFor(slug));
+      results.push(res);
+    }
+
+    expect(callsPerRun).toEqual([2, 3, 4, 3]);
+    expect(results.map(r => r.pages_failed)).toEqual([1, 1, 1, 0]);
+    expect(results.map(r => r.pages_processed)).toEqual([0, 0, 0, 1]);
+    expect(results[2]?.pages_retry_paused ?? 0).toBe(0);
+    expect(results[3]?.pages_skipped_retry_paused ?? 0).toBe(0);
+    expect(await auditCounts(engine, slug)).toEqual({ terminal: 1, nonExtractable: 0 });
+    expect(await activeExtractorFacts(engine, slug)).toHaveLength(3);
+    expect(await readConversationReceipt(engine, slug)).toBeNull();
+  });
+}

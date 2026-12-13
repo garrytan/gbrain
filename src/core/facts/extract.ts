@@ -269,6 +269,7 @@ export const ENTITY_HINTS_CAP = 5;
 export interface FactEmbeddingSignature { model: string; dimensions: number; }
 
 export interface ExtractInput {
+  resolvedSettings?: { maxTokens: number; appendix: string | null; junkFilter: boolean; missingConfidence: number; scrubber: NonNullable<ScrubberCache['value']> };
   turnText: string;
   /** Opaque session id (MCP _meta.session_id, CLI --session, or null). */
   sessionId?: string | null;
@@ -622,7 +623,7 @@ export class FactsExtractionError extends Error {
   }
 }
 
-type ScrubberCache = { value: Awaited<ReturnType<typeof resolveNoiseScrubberConfig>> | null };
+type ScrubberCache = { value: Pick<Awaited<ReturnType<typeof resolveNoiseScrubberConfig>>, 'mode' | 'modeReadError'> | null };
 
 async function scrubTurnBeforeCap(
   turnText: string,
@@ -631,7 +632,7 @@ async function scrubTurnBeforeCap(
 ): Promise<{ ok: true; text: string; skip: boolean } | { ok: false; error: Error }> {
   const cls = classifyNoiseTurn(turnText, { trustedAssistant: false });
   if (!cls.noise && cls.spans.length === 0) return { ok: true, text: turnText, skip: false };
-  cache.value = await resolveNoiseScrubberConfig(engine);
+  cache.value ??= await resolveNoiseScrubberConfig(engine);
   if (cache.value.modeReadError) {
     return { ok: false, error: new Error('Failed to read facts.agent_noise_scrubber from database config') };
   }
@@ -661,7 +662,7 @@ export async function extractFactsFromTurnWithOutcome(
   if (input.isDreamGenerated) return { ok: true, facts: [] };
   if (!input.turnText) return { ok: true, facts: [] };
 
-  const scrubberCache: ScrubberCache = { value: null };
+  const scrubberCache: ScrubberCache = { value: input.resolvedSettings?.scrubber ?? null };
   const preScrub = await scrubTurnBeforeCap(input.turnText, input.engine, scrubberCache);
   if (!preScrub.ok) return { ok: false, reason: 'provider_error', error: preScrub.error };
   if (preScrub.skip) return { ok: true, facts: [] };
@@ -682,7 +683,7 @@ export async function extractFactsFromTurnWithOutcome(
   // model, honor it — resolving again costs up to 3 engine.getConfig
   // round-trips per gated page write.
   const model = input.model ?? await getFactsExtractionModel(input.engine);
-  const maxTokens = await getFactsExtractionMaxTokens(input.engine);
+  const maxTokens = input.resolvedSettings?.maxTokens ?? await getFactsExtractionMaxTokens(input.engine);
 
   if (!isAvailable('chat', model)) {
     // No servable chat model → no extraction. Caller still inserts facts via
@@ -700,9 +701,9 @@ export async function extractFactsFromTurnWithOutcome(
   // a chat_unavailable early return must not pay config round-trips (#4298
   // resolved the model/gate ordering; these reads sit behind it).
   const [promptAppendix, junkFilterOn, missingConfidence, variant] = await Promise.all([
-    getFactsExtractionPromptAppendix(input.engine),
-    isJunkFilterEnabled(input.engine),
-    getMissingConfidence(input.engine),
+    input.resolvedSettings ? input.resolvedSettings.appendix : getFactsExtractionPromptAppendix(input.engine),
+    input.resolvedSettings?.junkFilter ?? isJunkFilterEnabled(input.engine),
+    input.resolvedSettings?.missingConfidence ?? getMissingConfidence(input.engine),
     input.variant ?? getExtractorVariant(input.engine),
   ]);
   const extractorSystem = promptAppendix

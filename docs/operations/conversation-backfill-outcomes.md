@@ -215,8 +215,8 @@ unmanaged brains alike. The declined spans are listed in `declined_windows`
 (page, start, end, reason; first 50) and counted in `windows_declined`, and
 the page is not counted in `pages_failed`. Re-run the page with `--force` to
 try a declined window again. A page where every window and half declined
-stays unfinished (`failed_pages`), so the next run tries it again. Any other
-window failure still fails the whole page.
+stays unfinished (`failed_pages`). Other window failures still fail the
+whole page. Repeated failures can pause that page as described below.
 
 The result also exposes separate durable-outcome and failure counters:
 
@@ -224,10 +224,35 @@ The result also exposes separate durable-outcome and failure counters:
 - `pages_skipped_non_extractable`
 - `pages_marked_non_extractable`
 - `pages_failed`
+- `pages_retry_paused` (new pauses)
+- `pages_skipped_retry_paused` (already paused)
+- `retry_paused_pages` (first 50, with the latest failure and window)
 
 The CLI aggregates these across sources. The autopilot backfill phase includes
 them in phase details. `gbrain doctor` reports `completed`,
 `scanned_not_extractable`, and `backlog` independently.
+
+### Retry-paused pages
+
+`extraction_retry_paused` means the same section failed on three full runs
+with the same input and extraction settings. The page is unfinished. Its
+previous facts are kept, and automatic runs make no more model calls for it.
+Changing the input or effective extraction settings allows a fresh attempt.
+Malformed or truncated answers, non-terminal stops, content or size refusals,
+and pages with every window declined count. Retries inside one model request
+sequence count as one run. Network errors, rate limits, exhausted budgets,
+previews and narrowed runs do not count. A valid empty answer still succeeds.
+The doctor check `extraction_input_truncated` lists paused pages separately
+from the actionable `conversation_facts_backlog`.
+To inspect a pause without paying for extraction:
+
+```sh
+gbrain extract-conversation-facts --source-id default --slug conversations/example --retry-paused --dry-run --json
+```
+
+After reviewing the cause and approving the cost, omit `--dry-run` to retry
+that page. `--retry-paused` skips pages that are not paused. `--force` can
+also redo completed work; it cannot be combined with `--retry-paused`.
 
 ### Preview without model calls
 

@@ -32,6 +32,7 @@ export interface CatalogueEntry {
 }
 
 export const ERROR_CATALOGUE = {
+  extraction_retry_paused: { code: 'extraction_retry_paused', docs: 'docs/operations/conversation-backfill-outcomes.md#retry-paused-pages' },
   // GBRA-218 per-member read access: member ids, credential bindings and local --as.
   access_member_invalid: { code: 'access_member_invalid', docs: 'docs/guides/write-refusals.md#access_member_invalid' },
   access_member_id_retired: { code: 'access_member_id_retired', docs: 'docs/guides/write-refusals.md#access_member_id_retired' },

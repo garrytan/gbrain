@@ -3160,6 +3160,7 @@
     "export_limit": 1,
     "extract_write_lost": 1,
     "extraction_failed": 1,
+    "extraction_retry_paused": 3,
     "extractor_identity_mismatch": 1,
     "fact_already_expired": 1,
     "fact_not_found": 1,

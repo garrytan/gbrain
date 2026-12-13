@@ -31,6 +31,8 @@ import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
 /** What one window's extraction needs from the run. */
 export interface ConversationWindowRun {
+  windowSettings?: Pick<ExtractInput, 'model' | 'variant' | 'resolvedSettings'>;
+  windowOwner?: Awaited<ReturnType<typeof conversationOwner>>;
   engine: BrainEngine;
   sourceId: string;
   factVisibility: FactVisibility;
@@ -79,7 +81,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean; noiseScrubbed?: boolean }> {
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
-  const owner = await conversationOwner(run.engine, run.sourceId, page);
+  const owner = run.windowOwner ?? await conversationOwner(run.engine, run.sourceId, page);
   const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(run.engine)).mode;
   const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
   const preserveGroupSender = chatType === 'group' || chatType === 'room';
@@ -96,7 +98,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   if (run.extractor) {
     extracted = await run.extractor(input);
   } else {
-    const extraction = await extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso) });
+    const extraction = await extractFactsFromTurnWithOutcome({ ...input, ...run.windowSettings, observationDate: segmentObservationDate(page, seg.startIso) });
     if (!extraction.ok) {
       if (extraction.error instanceof BudgetExhausted) throw extraction.error;
       const detail = extraction.error instanceof Error ? `: ${extraction.error.message}` : '';

@@ -58,6 +58,13 @@ Two halves of one loop:
 2. **RETRIEVE** — search the archive, pull threads, build timelines, and
    answer "when did I first discuss X".
 
+If extraction reports `extraction_retry_paused`, the page is unfinished,
+not empty. Three full runs failed on the same section. Keep prior facts and
+report the gap. On the host, preview with `gbrain extract-conversation-facts
+--source-id <id> --slug <slug> --retry-paused --dry-run --json`. Ask before
+removing `--dry-run` for a paid retry. Do not schedule probes or use
+`--force` across the archive.
+
 Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
