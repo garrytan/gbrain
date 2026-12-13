@@ -1,0 +1,38 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-raw/rust/crates/gbrain-store)
+warning: function `de_opt_value` is never used
+   --> crates/gbrain-store/src/jsonb/plain.rs:129:15
+    |
+129 | pub(crate) fn de_opt_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    |               ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `de_opt_map` is never used
+   --> crates/gbrain-store/src/jsonb/plain.rs:134:15
+    |
+134 | pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
+    |               ^^^^^^^^^^
+
+warning: `gbrain-store` (lib test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 2 tests
+test jsonb::plain::tests::rawvalue_key_is_plain_at_every_depth_and_keeps_its_byte_count ... ok
+test jsonb::plain::tests::page_frontmatter_keeps_plain_keys_and_exact_numeric_digits ... FAILED
+
+failures:
+
+---- jsonb::plain::tests::page_frontmatter_keeps_plain_keys_and_exact_numeric_digits stdout ----
+
+thread 'jsonb::plain::tests::page_frontmatter_keeps_plain_keys_and_exact_numeric_digits' (1592219) panicked at crates/gbrain-store/src/jsonb/plain.rs:164:47:
+called `Result::unwrap()` on an `Err` value: Error("unsupported nesting of RawValue", line: 1, column: 40)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    jsonb::plain::tests::page_frontmatter_keeps_plain_keys_and_exact_numeric_digits
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1798 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

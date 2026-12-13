@@ -1,0 +1,9 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-raw/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 1 test
+test jsonb::plain::tests::rawvalue_key_is_plain_at_every_depth_and_keeps_its_byte_count ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1798 filtered out; finished in 0.00s
+

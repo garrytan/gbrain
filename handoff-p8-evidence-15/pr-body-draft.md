@@ -35,6 +35,8 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 25. Rust reads the three repair-busy result sets from one snapshot; SQL runs up to three queries. Rust gives a stricter snapshot. Results agree without an intervening concurrent commit.
 26. Rust refuses unknown repair-busy option keys with engine_capability_missing and enables ignoreNonSyncQueued only for === true. Current callers use only excludeIds and a literal true.
 
+27. RawValue-key preservation is limited to page-body/segmented-body and manifest JSON paths. The shared PageRecord.frontmatter field also protects inline stored reads as a necessary dependency. Other JSON members still interpret the key as serde_json raw transport until the separate test-first sweep. Census: https://github.com/garrytan/gbrain/blob/vorflux/part8-evidence-15/handoff-p8-evidence-15/rawvalue-census.md
+
 ## Reviews this PR needs
 
 - The Rust store change that commits each manifest batch on its own outside a transaction changes transaction behavior. It needs a careful read by the merge owner: pending.
@@ -45,9 +47,9 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 ## Pending findings and byte-count hold
 
 - Repair-busy cursor ordering is accepted with the preservation pin in named limit 20. No runtime ordering change is needed.
-- The independent byte-count check used `gpt-6.3-astra`, effort `high`, with rounds 1 and 2 recorded. It found a pre-existing blocker: a nested `$serde_json::private::RawValue` key changes decoded JSON and byte counting. A scratch probe confirmed SQL returns 22003 while Rust returns 22P05 one byte beyond the accounted boundary. Branch `vorflux/part8-bytecount` stays at 61c3dabfd3, unmerged and unchanged, pending the merge owner's answer.
+- The independent byte-count check used `gpt-6.3-astra`, effort `high`, with rounds 1 and 2 recorded. It found a pre-existing blocker: a nested `$serde_json::private::RawValue` key changes decoded JSON and byte counting. A scratch probe confirmed SQL returns 22003 while Rust returns 22P05 one byte beyond the accounted boundary. Branch `vorflux/part8-bytecount` stays at 61c3dabfd3, unchanged and unmerged; a separately reviewed narrow fix is required on vorflux/part8-rawvalue before integration.
 - The byte-count helper conservatively counts one extra comma byte per nonempty batch on both implementations. Tests pin master's accounted boundary, not emitted JSON length. No assertion changed.
-- Other untested native input differences: non-finite numbers, undefined fields or array entries, lone surrogates, typed integer conversion, and nesting limits. No fix starts before the owner ruling.
+- Other untested native input differences: non-finite numbers, undefined fields or array entries, lone surrogates, typed integer conversion, and nesting limits. These remain coverage gaps for the after-batch-3 edge-input item, not proven bugs.
 
 ## Follow-up items (after this PR)
 

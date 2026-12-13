@@ -1,0 +1,54 @@
+$ bun rust/scripts/build.ts
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-raw/rust/crates/gbrain-store)
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-raw/rust/crates/gbrain-napi)
+warning: struct `Plain` is never constructed
+  --> crates/gbrain-store/src/jsonb/plain.rs:17:8
+   |
+17 | struct Plain(Value);
+   |        ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `de_value` is never used
+  --> crates/gbrain-store/src/jsonb/plain.rs:71:15
+   |
+71 | pub(crate) fn de_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+   |               ^^^^^^^^
+
+warning: function `de_map` is never used
+  --> crates/gbrain-store/src/jsonb/plain.rs:76:15
+   |
+76 | pub(crate) fn de_map<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+   |               ^^^^^^
+
+warning: function `de_page_frontmatter` is never used
+  --> crates/gbrain-store/src/jsonb/plain.rs:86:15
+   |
+86 | pub(crate) fn de_page_frontmatter<'de, D: Deserializer<'de>>(
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `ser_page_frontmatter` is never used
+   --> crates/gbrain-store/src/jsonb/plain.rs:115:15
+    |
+115 | pub(crate) fn ser_page_frontmatter<S: serde::Serializer>(
+    |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `de_opt_value` is never used
+   --> crates/gbrain-store/src/jsonb/plain.rs:129:15
+    |
+129 | pub(crate) fn de_opt_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    |               ^^^^^^^^^^^^
+
+warning: function `de_opt_map` is never used
+   --> crates/gbrain-store/src/jsonb/plain.rs:134:15
+    |
+134 | pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
+    |               ^^^^^^^^^^
+
+warning: `gbrain-store` (lib) generated 7 warnings
+    Finished `release` profile [optimized] target(s) in 4m 18s
+
+Built /var/tmp/p8/wt-raw/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+Point gbrain at it with:
+
+  export GBRAIN_RUST_ENGINE_ADDON=/var/tmp/p8/wt-raw/rust/target/addon/gbrain_engine.linux-x64-glibc.node

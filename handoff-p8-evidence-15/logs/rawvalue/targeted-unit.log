@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-js-number-cases.test.ts:
+(pass) js_number_cases.tsv holds the text String(n) and JSON.stringify give each number [1.31ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [663.14ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [456.74ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [36.06ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [34.23ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [20.69ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [21.92ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [23.59ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [280.26ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [3.84ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.19ms]
+
+ 12 pass
+ 0 fail
+ 5630 expect() calls
+Ran 12 tests across 2 files. [2.06s]

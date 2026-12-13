@@ -1,0 +1,139 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: segmented page bodies > a segmented page publishes generation 1 from staged texts and manifest rows [412.41ms]
+(pass) engine parity: segmented page bodies > a replace flips to generation 2, closes retired rows and refuses a stale generation [235.07ms]
+(pass) engine parity: segmented page bodies > sweepSegments deletes closed rows and unreferenced texts and expires stale stagings [219.90ms]
+(pass) engine parity: segmented page bodies > segment derivations upsert by (page, kind, occurrence), read in order and retire dead occurrences [164.98ms]
+(pass) engine parity: segmented page bodies, one call at a time > a segmented page publishes generation 1 from separate staging, manifest and flip calls [176.88ms]
+(pass) engine parity: segmented page bodies, one call at a time > a second generation closes retired occurrences and refuses a stale or spent staging [176.69ms]
+(pass) engine parity: segmented page bodies, one call at a time > a flip refuses a missing page, a skipped generation, an aborted staging and rows that do not tile the body [136.76ms]
+(pass) engine parity: segmented page bodies, one call at a time > a staging moves through its live states and refuses to revive once it ended [102.75ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment writes refuse what the tables refuse [137.21ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment derivations of a shell page upsert, read in order and retire without an outer transaction [122.99ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment chunks stage for the live or a later generation and refuse a stale, missing or unpublished target [187.42ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealing a segmented page shows its chunks at the current revision, again after a replace that keeps older chunks [210.48ms]
+(pass) engine parity: segmented page bodies, one call at a time > a sealed segmented page is found by its title and timeline lead [204.16ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealChunks refuses a segmented page and leaves its chunks as they were [172.14ms]
+(pass) engine parity: segmented page bodies, one call at a time > createVersion and getVersions preserve content_hash on segmented pages (both includeBody modes, setSegmentedVersionHash, shell) and inline control [219.40ms]
+(pass) engine parity: segmented page bodies, one call at a time > pageCollapseFacts reads a segmented page through its stored truth lead [146.52ms]
+(pass) engine parity: segmented page bodies, one call at a time > updateSlug of a segmented page versions it by reference with content_hash and then moves it, on PGLite and on the Rust store [185.92ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [84.14ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error [93.75ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [244.38ms]
+806 |   const EDGE_VIEW = { atTheEdgeOneStatement: NUL_JSON_REFUSAL, onePastTheEdgeTwoStatements: OVER_INT };
+807 | 
+808 |   // The accounting limit includes the helper's conservative final comma byte, as on SQL.
+809 |   parityTest('a RawValue-named object keeps the accounted edge and one-byte-over error precedence', { methods: ['stageManifestRows'] }, async (engine) => {
+810 |     const view = await edgeView(engine, { outline: [{ '$serde_json::private::RawValue': '0' }] });
+811 |     expect(view).toEqual(EDGE_VIEW);
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+    "onePastTheEdgeTwoStatements": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22P05",
++     "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-raw/test/engine-parity/segmented-body.test.ts:811:18)
+      at async checkRustArm (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object keeps the accounted edge and one-byte-over error precedence [179.86ms]
+823 |       await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+824 |       const outline = [{ '$serde_json::private::RawValue': '0' }];
+825 |       await engine.stageManifestRows([{ ...manifestRow({ pageId, occurrenceId: occurrenceId!, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: staging.id }), outline }]);
+826 |       const rows = await engine.readManifest(pageId, { stagingId: staging.id });
+827 |       expect(rows).toHaveLength(1);
+828 |       expect(rows[0]!.outline).toEqual(outline);
+                                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+-   {
+-     "$serde_json::private::RawValue": "0",
+-   },
++   0,
+  ]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-raw/test/engine-parity/segmented-body.test.ts:828:32)
+      at async checkRustArm (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object round trips unchanged in manifest JSON [118.18ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0 in an opaque field [141.90ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0 (-0) in an opaque field [151.75ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1 in an opaque field [149.41ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -1 in an opaque field [137.21ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 4294967295 in an opaque field [137.01ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 4294967296 in an opaque field [135.40ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -2147483648 in an opaque field [142.24ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -2147483649 in an opaque field [151.94ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in an opaque field [137.16ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740991 in an opaque field [144.76ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -9007199254740991 in an opaque field [162.29ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740992 in an opaque field [155.84ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0.1 in an opaque field [139.03ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5 in an opaque field [138.45ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -1.5 in an opaque field [136.07ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 123456.789 in an opaque field [140.33ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1000000000000000 in an opaque field [144.82ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000000000 in an opaque field [138.07ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 100000000000000000000 in an opaque field [148.04ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 123456789012345680000 in an opaque field [143.33ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in an opaque field [156.85ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5e+300 in an opaque field [143.82ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.7976931348623157e+308 in an opaque field [148.81ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0.000001 in an opaque field [150.61ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e-7 in an opaque field [158.87ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5e-7 in an opaque field [159.87ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 5e-324 in an opaque field [159.26ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in entryState [160.07ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in entryState [163.07ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in protectedRegions [145.17ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in protectedRegions [147.23ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in factsSlots [154.22ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in factsSlots [141.56ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in outline [144.66ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in outline [135.85ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with quote and backslash in an opaque field [135.94ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with solidus in an opaque field [141.90ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with short escapes in an opaque field [137.78ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with control characters in an opaque field [135.84ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with DEL in an opaque field [155.21ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with line and paragraph separators in an opaque field [153.78ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with two-byte and three-byte characters in an opaque field [150.97ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with four-byte character in an opaque field [157.80ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with noncharacters in an opaque field [157.10ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there [104.44ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [154.57ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [101.92ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 69 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 69 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 66 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+2 tests failed:
+(fail) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object keeps the accounted edge and one-byte-over error precedence [179.86ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object round trips unchanged in manifest JSON [118.18ms]
+
+ 67 pass
+ 2 fail
+ 1140 expect() calls
+Ran 69 tests across 1 file. [14.22s]
+=== TOTAL: 67 pass, 2 fail, rc=1 (1 shared + 0 serial processes)
