@@ -18,7 +18,6 @@ import { opTransport, paramUse } from './op-fix.ts';
 import {
   readPolicyOpts,
   readHolders,
-  sourceScopeOpts,
   thinkSourceScopeOpts,
   enforceClientSlugFence,
   validatePageSlug,
@@ -186,16 +185,18 @@ const takes_scorecard: Operation = {
     if (p.min_n !== undefined && !(Number.isSafeInteger(p.min_n) && (p.min_n as number) >= 1)) {
       throw opError('invalid_params', 'takes_scorecard: min_n must be a positive integer.', 'Pass min_n as a whole number, e.g. 10.');
     }
+    const policy = await readPolicyOpts(ctx);
+    const holders = policy.takesHoldersAllowList;
     const card = await ctx.engine.getScorecard(
       {
-        ...await readPolicyOpts(ctx),
+        ...policy,
         holder: p.holder as string | undefined,
         domainPrefix: p.domain_prefix as string | undefined,
         ...(typeof p.domain_prefix === 'string' ? alsoPrefixes('domainPrefixAlso', p.domain_prefix) : {}),
         since: p.since as string | undefined,
         until: p.until as string | undefined,
       },
-      readHolders(ctx),
+      holders,
     );
     // [OV8/EV5] Resolver-provenance visibility: remote resolutions are
     // server-stamped resolved_by='mcp:<client>' (takes_resolve below), and
@@ -206,10 +207,10 @@ const takes_scorecard: Operation = {
     const base = { ...card, mcp_resolved: await countMcpResolved(ctx) };
     if (!grouped) return base;
     const { readScorecardGroups } = await import('../forecast-journal.ts');
-    const scope = sourceScopeOpts(ctx);
     const query = {
-      ...(scope.sourceIds?.length ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
-      ...(p.holder ? { holder: p.holder as string } : {}), ...(p.domain_prefix ? { about: p.domain_prefix as string } : {}),
+      sourceIds: policy.sourceIds, sourceId: policy.sourceId, excludePrivate: policy.excludePrivate,
+      holders, holder: p.holder as string | undefined,
+      ...(p.domain_prefix ? { about: p.domain_prefix as string } : {}),
       ...(p.since ? { since: p.since as string } : {}), ...(p.until ? { until: p.until as string } : {}),
     };
     const { groups, totals } = await readScorecardGroups(ctx.engine, {
