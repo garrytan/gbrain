@@ -166,8 +166,14 @@ impl RedbKv {
     fn init(db: Database) -> Result<Self> {
         // The table exists from the first open, so a snapshot never has to create it. This
         // commit is not counted in the commit sequence.
-        let exists = db.begin_read().map_err(map)?.open_table(TABLE).is_ok();
-        if !exists {
+        let read = db.begin_read().map_err(map)?;
+        let exists = read.open_table(TABLE).is_ok();
+        if exists {
+            // A file with two commit sequences is refused before this open commits anything.
+            let snapshot = Snapshot { tx: read };
+            read_seq(&mut |key| snapshot.get(key))?;
+        } else {
+            drop(read);
             let tx = db.begin_write().map_err(map)?;
             tx.open_table(TABLE).map_err(map)?;
             tx.commit().map_err(map)?;
@@ -196,6 +202,13 @@ impl RedbReadOnlyKv {
             ));
         }
         let db = Database::builder().open_read_only(path).map_err(map)?;
+        let snapshot = Snapshot {
+            tx: db.begin_read().map_err(map)?,
+        };
+        if snapshot.tx.open_table(TABLE).is_ok() {
+            read_seq(&mut |key| snapshot.get(key))?;
+        }
+        drop(snapshot);
         Ok(Self { db })
     }
 
@@ -989,9 +1002,22 @@ type KeyLookup<'a> = dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
 
 /// Reads the commit sequence through `get`, from `SEQ_KEY` or, in a file not yet written by this
 /// build, from `LEGACY_SEQ_KEY`. Returns the sequence and whether it came from the legacy key.
+/// `store_corrupt` when both keys are present: no commit leaves both (the first commit on an older
+/// file moves the old key in the same transaction), and either number could be the wrong one.
 fn read_seq(get: &mut KeyLookup<'_>) -> Result<(u64, bool)> {
     if let Some(bytes) = get(SEQ_KEY)? {
-        return Ok((decode_seq(&bytes)?, false));
+        let current = decode_seq(&bytes)?;
+        if let Some(old) = get(LEGACY_SEQ_KEY)? {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                format!(
+                    "the record file holds two commit sequences: {current} under the current key and {} under the \
+                     pre-format-3 key; no commit leaves both, so the file is damaged and nothing was changed",
+                    decode_seq(&old)?
+                ),
+            ));
+        }
+        return Ok((current, false));
     }
     match get(LEGACY_SEQ_KEY)? {
         Some(bytes) => Ok((decode_seq(&bytes)?, true)),
