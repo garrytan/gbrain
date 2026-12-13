@@ -10,6 +10,15 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.846.0] - 2026-12-13
+
+**Asking to preview skill history cleanup no longer deletes old revisions.**
+
+### Fixed
+- `prune_skill_revisions` now refuses `dry_run: true` before removing revisions or expired leases. Use `get_skill_retention` to see how many revisions are eligible.
+
+<!-- behavior-change: skill_prune_refuse_preview -->
+
 ## [0.60.845.0] - 2026-12-13
 
 **Batch link-target metadata reads during automatic link preparation instead of issuing per-candidate page lookups.**
