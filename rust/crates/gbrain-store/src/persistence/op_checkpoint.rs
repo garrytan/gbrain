@@ -1401,6 +1401,75 @@ mod tests {
         }
     }
 
+    /// Native-only endpoint `purgeStaleCheckpoints` (the `HousekeepingRow` scan): a stale row whose
+    /// first completed key holds the reserved key is read and deleted, not kept as unreadable.
+    #[test]
+    fn part8_purge_deletes_stale_checkpoints_with_a_reserved_key() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        const DAY: i64 = 86_400_000_000;
+        let clock = Arc::new(Clock(std::sync::atomic::AtomicI64::new(
+            1_800_000_000_000_000,
+        )));
+        let s = crate::test_support::store_on(clock.clone());
+        let reserved = json!({"nested":[{"$serde_json::private::RawValue":"not JSON"}]});
+        s.write_op_checkpoint_doc(
+            "embed",
+            "reserved",
+            &json!({"$serde_json::private::RawValue":"not JSON"}),
+        )
+        .unwrap();
+        s.write_op_checkpoint_doc(
+            "sync-hold",
+            "gone",
+            &json!({"source_id":"default", "incarnation":"other", "data":reserved}),
+        )
+        .unwrap();
+        assert_eq!(s.purge_stale_checkpoints(7.0).unwrap(), 0);
+        clock.0.fetch_add(8 * DAY, Ordering::SeqCst);
+        assert_eq!(s.purge_stale_checkpoints(7.0).unwrap(), 2);
+        assert_eq!(
+            s.read_op_checkpoint_doc("embed", "reserved").unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            s.read_op_checkpoint_doc("sync-hold", "gone").unwrap(),
+            json!(null)
+        );
+    }
+
+    /// Native-only endpoint `recordAtomGenerationBump` (the `managed-atoms` scan): a checkpoint that
+    /// holds the reserved key is read; the stale one is deleted and the kept one reads back as written.
+    #[test]
+    fn part8_atom_generation_bump_reads_checkpoints_with_a_reserved_key() {
+        let s = store();
+        let doc = |hash: &str| {
+            json!({"sourceId":"default", "kind":"page", "pageId":"42", "contentHash":hash,
+                "data":{"$serde_json::private::RawValue":"not JSON"}})
+        };
+        s.write_op_checkpoint_doc("managed-atoms", "stale", &doc("old"))
+            .unwrap();
+        s.write_op_checkpoint_doc("managed-atoms", "kept", &doc("keep"))
+            .unwrap();
+        s.record_atom_generation_bump(&super::AtomGenerationBump {
+            source_id: "default".into(),
+            incarnation: "unused".into(),
+            page_id: 42,
+            keep_content_hash: Some("keep".into()),
+            keep_generation: Some(1),
+        })
+        .unwrap();
+        assert_eq!(
+            s.read_op_checkpoint_doc("managed-atoms", "stale").unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            s.read_op_checkpoint_doc("managed-atoms", "kept").unwrap(),
+            doc("keep")
+        );
+        assert_eq!(s.read_atom_generation(42, "keep").unwrap(), 1.0);
+    }
+
     #[test]
     fn a_checkpoint_document_reads_back_and_keeps_the_paths() {
         let s = store();
