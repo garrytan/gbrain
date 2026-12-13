@@ -36,7 +36,26 @@ const d = URL_ ? describe : describe.skip;
 const RUN = '00000000-0000-4000-8000-000000000a02';
 const RUN_FOREIGN = '00000000-0000-4000-8000-000000000a03';
 const CONFIG = { engine: 'postgres' } as unknown as GBrainConfig;
+const READY_AT = new Date('2026-12-01T00:00:00Z');
 const PLAN = { relations: [{ relation: 'part_parent', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] } as unknown as SeedPlan;
+
+/** Runs `gbrain engine swap` against `engine` with a ready shadow status; `error` is the rendered refusal, if any. */
+function swapRunner(engine: () => BrainEngine, home: () => string) {
+  return async (args: string[]) => {
+    let stdout = '';
+    let error = '';
+    await withEnv({ GBRAIN_HOME: home(), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => runEngineSwap(args, {
+      openEngine: async () => Object.assign(Object.create(engine()), { disconnect: async () => undefined }) as BrainEngine,
+      env: { HOME: home() }, home: home(), dataDir: home(), resolveBrain: () => 'host', cliBrain: null, now: READY_AT,
+      readShadowStatus: async () => readinessReadyFor(), readGapEvidence: noSeedGaps,
+      out: t => { stdout += t; }, err: () => undefined,
+      writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
+      run: { brainInUse: () => false, addonCheck: async () => null },
+      rustServes: new Set(['access_control']) as never,
+    } as Partial<EngineSwapCliDeps> as EngineSwapCliDeps));
+    return { stdout, error };
+  };
+}
 
 d('a swap run on a Postgres primary with a partitioned table', () => {
   let engine: BrainEngine;
@@ -110,7 +129,6 @@ d('a swap run on a Postgres primary with a partitioned table', () => {
  * same-schema leaves only. (4) Real Postgres (DATABASE_URL-gated); no stubs but the shadow status and the addon check.
  */
 d('a swap of a Postgres brain whose partitioned table has a leaf in another schema', () => {
-  const READY_AT = new Date('2026-12-01T00:00:00Z');
   let engine: BrainEngine;
   let close: () => Promise<void>;
   let home: string;
@@ -124,20 +142,7 @@ d('a swap of a Postgres brain whose partitioned table has a leaf in another sche
   }, 120_000);
   afterAll(async () => { rmSync(home, { recursive: true, force: true }); await close(); });
 
-  async function swap(args: string[]) {
-    let stdout = '';
-    let error = '';
-    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => runEngineSwap(args, {
-      openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
-      env: { HOME: home }, home, dataDir: home, resolveBrain: () => 'host', cliBrain: null, now: READY_AT,
-      readShadowStatus: async () => readinessReadyFor(), readGapEvidence: noSeedGaps,
-      out: t => { stdout += t; }, err: () => undefined,
-      writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
-      run: { brainInUse: () => false, addonCheck: async () => null },
-      rustServes: new Set(['access_control']) as never,
-    } as Partial<EngineSwapCliDeps> as EngineSwapCliDeps));
-    return { stdout, error };
-  }
+  const swap = swapRunner(() => engine, () => home);
   const plan = async () => JSON.parse((await swap(['--to', 'rust', '--plan', '--json'])).stdout);
 
   test('a partitioned table whose leaves are all in the current schema stays eligible', async () => {
@@ -159,7 +164,7 @@ d('a swap of a Postgres brain whose partitioned table has a leaf in another sche
     test('the plan lists the blocker, naming the leaf and no row data', async () => {
       const p = await plan();
       expect(p.blockers.map((b: { reason: string }) => b.reason)).toEqual(['unsupported_partition_layout']);
-      expect(p.blockers[0].detail).toBe('1 partition leaf(s) outside the current schema (names only): fl_other.fl_leaf_away');
+      expect(p.blockers[0].detail).toBe('1 partition leaf(s) that are foreign tables or in another schema (names only): fl_other.fl_leaf_away');
     }, 60_000);
 
     test('a run refuses before anything is fenced or recorded', async () => {
@@ -194,5 +199,82 @@ d('a swap of a Postgres brain whose partitioned table has a leaf in another sche
     expect((await plan()).blockers).toEqual([]);
     await installFenceTriggers(engine);
     expect((await graduationFenceStatus(engine)).unfenced).toEqual([]);
+  }, 60_000);
+});
+
+/**
+ * Authoring gate (docs/TESTING.md) for the foreign-table leaf: (1) protects a Postgres brain whose partitioned gbrain table has a
+ * FOREIGN TABLE as a partition leaf, in the current schema or another, at any level of sub-partitioning. The fence puts triggers
+ * on ordinary and partitioned tables only, yet the parent reads the foreign leaf, so a write to the remote table would bypass the
+ * fence. The plan lists `unsupported_partition_layout`, a run refuses before anything is fenced, the fence install fails closed
+ * and the fence status reports the leaf unfenced. (2) Fails when a foreign leaf is silently skipped, in any schema or under a
+ * sub-partitioned table, or when a table in the current schema without a foreign leaf is refused. (3) The tests above cover
+ * ordinary leaves only. (4) Real Postgres (DATABASE_URL-gated); the foreign data wrapper has no handler, so nothing leaves the
+ * database; no stubs but the shadow status and the addon check.
+ */
+d('a swap of a Postgres brain whose partitioned table has a foreign table leaf', () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let home: string;
+  const swap = swapRunner(() => engine, () => home);
+  const plan = async () => JSON.parse((await swap(['--to', 'rust', '--plan', '--json'])).stdout);
+  beforeAll(async () => {
+    ({ engine, close } = await isolatedPersistencePostgres(URL_!));
+    home = mkdtempSync(join(tmpdir(), 'gbrain-swap-foreign-table-'));
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain.pglite') }));
+    await engine.executeRaw(`CREATE SCHEMA fx_other`);
+    await engine.executeRaw(`CREATE FOREIGN DATA WRAPPER fx_wrapper`);
+    await engine.executeRaw(`CREATE SERVER fx_server FOREIGN DATA WRAPPER fx_wrapper`);
+  }, 120_000);
+  afterAll(async () => { rmSync(home, { recursive: true, force: true }); await close(); });
+
+  const PARENT = `CREATE TABLE fx_parent (id int NOT NULL, body text) PARTITION BY RANGE (id)`;
+  const cases: Array<{ name: string; ddl: string[]; leaves: string[] }> = [
+    { name: 'a foreign leaf in the current schema', leaves: ['public.fx_leaf'], ddl: [PARENT,
+      `CREATE FOREIGN TABLE fx_leaf PARTITION OF fx_parent FOR VALUES FROM (0) TO (10) SERVER fx_server`] },
+    { name: 'a foreign leaf in another schema', leaves: ['fx_other.fx_leaf'], ddl: [PARENT,
+      `CREATE FOREIGN TABLE fx_other.fx_leaf PARTITION OF fx_parent FOR VALUES FROM (0) TO (10) SERVER fx_server`] },
+    { name: 'a foreign leaf under a sub-partitioned table of the current schema', leaves: ['public.fx_leaf'], ddl: [PARENT,
+      `CREATE TABLE fx_mid PARTITION OF fx_parent FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id)`,
+      `CREATE FOREIGN TABLE fx_leaf PARTITION OF fx_mid FOR VALUES FROM (0) TO (10) SERVER fx_server`] },
+    { name: 'an ordinary leaf in another schema under a sub-partitioned table of the current schema', leaves: ['fx_other.fx_leaf'], ddl: [PARENT,
+      `CREATE TABLE fx_mid PARTITION OF fx_parent FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id)`,
+      `CREATE TABLE fx_other.fx_leaf PARTITION OF fx_mid FOR VALUES FROM (0) TO (10)`] },
+    { name: 'a foreign leaf under a sub-partitioned table in another schema', leaves: ['fx_other.fx_mid', 'public.fx_leaf'], ddl: [PARENT,
+      `CREATE TABLE fx_other.fx_mid PARTITION OF fx_parent FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id)`,
+      `CREATE FOREIGN TABLE fx_leaf PARTITION OF fx_other.fx_mid FOR VALUES FROM (0) TO (10) SERVER fx_server`] },
+  ];
+  for (const c of cases) {
+    test(`${c.name}: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced`, async () => {
+      for (const sql of c.ddl) await engine.executeRaw(sql);
+      try {
+        const p = await plan();
+        expect(p.blockers.map((b: { reason: string }) => b.reason)).toEqual(['unsupported_partition_layout']);
+        expect(p.blockers[0].detail).toBe(`${c.leaves.length} partition leaf(s) that are foreign tables or in another schema (names only): ${c.leaves.join(', ')}`);
+        const run = await swap(['--to', 'rust', '--yes', '--expect', p.plan_hash, '--json']);
+        expect(JSON.parse(run.error)).toMatchObject({ code: 'engine_swap_refused', reason: 'unsupported_partition_layout' });
+        expect(existsSync(join(home, '.gbrain', 'engine-swap'))).toBe(false);
+        const [row] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM persistence_graduation');
+        expect(row!.n).toBe(0);
+        const failure = await installFenceTriggers(engine).catch(e => e as Error);
+        expect(failure).toBeInstanceOf(Error);
+        for (const leaf of c.leaves) expect((failure as Error).message).toContain(leaf);
+        const status = await graduationFenceStatus(engine);
+        expect(status.fenced).toBe(0);
+        expect(status.unfenced).toEqual(expect.arrayContaining(c.leaves));
+      } finally { await engine.executeRaw(`DROP TABLE IF EXISTS fx_parent CASCADE`); }
+    }, 60_000);
+  }
+
+  test('detaching the foreign leaf lifts the blocker and the fence installs', async () => {
+    for (const sql of cases[0]!.ddl) await engine.executeRaw(sql);
+    try {
+      expect((await plan()).blockers).toHaveLength(1);
+      await engine.executeRaw(`ALTER TABLE fx_parent DETACH PARTITION fx_leaf`);
+      expect((await plan()).blockers).toEqual([]);
+      await installFenceTriggers(engine);
+      expect((await graduationFenceStatus(engine)).unfenced).toEqual([]);
+    } finally { await engine.executeRaw(`DROP TABLE IF EXISTS fx_parent CASCADE`); await engine.executeRaw(`DROP FOREIGN TABLE IF EXISTS fx_leaf`); }
   }, 60_000);
 });
