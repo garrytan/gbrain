@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
 import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeResolver, type ExtractPageLinksOptions,
   type PageLinksResult } from '../link-extraction.ts';
@@ -62,6 +63,8 @@ async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, sta
  * write from any process is seen exactly as the per-page slug read saw it.
  */
 export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promise<Map<string, string[]>> {
+  // No raw SQL (Rust): the served getAllSlugs set, the same set the fingerprint reads, rebuilt per call (no cache).
+  if (lacksRawSql(engine)) return buildBasenameIndex(await engine.getAllSlugs({ sourceId }));
   const bySource = sourceSlugIndexes.get(engine) ?? new Map<string, Promise<SourceSlugIndex | null>>();
   sourceSlugIndexes.set(engine, bySource);
   const next = (bySource.get(sourceId) ?? Promise.resolve(null)).then(state => refreshSourceSlugIndex(engine, sourceId, state));

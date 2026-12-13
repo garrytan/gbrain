@@ -59,6 +59,7 @@ export type LinkExtractionPack = Pick<SchemaPackManifest, 'link_types' | 'frontm
 
 export { stripCodeBlocks } from './markdown-code.ts';
 import { maskRanges } from './mask-ranges.ts';
+import { rethrowEngineRefusal } from './engine-capability-refusal.ts';
 export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidate } from './timeline-citations.ts';
 
 /**
@@ -1769,7 +1770,8 @@ export function makeResolver(
     if (basenameIndex !== null) return basenameIndex;
     const idx = new Map<string, string[]>();
     if (opts.basenameIndex) {
-      basenameIndex = await opts.basenameIndex().catch(() => idx);
+      // A capability refusal or a store failure is not an empty index (BASENAME-SWALLOW-1).
+      basenameIndex = await opts.basenameIndex().catch((error: unknown) => { rethrowEngineRefusal(error); return idx; });
       return basenameIndex;
     }
     if (typeof engine.getAllSlugs !== 'function') {
@@ -1786,9 +1788,11 @@ export function makeResolver(
       // Issue #972 (codex [P2] DRY): one shared index builder for all surfaces.
       basenameIndex = buildBasenameIndex(all);
       return basenameIndex;
-    } catch {
+    } catch (error) {
       // Index build failed — empty map → resolveBasenameMatches finds
-      // nothing, resolver continues as if the flag was off. Never throw.
+      // nothing, resolver continues as if the flag was off. A capability
+      // refusal or a store failure still throws.
+      rethrowEngineRefusal(error);
     }
     basenameIndex = idx;
     return idx;
