@@ -134,7 +134,7 @@ async function seedPriorActiveFact(engine: BrainEngine, slug: string, fact: stri
       kind: 'preference',
       entity_slug: null,
       source: PER_SEGMENT_SOURCE_PREFIX,
-      source_session: 'prior-conversation',
+      source_session: 's1',
       source_markdown_slug: slug,
       row_num: 1,
       confidence: 0.9,
