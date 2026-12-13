@@ -740,7 +740,6 @@ src/core/persistence/graduation-verify.ts	execute_raw	15
 src/core/persistence/group-publish.ts	execute_raw	11
 src/core/persistence/held-reads.ts	execute_raw	2
 src/core/persistence/hosted-repo.ts	execute_raw	4
-src/core/persistence/housekeeping-turn.ts	execute_raw	2
 src/core/persistence/identity.ts	execute_raw	4
 src/core/persistence/import-deferral.ts	execute_raw	1
 src/core/persistence/import-mutations.ts	execute_raw	3

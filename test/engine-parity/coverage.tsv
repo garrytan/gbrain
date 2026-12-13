@@ -1262,8 +1262,8 @@ readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	yes	4	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	yes	2	no	yes	yes	serves
-claimHousekeepingTurn	persistence_journal	yes	2	no	yes	yes	serves
-completeHousekeepingTurn	persistence_journal	yes	2	no	yes	yes	serves
+claimHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
+completeHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
@@ -1851,7 +1851,7 @@ listActiveAccessMembers	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
 hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
-readOpCheckpointKeys	write_misc	yes	2	no	yes	yes	serves
+readOpCheckpointKeys	write_misc	yes	3	no	yes	yes	serves
 deleteOpCheckpoint	write_misc	yes	1	no	yes	yes	serves
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
