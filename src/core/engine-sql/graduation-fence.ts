@@ -37,9 +37,10 @@ export async function foreignPartitionLeaves(target: Pick<BrainEngine, 'executeR
   return (await target.executeRaw<{ leaf: string }>(FOREIGN_LEAVES_SQL)).map(r => r.leaf);
 }
 
-export async function installFenceTriggers(target: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
+/** `refuse` builds the error for leaves the fence cannot cover (the engine swap passes its typed refusal); a plain Error otherwise. */
+export async function installFenceTriggers(target: Pick<BrainEngine, 'executeRaw'>, opts: { refuse?: (leaves: string[]) => Error } = {}): Promise<void> {
   const foreign = await foreignPartitionLeaves(target);
-  if (foreign.length) throw new Error(`the write fence cannot cover ${foreign.length} partition leaf(s) that are foreign tables or in another schema: ${foreign.join(', ')}`);
+  if (foreign.length) throw opts.refuse?.(foreign) ?? new Error(`the write fence cannot cover ${foreign.length} partition leaf(s) that are foreign tables or in another schema: ${foreign.join(', ')}`);
   await target.executeRaw(`DO $install$ DECLARE r record; BEGIN
     FOR r IN ${FENCED_TABLES_SQL} LOOP
       IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.relid AND t.tgname = '${FENCE_TRIGGER}') THEN

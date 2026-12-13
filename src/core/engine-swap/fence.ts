@@ -11,6 +11,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { installFenceTriggers } from '../engine-sql/graduation-fence.ts';
 import type { GBrainConfig } from '../config.ts';
+import { swapRefusal } from './refusals.ts';
 import type { ManagedRunGate } from './plan.ts';
 import { drainForGraduation } from '../persistence/graduation-drain.ts';
 import {
@@ -21,6 +22,16 @@ import type { GraduationBlocker } from '../persistence/engine-graduation.types.t
 export interface FenceResult {
   drained: readonly string[];
   tables: number;
+}
+
+/**
+ * `engine_swap_refused` / `unsupported_partition_layout` for a leaf the fence cannot cover that the install finds inside the fence
+ * transaction (attached after the run's gate read the layout). The transaction rolls back, so nothing is fenced or recorded.
+ */
+function partitionLayoutRefusal(leaves: string[]): Error {
+  return swapRefusal('unsupported_partition_layout',
+    `a partitioned table of this brain has a partition leaf that the write fence cannot cover (${leaves.length} partition leaf(s) that are foreign tables or in another schema (names only): ${leaves.join(', ')}).`,
+    'The leaf was attached after the run checked the layout. The write fence covers the ordinary and partitioned tables of the current schema only, so that leaf could take writes the fence does not refuse; nothing was fenced. Detach the leaf (ALTER TABLE ... DETACH PARTITION), then read the plan again.');
 }
 
 /** Thrown when the drain leaves a blocker it cannot clear (a request that needs the user, a writer held elsewhere). */
@@ -55,7 +66,7 @@ export async function fencePrimary(primary: BrainEngine, runId: string, opts: { 
   if (result.blockers.length) throw new DrainBlockedError(result.blockers);
   await withGraduationRun(primary, runId, async tx => {
     if (!ours) await setSourceState(tx, runId, 'quiesced');
-    await installFenceTriggers(tx);
+    await installFenceTriggers(tx, { refuse: partitionLayoutRefusal });
     await opts.gate?.(tx, 'in_fence');
   }, { readCommitted: true });
   const status = await graduationFenceStatus(primary);
