@@ -90,12 +90,18 @@ async function open(over: Partial<SwapRunDeps> = {}, beforeSeed?: (primary: PGLi
     openRust: async () => ({ rpc: rig.rpc, reads, close: async () => undefined }),
     prober: async () => ({ effective_engine: 'rust', database_path: join(shadowDir, 'store'), ok: true }),
     routeCheck: () => null,
+    storeIdentity: () => storeIdentityOf(rig),
     recordPath: join(home, '.gbrain', 'engine-swap', 'pglite-test', 'run.json'),
     intervalRows: 2,
     ...over,
   };
   world = { home, primary, rig, addon, dbPath, deps };
   return world;
+}
+
+/** The brain id the Rust store a rig holds reports (what the production seam `storeIdentity` reads through the store's owner). */
+async function storeIdentityOf(rig: FollowRig): Promise<string> {
+  return ((await (rig.store as unknown as { brain: { getBrainIdentity(): Promise<{ brain_id: string }> } }).brain.getBrainIdentity()).brain_id);
 }
 
 /** Runs with GBRAIN_HOME pointing at the world, so the authority switch rewrites its config file. */
@@ -562,6 +568,67 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     expect(JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
+  }, 120_000);
+
+  // MIG-01: the final verification compared one Rust store; a store replaced at the same path afterwards (another brain id) is
+  // not the store it compared, even when its contents digest equal. The run binds the store's identity to the verification.
+  /** A second store seeded from the same (fenced) primary: what sits at the path after the first is replaced. */
+  async function replacementStore(w: World): Promise<FollowRig> {
+    const rig = await openFollowRig(w.primary, w.addon, join(w.home, 'shadow-replaced'), 'pglite');
+    replacements.push(rig);
+    return rig;
+  }
+  const replacements: FollowRig[] = [];
+  afterEach(async () => { for (const rig of replacements.splice(0)) await rig.close().catch(() => undefined); });
+  const swapTo = (w: World, rig: FollowRig): void => {
+    const reads = openReadSource(w.primary, { pauseMs: 0 });
+    w.deps.openRust = async () => ({ rpc: rig.rpc, reads, close: async () => undefined });
+    w.deps.storeIdentity = () => storeIdentityOf(rig);
+    w.deps.storeFence = undefined;
+  };
+
+  test('MIG-01: the verification records the identity of the store it compared', async () => {
+    const { w, stopped } = await stopAtVerified();
+    const id = await storeIdentityOf(w.rig);
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(stopped!.verify!.store).toEqual({ brain_id: id });
+  }, 120_000);
+
+  test('MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched', async () => {
+    const { w, stopped } = await stopAtVerified();
+    const other = await replacementStore(w);
+    w.deps.onStep = (step) => { if (step === 'store_fenced') swapTo(w, other); };
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'verified', code: 'store_replaced', switched: null });
+    expect(configEngine(w)).toBe('pglite');
+    expect(await primaryFenced(w.primary, back.run_id)).toBe(true);
+  }, 120_000);
+
+  test('MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched', async () => {
+    let calls = 0;
+    const { w, stopped } = await stopAtVerified();
+    const other = await replacementStore(w);
+    // The eligibility check right before the publish runs after the destination comparison: the replacement lands in that gap.
+    w.deps.remoteMcpConfigured = () => { if (++calls === 2) swapTo(w, other); return false; };
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ calls, state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ calls: 2, state: 'verified', code: 'store_replaced', switched: null });
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'switched') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('switched');
+    const other = await replacementStore(w);
+    swapTo(w, other);
+    await inHome(w, async () => expectRefused(runSwapStates(stopped, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, unfenced: Boolean(back.unfenced_switch) }).toEqual({ state: 'switched', code: 'store_replaced', unfenced: false });
+    expect(await other.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
   }, 120_000);
 
   test('swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same', async () => {
