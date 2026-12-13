@@ -3,6 +3,7 @@
  *
  *   bun test/engine-parity/coverage.ts           # print the list
  *   bun test/engine-parity/coverage.ts --write   # refresh test/engine-parity/coverage.tsv
+ *   bun test/engine-parity/coverage.ts --write --baseline   # also grow test/engine-parity/served-proof-baseline.txt
  *
  * Reads the BrainEngine interface (src/core/engine.ts) with the TypeScript
  * compiler API, reads every `parityTest(name, { methods: [...] }, ...)` call
@@ -27,7 +28,7 @@
  * test/engine-parity/arm-capabilities.ts.
  */
 import ts from 'typescript';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { PARITY_ARMS, armHas, missingCapability, type EngineCapability, type ParityArmName } from './arm-capabilities.ts';
 import { rustRefusal } from './rust-arm.ts';
@@ -472,7 +473,7 @@ export function legacyMethods(methods: readonly string[]): Set<string> {
 
 export interface CoverageReport { methods: string[]; covered: string[]; text: string }
 
-export function buildCoverage(methods = interfaceMethods()): CoverageReport {
+export function buildCoverage(methods = interfaceMethods(), declarations = parityDeclarations()): CoverageReport {
   const family = new Map<string, string>();
   for (const [name, members] of Object.entries(FAMILIES)) {
     for (const m of members) {
@@ -487,7 +488,7 @@ export function buildCoverage(methods = interfaceMethods()): CoverageReport {
   }
   const cases = new Map<string, number>();
   const requirements = new Map<string, Array<EngineCapability | undefined>>();
-  for (const decl of parityDeclarations()) {
+  for (const decl of declarations) {
     for (const m of decl.methods) {
       if (!family.has(m)) throw new Error(`${decl.file} "${decl.name}": ${m} is not a BrainEngine method`);
       cases.set(m, (cases.get(m) ?? 0) + 1);
@@ -535,11 +536,95 @@ export function buildCoverage(methods = interfaceMethods()): CoverageReport {
   return { methods, covered, text: `${lines.join('\n')}\n` };
 }
 
+/**
+ * The served-proof baseline: test/engine-parity/served-proof-baseline.txt names every BrainEngine member that a parity
+ * case covered when the list was last regenerated. The census above counts only the `methods:` lists that survive, so
+ * a member whose last case lost it would just read `no 0` in a freshly regenerated coverage.tsv and pass. The baseline
+ * keeps that loss visible: coverage.test.ts fails while a listed member that is still a BrainEngine member has no
+ * parity case. The exits are a removal line with a reason (`-<member><TAB><reason>`), or the member leaving
+ * BrainEngine. `bun test/engine-parity/coverage.ts --write --baseline` adds newly covered members and never drops one.
+ */
+export const PROOF_BASELINE_FILE = join(PARITY_DIR, 'served-proof-baseline.txt');
+
+export interface ProofBaseline {
+  /** Members that must keep at least one parity case, sorted. */
+  members: string[];
+  /** Members taken out of the baseline on purpose, each with its reason. */
+  removed: Map<string, string>;
+}
+
+const BASELINE_HEADER = [
+  '# Served members with parity proof. Each listed BrainEngine member must keep at least one test/engine-parity case',
+  '# (coverage.test.ts fails otherwise). Grow it with: bun test/engine-parity/coverage.ts --write --baseline',
+  '# To drop a member on purpose, delete its line and add "-<member><TAB><reason>" in the same change.',
+  '# A member that leaves BrainEngine needs no line; regeneration removes it.',
+];
+
+/** Parses the baseline text; throws on a removal without a reason or a member that is both listed and removed. */
+export function parseProofBaseline(text: string): ProofBaseline {
+  const members = new Set<string>();
+  const removed = new Map<string, string>();
+  for (const [index, raw] of text.split('\n').entries()) {
+    const line = raw.trimEnd();
+    if (line === '' || line.startsWith('#')) continue;
+    if (line.startsWith('-')) {
+      const tab = line.indexOf('\t');
+      const member = (tab === -1 ? line.slice(1) : line.slice(1, tab)).trim();
+      const reason = tab === -1 ? '' : line.slice(tab + 1).trim();
+      if (!member || !reason) throw new Error(`served-proof-baseline.txt:${index + 1}: the removal of ${member || '?'} needs a reason ("-<member><TAB><reason>")`);
+      removed.set(member, reason);
+    } else {
+      members.add(line.trim());
+    }
+  }
+  const both = [...members].filter((m) => removed.has(m));
+  if (both.length) throw new Error(`served-proof-baseline.txt: ${both.join(', ')} both listed and removed`);
+  return { members: [...members].sort(), removed };
+}
+
+export function readProofBaseline(file = PROOF_BASELINE_FILE): ProofBaseline {
+  return parseProofBaseline(readFileSync(file, 'utf8'));
+}
+
+/** Baseline members that are still BrainEngine members but that no parity case covers any more. */
+export function proofBaselineLosses(report: Pick<CoverageReport, 'methods' | 'covered'>, baseline: ProofBaseline): string[] {
+  const methods = new Set(report.methods), covered = new Set(report.covered);
+  return baseline.members.filter((m) => methods.has(m) && !covered.has(m));
+}
+
+function lossMessage(lost: readonly string[]): string {
+  return `served-proof-baseline.txt: ${lost.length} member${lost.length === 1 ? '' : 's'} lost ${lost.length === 1 ? 'its' : 'their'} last parity case: ${lost.join(', ')}. `
+    + 'Declare and call each in a test/engine-parity case, or delete its line and add "-<member><TAB><reason>".';
+}
+
+/** Throws, naming each member, when a baseline member lost its last parity case. */
+export function assertProofBaselineHeld(report: Pick<CoverageReport, 'methods' | 'covered'>, baseline: ProofBaseline): void {
+  const lost = proofBaselineLosses(report, baseline);
+  if (lost.length) throw new Error(lossMessage(lost));
+}
+
+/** The regenerated baseline: the previous members plus every covered member; removal lines kept. Never drops a loss. */
+export function renderProofBaseline(report: Pick<CoverageReport, 'methods' | 'covered'>, previous: ProofBaseline): string {
+  assertProofBaselineHeld(report, previous);
+  const methods = new Set(report.methods);
+  const members = new Set(previous.members.filter((m) => methods.has(m)));
+  for (const m of report.covered) members.add(m);
+  const removed = [...previous.removed].filter(([m]) => methods.has(m) && !members.has(m)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const sorted = [...members].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return `${[...BASELINE_HEADER, ...sorted, ...removed.map(([m, reason]) => `-${m}\t${reason}`)].join('\n')}\n`;
+}
+
 if (import.meta.main) {
   const report = buildCoverage();
   if (process.argv.includes('--write')) {
     writeFileSync(COVERAGE_FILE, report.text);
     console.log(`wrote ${relative(REPO, COVERAGE_FILE)}: covered ${report.covered.length}/${report.methods.length}`);
+    if (process.argv.includes('--baseline')) {
+      const previous = existsSync(PROOF_BASELINE_FILE) ? readProofBaseline() : { members: [], removed: new Map<string, string>() };
+      const text = renderProofBaseline(report, previous);
+      writeFileSync(PROOF_BASELINE_FILE, text);
+      console.log(`wrote ${relative(REPO, PROOF_BASELINE_FILE)}: ${parseProofBaseline(text).members.length} members`);
+    }
   } else {
     process.stdout.write(report.text);
   }
