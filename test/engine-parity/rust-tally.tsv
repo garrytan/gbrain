@@ -313,6 +313,7 @@ test/engine-parity/link-reads.test.ts	16	0
 test/engine-parity/link-temporal.test.ts	23	0
 test/engine-parity/links-effect-rerun.test.ts	1	0
 test/engine-parity/links.test.ts	41	0
+test/engine-parity/list-pages-time-bound.test.ts	3	0
 test/engine-parity/list-reads.test.ts	2	0
 test/engine-parity/local-writer-admin.test.ts	2	0
 test/engine-parity/local-writer-rotate.test.ts	4	0
@@ -417,6 +418,7 @@ test/engine-parity/private-fact-as-preview.test.ts	2	0
 test/engine-parity/private-page-reads.test.ts	25	0
 test/engine-parity/private-reads-remote.test.ts	5	0
 test/engine-parity/profile-as-preview-private.test.ts	0	1
+test/engine-parity/profile-metric-space-rules.test.ts	2	0
 test/engine-parity/projection-drain-reads.test.ts	5	0
 test/engine-parity/projection-rebuild-steps.test.ts	14	0
 test/engine-parity/projection-reseal.test.ts	2	0
@@ -654,6 +656,8 @@ test/engine-parity/timeline-add.test.ts	6	0
 test/engine-parity/timeline-date-aborts-transaction.test.ts	4	0
 test/engine-parity/timeline-extreme-values.test.ts	2	0
 test/engine-parity/timeline-held-rows.test.ts	2	0
+test/engine-parity/timeline-int4-ids.test.ts	1	0
+test/engine-parity/timeline-number-kind-text.test.ts	1	0
 test/engine-parity/timeline-reads.test.ts	4	0
 test/engine-parity/timeline.test.ts	43	0
 test/engine-parity/title-fuzzy-like-bound.test.ts	1	0

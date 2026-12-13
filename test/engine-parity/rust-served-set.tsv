@@ -142,6 +142,7 @@ test/engine-parity/keyword-visibility.test.ts	served
 test/engine-parity/label-guard-tiers.test.ts	served
 test/engine-parity/large-page.test.ts	served
 test/engine-parity/lifecycle.test.ts	served
+test/engine-parity/list-pages-time-bound.test.ts	served
 test/engine-parity/managed-on-rust.test.ts	served
 test/engine-parity/mcp-get-tags.test.ts	served
 test/engine-parity/meetings-sync.test.ts	served
@@ -187,6 +188,7 @@ test/engine-parity/persistence.test.ts	served
 test/engine-parity/plain-member-writes.test.ts	served
 test/engine-parity/private-fact-as-preview.test.ts	served
 test/engine-parity/profile-as-preview-private.test.ts	served
+test/engine-parity/profile-metric-space-rules.test.ts	served
 test/engine-parity/projection-drain-reads.test.ts	served
 test/engine-parity/projection-rebuild-steps.test.ts	served
 test/engine-parity/projection-reseal.test.ts	served
@@ -338,6 +340,8 @@ test/engine-parity/timeline-add.test.ts	served
 test/engine-parity/timeline-date-aborts-transaction.test.ts	served
 test/engine-parity/timeline-extreme-values.test.ts	served
 test/engine-parity/timeline-held-rows.test.ts	served
+test/engine-parity/timeline-int4-ids.test.ts	served
+test/engine-parity/timeline-number-kind-text.test.ts	served
 test/engine-parity/timeline.test.ts	served
 test/engine-parity/topology-named-stop.test.ts	served
 test/engine-parity/transaction-failed-release-continuation.test.ts	served
