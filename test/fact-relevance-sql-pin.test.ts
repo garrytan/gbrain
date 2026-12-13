@@ -8,7 +8,8 @@
  * and ended facts, the unbacked-key read and the word stems. Each member's recorded statement, with every `$N`
  * replaced by the value bound there, equals the old caller's statement read the same way. The only allowed edits on
  * the old side are named in `EDITS` below (the row's `value` column moves after `value_hash`, the ended clause is
- * the engine's equivalent form, the unbacked keys sort in byte order). Fails when a member drops or reorders a
+ * the engine's equivalent form; the unbacked-key read has no edit but that one: it sorts by the database collation,
+ * as the old caller did). Fails when a member drops or reorders a
  * read-policy clause, binds a value differently or changes the ranking. No database: the engine runs on the
  * recording fake.
  */
@@ -138,10 +139,6 @@ const EDITS: Record<string, (oldBound: string) => string> = {
   columns: s => s.split(OLD_COLS).join(`${FACT_POOL_COLUMNS}, f.value`),
   /** One NOT EXISTS over both fingerprints and `<> ALL` over the page-extraction sources: same rows as two NOT EXISTS and `NOT IN`. */
   ended: s => s.split(ENDED_FACT_SQL).join(endedNew),
-  /** The unbacked keys sort in byte order (COLLATE "C"), as the Rust store does, not by the database collation. */
-  collate: s => s
-    .replace('SELECT DISTINCT f.source_id, f.entity_slug FROM', 'SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM')
-    .replace('ORDER BY f.source_id, f.entity_slug LIMIT', 'ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT'),
   /** The word stems bind the FTS language instead of quoting it in the text. */
   language: s => s.replace(`to_tsvector('${getFtsLanguage()}'::regconfig, w)`, `to_tsvector(<${JSON.stringify(getFtsLanguage())}>::regconfig, w)`),
 };
@@ -205,7 +202,7 @@ for (const [scopeName, scope] of scopes) {
         await engine.listPoolUnbackedKeys(scope, ['bike-chain', 'people/alice-example'], 5, filters, history);
         const sent = statements();
         expect(sent).toHaveLength(1);
-        expect(bound(sent[0])).toBe(expected(oldUnbacked(scope, ['bike-chain', 'people/alice-example'], 5, filters, history), ['ended', 'collate']));
+        expect(bound(sent[0])).toBe(expected(oldUnbacked(scope, ['bike-chain', 'people/alice-example'], 5, filters, history), ['ended']));
       });
     }
   }
