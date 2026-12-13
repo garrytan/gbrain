@@ -239,10 +239,16 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
       checks.push(classifiedConnectionCheck(connectError, dbSource));
     } else {
       let msg: string;
+      // #10975: `noBrainError` omits its init fix where an agent harness reaches gbrain over remote MCP (or its MCP config
+      // could not be read). Follow it: an agent running `gbrain init` there makes an empty local brain beside the remote one.
+      const noBrain = dbSource ? null : (await import('../../../core/engine-connect.ts')).noBrainError();
+      const initOmitted = noBrain !== null && !noBrain.fix;
       if (fastMode && dbSource) {
         msg = `Skipping DB checks (--fast mode, URL present from ${dbSource})`;
       } else if (!fastMode && dbSource) {
         msg = `Could not connect to configured DB (URL from ${dbSource}: ${describeUrlSource(dbSource)}); filesystem checks only`;
+      } else if (initOmitted) {
+        msg = `No database configured (filesystem checks only; no URL in the environment or in ${configPath()}). ${noBrain.message} ${noBrain.suggestion}`;
       } else {
         msg = `No database configured (filesystem checks only; no URL in the environment or in ${configPath()}). Set GBRAIN_DATABASE_URL or run \`gbrain init\`.`;
       }
@@ -252,6 +258,7 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
           ? { fix: agentFix(['gbrain', 'doctor', '--json'], 'Runs the database checks --fast skipped.', 'connection') }
           : dbSource
             ? { fix: dbRepairFix('The configured database did not accept the connection.') }
+            : initOmitted ? { fix_unavailable_reason: 'operator_judgement' as const }
             : { fix: { argv: ['gbrain', 'init', '--pglite'], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify('connection'),
               why: 'No brain is configured on this machine; init creates a local PGLite brain (keyless unless the user adds a provider key).',
               user_message: 'There is no gbrain brain on this machine yet. Shall I create a local one?' } as Action }),
