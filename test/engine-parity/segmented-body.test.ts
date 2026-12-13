@@ -23,8 +23,10 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ManifestRow, SegmentTextInput } from '../../src/core/page-body/types.ts';
+import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
+import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 import { chunk, flipInput, hexOf, manifestRow, pageMeta, segmentText, sha256, stagingInput } from '../helpers/page-body-fixtures.ts';
 import { parityArms, sorted } from './harness.ts';
 
@@ -785,6 +787,88 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
     const kept = (await engine.readManifest(pageId, { stagingId: staging.id })).map(row => Number(row.seq));
     const view = { refused, kept: kept.length, first: kept[0] ?? null, last: kept[kept.length - 1] ?? null };
     expect(view).toEqual({ refused: NUL_JSON_REFUSAL, kept: 500, first: 0, last: 499 });
+    return view;
+  });
+
+  // Inside a transaction every batch is a statement of that one transaction, so a refusal in a later batch takes the earlier
+  // batches with it. These cases mirror the shape of each caller of stageManifestRows that runs in a transaction; they hold
+  // on every arm before and after the unbound per-batch commit above (a pin, not a red case).
+  //
+  // Callers of stageManifestRows (src/):
+  //   persistence/segmented-apply.ts applySegmentedBody (create: page shell, then the rows)  -> 'a create's page shell and rows'
+  //   page-body/segment-rewrite.ts rewriteSegmentedGeneration (rows rebuilt in place)        -> 'a rebuilt generation's rows'
+  //   page-body/ingest.ts (prepareSegmentedBody) and page-body/splice.ts, through segmentWriteScope:
+  //     unmanaged brain: runs on the engine itself, the unbound case above
+  //     managed brain: engine.transaction + withCoordinatedWrite                              -> 'a coordinated write's rows'
+  // The other segmentWriteScope users (rechunk, streamed-import, page-append, coordinator, journal) stage no manifest rows.
+  // These cases copy each caller's transaction shape at the engine member; they do not run the callers. On a Rust brain today
+  // prepareSegmentedBody and splice refuse before they stage (stageBatchBytes, engine_capability_missing raw_sql).
+  const batchRows = (pageId: number, occurrences: readonly number[], stagingId: string) => {
+    const rows = occurrences.map((occurrenceId, seq) =>
+      manifestRow({ pageId, occurrenceId, genFrom: 1, seq, text: ONE, byteStart: seq * ONE.body.byteLength, stagingId }));
+    rows[rows.length - 1] = { ...rows[rows.length - 1]!, sourceId: 'def' + N };
+    return rows;
+  };
+
+  parityTest('stageManifestRows in a publication transaction: a create\'s page shell and rows are all dropped when a later batch is refused', {
+    methods: ['transaction', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest', 'getPage'],
+  }, async (engine) => {
+    const occurrences = await engine.allocateBodyOccurrenceIds(501);
+    const staging = stagingInput({ slug: 'notes/apply-create', mode: 'create' });
+    await engine.openBodyStaging(staging);
+    await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+    let shellId = 0;
+    const refused = await outcome(() => engine.transaction(async (tx) => {
+      shellId = (await tx.createSegmentedPageShell('notes/apply-create', pageMeta('Apply create'), { sourceId: 'default' })).id;
+      await tx.stageManifestRows(batchRows(shellId, occurrences, staging.id));
+    }));
+    const view = {
+      refused,
+      page: (await engine.getPage('notes/apply-create')) === null ? 'absent' : 'present',
+      staged: (await engine.readManifest(shellId, { stagingId: staging.id })).length,
+    };
+    expect(view).toEqual({ refused: NUL_JSON_REFUSAL, page: 'absent', staged: 0 });
+    return view;
+  });
+
+  parityTest('stageManifestRows in a rewrite transaction: rows staged earlier in it and every batch of the refused call are dropped', {
+    methods: ['transaction', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest'],
+  }, async (engine) => {
+    const { id: pageId } = await engine.createSegmentedPageShell('notes/rewrite', pageMeta('Rewrite'), { sourceId: 'default' });
+    const occurrences = await engine.allocateBodyOccurrenceIds(502);
+    const staging = stagingInput({ slug: 'notes/rewrite', pageId, mode: 'replace', baseGeneration: 0 });
+    await engine.openBodyStaging(staging);
+    await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+    const before = (await engine.readManifest(pageId, { stagingId: staging.id })).length;
+    const refused = await outcome(() => engine.transaction(async (tx) => {
+      await tx.stageManifestRows([manifestRow({ pageId, occurrenceId: occurrences[0]!, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: staging.id })]);
+      await tx.stageManifestRows(batchRows(pageId, occurrences.slice(1), staging.id));
+    }));
+    const after = (await engine.readManifest(pageId, { stagingId: staging.id })).length;
+    const view = { refused, before, after };
+    expect(view).toEqual({ refused: NUL_JSON_REFUSAL, before: 0, after: 0 });
+    return view;
+  });
+
+  parityTest('stageManifestRows in a coordinated write: the rows of every batch are dropped when a later batch is refused', {
+    methods: ['transaction', 'setWriteContext', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest'],
+    requires: 'managed_persistence',
+  }, async (engine) => {
+    const { id: pageId } = await engine.createSegmentedPageShell('notes/coordinated', pageMeta('Coordinated'), { sourceId: 'default' });
+    const occurrences = await engine.allocateBodyOccurrenceIds(501);
+    const staging = stagingInput({ slug: 'notes/coordinated', pageId, mode: 'replace', baseGeneration: 0 });
+    await engine.openBodyStaging(staging);
+    await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+    // segmentWriteScope on a managed brain: one transaction, the writes inside a coordinated write for the source.
+    // A brain without managed persistence refuses setWriteContext with the typed capability refusal, which must stop the case.
+    const refused = await engine.transaction(tx =>
+      withCoordinatedWrite(tx, ['default'], () => tx.stageManifestRows(batchRows(pageId, occurrences, staging.id)), TEST_WRITE_ATTRIBUTION))
+      .then(() => 'resolved', (error: unknown) => {
+        if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw error;
+        return outcome(() => Promise.reject(error));
+      });
+    const view = { refused, staged: (await engine.readManifest(pageId, { stagingId: staging.id })).length };
+    expect(view).toEqual({ refused: NUL_JSON_REFUSAL, staged: 0 });
     return view;
   });
 

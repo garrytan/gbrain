@@ -282,7 +282,11 @@ exception to 22021: the rows reach Postgres as one JSON text read as `jsonb`, wh
 store checks every string and JSON value of every row first. The statement carries at most 500 rows and 4 MiB of its own JSON
 (`jsonRowBatches`, `src/core/batch-rows.ts`), so the store splits the rows the same way and reads one batch at a time: a NUL
 anywhere in a batch is refused before that batch's integers, dates or uuid, and a cast or table error in an earlier batch comes before
-a NUL in a later one. A uuid parameter of `openBodyStaging` is read as Postgres reads one (braces, no hyphens, a
+a NUL in a later one. Outside a transaction each batch commits on its own, as each statement does on PGLite and Postgres, so a refusal in a later batch
+leaves the earlier batches stored (the live-seq check reads what they committed); inside a transaction the batches are one statement of it and
+a refusal drops them all. A caller that catches that refusal and goes on can still commit the transaction's other statements on the
+Rust engine, which drops only the refused call; on PGLite and Postgres the refusal aborts the whole transaction (there is no savepoint
+around the call). No caller catches it today: every outer-transaction caller lets the refusal end the transaction. A uuid parameter of `openBodyStaging` is read as Postgres reads one (braces, no hyphens, a
 hyphen after any four digits, either case), and a text that is not one refuses `invalid_text_representation` (22P02, `invalid input
 syntax for type uuid: \"<text>\"`). `openBodyStaging`'s page id is bound as an integer before the mode, so one outside 32 bits refuses
 `value_out_of_range` (22003, `value \"<n>\" is out of range for type integer`) ahead of a NUL or a bad mode, and `stageManifestRows`
@@ -311,8 +315,6 @@ foreign key to the texts has no cascade).
   "The fact purge's derivation sweep record"); the store has no sweep that walks a record and ends it.
 - The sweep has no upload parts to delete and no upload byte reservations to release when it expires
   an upload staging: the store keeps neither.
-- `stageManifestRows` refuses a NUL per statement batch as PGLite's statements do, but it writes atomically: when a later batch
-  is refused, no earlier batch is stored. On PGLite outside a transaction an earlier batch's rows stay stored.
 - The SQL arms' unsupported-Unicode error (22P05) also carries the detail `\\u0000 cannot be converted to text.` and the JSON text up to
   the escape as its `where`; the store's errors carry a code and a message only, so the Rust arm answers neither. The parity case
   asserts each arm's own fields.

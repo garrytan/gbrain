@@ -144,6 +144,128 @@ fn published(store: &Store) -> i64 {
     id
 }
 
+/// A page with one text staged and `count` manifest rows (seq 0..count) over it, the last row's source holding a NUL: the
+/// rows are two statement batches (500 rows each at most), and the second is refused.
+fn manifest_rows_with_a_refused_last_batch(
+    store: &Store,
+    staging_id: Option<&str>,
+    count: i64,
+) -> (i64, Vec<ManifestRow>) {
+    let id = shell(store, "notes/batches");
+    if let Some(staging_id) = staging_id {
+        store
+            .open_body_staging(&staging(
+                staging_id,
+                Some(id),
+                "44444444-4444-4444-8444-444444444444",
+            ))
+            .unwrap();
+    }
+    store
+        .stage_segment_texts(
+            "default",
+            &[text("one\n")],
+            &serde_json::from_value(json!({"stagingId": staging_id})).unwrap(),
+        )
+        .unwrap();
+    let mut rows: Vec<ManifestRow> = (0..count)
+        .map(|seq| row(id, seq + 1, seq, seq * 4, "one\n", staging_id))
+        .collect();
+    rows.last_mut().unwrap().source_id = "def\0ault".into();
+    (id, rows)
+}
+
+fn staged_seqs(store: &Store, id: i64, options: Value) -> Vec<i64> {
+    let options: ReadManifestOptions = serde_json::from_value(options).unwrap();
+    store
+        .read_manifest(id, &options)
+        .unwrap()
+        .iter()
+        .map(|r| r.seq)
+        .collect()
+}
+
+#[test]
+fn stage_manifest_rows_outside_a_transaction_keeps_the_batches_before_a_refused_one() {
+    let nul = StoreError::new(
+        "unsupported_unicode_escape",
+        "unsupported Unicode escape sequence",
+    );
+    let dir = TempDir::new("page-body-batches-unbound");
+    let store = open(&dir);
+
+    // A NUL in the second batch: the first batch's 500 rows were committed by their own statement.
+    let (id, rows) = manifest_rows_with_a_refused_last_batch(&store, Some(STAGING), 501);
+    assert_eq!(store.stage_manifest_rows(&rows).unwrap_err(), nul);
+    assert_eq!(
+        staged_seqs(&store, id, json!({"stagingId": STAGING})),
+        (0..500).collect::<Vec<_>>()
+    );
+
+    // The live-seq check reads what an earlier batch committed: the second batch's row at seq 3 is a second live row there.
+    let page = shell(&store, "notes/live");
+    store
+        .stage_segment_texts(
+            "default",
+            &[text("one\n")],
+            &serde_json::from_value(json!({})).unwrap(),
+        )
+        .unwrap();
+    let mut live: Vec<ManifestRow> = (0..501)
+        .map(|seq| row(page, seq + 1, seq, seq * 4, "one\n", None))
+        .collect();
+    live[500].seq = 3;
+    let refused = store.stage_manifest_rows(&live).unwrap_err();
+    assert_eq!(refused.code, "constraint_violation");
+    assert!(refused.message.contains("page_body_manifest_live_seq"));
+    assert_eq!(
+        staged_seqs(&store, page, json!({"generation": 1})),
+        (0..500).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn stage_manifest_rows_inside_a_transaction_drops_every_batch_when_a_later_one_is_refused() {
+    let nul = StoreError::new(
+        "unsupported_unicode_escape",
+        "unsupported Unicode escape sequence",
+    );
+    let dir = TempDir::new("page-body-batches-bound");
+    let store = open(&dir);
+    let tx = store.begin_transaction(false).unwrap();
+    let (id, rows) = manifest_rows_with_a_refused_last_batch(&tx, Some(STAGING), 501);
+    assert_eq!(tx.stage_manifest_rows(&rows).unwrap_err(), nul);
+    assert!(staged_seqs(&tx, id, json!({"stagingId": STAGING})).is_empty());
+    tx.commit_transaction().unwrap();
+    assert!(staged_seqs(&store, id, json!({"stagingId": STAGING})).is_empty());
+
+    // The same rows without the NUL are all kept. A refused call inside a transaction then drops only its own statement: its
+    // first batch (fresh keys, so it inserts) goes with the NUL batch, and the transaction stays usable. That is the Rust
+    // store's statement rollback; on PGLite and Postgres the refusal aborts the whole transaction (rust/docs/store/page_body.md).
+    let tx = store.begin_transaction(false).unwrap();
+    let mut clean = rows.clone();
+    clean[500].source_id = "default".into();
+    tx.stage_manifest_rows(&clean).unwrap();
+    assert_eq!(
+        staged_seqs(&tx, id, json!({"stagingId": STAGING})).len(),
+        501
+    );
+    let mut retry = rows.clone();
+    for row in &mut retry {
+        row.occurrence_id += 100_000;
+    }
+    assert_eq!(tx.stage_manifest_rows(&retry).unwrap_err(), nul);
+    assert_eq!(
+        staged_seqs(&tx, id, json!({"stagingId": STAGING})).len(),
+        501
+    );
+    tx.commit_transaction().unwrap();
+    assert_eq!(
+        staged_seqs(&store, id, json!({"stagingId": STAGING})).len(),
+        501
+    );
+}
+
 #[test]
 fn occurrence_ids_ascend_and_a_non_positive_count_allocates_none() {
     let dir = TempDir::new("pb-alloc");

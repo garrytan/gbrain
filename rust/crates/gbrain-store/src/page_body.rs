@@ -1310,34 +1310,32 @@ impl Store {
         Ok(out)
     }
 
-    /// `stageManifestRows(rows)`: inserts each row open (`gen_to` null). Refuses the whole batch
-    /// on a row whose page or text does not exist, whose region or cut kind is unknown, whose key
-    /// (page, occurrence, gen_from, staging) is taken, or that would publish a second live row at
-    /// one seq.
+    /// `stageManifestRows(rows)`: inserts each row open (`gen_to` null). Refuses a batch on a row whose page or text does not
+    /// exist, whose region or cut kind is unknown, whose key (page, occurrence, gen_from, staging) is taken, or that would
+    /// publish a second live row at one seq.
+    ///
+    /// The rows go out as one statement per batch (`manifest_batches`). Outside a transaction each batch commits on its own,
+    /// as the SQL arms' statements do: a refusal in a later batch leaves the earlier batches stored. On a store bound to a
+    /// transaction all batches run as one statement of that transaction, so a refusal in any batch drops them all.
     pub fn stage_manifest_rows(&self, rows: &[ManifestRow]) -> Result<()> {
         let batches = manifest_batches(rows);
         if batches.is_empty() {
             return Ok(());
         }
-        self.write(|tx| {
-            let mut live_seqs: HashMap<u64, HashSet<i64>> = HashMap::new();
-            // One statement per batch, in order: a batch is read whole (a NUL anywhere in it is refused before a row's
-            // integers, dates or uuid are cast), cast, and inserted before the next batch is looked at.
-            for &batch in &batches {
-                if batch.iter().any(manifest_row_holds_nul) {
-                    return Err(StoreError::new(
-                        UNSUPPORTED_UNICODE_ESCAPE,
-                        "unsupported Unicode escape sequence",
-                    ));
+        if self.bound.is_some() {
+            return self.write(|tx| {
+                let mut live_seqs: HashMap<u64, HashSet<i64>> = HashMap::new();
+                for &batch in &batches {
+                    stage_manifest_batch(tx, batch, &mut live_seqs)?;
                 }
-                let mut prepared = Vec::with_capacity(batch.len());
-                for row in batch {
-                    prepared.push(prepare_manifest_row(row)?);
-                }
-                insert_manifest_batch(tx, &prepared, &mut live_seqs)?;
-            }
-            Ok(())
-        })
+                Ok(())
+            });
+        }
+        // Each batch is its own write: the live seqs it reads include the rows an earlier batch committed.
+        for &batch in &batches {
+            self.write(|tx| stage_manifest_batch(tx, batch, &mut HashMap::new()))?;
+        }
+        Ok(())
     }
 
     /// `readSegmentedEmbedPage(ref)`: the page `ref` names when it is segmented, not deleted, in a
@@ -2396,8 +2394,28 @@ fn manifest_batches(rows: &[ManifestRow]) -> Vec<&[ManifestRow]> {
     batches
 }
 
+/// One statement batch of `stageManifestRows`, in the order the statement reads it: a NUL anywhere in the batch is refused
+/// before a row's integers, dates or uuid are cast, then every row is cast, then the batch is inserted.
+fn stage_manifest_batch(
+    tx: &mut dyn KvWrite,
+    batch: &[ManifestRow],
+    live_seqs: &mut HashMap<u64, HashSet<i64>>,
+) -> Result<()> {
+    if batch.iter().any(manifest_row_holds_nul) {
+        return Err(StoreError::new(
+            UNSUPPORTED_UNICODE_ESCAPE,
+            "unsupported Unicode escape sequence",
+        ));
+    }
+    let mut prepared = Vec::with_capacity(batch.len());
+    for row in batch {
+        prepared.push(prepare_manifest_row(row)?);
+    }
+    insert_manifest_batch(tx, &prepared, live_seqs)
+}
+
 /// Inserts one batch of prepared manifest rows, refusing as the statement does on a missing page or text, a taken key or a
-/// second live row at one seq. `live_seqs` holds each page's live seqs, read once and kept across batches.
+/// second live row at one seq. `live_seqs` holds each page's live seqs, read once and kept across the batches of one write.
 fn insert_manifest_batch(
     tx: &mut dyn KvWrite,
     prepared: &[(ManifestRow, [u8; 16])],
