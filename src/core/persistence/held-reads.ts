@@ -25,6 +25,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { outOfAttemptsHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv, fenceAutoRepairFor, gitHoldDocs, gitHoldFix, holdRepairSteps, type GitHoldCode, type GitHoldReason, type GitHoldRecord, type HoldRepairRoute } from './sync-holds.ts';
 import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHoldLocation } from '../fence-repair/hold-fix.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { COVERAGE_COUNT_CAP, type CoverageRelevance } from '../search/retrieval-coverage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
 
@@ -228,6 +229,12 @@ export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number
     for (const hit of hits) if (hit.page_id === id) hit.stale = { held_since: row.record.held_at, last_indexed_revision: row.revision };
   }
   return { coverage, couldAffect: Number.isFinite(couldAffect) ? couldAffect : null };
+}
+
+/** Fail-open fallback for a search's held-file read: a capability refusal still throws, so a refused read is not reported as 0 held files. */
+export function heldReadFallback(err: unknown): { coverage: HeldCoverage[]; couldAffect: number } {
+  rethrowCapabilityRefusal(err);
+  return { coverage: [], couldAffect: 0 };
 }
 
 /**
