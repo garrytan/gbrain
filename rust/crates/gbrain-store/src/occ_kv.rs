@@ -1071,3 +1071,67 @@ impl KvWrite for OccTxn {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The most read ranges the test lets one transaction keep: issue 11110 item 4 bounds them, so a write that reads
+    /// one key per text (a purge that names every text) keeps a bounded list, not one range per text.
+    const BOUND: usize = 4096;
+
+    fn key(i: usize) -> Vec<u8> {
+        format!("t/{i:08}").into_bytes()
+    }
+
+    fn put_one(kv: &OccKv, k: &[u8]) -> Result<u64> {
+        let mut txn = kv.begin_inner(None, None)?;
+        txn.put(k, b"v")?;
+        txn.commit()
+    }
+
+    #[test]
+    fn a_write_that_reads_many_keys_keeps_a_bounded_list_of_read_ranges() {
+        let kv = crate::test_support::occ_kv();
+        let txn = kv.begin_inner(None, None).unwrap();
+        for i in 0..100_000 {
+            assert_eq!(txn.get(&key(i * 2)).unwrap(), None);
+        }
+        let kept = txn.reads.borrow().len();
+        assert!(
+            kept <= BOUND,
+            "the transaction keeps {kept} read ranges for 100000 reads"
+        );
+    }
+
+    #[test]
+    fn a_bounded_list_of_read_ranges_still_sees_every_conflict() {
+        let kv = crate::test_support::occ_kv();
+        // Each case reads 100000 keys, then another write commits one key; the reader's commit must conflict exactly
+        // when it read that key (the first, a middle and the last read), and must not conflict on a key outside every
+        // range it read.
+        for (written, conflicts) in [
+            (key(0), true),
+            (key(77_778), true),
+            (key(199_998), true),
+            (b"s/outside".to_vec(), false),
+            (b"u/outside".to_vec(), false),
+        ] {
+            let mut txn = kv.begin_inner(None, None).unwrap();
+            for i in 0..100_000 {
+                txn.get(&key(i * 2)).unwrap();
+            }
+            txn.put(b"w/mine", b"1").unwrap();
+            put_one(&kv, &written).unwrap();
+            let result = txn.commit();
+            match (conflicts, result) {
+                (true, Err(e)) => assert_eq!(e.code, WRITE_CONFLICT, "{}", e.message),
+                (false, Ok(_)) => {}
+                (want, got) => panic!(
+                    "a write to {} after the reads: conflict expected {want}, got {got:?}",
+                    String::from_utf8_lossy(&written)
+                ),
+            }
+        }
+    }
+}
