@@ -1,13 +1,15 @@
 /**
- * C1 carry: a stdio `gbrain serve` on a fresh Rust brain with embeddings answers an MCP query whose vector search the
- * engine refuses with that refusal's error envelope, and stays up for the next call.
+ * C1 carry: a stdio `gbrain serve` on a fresh Rust brain with embeddings answers an MCP query that the engine refuses
+ * with that refusal's error envelope, and stays up for the next call.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: the query reply is the refusal envelope (engine_capability_missing, searchVector); the process reports
- *    no unhandled rejection, answers a get_page call after it, and exits 0 when stdin closes. A fresh PGLite brain
- *    built the same way answers the same query with results.
- *  - Regression: hybrid search starts its vector side early and awaits it only after the keyword arms. The Rust
- *    refusal rejects that promise first, nothing handles it yet, and serve's unhandledRejection handler exits the
+ *  - Contract: the query reply is the refusal envelope (engine_capability_missing); the process reports no unhandled
+ *    rejection, answers a whoami call after it, and exits 0 when stdin closes. A fresh PGLite brain built the same way
+ *    answers the same query with results. The vector read for the stdio caller's record is served on Rust
+ *    (test/engine-parity/c1-carry-caller-vector-search.test.ts), so the query now stops on the page trust read that
+ *    stamps the results (readPageTrustRows, pages capability), which this case pins by its whole envelope.
+ *  - Regression: hybrid search starts its vector side early and awaits it only after the keyword arms. A Rust
+ *    refusal of the vector read (before that read was served for the stdio caller) rejected that promise first, nothing handles it yet, and serve's unhandledRejection handler exits the
  *    process (code 1) after the envelope is written, so the agent loses its MCP server.
  *  - Why existing coverage misses it: the engine-parity cases call dispatchToolCall in the test process, where bun
  *    test reports the rejection as a failed test, not a dead server.
@@ -39,6 +41,20 @@ const CLI = resolve(import.meta.dir, '../src/cli.ts');
 const DIMS = 1536;
 const MODEL = 'openai:text-embedding-3-small';
 const QUERY = 'where do rivers meet the sea';
+/** The refusal of the page trust read that stamps a query's results (a store member the Rust engine does not serve yet). */
+const TRUST_REFUSAL = {
+  class: 'caller',
+  code: 'engine_capability_missing',
+  contract_version: 1,
+  detail: 'member=readPageTrustRows capability=pages outcome=none written=nothing',
+  docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
+  docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+  error: 'engine_capability_missing',
+  message: "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  reason: 'pages',
+  retryable: false,
+  suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
+};
 const PAGES: Record<string, string> = {
   'rivers.md': '---\ntype: note\ntitle: Rivers\n---\n\nRivers carry water and silt to the sea. The delta grows where the river slows.\n',
   'mountains.md': '---\ntype: note\ntitle: Mountains\n---\n\nMountains rise where plates meet. Snow on the peaks feeds the rivers below.\n',
@@ -155,8 +171,8 @@ function refusal(reply: Reply | undefined) {
   return { isError: reply?.result?.isError ?? false, code: envelope.code ?? null, member: /does not support (\w+)/.exec(envelope.message ?? '')?.[1] ?? null };
 }
 
-describe('C1 carry: serve stays up after a refused vector search', () => {
-  withAddon('a fresh Rust brain: each query answers the searchVector refusal, the next call is answered, and serve exits 0', async () => {
+describe('C1 carry: serve stays up after a refused query', () => {
+  withAddon('a fresh Rust brain: each query answers the page trust refusal, the next call is answered, and serve exits 0', async () => {
     const home = await embeddedBrain(['--rust']);
     const mcp = serve(home);
     await mcp.start();
@@ -166,9 +182,12 @@ describe('C1 carry: serve stays up after a refused vector search', () => {
     const whoami = await mcp.tool('whoami', {});
     const alive = mcp.alive();
     const { code, stderr } = await mcp.stop();
-    const stop = { isError: true, code: 'engine_capability_missing', member: 'searchVector' };
+    const stop = { isError: true, code: 'engine_capability_missing', member: 'readPageTrustRows' };
     expect({ first: refusal(first), again: refusal(again), whoami: whoami?.result?.isError ?? (whoami ? false : 'no reply'), alive, unhandled: stderr.includes('[unhandledRejection]'), code })
       .toEqual({ first: stop, again: stop, whoami: false, alive: true, unhandled: false, code: 0 });
+    // The whole envelope, so a change to any field of the refusal shows here; both replies are the same bytes.
+    expect(text(again)).toBe(text(first));
+    expect(JSON.parse(text(first))).toEqual(TRUST_REFUSAL);
   }, 180_000);
 
   test('a fresh PGLite brain built the same way answers both queries with results', async () => {

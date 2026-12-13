@@ -171,12 +171,12 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
  * The query and search operations end to end (CLI JSON, CLI text with printed scores, MCP envelope) after the same
  * embedded import: the SQL arms answer the same bytes. The Rust arm imports and searches (the parity case above), and
  * its operations stop on the next named refusals, which this case pins without chasing them:
- *  - the CLI operations read page trust (`readPageTrustRows`, pages capability) to stamp the results
- *    (src/core/eligibility/stamp.ts loadPageTrust);
- *  - a remote MCP query asks searchVector for the private-page policy of a caller whose member pages, grants or lineage
- *    widen it (vector_search capability). The hybrid search's vector side rejects while the keyword arms still run;
- *    the reply is that refusal's envelope, and the rejection is not reported as unhandled (bun test fails the case
- *    if it is).
+ *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
+ *    results (src/core/eligibility/stamp.ts loadPageTrust), a store member the Rust engine does not serve yet;
+ *  - the remote MCP search reads backlink counts (`getBacklinkCounts`, links capability) under the page policy of the
+ *    stdio caller's record, which that member sends without the caller tiers, so the policy check refuses it.
+ * The remote MCP query's vector read (searchVector for the stdio caller's record) is served, as
+ * test/engine-parity/c1-carry-caller-vector-search.test.ts pins.
  */
 test('query and search operations: the same envelopes on the SQL arms; the Rust arm stops on named refusals', async () => {
   const texts = new Map<string, string>();
@@ -209,8 +209,8 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
     });
     const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
     expect(stops).toEqual([
-      { code: 'engine_capability_missing', member: 'searchVector', capability: 'vector_search' }, trust,
-      { code: 'engine_capability_missing', member: 'searchVector', capability: 'vector_search' }, trust,
+      trust, trust,
+      { code: 'engine_capability_missing', member: 'getBacklinkCounts', capability: 'links' }, trust,
     ]);
   }
   const [first, ...rest] = [...texts.entries()];

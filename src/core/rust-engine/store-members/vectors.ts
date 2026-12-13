@@ -19,7 +19,7 @@ import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { callerTiers, PAGE_ROWS_CALLER, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** The `SearchOpts` keys the vector statement reads and the store applies. */
 const VECTOR_FILTERS = [
@@ -106,8 +106,10 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
   if (o.limit && o.limit > cap) {
     console.warn(`[gbrain] Warning: search limit clamped from ${o.limit} to ${cap}`);
   }
-  // `excludePrivate` is the page policy `buildVisibilityClause` adds; a caller whose policy is wider refuses.
-  const policy = await storePagePolicy(brain, 'searchVector', o.excludePrivate);
+  // `excludePrivate` is the page policy `buildVisibilityClause` adds. It names pages, so a remote caller's readers,
+  // grant and record are served as the page-row reads serve them; a caller reading with lineage still refuses.
+  const policy = await storePagePolicy(brain, 'searchVector', o.excludePrivate,
+    await callerTiers(brain, o.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'searchVector', policy);
   const options = {
     limit,
