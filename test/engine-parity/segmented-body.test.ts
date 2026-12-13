@@ -112,6 +112,17 @@ async function publish(engine: BrainEngine, opts: { chunks?: boolean } = {}) {
 }
 
 describe('engine parity: segmented page bodies', () => {
+  for (const value of [123456789.12345679, 29149138723805094000]) {
+    parityTest(`ordinary float survives a store reopen: ${value}`,
+      { methods: ['putPage', 'getPage', 'reconnect', 'connect', 'disconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+        await engine.putPage('notes/float-reopen', { type: 'note', title: 'Float reopen', compiled_truth: 'float', timeline: '', frontmatter: { value } });
+        const before = JSON.stringify((await engine.getPage('notes/float-reopen'))!.frontmatter);
+        await engine.reconnect();
+        const after = JSON.stringify((await engine.getPage('notes/float-reopen'))!.frontmatter);
+        return { before, after };
+      }));
+  }
+
   for (const [label, frontmatter] of [
     ['string-max', { note: '$serde_json::private::RawValue', max: Number.MAX_VALUE }],
     ['key-max', { '$serde_json::private::RawValue': '0', max: Number.MAX_VALUE }],

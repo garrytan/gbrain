@@ -516,3 +516,65 @@ fn ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text(
         Some("{\"big\": 98765432109876543210, \"price\": 1.50, \"nested\": [1.50, {}, \"café\"]}")
     );
 }
+
+#[test]
+fn postgres_maximum_float_text_imports_and_reads_after_reopen() {
+    let dir = std::path::PathBuf::from(format!(
+        "/var/tmp/p8-floatrt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    s.configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
+    let digits = format!("{}{}", "17976931348623157", "0".repeat(292));
+    let fm = format!(r#"{{"identity":{},"price":1.50}}"#, digits);
+    import(&s, "pages", vec![page_row("1", "people/max-float", &fm)]);
+    drop(s);
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let read = s.read().unwrap();
+    let page = crate::pages::read_page(&*read, "default", "people/max-float")
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.frontmatter.field_text("identity"), Some(digits));
+    assert_eq!(
+        page.frontmatter.field_text("price").as_deref(),
+        Some("1.50")
+    );
+    drop(read);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ordinary_wide_float_keeps_its_bits_after_page_record_reopen() {
+    let dir = std::path::PathBuf::from(format!(
+        "/var/tmp/p8-floatrt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    s.configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
+    let mut fm = Map::new();
+    let value = 29149138723805094000.0_f64;
+    fm.insert("value".into(), Value::from(value));
+    put_frontmatter(&s, "people/wide-float", fm);
+    drop(s);
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let read = s.read().unwrap();
+    let page = crate::pages::read_page(&*read, "default", "people/wide-float")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.frontmatter["value"].as_f64().unwrap().to_bits(),
+        value.to_bits()
+    );
+    drop(read);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
