@@ -78,7 +78,7 @@ const view = (rows: WriteRequest[]) => rows.map(r => ({ request: r.request_id, p
 
 describe('C1 carry: the put_pages batch read', () => {
   parityTest('the batch read keeps the caller\'s rows of this batch in index order, and the typed read equals the SQL statement', {
-    methods: ['lockPersistenceCounters', 'insertWriteRequestGroup', 'listWriteRequestsByRequestIds'],
+    methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const caller: Principal = { kind: 'local_cli', id: PA };
