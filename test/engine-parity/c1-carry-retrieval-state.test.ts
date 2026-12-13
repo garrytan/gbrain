@@ -36,6 +36,7 @@ parityTest('mention recount is conditional and covers current and outdated statu
   } else await engine.executeRaw("INSERT INTO mention_index_status(source_id,state,pending,policy_fingerprint) VALUES ('default','complete',0,'policy;v0.0')");
   const coverage = await strict(() => readMentionCoverage(engine, ['default']));
   expect(coverage.pending_pages).toBe(1);
+  expect((await strict(() => readMentionCoverage(engine, ['default']))).pending_pages).toBe(1);
   let rows = await strict(() => engine.readMentionIndexStatus(['default']));
   expect(rows[0]!.policy_fingerprint).toBe(`policy;${INDEX_VERSION_STAMP}`);
   await strict(() => engine.recountMentionIndexStatus({ sourceId: 'default', pending: 99, fingerprint: 'wrong', expectedFingerprint: 'wrong-old' }));
