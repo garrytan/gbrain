@@ -206,7 +206,9 @@ const rank_entities: Operation = {
     });
     let raw: RankEntityRow[];
     try {
-      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS });
+      // JIT off: the materialized CTEs inflate the estimate (115M rows planned for 25k at 20k pages), which crosses
+      // jit_optimize_above_cost, and LLVM spent ~590 of ~680 ms compiling a ~90 ms ranking (jit-off-statement.ts).
+      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS, jitOff: true });
     } catch (e) {
       const { isStatementTimeoutError } = await import('../retry-matcher.ts');
       if (!isStatementTimeoutError(e)) throw e;
