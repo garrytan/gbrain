@@ -886,6 +886,7 @@ test/engine-parity/timeline.test.ts
 test/engine-parity/title-fuzzy-like-bound.test.ts
 test/engine-parity/title-fuzzy-unicode.test.ts
 test/engine-parity/topology-named-stop.test.ts
+test/engine-parity/transaction-failed-release-continuation.test.ts
 test/engine-parity/transaction-failed-setting.test.ts
 test/engine-parity/transaction-page-lock-scope.test.ts
 test/engine-parity/transaction-settings-order.test.ts
