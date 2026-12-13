@@ -891,6 +891,7 @@ test/engine-parity/transaction-failed-setting.test.ts
 test/engine-parity/transaction-page-lock-scope.test.ts
 test/engine-parity/transaction-settings-order.test.ts
 test/engine-parity/transaction-settings.test.ts
+test/engine-parity/transaction-sibling-continuation.test.ts
 test/engine-parity/transfer-git-durability.test.ts
 test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-backfill.test.ts
