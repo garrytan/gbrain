@@ -6,7 +6,6 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { CONCEPT, NEW, atom, deletePage, heldConcept, put, raw, synthesize } from './helpers/concept-rebuild-9653.ts';
 
 afterEach(() => { __setChatTransportForTests(null); });
-
 /**
  * A link row with no `link_type` states no relationship: it is the residue of a bulk edge-writing pass, not a claim
  * a person or an agent made about the page. Such a row must not hold a concept hidden by an input purge forever.
@@ -52,6 +51,37 @@ for (const backend of testBackends()) {
         const details = await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged: true, requests: [] });
         expect(details.rebuilt).toEqual([CONCEPT]);
         expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NULL', [id])).toHaveLength(0);
+      }, { databaseUrl });
+    }, 300_000);
+  });
+}
+
+/**
+ * The write path stamps `ingested_at`, `ingested_via` and `source_kind` on every page it writes. They record HOW a page
+ * was written, never WHAT someone said about it, so they must not hold a machine-synthesized concept hidden.
+ */
+for (const backend of testBackends()) {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  describe(`a server-stamped frontmatter key states nothing (${backend})`, () => {
+    test('the importer provenance stamp does not hold the concept: it is rebuilt', async () => {
+      await managedBrain(async ({ engine, ctx, root }) => {
+        const id = await heldConcept(engine, ctx, root);
+        await raw(engine, `UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('ingested_at', '2026-01-01T00:00:00Z', 'ingested_via', 'cli:transcripts-ingest', 'source_kind', 'transcript:codex')
+          WHERE source_id='default' AND slug=$1 AND deleted_at IS NOT NULL`, [CONCEPT]);
+        const details = await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged: true, requests: [] });
+        expect(details.rebuilt).toEqual([CONCEPT]);
+        expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NULL', [id])).toHaveLength(0);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test('a frontmatter key a person set still holds the concept: nothing is rebuilt', async () => {
+      await managedBrain(async ({ engine, ctx, root }) => {
+        const id = await heldConcept(engine, ctx, root);
+        await raw(engine, `UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('readable_by', 'people/someone')
+          WHERE source_id='default' AND slug=$1 AND deleted_at IS NOT NULL`, [CONCEPT]);
+        const details = await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged: true, requests: [] });
+        expect(details.rebuilt).not.toContain(CONCEPT);
+        expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NOT NULL', [id])).toHaveLength(1);
       }, { databaseUrl });
     }, 300_000);
   });

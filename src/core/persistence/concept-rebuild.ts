@@ -62,6 +62,15 @@ const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-r
 const TYPED_LINK_STATES_STATED = true;
 
 /**
+ * Frontmatter keys the write path stamps on every page (trust tier and provenance). They record HOW a page was
+ * written, never WHAT someone said about it, so a purely machine-synthesized concept carrying them states nothing.
+ *
+ * `trust_tier` is already in `SYNTHESIS_KEYS`; the other three are the importer's provenance stamp
+ * (`src/core/transcripts/ingest.ts:444`), which synthesis preserves on the page it writes.
+ */
+const SERVER_STAMP_KEYS: readonly string[] = ['source_kind', 'ingested_via', 'ingested_at'];
+
+/**
  * Every store a hard purge of a page removes rows from, keyed as the purge receipt names them
  * (test/concept-purge-rebuild-9653.test.ts fails on a receipt key missing here). `stated`: a row there was stated by a
  * person or an agent, and a concept with one is never rebuilt (statedKinds checks each). `derived`: rows built from the
@@ -128,6 +137,7 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.source_id = $2 AND ${holdAppliesToPageSql('h', '$1', '$3')}) THEN 'write_gate_holds' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND p.title <> replace(regexp_replace(p.slug, '^.*/', ''), '-', ' ')) THEN 'title' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p, jsonb_each(p.frontmatter) e WHERE p.id = $1 AND e.key <> ALL($6::text[]) AND e.key <> ALL($5::text[])
+    AND e.key <> ALL($7::text[])
     AND NOT (e.key = 'tags' AND e.value = '[]'::jsonb)) THEN 'frontmatter' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND p.body_storage IS DISTINCT FROM 'segmented' AND coalesce(p.timeline, '') <> '') THEN 'timeline' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND ((p.source_path IS NOT NULL AND p.source_path <> p.slug || '.md')
@@ -151,7 +161,7 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
 
 /** What the concept carries that synthesis did not write, as kinds; empty when it carries nothing else. */
 export async function statedKinds(engine: Sql, pageId: number, sourceId: string, slug: string): Promise<string[]> {
-  const [row] = await engine.executeRaw<{ kinds: string[] | null; lead: string | null; segmented: boolean | null }>(STATED_SQL, [pageId, sourceId, slug, DERIVED_LINK_SOURCES, STATED_LABEL_KEYS, SYNTHESIS_KEYS]);
+  const [row] = await engine.executeRaw<{ kinds: string[] | null; lead: string | null; segmented: boolean | null }>(STATED_SQL, [pageId, sourceId, slug, DERIVED_LINK_SOURCES, STATED_LABEL_KEYS, SYNTHESIS_KEYS, SERVER_STAMP_KEYS]);
   // A body past the bounded lead is not scanned, so it may hold curated sections and counts as if it did.
   const unread = row?.segmented === true || (row?.lead ?? '').length >= BOUNDED_PREFIX_BYTES;
   return [...row?.kinds ?? [], ...unread || preservedConceptSections(row?.lead ?? '').length ? ['curated_sections'] : []];

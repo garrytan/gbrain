@@ -10,15 +10,6 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
-## [Unreleased]
-
-**A concept a bulk edge-writing pass left an untyped link into no longer holds the page forever, so the input-purge cascade can release it and its stranded edges.**
-
-### Fixed
-- A link row that carries no `link_type` states no relationship: `add_link` defaults `link_source` to `manual` and `link_type` to empty, so an untyped `manual` row is what a script that chose no verb leaves behind. The rebuild's stated-content check now ignores such a row (`src/core/persistence/concept-rebuild.ts`, `TYPED_LINK_STATES_STATED`), so a concept hidden by an input purge whose only "stated" content was untyped edges is rebuilt instead of being held indefinitely. A **typed** `manual` edge is still a claim and still holds the page exactly as before. This is the same class of over-classification as #11211, in the `links` check rather than the `labels`/`frontmatter` ones.
-- The frontmatter check likewise ignores the keys the write path stamps on every page (`ingested_at`, `ingested_via`, `source_kind` — the other three of `SERVER_STAMPED_KEYS`, `trust_tier` already being in `SYNTHESIS_KEYS`). They record how a page was written, never what someone said about it, and the importer's provenance stamp lands on every concept synthesis writes. A key a person set still holds the page exactly as before.
-- Added `test/concept-rebuild-untyped-link-not-stated.test.ts` to pin both rules: an untyped edge into or out of a hidden concept does not hold it and a typed one still does, and a server-stamped frontmatter key does not hold it while a key a person set still does.
-
 ## [0.60.851.0] - 2026-12-15
 
 **Deduplicate fact-purge target selection by routing `planFactPurge` through `engine.planFactPurgeIds`.**
