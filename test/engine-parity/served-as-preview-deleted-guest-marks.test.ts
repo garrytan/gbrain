@@ -48,39 +48,56 @@ const marks = async (engine: BrainEngine, who: Who, claim: ReturnType<typeof mem
   }
 };
 
-parityTest('r23 a --as preview reads a soft-deleted guest mark only on a page the member may read, as a remote member does',
-  { methods: ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'], timeout: 240_000 }, async (engine, backend) => {
+/** Seed one live page in `sourceId` with a guest mark on it, then soft-delete it; the page's id is what `readGuestMarks` takes. */
+async function seedDeleted(engine: BrainEngine, slug: string, sourceId: string, readableBy: string[], n: number): Promise<number> {
+  await engine.putPage(slug, PAGE(slug, readableBy), { sourceId });
+  await engine.insertGuestMark({ sourceId, slug, audienceMember: 'alice-example', groupSlug: 'group-a', senderLabel: `Sender ${n}`,
+    writerKind: 'oauth_client', writerId: `writer-${n}`, requestId: `00000000-0000-4000-8000-00000000010${n}` });
+  const id = Number((await engine.getPage(slug, { sourceId }))!.id);
+  await engine.softDeletePage(slug, { sourceId });
+  return id;
+}
+const METHODS = ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'] as const;
+const refused = 'permission_denied:read_out_of_scope';
+
+/**
+ * The default-source half: pages in the default source need no member source, so this runs on every arm, the served
+ * wire and the config route included (the Rust store cannot bind a member's personal source: next case).
+ */
+parityTest('r23 a --as preview reads a soft-deleted guest mark only on a page the member may read, as a remote member does: default source',
+  { methods: [...METHODS], timeout: 240_000 }, async (engine, backend) => {
+    await createMember(engine, backend, { id: 'alice-example', email: 'alice@example.test' });
+    await createMember(engine, backend, { id: 'bob-example', email: 'bob@example.test' });
+    const open = await seedDeleted(engine, 'notes/open', 'default', ['member:alice-example'], 1);
+    const hidden = await seedDeleted(engine, 'notes/hidden', 'default', ['member:bob-example'], 2);
+    const aliceToken = (await engine.insertAccessToken(token('alice', 'alice-example'))).id;
+    const alice = memberClaimOf({ auth: { clientId: aliceToken, principal: { kind: 'legacy_token', id: aliceToken }, allowedSources: ['default'] }, sourceId: 'default' });
+    const out = {
+      remoteOpen: await marks(engine, 'remote', alice, [open]),
+      remoteHidden: await marks(engine, 'remote', alice, [hidden]),
+      previewOpen: await marks(engine, 'preview', null, [open]),
+      previewHidden: await marks(engine, 'preview', null, [hidden]),
+      localHidden: await marks(engine, 'local', null, [hidden]),
+    };
+    expect(out).toEqual({ remoteOpen: 'answered:1', remoteHidden: refused, previewOpen: 'answered:1', previewHidden: refused, localHidden: 'answered:1' });
+    return out;
+  });
+
+/**
+ * The personal-source half: another member's personal source needs `bindMemberSource`, which is raw SQL. The Rust store
+ * refuses it by design (no typed member-source write), so this case stops there on the Rust arms, as it did before the split.
+ */
+parityTest('r23 a --as preview never reads a soft-deleted guest mark on another member\'s personal source, as the trusted local caller does',
+  { methods: [...METHODS], timeout: 240_000 }, async (engine, backend) => {
     await createSource(engine, backend, 'dm-bob-example');
     await createMember(engine, backend, { id: 'alice-example', email: 'alice@example.test' });
     await createMember(engine, backend, { id: 'bob-example', email: 'bob@example.test' });
     await bindMemberSource(engine, 'bob-example', 'dm-bob-example');
-    const seeded: Record<string, { sourceId: string; readableBy: string[] }> = {
-      'notes/open': { sourceId: 'default', readableBy: ['member:alice-example'] },
-      'notes/hidden': { sourceId: 'default', readableBy: ['member:bob-example'] },
-      'notes/personal': { sourceId: 'dm-bob-example', readableBy: ['member:alice-example'] },
-    };
-    const ids: Record<string, number> = {};
-    let n = 0;
-    for (const [slug, { sourceId, readableBy }] of Object.entries(seeded)) {
-      await engine.putPage(slug, PAGE(slug, readableBy), { sourceId });
-      await engine.insertGuestMark({ sourceId, slug, audienceMember: 'alice-example', groupSlug: 'group-a', senderLabel: `Sender ${++n}`,
-        writerKind: 'oauth_client', writerId: `writer-${n}`, requestId: `00000000-0000-4000-8000-00000000010${n}` });
-      ids[slug] = Number((await engine.getPage(slug, { sourceId }))!.id);
-      await engine.softDeletePage(slug, { sourceId });
-    }
-    const aliceToken = (await engine.insertAccessToken(token('alice', 'alice-example'))).id;
-    const alice = memberClaimOf({ auth: { clientId: aliceToken, principal: { kind: 'legacy_token', id: aliceToken }, allowedSources: ['default'] }, sourceId: 'default' });
-    const refused = 'permission_denied:read_out_of_scope';
+    const personal = await seedDeleted(engine, 'notes/personal', 'dm-bob-example', ['member:alice-example'], 3);
     const out = {
-      remoteOpen: await marks(engine, 'remote', alice, [ids['notes/open']!]),
-      remoteHidden: await marks(engine, 'remote', alice, [ids['notes/hidden']!]),
-      previewOpen: await marks(engine, 'preview', null, [ids['notes/open']!]),
-      previewHidden: await marks(engine, 'preview', null, [ids['notes/hidden']!]),
-      previewPersonal: await marks(engine, 'preview', null, [ids['notes/personal']!]),
-      localHidden: await marks(engine, 'local', null, [ids['notes/hidden']!]),
-      localPersonal: await marks(engine, 'local', null, [ids['notes/personal']!]),
+      previewPersonal: await marks(engine, 'preview', null, [personal]),
+      localPersonal: await marks(engine, 'local', null, [personal]),
     };
-    expect(out).toEqual({ remoteOpen: 'answered:1', remoteHidden: refused, previewOpen: 'answered:1', previewHidden: refused, previewPersonal: refused,
-      localHidden: 'answered:1', localPersonal: 'answered:1' });
+    expect(out).toEqual({ previewPersonal: refused, localPersonal: 'answered:1' });
     return out;
   });
