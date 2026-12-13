@@ -30,13 +30,7 @@ use gbrain_store::timeline_queries;
 /// for type integer`; the TypeScript adapter reads the message), never read as an id that names no
 /// row, which would answer `[]` or `null`.
 fn int4_id(v: f64, what: &str) -> Result<i64, gbrain_store::error::StoreError> {
-    let id = whole(v, what)?;
-    if i32::try_from(id).is_err() {
-        return Err(gbrain_store::error::StoreError::invalid(format!(
-            "value \"{id}\" is out of range for type integer"
-        )));
-    }
-    Ok(id)
+    gbrain_store::int4::check(whole(v, what)?)
 }
 
 #[napi]
@@ -183,8 +177,8 @@ impl Brain {
         input: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let page_id: i64 = arg(input, "listStoredTimelineRowsOrdered input")?;
-            s.list_stored_timeline_rows_ordered(page_id)
+            let page_id: f64 = arg(input, "listStoredTimelineRowsOrdered input")?;
+            s.list_stored_timeline_rows_ordered(int4_id(page_id, "pageId")?)
         })
     }
 
@@ -335,7 +329,8 @@ impl Brain {
         self.run(env, move |s| {
             let row: timeline_queries::TimelineRowRewrite =
                 required(row, "rewriteTimelineRow row")?;
-            s.rewrite_timeline_row(int4_id(page_id, "pageId")?, &row)
+            // The store checks the row id, then the page id, in the order the statement binds them.
+            s.rewrite_timeline_row(whole(page_id, "pageId")?, &row)
         })
     }
 

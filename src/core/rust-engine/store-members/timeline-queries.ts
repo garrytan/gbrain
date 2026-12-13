@@ -88,11 +88,13 @@ export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: Can
 // The timeline reads of src/core/engine-sql/timeline-reads.ts
 // ---------------------------------------------------------------------------------------------------------------------
 
-const INT32_MAX = 2 ** 31 - 1;
-
-/** A value the SQL engines bind as an `integer`: one that is not an int4 is refused rather than guessed at. */
+/**
+ * A value the SQL engines bind as an `integer`: one that is not a safe integer is refused rather than guessed at. One past
+ * int4 is a safe integer and goes to the store, which refuses it with 22003 (`value "N" is out of range for type integer`)
+ * as the SQL engines do.
+ */
 function int32(member: string, id: number): number {
-  if (!Number.isInteger(id) || Math.abs(id) > INT32_MAX) refuseMember(member, 'an id that is not a 32-bit integer');
+  if (!Number.isSafeInteger(id)) refuseMember(member, 'an id that is not an integer');
   return id;
 }
 

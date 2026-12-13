@@ -47,9 +47,9 @@ pub struct TimelineHistoryInput {
 pub struct TimelineMarkupInput {
     #[serde(default)]
     pub source_ids: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::int4::whole_opt")]
     pub after_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::int4::whole_opt")]
     pub page_id: Option<i64>,
 }
 
@@ -59,6 +59,7 @@ pub struct TimelineMarkupInput {
 pub struct TimelinePageScanInput {
     #[serde(default)]
     pub source_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::int4::whole")]
     pub after_id: i64,
     #[serde(default)]
     pub slugs: Vec<String>,
@@ -81,6 +82,7 @@ pub struct ConnectorFenceInput {
 /// `rewriteTimelineRow(pageId, { id, source, summary, detail })`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TimelineRowRewrite {
+    #[serde(deserialize_with = "crate::int4::whole")]
     pub id: i64,
     pub source: String,
     pub summary: String,
@@ -222,6 +224,13 @@ impl Store {
     /// `listTimelineMarkupRows(q)`: own rows on live pages whose summary, source or detail holds
     /// `<!--` or `-->`, on page `pageId` or on the sources' pages after `afterId`, by page then id.
     pub fn list_timeline_markup_rows(&self, input: &TimelineMarkupInput) -> Result<Vec<Value>> {
+        // Both are bound to an `integer`: a value past int4 is refused before any page is read.
+        if let Some(id) = input.page_id {
+            crate::int4::check(id)?;
+        }
+        if let Some(id) = input.after_id {
+            crate::int4::check(id)?;
+        }
         let read = self.read()?;
         let sources: Option<BTreeSet<&str>> = input
             .source_ids
@@ -272,6 +281,7 @@ impl Store {
         &self,
         input: &TimelinePageScanInput,
     ) -> Result<Vec<Value>> {
+        crate::int4::check(input.after_id)?;
         let sources: BTreeSet<&str> = input.source_ids.iter().map(String::as_str).collect();
         let holds = |t: Option<&str>| t.is_some_and(|t| t.contains("gbrain:materialized"));
         Ok(live_pages(self, &sources)?
@@ -286,6 +296,7 @@ impl Store {
     /// after `afterId` (of `slugs` unless empty) whose body holds a dated bullet, by id, at most
     /// `limit`.
     pub fn list_date_bullet_pages(&self, input: &TimelinePageScanInput) -> Result<Vec<Value>> {
+        crate::int4::check(input.after_id)?;
         let sources: BTreeSet<&str> = input.source_ids.iter().map(String::as_str).collect();
         let slugs: BTreeSet<&str> = input.slugs.iter().map(String::as_str).collect();
         let holds = |t: Option<&str>| t.is_some_and(has_date_bullet);
@@ -337,6 +348,9 @@ impl Store {
     /// `rewriteTimelineRow(pageId, row)`: sets the source, summary and detail of the page's own
     /// entry `row.id`; no such entry writes nothing.
     pub fn rewrite_timeline_row(&self, page_id: i64, row: &TimelineRowRewrite) -> Result<()> {
+        // `WHERE id=$1 AND page_id=$2`: the row id binds first.
+        crate::int4::check(row.id)?;
+        crate::int4::check(page_id)?;
         no_nul(
             "rewriteTimelineRow",
             &[

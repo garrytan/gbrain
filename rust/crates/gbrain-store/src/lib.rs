@@ -125,6 +125,7 @@ pub mod handover_reads;
 pub mod identity_auto;
 pub mod identity_reviews;
 pub mod import_members;
+pub mod int4;
 pub mod jobs;
 pub mod keyword;
 pub mod label_door;

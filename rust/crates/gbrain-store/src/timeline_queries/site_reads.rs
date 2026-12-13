@@ -46,7 +46,7 @@ const DATE_KEYS: [&str; 3] = ["event_date", "date", "published"];
 /// One row of `deleteTimelineRows`' JSON document: each field as `jsonb_to_recordset` types it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TimelineRowDeletion {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::int4::whole_opt")]
     pub id: Option<i64>,
     #[serde(default)]
     pub date: Option<String>,
@@ -64,6 +64,7 @@ pub struct TimelineRowDeletion {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteTimelineRowsInput {
+    #[serde(deserialize_with = "crate::int4::whole")]
     pub page_id: i64,
     #[serde(default)]
     pub deletions: Vec<TimelineRowDeletion>,
@@ -82,6 +83,7 @@ pub struct SegmentedTimelineInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineOrphanInput {
+    #[serde(deserialize_with = "crate::int4::whole")]
     pub after_id: i64,
     pub limit: u64,
     #[serde(default)]
@@ -271,6 +273,7 @@ impl Store {
 
     /// `listStoredTimelineRowsOrdered(pageId)`: the page's own rows, by date then id.
     pub fn list_stored_timeline_rows_ordered(&self, page_id: i64) -> Result<Vec<Value>> {
+        crate::int4::check(page_id)?;
         let Ok(page_id) = u64::try_from(page_id) else {
             return Ok(Vec::new());
         };
@@ -286,9 +289,13 @@ impl Store {
     /// matches a deletion on id, date, source, summary and detail; returns each deleted row's
     /// date with the deletion's `removed` mark, in entry key order.
     pub fn delete_timeline_rows(&self, input: &DeleteTimelineRowsInput) -> Result<Vec<Value>> {
+        // `$1` is an `integer`, and `d.id` is an `integer` column of the recordset, read before `d.date`:
+        // a value past int4 fails before any row is read.
+        crate::int4::check(input.page_id)?;
         // `d.date` is a `date` column: a value that is not a date fails before any row is read.
         let mut wanted: HashMap<i64, Vec<(Option<String>, &TimelineRowDeletion)>> = HashMap::new();
         for d in &input.deletions {
+            d.id.map(crate::int4::check).transpose()?;
             let date = d.date.as_deref().map(parse_date).transpose()?;
             if let Some(id) = d.id {
                 wanted.entry(id).or_default().push((date, d));
@@ -396,6 +403,7 @@ impl Store {
     /// `listTimelineOrphanPages({ afterId, limit, sourceId? })`: live pages after `afterId`,
     /// in `sourceId` when it is not empty, that hold own rows, by id, at most `limit`.
     pub fn list_timeline_orphan_pages(&self, input: &TimelineOrphanInput) -> Result<Vec<Value>> {
+        crate::int4::check(input.after_id)?;
         let read = self.read()?;
         let rows = pages_with_own_rows(&*read)?;
         let source = input.source_id.as_deref().filter(|s| !s.is_empty());
