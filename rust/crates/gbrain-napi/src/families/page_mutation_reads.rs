@@ -46,6 +46,14 @@ impl Brain {
         self.run(env, move |s| s.read_stored_page_labels(&source_id, &slug))
     }
 
+    /// The live stored columns for a publication's valid-time advisory, or null.
+    #[napi]
+    pub fn read_valid_time_advisory_row<'env>(
+        &self, env: &'env Env, source_id: String, slug: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_valid_time_advisory_row(&source_id, &slug))
+    }
+
     /// `readMemberPageReadable(sourceId, slug, policy)`: `null` for no row at the slug, else whether `policy` admits it.
     #[napi]
     pub fn read_member_page_readable<'env>(

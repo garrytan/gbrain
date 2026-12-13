@@ -1054,6 +1054,7 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
    * by `restore_page` flow, and by operator diagnostics.
    */
   getPage(slug: string, opts?: GetPageOpts): Promise<Page | null>;
+  readValidTimeAdvisoryRow(sourceId: string, slug: string): Promise<import('./engine-sql/pages.ts').ValidTimeAdvisoryRow | null>;
   readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null>;
   /**
    * `readPageSnapshot(slug, { sourceId })` for a run of exact refs in one statement (page-snapshot-batch.ts):

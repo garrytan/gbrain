@@ -241,13 +241,16 @@ test/engine-parity/c1-journal-release.test.ts
 test/engine-parity/c1-journal-remember.test.ts
 test/engine-parity/c1-journal-tick.test.ts
 test/engine-parity/c1-large-page-admission.test.ts
+test/engine-parity/c1-link-effect-states.test.ts
 test/engine-parity/c1-link-endpoints.test.ts
+test/engine-parity/c1-links-rearm.test.ts
 test/engine-parity/c1-live-slug-aliases.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/c1-public-effect-receipts.test.ts
 test/engine-parity/c1-receipt-access.test.ts
 test/engine-parity/c1-take-match.test.ts
 test/engine-parity/c1-timeline-refresh.test.ts
+test/engine-parity/c1-valid-time-advisory.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts

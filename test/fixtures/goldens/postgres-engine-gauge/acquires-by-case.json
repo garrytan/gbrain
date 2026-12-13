@@ -361,6 +361,9 @@
     "readSourceRow#default": {
       "raw": 1
     },
+    "readValidTimeAdvisoryRow#default": {
+      "raw": 1
+    },
     "refreshPageBody#default": {},
     "removeLink#default": {},
     "removeLink#linkSource": {},

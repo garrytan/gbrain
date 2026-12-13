@@ -12,3 +12,6 @@ export const readStoredPageHead: StoreMember<[sourceId: string, slug: string], S
   const labels = await storeCall({ member: 'readStoredPageHead', sourceId, slug }, () => brain.readStoredPageLabels(sourceId, slug)) as { body_storage: string | null } | null;
   return { ...head, body_storage: labels?.body_storage ?? null };
 };
+
+export const readValidTimeAdvisoryRow: StoreMember<[sourceId: string, slug: string], import('../../engine-sql/pages.ts').ValidTimeAdvisoryRow | null> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readValidTimeAdvisoryRow', sourceId, slug }, () => brain.readValidTimeAdvisoryRow(sourceId, slug));

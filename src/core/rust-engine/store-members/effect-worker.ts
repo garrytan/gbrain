@@ -49,3 +49,14 @@ export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readon
 /** Live alias rows from the existing native source read. */
 export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], import('../../engine-sql/link-endpoints.ts').LiveSlugAlias[]> = (brain, sourceId, targets) =>
   storeCall({ member: 'readLiveSlugAliases' }, () => brain.readLiveSlugAliases(sourceId, [...targets]));
+
+export const readLinkEffectStates: StoreMember<[requestIds: readonly string[]], import('../../engine-sql/persistence-effect-scans.ts').LinkEffectState[]> = (brain, requestIds) =>
+  requestIds.length ? storeCall({ member: 'readLinkEffectStates' }, () => brain.readLinkEffectStates([...requestIds])) : Promise.resolve([]);
+
+export const rearmLinksEffects: StoreMember<[opts: import('../../engine-sql/remote-links.ts').LinksRearm], number> = async (brain, opts) => {
+  const count: unknown = await storeCall({ member: 'rearmLinksEffects' }, () => brain.rearmLinksEffects({ ...opts, requestIds: [...opts.requestIds], ...(opts.slugs ? { slugs: [...opts.slugs] } : {}) }));
+  if (typeof count !== 'number' || !Number.isSafeInteger(count)) {
+    throw Object.assign(new Error('rearmLinksEffects expected a safe integer native count'), { code: 'store_corrupt' });
+  }
+  return count;
+};

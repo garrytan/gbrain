@@ -82,6 +82,7 @@ export const RUST_ENGINE_MEMBERS = {
   readStoredBodyBytes: 'pages',
   readPageBodySizes: 'pages',
   getPage: 'pages',
+  readValidTimeAdvisoryRow: 'pages',
   readPageSnapshot: 'pages',
   readPageSnapshotsBatch: 'pages',
   readPageTwinCandidates: 'pages',

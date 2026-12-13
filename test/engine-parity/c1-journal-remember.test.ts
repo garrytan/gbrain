@@ -33,7 +33,9 @@
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
  * Rust arm stops comparing a case.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, afterAll } from 'bun:test';
+import { resetGateway } from '../../src/core/ai/gateway.ts';
+afterAll(() => resetGateway());
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { admitWrite, assertLifetimeIdHeadroom, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
 import type { JournalLimits, Principal, WriteRequest } from '../../src/core/persistence/model.ts';

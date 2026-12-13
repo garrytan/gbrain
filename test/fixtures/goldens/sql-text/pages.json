@@ -1318,6 +1318,19 @@
           }
         ]
       },
+      "readValidTimeAdvisoryRow": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "string"
+            ],
+            "sql": "SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL",
+            "textSha256": "65c015a88851f64154475bff1d6ea3711c8d5235c287bfa8add8e50d7aa41886"
+          }
+        ]
+      },
       "refreshPageBody": {
         "default": [
           {

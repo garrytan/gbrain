@@ -3,7 +3,9 @@
  * kind ordering, committed links counts and invalid-target filtering, and queued/committed Git state.
  * The SQL capture pins the old public helper's ORDER BY kind (without silently adopting the typed member's COLLATE C).
  */
-import { expect, test } from 'bun:test';
+import { expect, test, afterAll } from 'bun:test';
+import { resetGateway } from '../../src/core/ai/gateway.ts';
+afterAll(() => resetGateway());
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { gitReceiptState, publicEffectsForRequest } from '../../src/core/persistence/effect-journal.ts';
