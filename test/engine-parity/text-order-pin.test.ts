@@ -14,6 +14,11 @@
  *  - Why existing coverage misses it: test/engine-parity/generation-ledger-members.test.ts and part8-83-served.test.ts seed
  *    plain letters on purpose (the arms are compared with each other there), and test/files-ops-sites-sql-pin.test.ts pins
  *    statement text on a recording fake, never the rows a database returns.
+ *  - Callers: three callers are pinned through the caller itself, not the member: the token names of `gbrain access serves`
+ *    (unboundCredentials), the sources `gbrain quarantine clear` names for an ambiguous slug, and the slugs the refusal
+ *    breaker holds back (listSuppressedWrites, also cut at its limit). Part 9 had moved each onto a member that sorts in
+ *    byte order (`COLLATE "C"`, master's own order for other callers), so a Postgres brain printed them in another order
+ *    than master; these cases were red at b807f85ab3 on the Postgres arm.
  *  - Seam: none. Typed members only, plus the harness `createSource` fixture. Postgres runs when DATABASE_URL is set
  *    (testBackends) and must have an en_US database collation, which this file checks; the Rust arm runs through harness.ts.
  *  - Not pinned: the `ORDER BY 1, 2` of the git-gap census's parked effect targets (`persistence_effects` has no typed
@@ -21,6 +26,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { unboundCredentials } from '../../src/commands/access-serves.ts';
+import { runQuarantine } from '../../src/commands/quarantine.ts';
+import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
+import { listSuppressedWrites } from '../../src/core/persistence/refusal-breaker.ts';
 import { createSource, parityArms, type ParityArm } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -207,6 +217,76 @@ describe('engine text order: a Postgres brain sorts by its collation, PGLite and
       }
       return (await engine.listKeysReadingSource('b-c')).map(row => row.name);
     });
+  });
+
+  // The three callers below sent master's statement through executeRaw; part 9 first moved them onto typed members that
+  // sort in byte order (COLLATE "C"), so a Postgres brain listed them in another order than master. Each case calls the
+  // caller itself, so the pin holds whatever member the caller reads.
+  describe('unboundCredentials token names (access-serves.ts, master ORDER BY name)', () => {
+    textOrderCase('gbrain access serves lists the token names bound to no member', MIXED, async engine => {
+      for (const name of MIXED.enUS) {
+        await engine.insertAccessToken({ name, token_hash: `h-${name}`, scopes: ['read'], permissions: {}, source_grant: null,
+          source_id: null, federated_read: null, allowed_operations: null, takes_holders: null, member_id: null });
+      }
+      return (await unboundCredentials(engine, 'alice-example')).filter(u => u.kind === 'token').map(u => u.name);
+    });
+  });
+
+  describe('gbrain quarantine clear (quarantine.ts, master ORDER BY source_id)', () => {
+    textOrderCase('names the sources holding an ambiguous slug', SOURCES, async (engine, backend) => {
+      for (const id of SOURCES.bytes) {
+        await createSource(engine, backend, id);
+        await engine.putPage('notes/dup', note(`dup in ${id}`), { sourceId: id });
+      }
+      const errors: string[] = [];
+      const origError = console.error;
+      const origExit = process.exit;
+      console.error = (...a: unknown[]) => { errors.push(a.map(String).join(' ')); };
+      (process.exit as unknown as (code?: number) => void) = ((code?: number) => { throw new Error(`__EXIT_${code ?? 0}__`); }) as never;
+      try {
+        await expect(runQuarantine(engine, ['clear', 'notes/dup'])).rejects.toThrow('__EXIT_2__');
+      } finally {
+        console.error = origError;
+        process.exit = origExit;
+      }
+      const listed = /exists in 2 sources: (.+)\.\n/.exec(errors.join('\n'));
+      expect(listed, errors.join('\n')).not.toBeNull();
+      return listed![1]!.split(', ');
+    });
+  });
+
+  describe('listSuppressedWrites (refusal-breaker.ts, master ORDER BY slug LIMIT $4)', () => {
+    /** Three refused `submit_job` attempts of one write per slug in 'default': the breaker's default threshold. */
+    async function refuse(engine: BrainEngine, backend: ParityArm['backend'], slugs: readonly string[]): Promise<void> {
+      const membership = await engine.readSourceMembership('default');
+      if (!membership) throw new Error('no default source');
+      let n = 0;
+      for (const slug of slugs) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const row = await engine.insertWriteRequest({
+            principalKind: 'local_cli', principalId: 'breaker', requestId: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+            operation: 'submit_job', sourceId: 'default', sourceIncarnation: membership.incarnation, pageId: null, slug, worktreeId: null,
+            topologyGeneration: null, digest: `d-${slug}`, intent: {}, authority: {}, intentBytes: 0, terminalReservation: 0, targetKind: 'page',
+            protocolVersion: 1, admitterVersion: 'v-breaker', admitterHostId: null, counterKeys: [], clientRequestId: null, state: 'queued',
+            deferredRefreshId: null,
+          });
+          const completion = { id: row.id, state: 'failed' as const, outcome: null, errorCode: 'revision_conflict', errorMessage: null,
+            consumerVersion: 'v-breaker', consumerHostId: null, errorDetail: null, resultBytes: 0, counterKeys: [], intentBytes: 0,
+            retainedBytes: 0, terminalReservation: 0, probePurges: false };
+          // The Rust engine does not serve completeWriteRow; its fixture settles the row through the store (carried-jobs-reads.test.ts).
+          if (backend === 'rust') await (engine as RustEngine).openStore('text-order-pin breaker fixture').brain.completeWriteRow(completion);
+          else await engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.completeWriteRow(completion); });
+        }
+      }
+    }
+    textOrderCase('gbrain doctor lists the slugs the refusal breaker holds back', MIXED, async (engine, backend) => {
+      await refuse(engine, backend, MIXED.enUS);
+      return (await listSuppressedWrites(engine, 'default')).map(row => row.slug);
+    });
+    textOrderCase('cuts the held-back slugs at the limit in that order', orders(MIXED.bytes.slice(0, 2), MIXED.enUS.slice(0, 2)), async (engine, backend) => {
+      await refuse(engine, backend, MIXED.enUS);
+      return (await listSuppressedWrites(engine, 'default', 2)).map(row => row.slug);
+    }, true);
   });
 
   describe('the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id)', () => {
