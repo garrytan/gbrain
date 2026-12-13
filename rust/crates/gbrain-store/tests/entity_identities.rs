@@ -578,6 +578,40 @@ fn an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_or
         apply(json!({ "upsert": [decision(text_first)] })).unwrap_err(),
         nul()
     );
+    // The timestamp converts at its own place in that order: a bad one beats a NUL bound after it, and loses to one bound
+    // before it.
+    let not_a_time = |over: Value| {
+        let mut d = decision(
+            json!({ "verdict": "different", "entity_id": null, "decided_at": "not-a-timestamp" }),
+        );
+        d.as_object_mut()
+            .unwrap()
+            .extend(over.as_object().unwrap().clone());
+        apply(json!({ "upsert": [d] })).unwrap_err()
+    };
+    for later in [json!({ "evidence": ["a\0"] }), json!({ "git_blob": "a\0" })] {
+        let err = not_a_time(later.clone());
+        assert!(
+            err.message
+                .contains("decided_at is not a timestamp: not-a-timestamp"),
+            "{later}: {err:?}"
+        );
+    }
+    assert_eq!(not_a_time(json!({ "decided_by": "a\0" })), nul());
+    // An automatic group with no members adds no row to the plan, so its id is never bound, alone or beside a group
+    // that has members.
+    let empty_group = json!({ "entity_id": "a\0", "canonical_page_id": 1, "members": [] });
+    let clean_group = json!({ "entity_id": "e", "canonical_page_id": 1,
+        "members": [{ "source_id": "default", "page_id": 1, "generation": 1 }] });
+    for link in [
+        json!([empty_group.clone()]),
+        json!([empty_group, clean_group]),
+    ] {
+        assert!(
+            apply(json!({ "auto": { "link": link.clone(), "unlink": [] } })).is_ok(),
+            "{link}"
+        );
+    }
     // Nothing the refused calls carried was written.
     assert_eq!(
         s.list_identity_decisions().unwrap()["decisions"]

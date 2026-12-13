@@ -157,8 +157,16 @@ fn json_holds_nul(v: &Value) -> bool {
     }
 }
 
-/// The NUL refusal of one decision's parameters, in the column order of the upsert: a text parameter is 22021, a `jsonb`
-/// parameter (`members`, and `evidence` when it is not empty, which binds as null) is 22P05.
+/// A `decided_at` text that is not a timestamp (the statement's `::timestamptz` conversion).
+fn not_a_timestamp(text: &str) -> StoreError {
+    StoreError::invalid(format!(
+        "applyIdentityDecisions: decided_at is not a timestamp: {text}"
+    ))
+}
+
+/// The first refusal of one decision's parameters, in the column order of the upsert: a text parameter holding a NUL is
+/// 22021, a `jsonb` parameter (`members`, and `evidence` when it is not empty, which binds as null) 22P05, and
+/// `decided_at` converts to a timestamp at its own place, so a bad one is refused before any parameter bound after it.
 fn decision_bind_error(d: &DecisionInput) -> Option<StoreError> {
     let text = |t: &str| reject_nul([t]).err();
     let opt = |t: &Option<String>| t.as_deref().and_then(text);
@@ -182,7 +190,11 @@ fn decision_bind_error(d: &DecisionInput) -> Option<StoreError> {
                 .and_then(|c| text(&c.source_id).or_else(|| text(&c.slug)))
         })
         .or_else(|| text(&d.decided_by))
-        .or_else(|| opt(&d.decided_at))
+        .or_else(|| {
+            d.decided_at.as_deref().and_then(|t| {
+                text(t).or_else(|| decided_at_micros(t).is_none().then(|| not_a_timestamp(t)))
+            })
+        })
         .or_else(|| text(&d.origin))
         .or_else(|| opt(&d.home_source_id))
         .or_else(|| opt(&d.git_blob))
@@ -190,18 +202,17 @@ fn decision_bind_error(d: &DecisionInput) -> Option<StoreError> {
         .or_else(|| opt(&d.git_export))
 }
 
-/// The NUL refusal of the company sweep's plan: the unlink list, then the entity ids, then the source ids it binds.
+/// The NUL refusal of the company sweep's plan: the unlink list, then the plan's entity ids, then its source ids. The plan
+/// has one row per member (`flatMap` over each group's members), so a group with no members binds nothing.
 fn plan_bind_error(plan: &AutoPlan) -> Option<StoreError> {
-    let links = || plan.link.iter();
+    let rows = || {
+        plan.link
+            .iter()
+            .flat_map(|g| g.members.iter().map(move |m| (g, m)))
+    };
     reject_nul(plan.unlink.iter().map(String::as_str))
-        .and_then(|()| reject_nul(links().map(|g| g.entity_id.as_str())))
-        .and_then(|()| {
-            reject_nul(
-                links()
-                    .flat_map(|g| &g.members)
-                    .map(|m| m.source_id.as_str()),
-            )
-        })
+        .and_then(|()| reject_nul(rows().map(|(g, _)| g.entity_id.as_str())))
+        .and_then(|()| reject_nul(rows().map(|(_, m)| m.source_id.as_str())))
         .err()
 }
 
@@ -232,9 +243,7 @@ fn decide_all(input: &ApplyDecisions) -> Result<Vec<Option<i64>>> {
         }
         let at = match &d.decided_at {
             None => None,
-            Some(text) => Some(decided_at_micros(text).ok_or_else(|| {
-                StoreError::invalid(format!("{MEMBER}: decided_at is not a timestamp: {text}"))
-            })?),
+            Some(text) => Some(decided_at_micros(text).ok_or_else(|| not_a_timestamp(text))?),
         };
         decided.push(at);
     }

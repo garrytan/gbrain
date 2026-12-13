@@ -40,7 +40,9 @@ JSON of a decision. Only a text the SQL binds is checked: `linkEntityIdentity` c
 page, `listEntityIdentities` checks `slug_source_id` only with a `slug`, `listExactIdentityCandidates` checks the type
 filter (`types`, each `per_source` id and list) whatever the probes, `readCanonicalTwin` checks both texts, and
 `applyIdentityDecisions` answers a stale revision before it checks any text, then checks them in the order its statements
-bind them (removals, each decision's columns in order, then the plan).
+bind them (removals, each decision's columns in order, then the plan). A decision's `decided_at` converts to a
+timestamp at its own column, so a bad one is refused before a NUL in a later column. The plan has one row per group
+member, so a group with no members binds, and checks, nothing.
 
 The TypeScript `listEntityIdentityRows` member passes `excludePrivate` through `storePagePolicy` with
 `callerReaders` (`src/core/rust-engine/store-members/private-provenance.ts`). A caller with a reader identity and a
