@@ -19,6 +19,13 @@ import type { OperationMeta } from './ops/contract.ts';
 export const isBooleanLiteral = (tok: string | undefined): boolean =>
   tok === 'true' || tok === 'false';
 
+export function hasDryRunFlag(args: readonly string[]): boolean {
+  return args.some((arg, i) => {
+    const flag = /^--dry[-_]?run(?:=(.*))?$/is.exec(arg);
+    return flag !== null && (flag[1] ?? args[i + 1]) !== 'false';
+  });
+}
+
 export type JsonStringArrayParse =
   | { kind: 'array'; items: string[] }
   | { kind: 'malformed' }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { buildChecks } from '../src/commands/doctor.ts';
@@ -65,6 +66,38 @@ describe('#4518: supervisor check under --fast with no default-path pidfile', ()
       const check = supervisorCheck(checks);
       expect(check?.status).toBe('warn');
       expect(check?.message).toContain('Supervisor not running');
+    });
+  });
+
+  test('stale pre-boot PID file with no recent 24h audit events warns not running instead of reporting running=true', async () => {
+    await withIsolatedHome(async (home) => {
+      const pidFile = join(home, 'supervisor.pid');
+      writeFileSync(pidFile, `${process.pid}\n\nhost-a\n`);
+      const beforeBoot = new Date(Date.now() - (uptime() + 60) * 1000);
+      utimesSync(pidFile, beforeBoot, beforeBoot);
+
+      const script = `
+        import { buildChecks } from './src/commands/doctor.ts';
+        const out = [];
+        for (const flags of [[], ['--fast']]) {
+          const checks = await buildChecks(null, flags);
+          out.push(checks.find((c) => c.name === 'supervisor') ?? null);
+        }
+        console.log(JSON.stringify(out));
+      `;
+      const res = spawnSync(process.execPath, ['-e', script], {
+        cwd: process.cwd(),
+        env: { ...process.env, GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: join(home, 'audit'), GBRAIN_SUPERVISOR_PID_FILE: pidFile },
+        encoding: 'utf8',
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const [plain, fast] = JSON.parse(res.stdout.trim()) as Array<{ name: string; status: string; message: string } | null>;
+      for (const check of [plain, fast]) {
+        expect(check).not.toBeNull();
+        expect(check?.status).toBe('warn');
+        expect(check?.message).toContain('Supervisor not running');
+        expect(check?.message).not.toContain('running=true');
+      }
     });
   });
 });
