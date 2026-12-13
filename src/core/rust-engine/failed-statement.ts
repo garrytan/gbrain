@@ -17,23 +17,47 @@ export function failStatement(scope: RustTransactionScope, error: unknown): void
 }
 
 /**
- * The timeline writes that cast a caller's date text in their SQL (`$n::date`). The reads that cast one (getTimeline,
- * readNewestTimelineEntryId) go to Postgres's read pool, outside the transaction, so they do not abort it there. The Rust store reads the date before it opens the
- * statement, so a refusal never reaches the store's own statement handling; on PGLite and Postgres the failed cast is a failed
- * statement that aborts the transaction.
+ * Members whose reads Postgres sends on its read pool, outside the transaction: a refusal of their input does not abort the
+ * transaction there (PGLite's one connection does abort it). The Rust engine follows Postgres for these two, the ones
+ * round 23 (mu-127) named. Every other member runs its statement on the transaction.
  */
-export const DATE_CAST_MEMBERS: ReadonlySet<string> = new Set(['addTimelineEntry', 'addTimelineEntriesBatch']);
+const READ_POOL_MEMBERS: ReadonlySet<string> = new Set(['getTimeline', 'readNewestTimelineEntryId']);
 
-/** A refusal of the `::date` cast (`parse_date`): the syntax error (SQLSTATE 22007) or the range error (22008). */
-function isDateCastRefusal(error: unknown): boolean {
+/**
+ * SQLSTATE classes of a statement the database refuses for its input: 22 (data exception: 22003 out of range, 22007 and
+ * 22008 date text and range, 22009, 22021, 22P02 and the rest) and 23 (integrity violation: 23503, 23505, 23514 and the rest).
+ */
+const STATEMENT_INPUT_SQLSTATE = /^2[23][0-9A-Z]{3}$/;
+
+/**
+ * What the store says (`invalid_argument`) when it refuses an input the way a SQL cast or bind does, before it opens the
+ * statement: a date or timestamp the cast cannot read (`parse_date`), a value outside the column's range, and an id outside int4.
+ */
+const STATEMENT_INPUT_MESSAGES: readonly RegExp[] = [
+  /^invalid input syntax for type \w/, /^date\/time field value out of range/, /^integer out of range/,
+  /^value "[^"]*" is out of range for type \w/, /must be an integer in the int4 range/,
+];
+
+/**
+ * True when `error` is a refusal of the input of a statement: a SQLSTATE of class 22 or 23 in `code` (the codes the
+ * adapters give the store's refusals, and the codes the store gives a constraint it ran), or the store's `invalid_argument`
+ * with the text of a cast, range or int4 refusal. Decided by what the error is, never by the member that raised it: a
+ * member that gains a refusal with another code (an int4 id as 22003) needs no new entry here.
+ */
+export function isStatementInputError(error: unknown): boolean {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return code === 'invalid_argument' && typeof message === 'string'
-    && (message.startsWith('invalid input syntax for type date') || message.startsWith('date/time field value out of range'));
+  if (typeof code !== 'string') return false;
+  if (STATEMENT_INPUT_SQLSTATE.test(code)) return true;
+  return code === 'invalid_argument' && typeof message === 'string' && STATEMENT_INPUT_MESSAGES.some((pattern) => pattern.test(message));
 }
 
-/** Fails `scope`'s transaction when `member` was refused for a date the cast cannot read; passes the error on either way. */
-export function failedByDateCast(scope: RustTransactionScope, member: string, error: unknown): never {
-  if (DATE_CAST_MEMBERS.has(member) && isDateCastRefusal(error) && !scope.ended) failStatement(scope, error);
+/**
+ * Fails `scope`'s transaction when `member` was refused for the input of its statement; passes the error on either way. The
+ * Rust store reads such an input before it opens the statement, so its own statement handling never marks the transaction;
+ * on PGLite and Postgres the refusal is a failed statement that aborts it.
+ */
+export function failedByStatement(scope: RustTransactionScope, member: string, error: unknown): never {
+  if (!READ_POOL_MEMBERS.has(member) && isStatementInputError(error) && !scope.ended) failStatement(scope, error);
   throw error;
 }
 
@@ -66,7 +90,7 @@ export function assertSavepointNotFailed(scope: RustTransactionScope, depth: num
  * before the failure included, as the SQL engines' executors do on the aborted connection (and as the served client's
  * calls do: each one fetches the store again through the member).
  */
-export function refusedOnceFailed<T>(scope: RustTransactionScope, store: T): T {
+export function refusedOnceFailed<T>(scope: RustTransactionScope, member: string, store: T): T {
   if (store === null || typeof store !== 'object') return store;
   return new Proxy(store as object, {
     get(target, key, receiver) {
@@ -74,7 +98,9 @@ export function refusedOnceFailed<T>(scope: RustTransactionScope, store: T): T {
       if (typeof value !== 'function') return value;
       return function (this: unknown, ...args: unknown[]): unknown {
         if (scope.failure) return Promise.reject(abortedError(scope));
-        return Reflect.apply(value, this === receiver ? target : this, args);
+        const result: unknown = Reflect.apply(value, this === receiver ? target : this, args);
+        // A method that refuses the input of its statement fails the transaction, as the member that returned the store would.
+        return result instanceof Promise ? result.catch((error: unknown) => failedByStatement(scope, member, error)) : result;
       };
     },
   }) as T;
