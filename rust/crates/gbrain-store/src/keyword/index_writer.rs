@@ -238,6 +238,16 @@ impl KvRead for IndexingWriter<'_> {
     ) -> Result<()> {
         self.inner.scan(start, end, reverse, f)
     }
+
+    fn scan_keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        self.inner.scan_keys(start, end, reverse, f)
+    }
 }
 
 impl KvWrite for IndexingWriter<'_> {

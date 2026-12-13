@@ -227,6 +227,16 @@ impl KvRead for FlaggingWriter<'_> {
     ) -> Result<()> {
         self.0.scan(start, end, reverse, f)
     }
+
+    fn scan_keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        self.0.scan_keys(start, end, reverse, f)
+    }
 }
 
 impl KvWrite for FlaggingWriter<'_> {

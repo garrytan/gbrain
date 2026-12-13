@@ -24,6 +24,18 @@ pub trait KvRead {
         reverse: bool,
         f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<()>;
+    /// `scan` for a caller that needs only the keys: calls `f` with each key in `[start, end)`, in key order (or reverse
+    /// order), until it returns false. A view whose scan copies each value before the caller sees it (an explicit
+    /// transaction's merged state) copies only the keys here; every other view scans as usual and drops the values.
+    fn scan_keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        self.scan(start, end, reverse, &mut |key, _| f(key))
+    }
     /// Whether this state holds any entry besides the commit sequence, also one a scan never reaches (a key that starts
     /// with byte 0, or one at or past the scans' end bound `[0xFF; 64]`): an open that keeps the format number sets up
     /// only a store that holds nothing (`Store::open_kv_with`). The record file's reads (`redb_kv`) and the

@@ -628,12 +628,37 @@ fn scan_unlocked(
     reverse: bool,
     f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
 ) -> Result<()> {
+    scan_batches(state, start, end, reverse, false, f)
+}
+
+/// `scan_unlocked` for a caller that needs only the keys (`KvRead::scan_keys`): a batch copies keys, no value.
+fn scan_keys_unlocked(
+    state: &Mutex<State>,
+    start: &[u8],
+    end: &[u8],
+    reverse: bool,
+    f: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<()> {
+    scan_batches(state, start, end, reverse, true, &mut |key, _| f(key))
+}
+
+/// Copies a batch of entries under the lock (keys only, with an empty value, when `keys_only`), then hands them to `f`
+/// without it.
+fn scan_batches(
+    state: &Mutex<State>,
+    start: &[u8],
+    end: &[u8],
+    reverse: bool,
+    keys_only: bool,
+    f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+) -> Result<()> {
     let (mut lo, mut hi) = (start.to_vec(), end.to_vec());
     loop {
         let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut bytes = 0usize;
         let mut full = false;
         lock(state).scan(&lo, &hi, reverse, &mut |k, v| {
+            let v = if keys_only { &[][..] } else { v };
             bytes += k.len() + v.len();
             batch.push((k.to_vec(), v.to_vec()));
             full = batch.len() >= SCAN_BATCH || bytes >= SCAN_BATCH_BYTES;
@@ -680,6 +705,15 @@ impl KvRead for TxReader {
     ) -> Result<()> {
         scan_unlocked(&self.0.state, start, end, reverse, f)
     }
+    fn scan_keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        scan_keys_unlocked(&self.0.state, start, end, reverse, f)
+    }
 }
 
 /// The `KvWrite` a statement's closure gets: writes go to the statement layer, reads see the
@@ -698,6 +732,15 @@ impl KvRead for StatementWriter<'_> {
         f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<()> {
         scan_unlocked(&self.0.state, start, end, reverse, f)
+    }
+    fn scan_keys(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<()> {
+        scan_keys_unlocked(&self.0.state, start, end, reverse, f)
     }
 }
 

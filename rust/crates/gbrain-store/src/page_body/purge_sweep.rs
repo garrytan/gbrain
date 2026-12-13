@@ -122,7 +122,7 @@ pub(super) fn for_each_key_paged(
     let mut start = from.to_vec();
     loop {
         let mut keys: Vec<Vec<u8>> = Vec::with_capacity(KEY_PAGE);
-        read.scan(&start, end, false, &mut |k, _| {
+        read.scan_keys(&start, end, false, &mut |k| {
             keys.push(k.to_vec());
             keys.len() < KEY_PAGE
         })?;
