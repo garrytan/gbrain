@@ -21,15 +21,33 @@
  *    rewind on Postgres, so observables map them to ordinals.
  */
 import { describe, expect } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { STAGE_BATCH_BYTES } from '../../src/core/page-body/limits.ts';
 import type { ManifestRow, ManifestRowInput, SegmentTextInput } from '../../src/core/page-body/types.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { chunk, flipInput, hexOf, manifestRow, pageMeta, segmentText, sha256, stagingInput } from '../helpers/page-body-fixtures.ts';
-import { parityArms, sorted } from './harness.ts';
+import { parityArms, sorted, type ParityContext, type ParityBackend } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
+
+/** File-backed PGLite is essential: reconnect on the harness's in-memory arm is a no-op. */
+async function withReopenStore<T>(backend: ParityBackend, ctx: ParityContext, run: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const opened = ctx.unconnectedEngine();
+  const dir = backend === 'pglite' ? mkdtempSync(join('/var/tmp/', 'p8-json-reopen-')) : null;
+  const config = dir ? { ...opened.config, database_path: dir } : opened.config;
+  try {
+    await opened.engine.connect(config);
+    // Postgres shares the already initialized arm schema; its per-case reset removes config rows.
+    if (backend !== 'postgres') await opened.engine.initSchema();
+    return await run(opened.engine);
+  } finally {
+    await opened.engine.disconnect();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const ONE = segmentText('# Intro\nfirst segment of the page\n');
 const TWO = segmentText('## Middle\nsecond segment, kept across the replace\n');
@@ -94,27 +112,40 @@ async function publish(engine: BrainEngine, opts: { chunks?: boolean } = {}) {
 }
 
 describe('engine parity: segmented page bodies', () => {
+  for (const value of [123456789.12345679, 29149138723805094000]) {
+    parityTest(`ordinary float survives a store reopen: ${value}`,
+      { methods: ['putPage', 'getPage', 'reconnect', 'connect', 'disconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+        await engine.putPage('notes/float-reopen', { type: 'note', title: 'Float reopen', compiled_truth: 'float', timeline: '', frontmatter: { value } });
+        const before = JSON.stringify((await engine.getPage('notes/float-reopen'))!.frontmatter);
+        await engine.reconnect();
+        const after = JSON.stringify((await engine.getPage('notes/float-reopen'))!.frontmatter);
+        return { before, after };
+      }));
+  }
+
   for (const [label, frontmatter] of [
     ['string-max', { note: '$serde_json::private::RawValue', max: Number.MAX_VALUE }],
     ['key-max', { '$serde_json::private::RawValue': '0', max: Number.MAX_VALUE }],
     ['string-fractions', { note: '$serde_json::private::RawValue', wide: 29149138723805094000, fraction: 123456789.12345679 }],
   ] as const) {
-    for (const path of ['shell', 'flip'] as const) {
-      parityTest(`reserved-name frontmatter floats survive segmented ${path} ${label}`,
-        { methods: path === 'shell' ? ['createSegmentedPageShell', 'getPage'] : ['createSegmentedPageShell', 'getPage',
-          'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState'] }, async (engine) => {
-          const slug = `notes/reserved-float-${path}-${label}`;
-          const meta = { ...pageMeta('Reserved float'), frontmatter };
-          const { id: pageId } = await engine.createSegmentedPageShell(slug, path === 'shell' ? meta : pageMeta(), { sourceId: 'default' });
-          if (path === 'flip') {
-            const occurrences = await engine.allocateBodyOccurrenceIds(1);
-            const { stagingId } = await stageApart(engine, { slug, pageId, genFrom: 1, texts: [ONE], occurrences });
-            await engine.flipBodyGeneration(flipInput(pageId, 0, stagingId, [ONE], { meta }));
-            await engine.setBodyStagingState(stagingId, 'committed');
-          }
-          return JSON.stringify((await engine.getPage(slug))!.frontmatter);
-        });
-    }
+    parityTest(`reserved-name frontmatter floats survive segmented shell ${label}`,
+      { methods: ['createSegmentedPageShell', 'getPage'] }, async (engine) => {
+        const slug = `notes/reserved-float-shell-${label}`;
+        await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved float'), frontmatter }, { sourceId: 'default' });
+        return JSON.stringify((await engine.getPage(slug))!.frontmatter);
+      });
+    parityTest(`reserved-name frontmatter floats survive segmented flip ${label}`,
+      { methods: ['createSegmentedPageShell', 'getPage', 'allocateBodyOccurrenceIds', 'openBodyStaging',
+        'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState'] }, async (engine) => {
+        const slug = `notes/reserved-float-flip-${label}`;
+        const meta = { ...pageMeta('Reserved float'), frontmatter };
+        const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta(), { sourceId: 'default' });
+        const occurrences = await engine.allocateBodyOccurrenceIds(1);
+        const { stagingId } = await stageApart(engine, { slug, pageId, genFrom: 1, texts: [ONE], occurrences });
+        await engine.flipBodyGeneration(flipInput(pageId, 0, stagingId, [ONE], { meta }));
+        await engine.setBodyStagingState(stagingId, 'committed');
+        return JSON.stringify((await engine.getPage(slug))!.frontmatter);
+      });
   }
 
   parityTest(
@@ -829,14 +860,18 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
   const EDGE_VIEW = { atTheEdgeOneStatement: NUL_JSON_REFUSAL, onePastTheEdgeTwoStatements: OVER_INT };
 
   // The accounting limit includes the helper's conservative final comma byte, as on SQL.
-  parityTest('a RawValue-named object keeps the accounted edge and one-byte-over error precedence', { methods: ['stageManifestRows'] }, async (engine) => {
-    const view = await edgeView(engine, { outline: [{ '$serde_json::private::RawValue': '0' }] });
-    expect(view).toEqual(EDGE_VIEW);
-    return view;
-  });
+  parityTest('a RawValue-named object keeps the accounted edge and one-byte-over error precedence', { methods: ['stageManifestRows', 'connect', 'disconnect', 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+    const input = { outline: [{ '$serde_json::private::RawValue': '0' }] };
+    const before = await edgeView(engine, input);
+    expect(before).toEqual(EDGE_VIEW);
+    await engine.reconnect();
+    const after = await edgeView(engine, input);
+    expect(after).toEqual(EDGE_VIEW);
+    return { before, after };
+  }));
 
   parityTest('a RawValue-named object round trips unchanged in manifest JSON',
-    { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest', 'getPage'] }, async (engine) => {
+    { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest', 'getPage', 'connect', 'disconnect', 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
       const slug = 'notes/plain-rawvalue-key';
       const frontmatter = { data: { '$serde_json::private::RawValue': '0' } };
       const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Plain JSON key'), frontmatter }, { sourceId: 'default' });
@@ -851,8 +886,13 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
       expect(rows[0]!.outline).toEqual(outline);
       const stored = (await engine.getPage(slug, { sourceId: 'default' }))!.frontmatter;
       expect(stored).toEqual(frontmatter);
-      return { outline: rows[0]!.outline, frontmatter: stored };
-    });
+      await engine.reconnect();
+      const reopened = await engine.readManifest(pageId, { stagingId: staging.id });
+      const reopenedFrontmatter = (await engine.getPage(slug, { sourceId: 'default' }))!.frontmatter;
+      expect(reopened[0]!.outline).toEqual(outline);
+      expect(reopenedFrontmatter).toEqual(frontmatter);
+      return { outline: rows[0]!.outline, frontmatter: stored, reopenedOutline: reopened[0]!.outline, reopenedFrontmatter };
+    }));
 
   // Every spelling JSON.stringify gives a number (ECMAScript Number::toString): the integers napi hands over as integers
   // (u32, i32) and the ones it hands over as floats, fractions, exponent forms, and the two zeros.
