@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-legacy-fixture.test.ts:
+  Setting up brain schema (v350)...
+(pass) graduation legacy fixture > the built brain matches every source expectation in expected.json [38.21ms]
+(pass) graduation legacy fixture > the queued admission is recorded with its caller intent for a cross-process replay probe [0.20ms]
+(pass) graduation legacy fixture > the target checker reports exactly the graduation transforms when handed the untransformed source [117.67ms]
+
+ 3 pass
+ 0 fail
+ 6 expect() calls
+Ran 3 tests across 1 file. [4.23s]

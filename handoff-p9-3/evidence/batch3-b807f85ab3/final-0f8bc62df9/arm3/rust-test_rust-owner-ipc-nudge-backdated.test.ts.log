@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-nudge-backdated.test.ts:
+(pass) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a timeout, the nudge fired at 2020-01-01 is logged once [260.34ms]
+(pass) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a cancel, the nudge fired at 2020-01-01 is logged once [162.60ms]
+
+ 2 pass
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [646.00ms]

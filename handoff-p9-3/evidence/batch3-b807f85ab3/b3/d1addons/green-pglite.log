@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/links.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: links > addLink then getLinks/getBacklinks round-trip with provenance; duplicates are idempotent [191.27ms]
+(pass) engine parity: links > addLinksBatch inserts new edges, dedups conflicts and drops edges to missing pages [65.04ms]
+(pass) engine parity: links > removeLink honors link type and provenance and returns the deleted row count [84.20ms]
+(pass) engine parity: links > removeLinksByPagesAndSource deletes only the named provenance for the named pages [63.71ms]
+(pass) engine parity: links > listLinkSources counts edges per provenance, count DESC then name ASC [65.29ms]
+(pass) engine parity: links > findByTitleFuzzy returns the best title match above the threshold, honoring prefix and source [56.48ms]
+(pass) engine parity: links > replaceDerivedLinks swaps one origin's derived edges and leaves manual edges alone [108.55ms]
+(pass) engine parity: links > replaceDerivedLinksBatch replaces many origins in one call [89.41ms]
+(pass) engine parity: links > getLinks/getBacklinks hide soft-deleted endpoints and respect source scope [80.61ms]
+(pass) engine parity: graph traversal > traverseGraph returns identical nodes for depth 1..3 and survives a cycle [76.11ms]
+(pass) engine parity: graph traversal > traverseGraph source scope keeps cross-source nodes out of a scoped walk [76.54ms]
+(pass) engine parity: graph traversal > traversePaths returns ordered edges across depth and direction, with link type filter [110.53ms]
+(pass) engine parity: graph traversal > traversePaths source scope: scalar and federated grants stop at the source boundary [81.21ms]
+(pass) engine parity: graph traversal > traversePathsDetailed reports the paths and an untruncated walk [72.53ms]
+(pass) engine parity: graph traversal > traversal hides soft-deleted pages and recovers them after restore [78.25ms]
+(pass) engine parity: relational fan-out > relationalFanout walks typed edges, excludes mentions by default and orders deterministically [143.67ms]
+(pass) engine parity: relational fan-out > relationalChainHop orients and collapses edges from frontier page ids [165.86ms]
+(pass) engine parity: relational fan-out > requireSafeChunks withholds edge context and canonical chunks of unsealed or fenced pages [216.87ms]
+(pass) engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [82.08ms]
+(pass) engine parity: relational fan-out > listPageLinksForFailback keeps a link whose far end, origin or own page is rederive-hidden or private, in link-id order [95.05ms]
+(pass) engine parity: relational fan-out > listPageLinksForFailback after a hard delete: a purged far end takes its link row with it, a purged origin leaves the link with null origin slug, and a soft-deleted far end stays [71.58ms]
+(pass) engine parity: backlink and page signal reads > getBacklinkCounts counts distinct linkers per page id, excluding mentions [65.25ms]
+(pass) engine parity: backlink and page signal reads > getAdjacencyBoosts aggregates in-set linkers only [64.20ms]
+(pass) engine parity: backlink and page signal reads > getContentFlagsByPageIds and getUnverifiedExtractionPageIds read frontmatter markers [60.73ms]
+(pass) engine parity: backlink and page signal reads > getPageTimestamps and getEffectiveDates return dates only for existing live pages [59.63ms]
+(pass) engine parity: backlink and page signal reads > getSalienceScores combines emotional weight and take count [59.04ms]
+(pass) engine parity: backlink and page signal reads > the salience boost applies through the post-fusion stage, which passes the hybrid option bag [66.40ms]
+(pass) engine parity: backlink and page signal reads > findOrphanPages: islanded default vs inbound mode, with source scope [70.93ms]
+(pass) engine parity: backlink and page signal reads > findByTitleFuzzy: exact float4 scores, slug ties, LIKE wildcards in dirPrefix, soft-deleted pages per arm [66.17ms]
+[pglite arm] test/engine-parity/links.test.ts: 29 served, 0 typed refusals, 0 capability exclusions
+
+ 29 pass
+ 0 fail
+ 155 expect() calls
+Ran 29 tests across 1 file. [4.76s]

@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/google-status-linked-sources-refusal.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) gbrain google status on an engine that refuses raw SQL > lists the linked google sources instead of falling back to vault-only status [4.94ms]
+
+ 1 pass
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [2.06s]

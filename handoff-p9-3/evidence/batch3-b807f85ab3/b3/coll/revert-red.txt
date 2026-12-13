@@ -1,0 +1,281 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.54ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.17ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.11ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.08ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.13ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.05ms]
+79 |   });
+80 | 
+81 |   test('the unbound client list of access serves is a listed site: master sorts client ids by the database collation', () => {
+82 |     const command = 'gbrain access serves several --owner (unbound clients)';
+83 |     const site = COLLATION_SITES.find(s => s.command === command);
+84 |     expect(site).toMatchObject({ key: 'client_id', class: 'reordered', site: 'src/core/engine-sql/access-setup.ts:6' });
+                      ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/engine-swap-collation-report.test.ts:84:18)
+(fail) the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.16ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.13ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.22ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [63.32ms]
+
+test/part9-master-order-pin.test.ts:
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: "'SELECT id, local_path, last_commit, last_sync_at FROM sources WHERE archived IS NOT TRUE ORDER BY id'"
+Received: "'SELECT id, local_path, last_commit, last_sync_at FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"'"
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT id, local_path, last_commit, last_sync_a [0.36ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`SELECT s.id AS source_id, h.completed_keys->0->>'code' AS code, count(*) AS n FROM op_checkpoints h
+         JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+-       WHERE h.op=$1 GROUP BY 1, 2 ORDER BY 1, 2`"
++       WHERE h.op=$1 GROUP BY 1, 2 ORDER BY s.id COLLATE "C", 2`"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT s.id AS source_id, h.completed_keys->0-> [0.10ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`
+      SELECT id, source_id, slug, compiled_truth, body_storage
+      FROM pages
+      WHERE deleted_at IS NULL ${typeCondition} ${validateCondition}
+-     ORDER BY source_id, slug
++     ORDER BY source_id COLLATE "C", slug COLLATE "C"
+      LIMIT $1
+    `"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/commands/integrity.ts:  SELECT id, source_id, slug, compiled_truth [7.08ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`SELECT id, local_path, config FROM sources
+           WHERE archived = false
+             AND ((config->>'github_repo' = $1)
+               OR (config->>'kind' = 'github' AND config->>'webhook_secret' IS NOT NULL))
+-          ORDER BY id`"
++          ORDER BY id COLLATE "C"`"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/commands/serve-http-webhooks.ts: SELECT id, local_path, config FROM sources  [0.13ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`SELECT id, incarnation::text AS incarnation, archived,
+-     COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`"
++     COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id COLLATE "C"`"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/core/people/synthesize.ts: SELECT id, incarnation::text AS incarnation, ar [0.04ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`SELECT count(*)::text AS count,error_code,
+        (array_agg(request_id::text ORDER BY sequence DESC))[1] AS request_id,(array_agg(error_detail->>'origin' ORDER BY sequence DESC))[1] AS detail_origin
+      FROM persistence_requests WHERE source_id=$1 AND slug=$2 AND intent IS NOT NULL AND NOT compacted AND digest=$3
+        AND principal_kind=$4 AND principal_id=$5 AND state IN ('failed','conflict') AND error_code IS NOT NULL
+        AND completed_at > now()-($6::double precision*interval '1 hour')
+-     GROUP BY error_code ORDER BY count(*) DESC LIMIT 1`"
++     GROUP BY error_code ORDER BY count(*) DESC, error_code COLLATE "C" LIMIT 1`"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/core/persistence/refusal-breaker.ts: SELECT count(*)::text AS count,error_code,  [0.06ms]
+85 | 
+86 | describe('part 9 raw statements keep master text and order', () => {
+87 |   expect(PINS.length).toBe(7);
+88 |   for (const pin of PINS) {
+89 |     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
+90 |       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
+                                                         ^
+error: expect(received).toBe(expected)
+
+  "`
+      SELECT ${INTERIM_COLUMNS}, p.deleted_at IS NOT NULL AS deleted,
+        EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag = $4) AS tagged
+      FROM pages p
+      WHERE p.source_id = $1 AND p.type = $2 AND left(p.slug, length($3)) = $3 AND p.slug <> $3 || 'index'${includeDeleted ? '' : ' AND p.deleted_at IS NULL'}
+-     ORDER BY p.slug`"
++     ORDER BY p.slug COLLATE "C"`"
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:90:53)
+(fail) part 9 raw statements keep master text and order > src/core/storage-manifest/adopt.ts:  SELECT ${INTERIM_COLUMNS}, p.deleted_at IS [0.07ms]
+91 |     });
+92 |   }
+93 | 
+94 |   test('no file above sorts by a collation master does not send', () => {
+95 |     for (const file of new Set(PINS.map(p => p.file))) {
+96 |       expect({ file, collations: read(file).split('COLLATE "C"').length - 1 }).toEqual({ file, collations: 0 });
+                                                                                    ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "collations": 0,
++   "collations": 2,
+    "file": "src/commands/diag.ts",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:96:80)
+(fail) part 9 raw statements keep master text and order > no file above sorts by a collation master does not send [0.22ms]
+ 99 | 
+100 |   test('integrity keeps master\'s in-memory order (slug, then source id, by localeCompare) on both scan paths', () => {
+101 |     const src = read('src/commands/integrity.ts');
+102 |     const sort = '.sort((a, b) =>\n    a.slug.localeCompare(b.slug) || a.source_id.localeCompare(b.source_id)\n  );';
+103 |     const indented = '.sort((a, b) =>\n      a.slug.localeCompare(b.slug) || a.source_id.localeCompare(b.source_id)\n    );';
+104 |     expect(src.split(`const allRefs = (await engine.listAllPageRefs())${sort}`).length).toBe(2);
+                                                                                              ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/part9-master-order-pin.test.ts:104:89)
+(fail) part 9 raw statements keep master text and order > integrity keeps master's in-memory order (slug, then source id, by localeCompare) on both scan paths [0.08ms]
+
+test/engine-parity/access-setup-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) member-key setup members (engine-sql/access-setup.ts) > a brain with no access tokens has no unbound client, no live key and no key reading a source [362.84ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > minted keys and registered clients: unbound client ids by id, the live key by name, its setup reads and a revoke by id [153.75ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > the company counts are the live pages of the source and those under company/calls/ [197.22ms]
+(pass) the Rust arm compares every access-setup-member case, refusing none [0.13ms]
+[pglite arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-setup-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/text-order-pin.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts, ORDER BY id) > lists source ids [174.75ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets by source id [169.58ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets of one source by slug [134.94ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > lists the qualified names a symbol is contained in [137.19ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > cuts the list at its limit in that order [121.68ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members by source id [108.58ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one source by generation kind [111.71ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one kind by owner key [101.69ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders the members of one generation by item key [96.26ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates by source id [134.15ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one source by generation kind [134.93ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one kind by owner key [128.79ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders the candidates of one activation by slug [112.33ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the link sources of a source [156.59ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the hold codes of a source [112.37ms]
+67 |       await resetArm(arm);
+68 |       const answer = await seedAndRead(arm.engine, arm.backend).catch((error: unknown) => {
+69 |         if (error instanceof Error) error.message = `[${arm.backend}] ${error.message}`;
+70 |         throw error;
+71 |       });
+72 |       expect({ backend: arm.backend, answer }).toEqual({ backend: arm.backend, answer: await expectedOrder(arm, o) });
+                                                    ^
+error: expect(received).toEqual(expected)
+
+  {
+    "answer": [
+-     "ab",
+      "a-z",
++     "ab",
+    ],
+    "backend": "postgres",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-crr/test/engine-parity/text-order-pin.test.ts:72:48)
+(fail) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [58.17ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listFileRowsForVerify orders by storage path [85.86ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFilePaths orders by storage path [91.99ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of one page by filename [115.32ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of every page by page slug [110.08ms]
+[pglite arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/text-order-pin.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+11 tests failed:
+(fail) the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.16ms]
+(fail) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT id, local_path, last_commit, last_sync_a [0.36ms]
+(fail) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT s.id AS source_id, h.completed_keys->0-> [0.10ms]
+(fail) part 9 raw statements keep master text and order > src/commands/integrity.ts:  SELECT id, source_id, slug, compiled_truth [7.08ms]
+(fail) part 9 raw statements keep master text and order > src/commands/serve-http-webhooks.ts: SELECT id, local_path, config FROM sources  [0.13ms]
+(fail) part 9 raw statements keep master text and order > src/core/people/synthesize.ts: SELECT id, incarnation::text AS incarnation, ar [0.04ms]
+(fail) part 9 raw statements keep master text and order > src/core/persistence/refusal-breaker.ts: SELECT count(*)::text AS count,error_code,  [0.06ms]
+(fail) part 9 raw statements keep master text and order > src/core/storage-manifest/adopt.ts:  SELECT ${INTERIM_COLUMNS}, p.deleted_at IS [0.07ms]
+(fail) part 9 raw statements keep master text and order > no file above sorts by a collation master does not send [0.22ms]
+(fail) part 9 raw statements keep master text and order > integrity keeps master's in-memory order (slug, then source id, by localeCompare) on both scan paths [0.08ms]
+(fail) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [58.17ms]
+
+ 32 pass
+ 11 fail
+ 325 expect() calls
+Ran 43 tests across 4 files. [18.67s]

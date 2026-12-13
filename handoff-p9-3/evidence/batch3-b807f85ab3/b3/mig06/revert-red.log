@@ -1,0 +1,131 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [107.82ms]
+(pass) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs [87.01ms]
+(pass) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped [4.29ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible [85.00ms]
+156 |       await engine.executeRaw(`CREATE TABLE fl_other.fl_leaf_away PARTITION OF fl_parent FOR VALUES FROM (10) TO (20)`);
+157 |     }, 60_000);
+158 | 
+159 |     test('the plan lists the blocker, naming the leaf and no row data', async () => {
+160 |       const p = await plan();
+161 |       expect(p.blockers.map((b: { reason: string }) => b.reason)).toEqual(['unsupported_partition_layout']);
+                                                                        ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "unsupported_partition_layout",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-b3c/test/engine-swap-pg-partition.test.ts:161:67)
+(fail) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [22.68ms]
+163 |     }, 60_000);
+164 | 
+165 |     test('a run refuses before anything is fenced or recorded', async () => {
+166 |       const p = await plan();
+167 |       const run = await swap(['--to', 'rust', '--yes', '--expect', p.plan_hash, '--json']);
+168 |       expect(JSON.parse(run.error)).toMatchObject({ code: 'engine_swap_refused', reason: 'unsupported_partition_layout' });
+                                          ^
+error: expect(received).toMatchObject(expected)
+
+  {
++   "class": "unavailable",
+    "code": "engine_swap_refused",
+-   "reason": "unsupported_partition_layout",
++   "contract_version": 1,
++   "detail": "The old engine keeps authority; the write fence stays and diagnostics are kept.",
++   "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#verification_incomplete",
++   "docs_cmd": [
++     "gbrain",
++     "errors",
++     "engine_swap_refused",
++   ],
++   "error": "engine_swap_refused",
++   "fix": {
++     "actor": "agent",
++     "consent": [],
++     "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#verification_incomplete",
++     "next": "report",
++     "requires_exclusive": false,
++     "verify": {
++       "argv": [
++         "gbrain",
++         "engine",
++         "swap",
++         "--to",
++         "rust",
++         "--plan",
++         "--json",
++       ],
++     },
++     "why": "The final verification could not prove the engines equal: a reconcile pass failed or repaired rows, the allocators or the fingerprint probe did not pass, or the checkpoint no longer matches its digest.",
++   },
++   "message": "The swap is refused: the recovery checkpoint could not be written and verified (a swap checkpoint needs a PGLite primary).",
++   "reason": "verification_incomplete",
++   "retryable": false,
++   "suggestion": "Up to 3 times with --resume; then report the diagnostics.",
++   "why": "No write fence is in place and nothing changed on the primary. Free space or fix the path, then run --resume.",
+  }
+
+- Expected  - 1
++ Received  + 34
+
+      at <anonymous> (/var/tmp/p9/wt-b3c/test/engine-swap-pg-partition.test.ts:168:37)
+(fail) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded [61.15ms]
+173 |     }, 60_000);
+174 | 
+175 |     test('the fence transaction refuses the same layout before it drains or installs anything', async () => {
+176 |       const gate = eligibleRunGate(async () => undefined, () => ({ remoteMcpConfigured: false, rustServes: new Set(['access_control']) as never }));
+177 |       await expect(fencePrimary(engine, RUN_FOREIGN, { hostId: '00000000-0000-4000-8000-0000000000b3', config: CONFIG, gate }))
+178 |         .rejects.toMatchObject({ reason: 'unsupported_partition_layout' });
+                       ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p9/wt-b3c/test/engine-swap-pg-partition.test.ts:178:18)
+(fail) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything [40.88ms]
+178 |         .rejects.toMatchObject({ reason: 'unsupported_partition_layout' });
+179 |       expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+180 |     }, 60_000);
+181 | 
+182 |     test('the fence install fails closed instead of skipping the leaf', async () => {
+183 |       await expect(installFenceTriggers(engine)).rejects.toThrow(/fl_other\.fl_leaf_away/);
+                                                               ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p9/wt-b3c/test/engine-swap-pg-partition.test.ts:183:58)
+(fail) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf [9.14ms]
+183 |       await expect(installFenceTriggers(engine)).rejects.toThrow(/fl_other\.fl_leaf_away/);
+184 |       expect((await graduationFenceStatus(engine)).fenced).toBe(0);
+185 |     }, 60_000);
+186 | 
+187 |     test('the fence status reports the leaf as unfenced', async () => {
+188 |       expect((await graduationFenceStatus(engine)).unfenced).toContain('fl_other.fl_leaf_away');
+                                                                   ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "fl_other.fl_leaf_away"
+Received: []
+
+      at <anonymous> (/var/tmp/p9/wt-b3c/test/engine-swap-pg-partition.test.ts:188:62)
+(fail) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced [2.18ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker [31.06ms]
+
+ 5 pass
+ 5 fail
+ 25 expect() calls
+Ran 10 tests across 1 file. [12.78s]

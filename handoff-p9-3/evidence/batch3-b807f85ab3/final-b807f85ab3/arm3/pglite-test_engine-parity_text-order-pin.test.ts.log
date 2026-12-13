@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/text-order-pin.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts, ORDER BY id) > lists source ids [119.56ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets by source id [115.87ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets of one source by slug [97.10ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > lists the qualified names a symbol is contained in [108.36ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > cuts the list at its limit in that order [90.39ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members by source id [87.48ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one source by generation kind [76.43ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one kind by owner key [78.33ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders the members of one generation by item key [75.07ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates by source id [94.36ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one source by generation kind [91.15ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one kind by owner key [96.61ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders the candidates of one activation by slug [85.18ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the link sources of a source [114.46ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the hold codes of a source [77.84ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [78.03ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read a source by name [72.27ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listFileRowsForVerify orders by storage path [81.28ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFilePaths orders by storage path [74.74ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of one page by filename [81.82ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of every page by page slug [83.63ms]
+[pglite arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/text-order-pin.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 21 pass
+ 0 fail
+ 125 expect() calls
+Ran 21 tests across 1 file. [4.02s]

@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/sync-status-pglite.test.ts:
+  Setting up brain schema (v350)...
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > correct SQL: content_chunks JOIN pages ON page_id (NOT chunks/page_slug) [7.11ms]
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > v0.41.31: embed-backfill job state surfaced per source (TODO-2) [9.52ms]
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > soft-deleted pages excluded from pages count (v0.26.5 regression) [2.58ms]
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > archived sources are excluded by the caller-side filter (Expansion 3) [0.51ms]
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > embedding column reported in envelope is what the SQL counted against (D16) [2.28ms]
+(pass) buildSyncStatusReport against real PGLite (IRON RULE regression for Blocker 1) > errors propagate (Q2 sub-fix — no silent swallowing of real DB errors) [0.75ms]
+
+ 6 pass
+ 0 fail
+ 23 expect() calls
+Ran 6 tests across 1 file. [2.31s]

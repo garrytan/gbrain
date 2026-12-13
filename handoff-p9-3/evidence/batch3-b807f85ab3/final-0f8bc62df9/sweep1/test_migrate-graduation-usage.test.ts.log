@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/migrate-graduation-usage.test.ts:
+(pass) every graduation usage refusal names its own next step and offers the migrate help [27.96ms]
+
+ 1 pass
+ 0 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [257.00ms]

@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-source.test.ts:
+(pass) the swap source gate > a Postgres brain is a swap source; a Rust brain is not [0.33ms]
+(pass) the swap source gate > a config with only a database_url (no engine) is recorded as Postgres, so a resume and a restore reopen Postgres [2.03ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a Postgres swap source > the checkpoint is a pg_dump under the gbrain home, 0600, hashed, listing every table [290.18ms]
+(pass) a Postgres swap source > the checkpoint TOC includes populated ordinary leaves but not a partition parent [266.82ms]
+(pass) a Postgres swap source > a checkpoint path outside the gbrain home is refused [0.37ms]
+(pass) a Postgres swap source > a dump that lost a table, or changed after it was written, does not verify [238.43ms]
+(pass) a Postgres swap source > pg_dump missing, older than the server, or a short disk: checkpoint_unavailable names what is needed, nothing written [44.16ms]
+(pass) a Postgres swap source > another gbrain session on the database counts as in use; this process does not [13.37ms]
+(pass) a Postgres swap source > the switch moves database_url out of the config and back, and never into the run record [1.64ms]
+
+ 9 pass
+ 0 fail
+ 39 expect() calls
+Ran 9 tests across 1 file. [5.83s]

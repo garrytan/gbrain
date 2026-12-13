@@ -1,0 +1,74 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.52ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.18ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.10ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.09ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.10ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.05ms]
+(pass) the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.05ms]
+(pass) the collation_order_differs report > the member keys that still read a source are a listed site: master sorts key names by the database collation [0.05ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.12ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.20ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [68.01ms]
+
+test/part9-master-order-pin.test.ts:
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT id, local_path, last_commit, last_sync_a [0.25ms]
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT s.id AS source_id, h.completed_keys->0-> [7.13ms]
+(pass) part 9 raw statements keep master text and order > src/commands/integrity.ts:  SELECT id, source_id, slug, compiled_truth [0.11ms]
+(pass) part 9 raw statements keep master text and order > src/commands/serve-http-webhooks.ts: SELECT id, local_path, config FROM sources  [0.05ms]
+(pass) part 9 raw statements keep master text and order > src/core/people/synthesize.ts: SELECT id, incarnation::text AS incarnation, ar [0.04ms]
+(pass) part 9 raw statements keep master text and order > src/core/persistence/refusal-breaker.ts: SELECT count(*)::text AS count,error_code,  [0.06ms]
+(pass) part 9 raw statements keep master text and order > src/core/storage-manifest/adopt.ts:  SELECT ${INTERIM_COLUMNS}, p.deleted_at IS [0.05ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT name, member_id, federated_read FROM acc [0.03ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT client_id FROM oauth_clients WHERE delet [0.02ms]
+(pass) part 9 raw statements keep master text and order > no raw-statement file above sorts by a collation master does not send [0.20ms]
+(pass) part 9 raw statements keep master text and order > integrity keeps master's in-memory order (slug, then source id, by localeCompare) on both scan paths [0.10ms]
+
+test/engine-parity/access-setup-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) member-key setup members (engine-sql/access-setup.ts) > a brain with no access tokens has no unbound client, no live key and no key reading a source [181.93ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > minted keys and registered clients: unbound client ids by id, the live key by name, its setup reads and a revoke by id [166.02ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > the company counts are the live pages of the source and those under company/calls/ [200.79ms]
+(pass) the Rust arm compares every access-setup-member case, refusing none [0.16ms]
+[pglite arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-setup-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/text-order-pin.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts, ORDER BY id) > lists source ids [183.45ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets by source id [179.86ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets of one source by slug [137.62ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > lists the qualified names a symbol is contained in [132.30ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > cuts the list at its limit in that order [123.87ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members by source id [111.41ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one source by generation kind [111.40ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one kind by owner key [109.79ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders the members of one generation by item key [94.00ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates by source id [130.01ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one source by generation kind [135.98ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one kind by owner key [138.17ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders the candidates of one activation by slug [117.12ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the link sources of a source [162.54ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the hold codes of a source [100.63ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [107.73ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read a source by name [97.86ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listFileRowsForVerify orders by storage path [97.07ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFilePaths orders by storage path [94.14ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of one page by filename [111.07ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of every page by page slug [111.50ms]
+[pglite arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/text-order-pin.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 47 pass
+ 0 fail
+ 363 expect() calls
+Ran 47 tests across 4 files. [18.23s]

@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/trust-owner-ipc.test.ts:
+  Setting up brain schema (v350)...
+(pass) gbrain trust through the resident owner (DX-2) > review lists the lowered page; a piped confirm is refused and changes nothing; drop dismisses [1834.45ms]
+[import] WARNING: notes/ipc-two-example shares content_hash with notes/ipc-one-example (5296e77f) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/ipc-two-example shares content_hash with notes/ipc-one-example (5296e77f) but not its frontmatter.id. Indexing both.
+(pass) gbrain trust through the resident owner (DX-2) > the typed-token prompt runs in the invoking CLI; the owner applies the approved revision [375.67ms]
+[import] WARNING: notes/ipc-three-example shares content_hash with notes/ipc-one-example (5296e77f) but not its frontmatter.id. Indexing both.
+[import] WARNING: notes/ipc-three-example shares content_hash with notes/ipc-one-example (5296e77f) but not its frontmatter.id. Indexing both.
+(pass) gbrain trust through the resident owner (DX-2) > trust_apply over the owner socket is given a timeout longer than the release door's wait (DOOR_WAIT_MS) [221.35ms]
+(pass) an MCP session cannot reach the owner actions (ENG-15) > the owner actions are administration, not tools or operation-lane IPC [0.27ms]
+[import] WARNING: notes/ipc-mcp-example shares content_hash with notes/ipc-one-example (5296e77f) but not its frontmatter.id. Indexing both.
+(pass) an MCP session cannot reach the owner actions (ENG-15) > stdio and HTTP sessions: trust_apply is unknown, confirm_memory without memory_confirm is insufficient_scope [132.94ms]
+(pass) an MCP session cannot reach the owner actions (ENG-15) > the owner refuses trust administration outside a verified local CLI registration [0.31ms]
+
+ 6 pass
+ 0 fail
+ 39 expect() calls
+Ran 6 tests across 1 file. [5.22s]

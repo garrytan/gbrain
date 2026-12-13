@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-verify.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) verifyGraduation > a faithful, fenced copy of a brain with history verifies green, with transforms applied to the source side [1259.60ms]
+(pass) verifyGraduation > each kind of damage is reported with its table, first key and column [2795.20ms]
+(pass) verifyGraduation > after cutover the fence must be gone; missing receipts are failures [1074.27ms]
+(pass) replayProbe > resubmits the drained request with the original caller input and leaves nothing behind [16.48ms]
+(pass) replayProbe > a revoked principal, an archived source and a changed topology report not_available [33.12ms]
+(pass) replayProbe > without a named request verify picks the newest uncompacted terminal request and needs its caller input [463.98ms]
+
+ 6 pass
+ 0 fail
+ 78 expect() calls
+Ran 6 tests across 1 file. [18.20s]

@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-drain.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: request-only drain of a history brain, blockers, and the frozen source [5861.71ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: request-only drain of a history brain, blockers, and the frozen source [6708.49ms]
+(pass) drainTimeoutError > progressing requests resume with twice the timeout [0.83ms]
+(pass) drainTimeoutError > a blocker with its own action is named instead of a longer wait [0.16ms]
+
+ 4 pass
+ 0 fail
+ 35 expect() calls
+Ran 4 tests across 1 file. [13.12s]

@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [56.61ms]
+(pass) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs [27.45ms]
+(pass) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped [2.12ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible [61.01ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [18.69ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded [40.84ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything [5.61ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf [3.96ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced [1.54ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker [48.48ms]
+
+ 10 pass
+ 0 fail
+ 32 expect() calls
+Ran 10 tests across 1 file. [9.12s]

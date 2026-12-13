@@ -1,0 +1,95 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [7301.81ms]
+  Setting up brain schema (v350)...
+598 |     const { w, stopped } = await stopAtVerified();
+599 |     const other = await replacementStore(w);
+600 |     w.deps.onStep = (step) => { if (step === 'store_fenced') swapTo(w, other); };
+601 |     await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+602 |     const back = readSwapRecord(w.deps.recordPath)!;
+603 |     expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'fenced', code: 'store_replaced', switched: null });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "code": "store_replaced",
+-   "state": "fenced",
++   "state": "verified",
+    "switched": null,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:603:90)
+(fail) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [8211.31ms]
+  Setting up brain schema (v350)...
+616 |     const other = await replacementStore(w);
+617 |     // The eligibility check right before the publish runs after the destination comparison: the replacement lands in that gap.
+618 |     w.deps.remoteMcpConfigured = () => { if (++calls === 2) swapTo(w, other); return false; };
+619 |     await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+620 |     const back = readSwapRecord(w.deps.recordPath)!;
+621 |     expect({ calls, state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ calls: 2, state: 'fenced', code: 'store_replaced', switched: null });
+                                                                                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "calls": 2,
+    "code": "store_replaced",
+-   "state": "fenced",
++   "state": "verified",
+    "switched": null,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:621:97)
+(fail) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched [7998.05ms]
+  Setting up brain schema (v350)...
+629 |     const { w, stopped } = await stopAtVerified();
+630 |     const other = await replacementStore(w);
+631 |     swapTo(w, other);
+632 |     await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+633 |     const back = readSwapRecord(w.deps.recordPath)!;
+634 |     expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'fenced', code: 'store_replaced', switched: null });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "code": "store_replaced",
+-   "state": "fenced",
++   "state": "verified",
+    "switched": null,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:634:90)
+(fail) engine swap run on PGLite > MIG-01: a store replaced while the run stopped at verified is found before anything is fenced on it, and --resume verifies it again [8283.75ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store [8146.99ms]
+  Setting up brain schema (v350)...
+111 | 
+112 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+113 | 
+114 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+115 |   const error = await p.then(() => null, (e: unknown) => e);
+116 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:116:17)
+(fail) engine swap run on PGLite > MIG-01: a switched run whose store is replaced after its identity check is not fenced or accepted: each fence call names the store it expects [7735.40ms]
+
+ 2 pass
+ 45 filtered out
+ 4 fail
+ 26 expect() calls
+Ran 6 tests across 1 file. [48.09s]

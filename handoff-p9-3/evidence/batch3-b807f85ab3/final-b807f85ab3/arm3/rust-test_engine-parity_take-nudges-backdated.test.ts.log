@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-nudges-backdated.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: a backdated take nudge read by its four keys > insertTakeNudge keeps firedAt 2020-01-01 and listTakeNudges by source, take, pattern and wave returns it [131.34ms]
+(pass) the Rust arm compares the backdated-nudge case, refusing none [0.10ms]
+[pglite arm] test/engine-parity/take-nudges-backdated.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-nudges-backdated.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 12 expect() calls
+Ran 2 tests across 1 file. [2.25s]

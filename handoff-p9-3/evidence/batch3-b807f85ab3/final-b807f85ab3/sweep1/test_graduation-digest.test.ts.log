@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-digest.test.ts:
+  Setting up brain schema (v350)...
+(pass) canonicalRowText > timestamptz text and Date render the same UTC ISO instant [0.47ms]
+(pass) canonicalRowText > jsonb objects render like jsonb text output, bytea as hex, arrays as literals, nulls as null [0.32ms]
+(pass) digestTable > the root is independent of batch size; batches are keyset pages in C order [16.16ms]
+(pass) digestTable > a changed value or row changes the digest; transforms apply only when asked and never to keys [29.61ms]
+(pass) digestTable > a row filter scopes the digest [1.86ms]
+(pass) digestTable > identical content digests identically on PGLite and on an en_US.utf8 Postgres [34.04ms]
+
+ 6 pass
+ 0 fail
+ 28 expect() calls
+Ran 6 tests across 1 file. [2.10s]

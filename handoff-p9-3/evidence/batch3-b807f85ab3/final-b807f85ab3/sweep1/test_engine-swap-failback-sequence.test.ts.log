@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback-sequence.test.ts:
+  Setting up brain schema (v350)...
+(pass) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [9.77ms]
+(pass) failback replay of explicit ids on PGLite > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [4.49ms]
+(pass) failback replay of explicit ids on PGLite > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [3.44ms]
+(pass) failback replay of explicit ids on PGLite > a replay of no rows does not touch the sequence [0.81ms]
+(pass) failback replay of explicit ids on PGLite > a sequence that has not issued 100 yet (is_called = false) still issues 100 after a replay of ids 79 and 80 [3.01ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence at 100 moves to 151 after a replay of id 150, and to 101 after a replay of id 100 [4.79ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence stays uncalled and in place when the replayed ids are below it [2.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) failback replay of explicit ids on Postgres > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [14.59ms]
+(pass) failback replay of explicit ids on Postgres > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [3.83ms]
+(pass) failback replay of explicit ids on Postgres > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [11.27ms]
+(pass) failback replay of explicit ids on Postgres > a replay of no rows does not touch the sequence [2.36ms]
+(pass) failback replay of explicit ids on Postgres > a sequence that has not issued 100 yet (is_called = false) still issues 100 after a replay of ids 79 and 80 [8.12ms]
+(pass) failback replay of explicit ids on Postgres > an uncalled sequence at 100 moves to 151 after a replay of id 150, and to 101 after a replay of id 100 [17.62ms]
+(pass) failback replay of explicit ids on Postgres > an uncalled sequence stays uncalled and in place when the replayed ids are below it [7.39ms]
+
+ 14 pass
+ 0 fail
+ 18 expect() calls
+Ran 14 tests across 1 file. [7.33s]

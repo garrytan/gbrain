@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-facts-remote.test.ts:
+  Setting up brain schema (v350)...
+(pass) the facts-absorb job a write queues > a remote write queues its job with remote_write true [279.32ms]
+(pass) the facts-absorb job a write queues > a local write queues its job with no remote_write key [155.71ms]
+(pass) the facts-absorb handler > runs a job with remote_write true as a remote caller, and any other job as a local one [1.02ms]
+
+ 3 pass
+ 0 fail
+ 20 expect() calls
+Ran 3 tests across 1 file. [2.59s]

@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-codec.test.ts:
+(pass) a page stored in segments crosses the owner socket (getPage, readPageSnapshot, listPages) > keeps its metadata and its body fields still refuse with page_body_segmented [1.01ms]
+(pass) a page stored in segments crosses the owner socket (getPage, readPageSnapshot, listPages) > one segmented row does not break the list it is in, and the inline pages stay readable [0.26ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageMissingError decodes as its own class with its properties and message [0.29ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageRevisionConflictError decodes as its own class with its properties and message [0.09ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageRevisionConflictError (revision required) decodes as its own class with its properties and message [0.04ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > RevisionBackfillPendingError decodes as its own class with its properties and message [0.04ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageProjectionConflictError decodes as its own class with its properties and message [0.05ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > DerivedLinkEndpointChangedError decodes as its own class with its properties and message [0.04ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > DerivedLinkSettingsChangedError decodes as its own class with its properties and message [0.04ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > DerivedLinkRepairRequiredError decodes as its own class with its properties and message [0.05ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageSnapshotAmbiguousError decodes as its own class with its properties and message [0.03ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > PageSourceMissingError decodes as its own class with its properties and message [0.03ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > EmbeddingColumnNotRegisteredError decodes as its own class with its properties and message [0.08ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > GBrainError decodes as its own class with its properties and message [0.04ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > RetryAbortError decodes as its own class with its properties and message [0.03ms]
+(pass) the domain errors a served method throws keep their class across the owner socket > keeps the inheritance the recovery code relies on [0.16ms]
+
+ 16 pass
+ 0 fail
+ 92 expect() calls
+Ran 16 tests across 1 file. [128.00ms]

@@ -1,0 +1,2 @@
+$ bun scripts/check-engine-sql-brands.ts
+check-engine-sql-brands: ok

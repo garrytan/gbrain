@@ -1,0 +1,76 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc.test.ts:
+(pass) owner socket codec > round-trips the values BrainEngine results carry [1.17ms]
+(pass) owner socket codec > keeps an own __proto__ field, top level and nested, as JSON.parse made it [0.18ms]
+  Setting up brain schema (v350)...
+(pass) two or more client processes on one owner > this process owns the brain [0.13ms]
+(pass) two or more client processes on one owner > a symlink alias of the brain directory reaches the same owner as a client [11.26ms]
+(skip) two or more client processes on one owner > two writer processes put pages, links, timeline and a whole import through the owner
+(skip) two or more client processes on one owner > two reader processes get results byte-identical to in-process calls
+(pass) two or more client processes on one owner > an engine error crosses the socket with the same code, message and fields [3.21ms]
+(pass) two or more client processes on one owner > a whole import carries the client's holdNoncanonicalPrivate option to the owner's importFromContent unchanged [9.27ms]
+(pass) two or more client processes on one owner > transaction() and other members outside the cut refuse at once with the typed error [1.61ms]
+  Setting up brain schema (v350)...
+(pass) deadlines, cancel and permits > a call past its read deadline ends with timeout, queued calls too, and no permit leaks [332.88ms]
+(pass) deadlines, cancel and permits > a write cancelled or past its deadline after the send is unknown, not retryable, and names the facts read for that entity [164.43ms]
+(pass) deadlines, cancel and permits > a labelled-only caller reads under its own access on the owner, and is refused as it is in process [4.95ms]
+(pass) deadlines, cancel and permits > a cancel after the call was sent reports an unknown outcome (the owner may still commit), a cancel before it was sent reports cancelled [62.09ms]
+(pass) deadlines, cancel and permits > a request that arrives after its deadline ends with timeout and never runs, so a write does not commit [4.22ms]
+(pass) deadlines, cancel and permits > a client that disconnects aborts its running calls [61.69ms]
+(pass) frame caps > a finished frame over the cap is refused, not parsed (split=false) [0.36ms]
+(pass) frame caps > a finished frame over the cap is refused, not parsed (split=true) [0.06ms]
+(pass) frame caps > a frame exactly at the cap, newline included, is read [0.11ms]
+(pass) frame caps > a multibyte character split across two reads > the frame is decoded whole and its size is the byte length, not the character count [0.13ms]
+(pass) frame caps > a multibyte character split across two reads > a cap exactly at the frame bytes reads it, and one byte lower refuses it though the characters would fit [0.06ms]
+(pass) frame caps > a multibyte character split across two reads > a partial frame is refused as soon as its bytes pass the cap, before its newline arrives [0.04ms]
+(pass) frame caps > a result over the cap ends the call with response_too_large and does not hang [2.23ms]
+(pass) the writer gate on the owner socket > snapshot calls run while the gate holds a whole import back for the open transaction [618.67ms]
+(pass) closing the owner server > close() resolves only after every running engine call has settled [313.23ms]
+(pass) an owner that exits > a client installed without rejoin: calls in flight end outcome_unknown and later calls fail fast with not_sent [2223.28ms]
+(pass) an owner that exits > a Rust engine client reaches the new owner on its next call, with no restart [4473.90ms]
+(pass) an owner that exits > with no other owner, a Rust engine client becomes the owner on its next call and serves it from its store [2155.34ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > first ordinary calls made at once after the owner dies become the owner together: one store open, results kept [2179.75ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a method kept from the client connection, called again after this engine became the owner, runs in process and leaks no second owner [2168.67ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends during the election > cancelled: ends cancelled and the local member never runs [2161.23ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends during the election > past its deadline: ends timeout not_sent and the local member never runs [2183.56ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends during the election > cancelled write: ends cancelled and nothing is written [2151.94ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends during the election > write past its deadline: ends timeout not_sent and nothing is written [2158.37ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a second call made while the store is still opening after a takeover > cancelled while the store opens: ends cancelled and nothing is written [2553.00ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a second call made while the store is still opening after a takeover > past its deadline while the store opens: ends timeout not_sent and nothing is written [2528.67ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a second call made while the store is still opening after a takeover > a write that stays live is written once the store has opened [2567.86ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > the call that starts the takeover, cancelled while the store opens: ends cancelled at once and nothing is written [2171.96ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > the call that starts the takeover, past its deadline while the store opens: ends timeout not_sent at once and nothing is written [2477.73ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > a whole operation that starts the takeover, cancelled while the store opens: ends cancelled at once [2210.42ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > a whole operation that starts the takeover, past its deadline while the store opens: ends timeout not_sent at once [2396.40ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > a second call made while the store opens, cancelled: ends cancelled at once and nothing is written [2196.50ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a call that ends while the takeover still opens the store > a second call made while the store opens, past its deadline: ends timeout not_sent at once and nothing is written [2469.91ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a whole operation whose takeover finds the store unreadable ends rust_store_unreadable, not retryable [2159.74ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a takeover started by a remote job's call: the owner serves later callers with no authority, and a local managed import is not refused [2192.98ms]
+(pass) an owner that exits > the first ordinary member call after the owner dies > a first ordinary call after the owner dies goes to the new owner on a new connection, without opening this store [4367.98ms]
+(skip) a CLI write on a Rust brain whose owner is gbrain serve > put_page goes to the serve owner's persistence socket; with no serve owner the engine path runs
+(pass) a Rust owner whose engine does not report persistence_journal > a serve on that engine starts no persistence listener [7.69ms]
+(pass) a Rust owner whose engine does not report persistence_journal > a CLI put_page is not sent to the persistence socket; it takes the engine path [0.83ms]
+(pass) a Rust owner whose engine does not report persistence_journal > a client gets the in-process refusal byte for byte, at once, and the owner is never asked [2.51ms]
+(pass) a Rust owner whose engine does not report persistence_journal > a member the Rust store serves is sent to the owner, which answers as it does in process [3.12ms]
+(pass) gbrain CLI in a second process on a Rust brain > with no owner the CLI does not hang and does not wait on a lock; it ends with a typed error [498.20ms]
+(pass) gbrain CLI in a second process on a Rust brain > with a Rust serve owner that lacks persistence_journal the CLI takes the engine path at once and the owner runs nothing [484.49ms]
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > (unnamed)
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > gbrain call put_page commits through the owner
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > (unnamed)
+  Setting up brain schema (v350)...
+(pass) owner socket file modes > the owner sets the brain directory to 0700 before it binds, and the socket to 0600 after listen [1477.16ms]
+
+6 tests skipped:
+(skip) two or more client processes on one owner > two writer processes put pages, links, timeline and a whole import through the owner
+(skip) two or more client processes on one owner > two reader processes get results byte-identical to in-process calls
+(skip) a CLI write on a Rust brain whose owner is gbrain serve > put_page goes to the serve owner's persistence socket; with no serve owner the engine path runs
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > (unnamed)
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > gbrain call put_page commits through the owner
+(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > (unnamed)
+
+ 50 pass
+ 6 skip
+ 0 fail
+ 257 expect() calls
+Ran 56 tests across 1 file. [60.99s]

@@ -1,0 +1,62 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+529 |     w.deps.fs = fsDuring(() => {
+530 |       swapped = `${JSON.stringify({ engine: 'pglite', database_path: join(w.home, 'other-brain.pglite'), search: { keyword_statement_timeout_ms: 1234 } }, null, 2)}\n`;
+531 |       writeFileSync(join(w.home, '.gbrain', 'config.json'), swapped);
+532 |     });
+533 |     const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+534 |     expect(first).toBeInstanceOf(OperationError);
+                        ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at <anonymous> (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:534:19)
+(fail) engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched [7540.68ms]
+  Setting up brain schema (v350)...
+105 | 
+106 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+107 | 
+108 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+109 |   const error = await p.then(() => null, (e: unknown) => e);
+110 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:110:17)
+(fail) engine swap run on PGLite > MIG-04: remote MCP configured during the journal write refuses the switch and the config keeps the operator's change [6882.16ms]
+  Setting up brain schema (v350)...
+559 |   test('MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes', async () => {
+560 |     const w = await open();
+561 |     w.deps.fs = fsDuring(() => writeFileSync(join(w.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: w.dbPath, search: { keyword_statement_timeout_ms: 4321 } })));
+562 |     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+563 |     expect(done.state).toBe('succeeded');
+564 |     expect(JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: w.deps.rustStore, search: { keyword_statement_timeout_ms: 4321 } });
+                                                                                           ^
+error: expect(received).toMatchObject(expected)
+
+  {
+    "database_path": "/tmp/gbrain-swap-run-LYkAn5/shadow/store",
+    "engine": "rust",
+-   "search": {
+-     "keyword_statement_timeout_ms": 4321,
+-   },
+  }
+
+- Expected  - 3
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:564:86)
+(fail) engine swap run on PGLite > MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes [6824.46ms]
+
+ 0 pass
+ 42 filtered out
+ 3 fail
+ 4 expect() calls
+Ran 3 tests across 1 file. [21.66s]

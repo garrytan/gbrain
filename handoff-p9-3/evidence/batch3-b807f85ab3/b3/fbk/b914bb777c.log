@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1121.98ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+60 | 
+61 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
+62 |   const error = await p.then(() => null, (e: unknown) => e);
+63 |   expect(error).toBeInstanceOf(OperationError);
+64 |   expect((error as OperationError).code).toBe('engine_swap_refused');
+65 |   expect((error as OperationError).reason).toBe(reason);
+                                                ^
+error: expect(received).toBe(expected)
+
+Expected: "failback_mismatch"
+Received: "brain_in_use"
+
+      at expectRefused (/var/tmp/p9/wt-bis/test/engine-swap-failback.test.ts:65:44)
+      at async <anonymous> (/var/tmp/p9/wt-bis/test/engine-swap-failback.test.ts:312:13)
+(fail) failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1003.43ms]
+
+ 1 pass
+ 36 filtered out
+ 1 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [12.48s]

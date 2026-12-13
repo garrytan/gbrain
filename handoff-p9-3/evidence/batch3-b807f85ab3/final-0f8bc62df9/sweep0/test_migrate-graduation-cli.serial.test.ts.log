@@ -1,0 +1,61 @@
+bun test v1.4.5 (a7733435c)
+
+test/migrate-graduation-cli.serial.test.ts:
+(pass) routing > PGLite --to postgres|supabase routes to graduation; other forms fall through [0.43ms]
+(pass) routing > opt-out and Windows keep the legacy copier for the bare run; run-scoped verbs always route [0.10ms]
+(pass) parseGraduationArgs > modes, aliases and escape hatches [0.28ms]
+(pass) parseGraduationArgs > usage error ["--plan","--status"] [0.12ms]
+(pass) parseGraduationArgs > usage error ["--resume","--rollback-to-source"] [0.05ms]
+(pass) parseGraduationArgs > usage error ["--to","mysql"] [0.04ms]
+(pass) parseGraduationArgs > usage error ["--to","pglite","--plan"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--plan"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--url","u","--url-env","V"] [0.06ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--drain-timeout","0"] [0.03ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--trigger-bypass","off"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--status","--yes"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--url"] [0.02ms]
+(pass) runMigrateGraduation > bare run: exit 3 consent payload bound to the plan, never the password [4.42ms]
+(pass) runMigrateGraduation > --yes without --expect re-plans and refuses with the fresh hash; --expect alone on a changed plan is preview_changed [1.06ms]
+(pass) runMigrateGraduation > --force and escape hatches are echoed into the approved command [0.23ms]
+(pass) runMigrateGraduation > --plan: exit 0, one document with the plan and the next command [0.40ms]
+(pass) runMigrateGraduation > the approved run: receipt, retained copy, doctor, mcp expose, credentials and MCP restart notes [0.44ms]
+(pass) runMigrateGraduation > --url - reads the URL from stdin and passes it only to the orchestrator [0.18ms]
+(pass) runMigrateGraduation > --url-env naming an unset variable is a usage error (exit 2) [0.20ms]
+(pass) runMigrateGraduation > run-scoped verbs need no target flags [0.35ms]
+(pass) runMigrateGraduation > exit-code map: drain timeout 11 (blocked 1), in progress 75, SIGINT 130, refusal 1 [2.29ms]
+{
+  "error": "invalid_params",
+  "code": "invalid_params",
+  "message": "Engine graduation is turned off on this machine (migrate.graduation = false), so there is no plan to show.",
+  "suggestion": "Turn it back on with `gbrain config unset migrate.graduation`, or run the legacy copier with `gbrain migrate --to postgres --url <url>` (it refuses brains with write history). Next: gbrain migrate --help",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#invalid_params",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "migrate",
+      "--help"
+    ],
+    "command": "gbrain migrate --help",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "The help lists every graduation flag.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "invalid_params"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+Error [invalid_params]: Engine graduation is turned off on this machine (migrate.graduation = false), so there is no plan to show.
+Fix: gbrain migrate --help
+(pass) runMigrateGraduation > migrate.graduation=false refuses the plan instead of silently running the legacy copier [2.44ms]
+
+ 23 pass
+ 0 fail
+ 79 expect() calls
+Ran 23 tests across 1 file. [131.00ms]

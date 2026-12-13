@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-nudge-advice.test.ts:
+(pass) the advice for a lost insertTakeNudge reply > names the firedAt the call passed, and the call-began window only when it passed none [0.58ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a deadline, a call with a backdated firedAt (2020-01-01) is logged once [261.67ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a deadline, a call with no firedAt is logged once [252.60ms]
+
+ 3 pass
+ 0 fail
+ 7 expect() calls
+Ran 3 tests across 1 file. [734.00ms]

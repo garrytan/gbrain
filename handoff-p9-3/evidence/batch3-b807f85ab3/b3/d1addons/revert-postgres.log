@@ -1,0 +1,115 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+571 |       await engine.softDeletePage('fb/removed');
+572 |       // The ordinary read hides the soft-deleted target and the link whose origin is soft-deleted.
+573 |       const visible = sortedLinks(await engine.getLinks('fb/hub', { sourceId: 'default' })).map(linkKey);
+574 |       expect(visible).toEqual(['fb/hub>fb/kept:cites:manual']);
+575 |       const hub = sortedLinks(await engine.listPageLinksForFailback('fb/hub', 'default'));
+576 |       expect(hub.map(linkKey)).toEqual(['fb/hub>fb/gone:cites:manual', 'fb/hub>fb/kept:cites:manual', 'fb/hub>fb/kept:key_people:frontmatter']);
+                                     ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+-   "fb/hub>fb/gone:cites:manual",
+    "fb/hub>fb/kept:cites:manual",
+    "fb/hub>fb/kept:key_people:frontmatter",
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/links.test.ts:576:32)
+      at async <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/harness.ts:477:25)
+(fail) engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [165.67ms]
+616 |       expect(before).toContain('fm/held-to:held ctx');
+617 |       expect(visible).not.toContain('fm/held-to:held ctx');
+618 |       expect(visible).not.toContain('fm/open:origin ctx');
+619 |       const rows = (r: Link[]) => linkViews(r).map((l) => [l.from_slug, l.to_slug, l.link_type, l.context, l.link_source, l.origin_slug, l.origin_source_id, l.origin_field]);
+620 |       const hub = await engine.listPageLinksForFailback('fm/hub', 'default');
+621 |       expect(rows(hub)).toEqual([
+                              ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+    [
+      "fm/hub",
+      "fm/private-to",
+      "cites",
+      "private ctx",
+      "manual",
+      null,
+      null,
+      null,
+    ],
+    [
+      "fm/hub",
+-     "fm/held-to",
+-     "cites",
+-     "held ctx",
+-     "manual",
+-     null,
+-     null,
+-     null,
+-   ],
+-   [
+-     "fm/hub",
+      "fm/open",
+      "key_people",
+      "origin ctx",
+      "frontmatter",
+      "fm/held-origin",
+      "default",
+      "key_people",
+    ],
+    [
+      "fm/hub",
+      "fm/open",
+      "cites",
+      "open ctx",
+      "manual",
+      null,
+      null,
+      null,
+    ],
+  ]
+
+- Expected  - 10
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/links.test.ts:621:25)
+      at async <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/harness.ts:477:25)
+(fail) engine parity: relational fan-out > listPageLinksForFailback keeps a link whose far end, origin or own page is rederive-hidden or private, in link-id order [101.96ms]
+647 |       await engine.addLink('pg/hub', 'pg/soft', 'soft ctx', 'cites', 'manual');
+648 |       await engine.addLink('pg/hub', 'pg/kept', 'origin ctx', 'key_people', 'frontmatter', 'pg/origin', 'key_people');
+649 |       await engine.addLink('pg/hub', 'pg/kept', 'kept ctx', 'cites', 'manual');
+650 |       await engine.softDeletePage('pg/soft');
+651 |       const before = (await engine.listPageLinksForFailback('pg/hub', 'default')).map((l) => `${l.to_slug}:${l.context}`);
+652 |       expect(before).toEqual(['pg/purged:purged ctx', 'pg/soft:soft ctx', 'pg/kept:origin ctx', 'pg/kept:kept ctx']);
+                           ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+    "pg/purged:purged ctx",
+-   "pg/soft:soft ctx",
+    "pg/kept:origin ctx",
+    "pg/kept:kept ctx",
+  ]
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/links.test.ts:652:22)
+      at async <anonymous> (/var/tmp/p9/wt-b3d/test/engine-parity/harness.ts:477:25)
+(fail) engine parity: relational fan-out > listPageLinksForFailback after a hard delete: a purged far end takes its link row with it, a purged origin leaves the link with null origin slug, and a soft-deleted far end stays [81.50ms]
+[pglite arm] test/engine-parity/links.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/links.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 0 pass
+ 26 filtered out
+ 3 fail
+ 10 expect() calls
+Ran 3 tests across 1 file. [6.73s]

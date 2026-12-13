@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/error-catalogue.test.ts:
+(pass) error catalogue docs anchors > every entry points at docs/guides/repair.md or write-refusals.md and its anchor exists [54.50ms]
+(pass) error catalogue docs anchors > the anchor resolver rejects a heading that does not exist [0.20ms]
+(pass) error catalogue docs anchors > the DX-O2 codes are catalogued with their stable codes, and the legacy refusal keeps permission_denied [0.09ms]
+(pass) catalogue refusals on the wire > OperationError.toJSON carries code, message, hint as suggestion and the anchor as docs [0.24ms]
+(pass) catalogue refusals on the wire > the StructuredError envelope names them hint and docs_url [0.10ms]
+(pass) error code registry (agent contract v1) > every literal code thrown in src/ is registered [3751.91ms]
+(pass) error code registry (agent contract v1) > the collector sees conditional and StructuredError literals [0.46ms]
+(pass) error code registry (agent contract v1) > every registry docs anchor resolves [241.49ms]
+(pass) error code registry (agent contract v1) > codes are snake_case with no transport prefix [0.59ms]
+(pass) error code registry (agent contract v1) > docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are fresh (bun run build:error-codes) [17.78ms]
+(pass) error code registry (agent contract v1) > scripts/build-error-codes.ts --check exits 0 when both generated files are fresh [48.66ms]
+
+ 11 pass
+ 0 fail
+ 320 expect() calls
+Ran 11 tests across 1 file. [4.22s]

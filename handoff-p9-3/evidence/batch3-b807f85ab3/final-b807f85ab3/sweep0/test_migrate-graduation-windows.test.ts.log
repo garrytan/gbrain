@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/migrate-graduation-windows.test.ts:
+  Setting up brain schema (v350)...
+(pass) Windows engine migration routing > a history-free PGLite brain passes on win32 (legacy copier proceeds) [12.71ms]
+(pass) Windows engine migration routing > a brain with write history is refused with graduation_unsupported_platform on win32 only [0.49ms]
+
+ 2 pass
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [2.03s]

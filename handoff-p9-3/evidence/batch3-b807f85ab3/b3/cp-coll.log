@@ -1,0 +1,19 @@
+[vorflux/part9 9a46c08d79] test: pin master's row order for the raw reads part 9 sorted by bytes, and the unbound client id list on each engine (red)
+ Date: Sun Dec 13 02:40:49 2026 +0000
+ 2 files changed, 116 insertions(+)
+ create mode 100644 test/part9-master-order-pin.test.ts
+[vorflux/part9 3b7e0e8679] fix: the raw reads part 9 sorted by bytes list rows in master's order again on Postgres
+ Date: Sun Dec 13 02:42:16 2026 +0000
+ 9 files changed, 20 insertions(+), 24 deletions(-)
+[vorflux/part9 772285a912] test: the swap report must name the unbound client list among the lists that change order (red)
+ Date: Sun Dec 13 02:42:29 2026 +0000
+ 1 file changed, 8 insertions(+)
+[vorflux/part9 b113e41e92] fix: the swap report names the unbound client list of access serves among the lists that change order
+ Date: Sun Dec 13 02:42:37 2026 +0000
+ 1 file changed, 2 insertions(+)
+[vorflux/part9 fb4d1740b2] test: pin master's order for the member keys that still read a source, and every punctuated unbound client id, on each engine (red)
+ Date: Sun Dec 13 02:49:32 2026 +0000
+ 3 files changed, 43 insertions(+), 9 deletions(-)
+[vorflux/part9 b807f85ab3] fix: gbrain sources unfederate lists the member keys still reading the source in master's order again on Postgres
+ Date: Sun Dec 13 02:50:09 2026 +0000
+ 4 files changed, 5 insertions(+), 2 deletions(-)

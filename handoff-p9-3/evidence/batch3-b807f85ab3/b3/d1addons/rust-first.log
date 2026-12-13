@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/links.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [223.64ms]
+(pass) engine parity: relational fan-out > listPageLinksForFailback keeps a link whose far end, origin or own page is rederive-hidden or private, in link-id order [150.21ms]
+(pass) engine parity: relational fan-out > listPageLinksForFailback after a hard delete: a purged far end takes its link row with it, a purged origin leaves the link with null origin slug, and a soft-deleted far end stays [115.92ms]
+[pglite arm] test/engine-parity/links.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/links.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 26 filtered out
+ 0 fail
+ 47 expect() calls
+Ran 3 tests across 1 file. [2.80s]

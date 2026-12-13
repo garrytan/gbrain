@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/extract-rollup-schema-diagnostics.test.ts:
+  Setting up brain schema (v350)...
+(pass) reader propagates non-schema errors and contradictory missing-column identities [1.10ms]
+(pass) reader accepts exact driver metadata and PostgreSQL/PGLite missing-column messages [0.20ms]
+(pass) doctor only treats the exact missing rollup relation as old schema [0.21ms]
+[extract-rollup] write failed (best-effort; audit JSONL remains source of truth): permission denied for expected_limit_count diagnostic
+[extract-rollup] write failed (best-effort; audit JSONL remains source of truth): permission denied for halt_reasons diagnostic
+(pass) writer does not downgrade or retry a real error mentioning an old column [0.46ms]
+(pass) doctor does not retry an aggregate failure that only mentions expected_limit_count [0.09ms]
+(pass) isMissingSchemaObject needs the named object and the matching SQLSTATE [0.19ms]
+(pass) sync freshness surfaces real errors from the owned-content probe instead of skipping it [13.43ms]
+
+ 7 pass
+ 0 fail
+ 45 expect() calls
+Ran 7 tests across 1 file. [2.26s]

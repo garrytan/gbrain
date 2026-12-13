@@ -1,0 +1,74 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+589 | 
+590 |   test('MIG-01: the verification records the identity of the store it compared', async () => {
+591 |     const { w, stopped } = await stopAtVerified();
+592 |     const id = await storeIdentityOf(w.rig);
+593 |     expect(id).toMatch(/^[0-9a-f-]{36}$/);
+594 |     expect(stopped!.verify!.store).toEqual({ brain_id: id });
+                                         ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "brain_id": "0a4ee66f-fe0c-4970-8f91-e9d4a84e0172",
+- }
++ undefined
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:594:36)
+(fail) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [7609.64ms]
+  Setting up brain schema (v350)...
+111 | 
+112 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+113 | 
+114 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+115 |   const error = await p.then(() => null, (e: unknown) => e);
+116 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:116:17)
+(fail) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [8234.66ms]
+  Setting up brain schema (v350)...
+111 | 
+112 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+113 | 
+114 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+115 |   const error = await p.then(() => null, (e: unknown) => e);
+116 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:116:17)
+(fail) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched [8093.17ms]
+  Setting up brain schema (v350)...
+111 | 
+112 | const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+113 | 
+114 | async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
+115 |   const error = await p.then(() => null, (e: unknown) => e);
+116 |   expect(error).toBeInstanceOf(OperationError);
+                      ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class OperationError extends Error]
+Received value: null
+
+      at expectRefused (/var/tmp/p9/wt-b3b/test/engine-swap-run.serial.test.ts:116:17)
+(fail) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store [8379.07ms]
+
+ 0 pass
+ 45 filtered out
+ 4 fail
+ 9 expect() calls
+Ran 4 tests across 1 file. [32.76s]

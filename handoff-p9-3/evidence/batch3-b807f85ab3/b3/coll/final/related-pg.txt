@@ -1,0 +1,834 @@
+bun test v1.4.5 (a7733435c)
+
+test/shared-exposure-serves.test.ts:
+  Setting up brain schema (v350)...
+(pass) one-person brain > doctor: not applicable when the member count says one person [40.74ms]
+(pass) one-person brain > doctor: not applicable when access.serves is one, even with a wired bot harness (R94) [25.40ms]
+(pass) one-person brain > the notice is silent for every subject when the brain serves one person [0.18ms]
+(pass) brain that serves several people > doctor warns and its fix binds the credential to a member [28.71ms]
+(pass) brain that serves several people > the fix text leads with binding and names a source rescope only as an unbound narrowing [0.31ms]
+128 |     expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { env: b.env, cwd: b.root, timeoutMs: 120_000 })).exitCode).toBe(0);
+129 |     for (const [i, title] of ['#alpha-team, Jul 2', '#beta-team, Jul 3'].entries()) {
+130 |       const file = join(b.root, 'p' + i + '.md');
+131 |       writeFileSync(file, page(title));
+132 |       const put = Bun.spawnSync(['sh', '-c', '\'' + b.bin + '\' put chats/p' + i + ' < \'' + file + '\''], { env: Object.fromEntries(Object.entries({ ...process.env, ...b.env }).filter(([, v]) => v !== undefined)) as Record<string, string> });
+133 |       expect(put.exitCode).toBe(0);
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/shared-exposure-serves.test.ts:133:28)
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+
+test/household-template.test.ts:
+  Setting up brain schema (v350)...
+(pass) household template > the preview lists the exact access and auth steps and writes nothing [81.74ms]
+(pass) household template > --household-members changes the shape: a single parent, or three adults and no helper; a child is refused [173.00ms]
+(pass) household template > a re-run converges: every step kept, no second key [105.57ms]
+(pass) household template > a household group that holds someone the roster puts elsewhere, or leaves out, is BLOCKED, and nothing is written [92.18ms]
+(pass) household template > a hand rule on a template folder is never overwritten: BLOCKED, and nothing is written [60.40ms]
+(pass) household template > d8: a key issued but never delivered is not issued again on resume; after an explicit revoke the resume finishes [314.79ms]
+(pass) household template > d8: status and resume refuse a receipt written for another source or harness [86.83ms]
+(pass) household template > with no owner configured and none named, the owner step is BLOCKED and nothing is written [38.35ms]
+(pass) household template > gbrain household template --resume of a receipt for another source needs no --source: it takes the receipt's own [91.14ms]
+(pass) household template > a live member key with wider scopes or another grant than the template issues is BLOCKED, never kept as read-only [89.81ms]
+(pass) household template > a key file that cannot be written revokes the key it just issued, and a re-run issues a fresh one [90.63ms]
+(pass) household template > the --status proof leaves no read in the access log and keeps each key's last_used_at [306.27ms]
+
+test/access-serves-source-gst4069.test.ts:
+  Setting up brain schema (v350)...
+(pass) access serves several: an empty --source and GBRAIN_SOURCE=__all__ > an explicit empty --source is refused instead of read as absent [0.75ms]
+(pass) access serves several: an empty --source and GBRAIN_SOURCE=__all__ > GBRAIN_SOURCE=__all__ without --source is refused, naming --source [0.22ms]
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.38ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.16ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.08ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.05ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.08ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.05ms]
+(pass) the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.04ms]
+(pass) the collation_order_differs report > the member keys that still read a source are a listed site: master sorts key names by the database collation [0.04ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.09ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.20ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [53.20ms]
+
+test/read-meta-diag.test.ts:
+(pass) withReadMeta > a document with nothing left out is complete, with the elapsed time since the read began [0.46ms]
+(pass) withReadMeta > each marker of a cut makes it incomplete and is named [0.15ms]
+(pass) withReadMeta > a paged listing keeps its own complete flag; an error envelope gets elapsed_ms only; an array is unchanged [0.10ms]
+(pass) withReadMeta > outside a read nothing is added, and the read ends with its document [0.05ms]
+  Setting up brain schema (v350)...
+(pass) gbrain diag > every section answers with its own elapsed time and status; what cannot apply says so [27.23ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) gbrain diag > the search section times one search and reports its result count, never its results [118.48ms]
+(pass) gbrain diag > a section past its time says not_read with reason budget, and the bundle does not wait for it [107.49ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) gbrain diag > on Postgres the pool section reads connections and the sessions the server ended [4769.63ms]
+(pass) gbrain diag > a spent bundle budget marks every later section not_read [7.93ms]
+
+test/storage-manifest-adopt.test.ts:
+  Setting up brain schema (v350)...
+(pass) storage adopt on a repo-less brain > the preview maps interim pages, lists refused fields, skips the index and other types, and writes nothing [718.62ms]
+(pass) storage adopt on a repo-less brain > apply needs the plan_hash and every refused field named; it registers origin adopt, tags the originals and deletes nothing [534.93ms]
+(pass) storage adopt on a repo-less brain > a credential-shaped value always refuses, even in a field that would be dropped, and is never echoed [316.13ms]
+(pass) storage adopt on a repo-less brain > an unreadable record and a duplicate card id block the apply [376.62ms]
+[gbrain] content-sanity warn: storage-manifest/dataset-long (76895 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) storage adopt on a repo-less brain > a record cut off by the 64 KiB read is reported as truncated, not as a page with no record [182.79ms]
+(pass) storage adopt on a repo-less brain > apply --json counts what it adopted, skipped and refused, with the write receipt of each record it wrote [661.70ms]
+(pass) storage adopt on a repo-less brain > a matching card is only tagged, a differing one is a conflict, and a half-finished run applies with the hash it printed [765.35ms]
+(pass) storage adopt on a repo-less brain > finalize previews, refuses while a card differs, then soft-deletes only the adopted originals [743.11ms]
+[gbrain] content-sanity warn: storage-manifest/dataset-c (72719 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: storage-manifest/dataset-c (72719 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) storage adopt on a repo-less brain > finalize: a restore recorded on the card is no difference, other sections are named, and an original edited after the preview refuses [729.65ms]
+(pass) storage adopt on a repo-less brain > a brain with a Git checkout refuses storage_manifest_missing until storage init; the storage source is not an interim source [143.73ms]
+(pass) storage adopt on a repo-less brain > adopt carries each original's access labels and folder-rule readers, so a storage-only remote caller reads no card its original was kept from [927.97ms]
+(pass) storage adopt on a repo-less brain > an original whose readers and folder rules share no reader is blocked; a card that lost its original's labels is a conflict and its original is never finalized [637.10ms]
+(pass) storage adopt on a repo-less brain > a stored-object page a remote client wrote is blocked at preview and apply, and its restore.args never reach a card [272.35ms]
+(pass) storage adopt on a repo-less brain > a write accepted but still pending is reported with its receipt, never as no change, and the rerun finishes it [452.55ms]
+
+test/serve-http-github-items-8799.test.ts:
+  Setting up brain schema (v350)...
+(pass) #8799 GitHub item webhooks > two items of one source each get their own refresh job [29.29ms]
+(pass) #8799 GitHub item webhooks > a repeated event for the same item inside the bucket reuses its job [1.81ms]
+(pass) #8799 GitHub item webhooks > a deletion right after an edit queues a delete, not the edit refresh [2.85ms]
+(pass) #8799 GitHub item webhooks > a second event after the first refresh started gets its own refresh; a redelivery of it does not [9.11ms]
+(pass) #8799 GitHub item webhooks > a full backlog refuses the event with 429 instead of answering with another item [80.44ms]
+(pass) #8799 GitHub item webhooks > at a full backlog a waiting source-wide sync covers an edit but not a deletion [83.15ms]
+(pass) #8799 GitHub item webhooks > at a full backlog a waiting automatic freshness sync, which may skip, covers nothing [80.87ms]
+
+test/maintenance-ghost-breaker-6696.test.ts:
+  Setting up brain schema (v350)...
+(pass) #6696 A12 ghost refusal and refusal breaker > two maintenance cycles on a ghost add no receipt; a caller write records canonical_file_missing [350.77ms]
+[persistence] phase=preparation reason=invalid_params message="A fact adoption assigns one fact or fence position twice." request_id=60f43b31-b1bc-4078-a746-ceb3a12e9b5a operation=submit_job source=a12-b81a6198 slug=notes/breaker-example principal=local_cli elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="A fact adoption assigns one fact or fence position twice." request_id=edd60737-5a82-435b-b811-598a024d6587 operation=submit_job source=a12-b81a6198 slug=notes/breaker-example principal=local_cli elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="A fact adoption assigns one fact or fence position twice." request_id=f95562b5-6c2b-4927-a3f5-92c229fd3c68 operation=submit_job source=a12-b81a6198 slug=notes/breaker-example principal=local_cli elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="A fact adoption assigns one fact or fence position twice." request_id=531d5f22-b56a-4f33-a984-00031a344404 operation=submit_job source=a12-b81a6198 slug=notes/breaker-example principal=local_cli elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="A fact adoption assigns one fact or fence position twice." request_id=76548493-db5c-4566-a0e5-f5f1c995ce81 operation=submit_job source=a12-b81a6198 slug=notes/breaker-example principal=local_cli elapsed_ms=9; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #6696 A12 ghost refusal and refusal breaker > the same refused write is held back after K refusals and admitted again after a planner bump; doctor lists it [254.60ms]
+
+test/ingest-capture-no-default-fallback.test.ts:
+  Setting up brain schema (v350)...
+(pass) a webhook capture never falls back to default (GST-2113) > a job whose granted source was archived after the 202 refuses and leaves the default page as it was [85.90ms]
+(pass) a webhook capture never falls back to default (GST-2113) > a job whose source row vanished mid-write refuses and leaves the default page as it was [32.81ms]
+  Setting up brain schema (v350)...
+(pass) a managed webhook capture never falls back to default (GST-2113) > a source archived before the door's put refuses and leaves the default page as it was [1710.72ms]
+
+test/mcp-sources-not-readable.test.ts:
+  Setting up brain schema (v350)...
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > a brain where no source holds a page answers empty, as before [131.79ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > pages held only by an archived source do not trigger the refusal [135.59ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [72.89ms]
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger","match":"keyword"}: a no-grant token whose sources hold no page is refused with the host fix [48.65ms]
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > query {"query":"quillmarsh ledger","expand":false}: a no-grant token whose sources hold no page is refused with the host fix [72.47ms]
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > list_pages {}: a no-grant token whose sources hold no page is refused with the host fix [10.90ms]
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > recall {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [40.43ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > stdio: an unbound connection is refused, and a connection bound to a source is not [16.02ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > recall and query read world facts in a readable source and are not refused; a private fact does not count [151.81ms]
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > an auth context with hasSourceGrant undefined does not read the no-grant floor, so it is not refused [3.20ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > an OAuth client always carries a grant (at least its bound source), so it is not refused [74.77ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a token the operator granted a source is not refused (its scope is deliberate) [66.71ms]
+[gbrain-serve] dispatch op=search args_sha256=46ec1332e4cc0582
+[gbrain-serve] dispatch op=search args_sha256=a2d61d04267e0f37
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > naming a source explicitly is not refused [60.22ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=e695728c3856e3b1
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > once the source is federated the same token reads the page, and a real miss is not refused [136.95ms]
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a refusal check that fails never fails the read [3.64ms]
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a refused typed refusal check propagates instead of becoming an empty successful read [2.95ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a soft-deleted floor page does not count, so the read is still refused [39.84ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > private pages count on neither side of the refusal [63.37ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > quarantined pages count on neither side of the refusal, nor in the sources add step [210.78ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a forgotten world fact does not keep recall or query from the refusal [32.73ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a lapsed world fact does not keep recall or query from the refusal [32.63ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (pglite) > once pages sit in a source the no-grant floor cannot read > a default source that holds a page but matches nothing answers empty, not refused [28.82ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > a brain where no source holds a page answers empty, as before [63.94ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > pages held only by an archived source do not trigger the refusal [94.38ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [43.74ms]
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > search {"query":"quillmarsh ledger","match":"keyword"}: a no-grant token whose sources hold no page is refused with the host fix [28.38ms]
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > query {"query":"quillmarsh ledger","expand":false}: a no-grant token whose sources hold no page is refused with the host fix [51.92ms]
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > list_pages {}: a no-grant token whose sources hold no page is refused with the host fix [9.98ms]
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > recall {"query":"quillmarsh ledger"}: a no-grant token whose sources hold no page is refused with the host fix [24.48ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > stdio: an unbound connection is refused, and a connection bound to a source is not [8.25ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > recall and query read world facts in a readable source and are not refused; a private fact does not count [143.26ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > an auth context with hasSourceGrant undefined does not read the no-grant floor, so it is not refused [3.23ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > an OAuth client always carries a grant (at least its bound source), so it is not refused [37.77ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a token the operator granted a source is not refused (its scope is deliberate) [39.01ms]
+[gbrain-serve] dispatch op=search args_sha256=46ec1332e4cc0582
+[gbrain-serve] dispatch op=search args_sha256=a2d61d04267e0f37
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > naming a source explicitly is not refused [74.67ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=e695728c3856e3b1
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > once the source is federated the same token reads the page, and a real miss is not refused [113.81ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a refusal check that fails never fails the read [2.58ms]
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a refused typed refusal check propagates instead of becoming an empty successful read [2.35ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a soft-deleted floor page does not count, so the read is still refused [70.08ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > private pages count on neither side of the refusal [91.70ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+[gbrain-serve] dispatch op=search args_sha256=c1ae3466f70476a9
+[gbrain-serve] dispatch op=query args_sha256=45771deb6b27ca85
+[gbrain-serve] dispatch op=list_pages args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=recall args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > quarantined pages count on neither side of the refusal, nor in the sources add step [249.39ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a forgotten world fact does not keep recall or query from the refusal [56.27ms]
+[gbrain-serve] dispatch op=recall args_sha256=44136fa355b3678a
+[gbrain-serve] dispatch op=query args_sha256=4f5b7906b14b2838
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a lapsed world fact does not keep recall or query from the refusal [58.13ms]
+[gbrain-serve] dispatch op=search args_sha256=8d5a25dc3bd6a9ba
+(pass) sources_not_readable refusal (postgres) > once pages sit in a source the no-grant floor cannot read > a default source that holds a page but matches nothing answers empty, not refused [44.88ms]
+
+test/part9-master-order-pin.test.ts:
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT id, local_path, last_commit, last_sync_a [0.11ms]
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT s.id AS source_id, h.completed_keys->0-> [0.03ms]
+(pass) part 9 raw statements keep master text and order > src/commands/integrity.ts:  SELECT id, source_id, slug, compiled_truth [0.06ms]
+(pass) part 9 raw statements keep master text and order > src/commands/serve-http-webhooks.ts: SELECT id, local_path, config FROM sources  [0.05ms]
+(pass) part 9 raw statements keep master text and order > src/core/people/synthesize.ts: SELECT id, incarnation::text AS incarnation, ar [0.03ms]
+(pass) part 9 raw statements keep master text and order > src/core/persistence/refusal-breaker.ts: SELECT count(*)::text AS count,error_code,  [0.04ms]
+(pass) part 9 raw statements keep master text and order > src/core/storage-manifest/adopt.ts:  SELECT ${INTERIM_COLUMNS}, p.deleted_at IS [0.03ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT name, member_id, federated_read FROM acc [0.02ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT client_id FROM oauth_clients WHERE delet [0.09ms]
+(pass) part 9 raw statements keep master text and order > no raw-statement file above sorts by a collation master does not send [0.19ms]
+(pass) part 9 raw statements keep master text and order > integrity keeps master's in-memory order (slug, then source id, by localeCompare) on both scan paths [0.09ms]
+
+test/rust-owner-ipc-remote.test.ts:
+(pass) a client of the owner, for a remote caller > every member of the remote read list is a forwarded member, and no write is on it [0.17ms]
+(pass) a client of the owner, for a remote caller > Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner [2.07ms]
+(pass) a client of the owner, for a remote caller > writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them [0.31ms]
+(pass) a client of the owner, for a remote caller > a local caller is refused the chronicle store factory too, since its statements run on the engine that made it [0.08ms]
+(pass) a client of the owner, for a remote caller > the local writer list is a local-only read: a local caller is sent it, a remote caller is refused it [0.32ms]
+(pass) a client of the owner, for a remote caller > the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer [0.21ms]
+(pass) a client of the owner, for a remote caller > a read is sent and answered [0.22ms]
+(pass) a client of the owner, for a remote caller > readSourcesNotReadable is a remote read, while writes remain refused [0.21ms]
+(pass) a client of the owner, for a remote caller > a job whose submission authority is not the application is a remote caller too [0.23ms]
+(pass) a client of the owner, for a remote caller > a whole operation from a remote caller is refused; a local one is sent [0.23ms]
+(pass) a client of the owner, for a remote verified writer with no other remote marker > a remote verified writer alone refuses a write and a whole operation, and a cli writer sends both [0.76ms]
+(pass) a client of the owner, for a local caller > a write is sent as before, outside any scope and inside a local one [0.26ms]
+(pass) a real Rust owner and client > a remote client transports every permitted Part 6 read through a live owner store [57.65ms]
+  Setting up brain schema (v350)...
+(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [57.01ms]
+
+test/serve-http-github-webhook.test.ts:
+(pass) githubKindCoversRepo > scope=repos matches the configured list case-insensitively [0.19ms]
+(pass) githubKindCoversRepo > auto scope matches the state file case-insensitively [0.33ms]
+(pass) githubKindCoversRepo > auto scope without a state file accepts (sync re-checks scope) [0.09ms]
+(pass) selectGitHubItemSources > legacy-only verified match is flagged, never selected [0.12ms]
+(pass) selectGitHubItemSources > a verifying github-kind source is selected over a non-verifying legacy one [0.07ms]
+(pass) selectGitHubItemSources > two verifying github-kind sources stay ambiguous (both returned) [0.05ms]
+(pass) selectGitHubItemSources > mixed-case config entries and string-typed config rows both match [0.05ms]
+(pass) selectGitHubItemSources > every candidate row is signature-checked, in scope or not (#8768) [0.06ms]
+(pass) selectGitHubItemSources > a repo with a legacy push source costs as many signature checks as an unknown repo (#8768) [0.04ms]
+(pass) selectGitHubItemSources > a repo with two legacy push sources costs as many signature checks as an unknown repo (#8768) [0.04ms]
+(pass) selectGitHubItemSources > a signing legacy source behind one with no secret is still flagged (#8768) [0.04ms]
+(pass) selectGitHubItemSources > out-of-scope github-kind source neither verifies nor flags legacy [0.05ms]
+(pass) handler wiring (source pin) > legacy-only match ACKs 202 ignored before any job submission [0.17ms]
+
+test/people-synthesize-9906.test.ts:
+(pass) parseLabelAnswer keeps a known label and at most three aliases, and refuses anything else [0.23ms]
+  Setting up brain schema (v350)...
+(pass) pglite > off by default and without consent: nothing is sent [81.72ms]
+(pass) pglite > consent names the provider, model and sources; a later model change sends nothing [46.55ms]
+(pass) pglite > labels the consented source once per evidence; a source added after consent sends nothing [92.76ms]
+(pass) pglite > an answer for evidence that changed during the call is discarded [68.72ms]
+(pass) pglite > a source listed in guest_sources is never consented, even without the guest config mirror [39.25ms]
+(pass) pglite > turning the check off during a run sends nothing more [75.30ms]
+(pass) pglite > every spelling of the extraction off switch stops the phase before any call [46.69ms]
+(pass) pglite > facts from a deleted conversation page are never sent [72.17ms]
+(pass) pglite > the cap prices a model that keeps reasoning with thinking off at its reasoning headroom [61.15ms]
+(pass) pglite > the daily cap stops the phase before any call [60.88ms]
+(pass) pglite > doctor warns, without names, while a promote receipt is unsettled [38.37ms]
+  Setting up brain schema (v350)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  345 migration(s) applied
+(pass) postgres > off by default and without consent: nothing is sent [181.99ms]
+(pass) postgres > consent names the provider, model and sources; a later model change sends nothing [114.93ms]
+(pass) postgres > labels the consented source once per evidence; a source added after consent sends nothing [137.48ms]
+(pass) postgres > an answer for evidence that changed during the call is discarded [123.08ms]
+(pass) postgres > a source listed in guest_sources is never consented, even without the guest config mirror [84.29ms]
+(pass) postgres > turning the check off during a run sends nothing more [131.29ms]
+(pass) postgres > every spelling of the extraction off switch stops the phase before any call [108.16ms]
+(pass) postgres > facts from a deleted conversation page are never sent [120.63ms]
+(pass) postgres > the cap prices a model that keeps reasoning with thinking off at its reasoning headroom [125.32ms]
+(pass) postgres > the daily cap stops the phase before any call [111.21ms]
+(pass) postgres > doctor warns, without names, while a promote receipt is unsettled [92.89ms]
+
+test/managed-phase-matrix.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) every cycle phase is classified for managed brains, with no extra keys [0.19ms]
+(pass) every cycle phase carries a tier (GBRA-438) [0.08ms]
+[cycle.lint] start
+[cycle.lint] done
+(pass) lint on a managed pglite brain: writes [410.68ms]
+[cycle.lint] start
+[cycle.lint] done
+(pass) lint on a managed postgres brain: writes [313.42ms]
+[cycle.backlinks] start
+[backlinks.scan] start
+[backlinks.scan] done
+[cycle.backlinks] done
+(pass) backlinks on a managed pglite brain: no_coordinated_write [304.30ms]
+[cycle.backlinks] start
+[backlinks.scan] start
+[backlinks.scan] done
+[cycle.backlinks] done
+(pass) backlinks on a managed postgres brain: no_coordinated_write [222.07ms]
+[cycle.sync] start
+[cycle.sync] done
+(pass) sync on a managed pglite brain: writes [496.88ms]
+[cycle.sync] start
+[cycle.sync] done
+(pass) sync on a managed postgres brain: writes [248.15ms]
+(pass) fence_repair on a managed pglite brain: writes [202.88ms]
+(pass) fence_repair on a managed postgres brain: writes [158.33ms]
+(pass) content_repair on a managed pglite brain: writes [178.81ms]
+(pass) content_repair on a managed postgres brain: writes [146.75ms]
+(pass) unindexed_files on a managed pglite brain: no_coordinated_write [46.14ms]
+(pass) unindexed_files on a managed postgres brain: no_coordinated_write [54.80ms]
+[cycle.synthesize] start
+[dream] phase-end embed of written pages: 1 chunk(s).
+[cycle.synthesize] done
+(pass) synthesize on a managed pglite brain: writes [531.83ms]
+[cycle.synthesize] start
+[dream] phase-end embed of written pages: 1 chunk(s).
+[cycle.synthesize] done
+(pass) synthesize on a managed postgres brain: writes [449.08ms]
+[cycle.extract] start
+[extract.links_fs] start
+[extract.links_fs] done
+[cycle.extract] done
+(pass) extract on a managed pglite brain: writes [251.15ms]
+[cycle.extract] start
+[extract.links_fs] start
+[extract.links_fs] done
+[cycle.extract] done
+(pass) extract on a managed postgres brain: writes [192.97ms]
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+(pass) extract_facts on a managed pglite brain: writes [231.93ms]
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+(pass) extract_facts on a managed postgres brain: writes [186.99ms]
+[cycle.extract_atoms] start
+[cycle.extract_atoms] checking existing atoms for 0 transcripts
+[cycle.extract_atoms] 1 done
+(pass) extract_atoms on a managed pglite brain: writes [521.76ms]
+[cycle.extract_atoms] start
+[cycle.extract_atoms] checking existing atoms for 0 transcripts
+[cycle.extract_atoms] 1 done
+(pass) extract_atoms on a managed postgres brain: writes [258.17ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+(pass) resolve_symbol_edges on a managed pglite brain: no_coordinated_write [30.24ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+(pass) resolve_symbol_edges on a managed postgres brain: no_coordinated_write [56.88ms]
+[cycle.patterns] start
+[cycle.patterns] done
+(pass) patterns on a managed pglite brain: writes [389.27ms]
+[cycle.patterns] start
+[cycle.patterns] done
+(pass) patterns on a managed postgres brain: writes [347.37ms]
+[cycle.synthesize_concepts] start
+[cycle.synthesize_concepts] 1 done
+(pass) synthesize_concepts on a managed pglite brain: writes [262.09ms]
+[cycle.synthesize_concepts] start
+[cycle.synthesize_concepts] 1 done
+(pass) synthesize_concepts on a managed postgres brain: writes [264.99ms]
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+(pass) recompute_emotional_weight on a managed pglite brain: no_coordinated_write [92.40ms]
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+(pass) recompute_emotional_weight on a managed postgres brain: no_coordinated_write [116.03ms]
+[cycle.consolidate] start
+[cycle.consolidate] done
+(pass) consolidate on a managed pglite brain: writes [191.89ms]
+[cycle.consolidate] start
+[cycle.consolidate] done
+(pass) consolidate on a managed postgres brain: writes [202.13ms]
+[cycle.propose_takes] start
+[cycle.propose_takes] done
+(pass) propose_takes on a managed pglite brain: no_coordinated_write [85.48ms]
+[cycle.propose_takes] start
+[cycle.propose_takes] done
+(pass) propose_takes on a managed postgres brain: no_coordinated_write [133.44ms]
+[cycle.grade_takes] start
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+[cycle.grade_takes] done
+(pass) grade_takes on a managed pglite brain: no_coordinated_write [224.14ms]
+[cycle.grade_takes] start
+[cycle.grade_takes] done
+(pass) grade_takes on a managed postgres brain: no_coordinated_write [205.92ms]
+[cycle.calibration_profile] start
+[cycle.calibration_profile] done
+(pass) calibration_profile on a managed pglite brain: no_coordinated_write [173.28ms]
+[cycle.calibration_profile] start
+[cycle.calibration_profile] done
+(pass) calibration_profile on a managed postgres brain: no_coordinated_write [118.59ms]
+[cycle.edge_contradictions] start
+[cycle.edge_contradictions] done
+(pass) edge_contradictions on a managed pglite brain: writes [545.83ms]
+[cycle.edge_contradictions] start
+[cycle.edge_contradictions] done
+(pass) edge_contradictions on a managed postgres brain: writes [301.42ms]
+[cycle.claim_conflicts] start
+[cycle.claim_conflicts] done
+(pass) claim_conflicts on a managed pglite brain: no_coordinated_write [39.73ms]
+[cycle.claim_conflicts] start
+[cycle.claim_conflicts] done
+(pass) claim_conflicts on a managed postgres brain: no_coordinated_write [48.67ms]
+[cycle.synthesize_people] start
+[cycle.synthesize_people] done
+(pass) synthesize_people on a managed pglite brain: no_coordinated_write [63.75ms]
+[cycle.synthesize_people] start
+[cycle.synthesize_people] done
+(pass) synthesize_people on a managed postgres brain: no_coordinated_write [81.16ms]
+[cycle.drift] start
+[cycle.drift] done
+(pass) drift on a managed pglite brain: writes [192.49ms]
+[cycle.drift] start
+[cycle.drift] done
+(pass) drift on a managed postgres brain: writes [143.18ms]
+(pass) standing_questions on a managed pglite brain: writes [199.35ms]
+(pass) standing_questions on a managed postgres brain: writes [175.47ms]
+[cycle.chronicle] start
+[cycle.chronicle] done
+(pass) chronicle on a managed pglite brain: writes [204.83ms]
+[cycle.chronicle] start
+[cycle.chronicle] done
+(pass) chronicle on a managed postgres brain: writes [179.19ms]
+[gbrain notice facts_drain] Automatic fact extraction is on: 5 queued page(s), about $0.002 with anthropic:claude-haiku-5-5, at most $1.00 per run and $5.00 per day. To opt out: gbrain config set facts.extraction_enabled false
+(pass) facts_drain on a managed pglite brain: writes [336.39ms]
+(pass) facts_drain on a managed postgres brain: writes [48.75ms]
+[cycle.conversation_facts_backfill] start
+[conversation-parser] pattern=bold-paren-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-09-20-example segment 2026-09-20T09:00:00Z..2026-09-20T09:01:00Z: slot tagging failed; the facts are kept without slots, and --force tags them again
+[extract-conversation-facts] published 1 page(s) in batch request ae7b7ef9-ef52-49f0-a07d-71fbc7b183b1 (1 committed, 0 skipped, 0 blocked)
+[cycle.conversation_facts_backfill] done
+(pass) conversation_facts_backfill on a managed pglite brain: writes [363.41ms]
+[cycle.conversation_facts_backfill] start
+[conversation-parser] pattern=bold-paren-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-09-20-example segment 2026-09-20T09:00:00Z..2026-09-20T09:01:00Z: slot tagging failed; the facts are kept without slots, and --force tags them again
+[extract-conversation-facts] published 1 page(s) in batch request 2cf22701-45f4-4fc0-a7d7-0f61dc47f36f (1 committed, 0 skipped, 0 blocked)
+[cycle.conversation_facts_backfill] done
+(pass) conversation_facts_backfill on a managed postgres brain: writes [391.16ms]
+[cycle.enrich_thin] start
+[cycle.enrich_thin] done
+(pass) enrich_thin on a managed pglite brain: writes [280.91ms]
+[cycle.enrich_thin] start
+[cycle.enrich_thin] done
+(pass) enrich_thin on a managed postgres brain: writes [305.60ms]
+[cycle.skillopt] start
+[skillopt] Models:
+[skillopt]   optimizer  anthropic:claude-opus-5-5  (built-in default) *
+[skillopt]   target     anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   judge      anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   expansion  anthropic:claude-haiku-5-5  (built-in default) *
+[skillopt]   chat       anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   embedding  (unresolved)  (unverified embedding identity (gbrain migrate embeddings --status)) *
+[skillopt]   reranker   voyage:rerank-3-lite  (built-in default, search.mode balanced) *
+[skillopt]   * not chosen by touchpoint-specific configuration (models.default, a built-in default, a substitution or unknown provenance); --models-strict aborts on these
+[skillopt] Models for example-skill (differs from the run banner):
+[skillopt]   judge      anthropic:claude-sonnet-5-5  (inactive: rule/qrels benchmark)
+[cycle.skillopt] done
+(pass) skillopt on a managed pglite brain: no_coordinated_write [127.65ms]
+[cycle.skillopt] start
+[skillopt] Models:
+[skillopt]   optimizer  anthropic:claude-opus-5-5  (built-in default) *
+[skillopt]   target     anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   judge      anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   expansion  anthropic:claude-haiku-5-5  (built-in default) *
+[skillopt]   chat       anthropic:claude-sonnet-5-5  (built-in default) *
+[skillopt]   embedding  (unresolved)  (unverified embedding identity (gbrain migrate embeddings --status)) *
+[skillopt]   reranker   voyage:rerank-3-lite  (built-in default, search.mode balanced) *
+[skillopt]   * not chosen by touchpoint-specific configuration (models.default, a built-in default, a substitution or unknown provenance); --models-strict aborts on these
+[skillopt] Models for example-skill (differs from the run banner):
+[skillopt]   judge      anthropic:claude-sonnet-5-5  (inactive: rule/qrels benchmark)
+[cycle.skillopt] done
+(pass) skillopt on a managed postgres brain: no_coordinated_write [103.47ms]
+[cycle.embed] start
+[cycle.embed] done
+(pass) embed on a managed pglite brain: no_coordinated_write [125.65ms]
+[cycle.embed] start
+[cycle.embed] done
+(pass) embed on a managed postgres brain: no_coordinated_write [160.03ms]
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+(pass) orphans on a managed pglite brain: no_coordinated_write [78.21ms]
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+(pass) orphans on a managed postgres brain: no_coordinated_write [101.04ms]
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) schema-suggest on a managed pglite brain: no_coordinated_write [70.48ms]
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) schema-suggest on a managed postgres brain: no_coordinated_write [103.97ms]
+[cycle.learning_derive] start
+[cycle.learning_derive] done
+(pass) learning_derive on a managed pglite brain: no_coordinated_write [37.44ms]
+[cycle.learning_derive] start
+[cycle.learning_derive] done
+(pass) learning_derive on a managed postgres brain: no_coordinated_write [61.97ms]
+[cycle.purge] start
+[cycle.purge] done
+(pass) purge on a managed pglite brain: writes [264.51ms]
+[cycle.purge] start
+[cycle.purge] done
+(pass) purge on a managed postgres brain: writes [246.05ms]
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+(pass) bookkeeping_gc on a managed pglite brain: no_coordinated_write [111.52ms]
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+(pass) bookkeeping_gc on a managed postgres brain: no_coordinated_write [123.61ms]
+[cycle.sync] start
+[cycle.sync] done
+(pass) sync with pull:true on a managed pglite brain: writes, upstream_refresh skipped_managed [332.52ms]
+[cycle.sync] start
+[cycle.sync] done
+(pass) sync with pull:true on a managed postgres brain: writes, upstream_refresh skipped_managed [185.43ms]
+[phase-matrix] pglite+postgres timings (ms):
+  lint                            187  ok, 1 coordinated request(s): 1 fix(es) applied, 0 remaining
+  lint                            126  ok, 1 coordinated request(s): 1 fix(es) applied, 0 remaining
+  backlinks                        62  ok, 0 coordinated request(s): 1 missing back-link(s) found (audit-only; run gbrain check-backlinks fix to materialize)
+  backlinks                        10  ok, 0 coordinated request(s): 1 missing back-link(s) found (audit-only; run gbrain check-backlinks fix to materialize)
+  sync                            457  ok, 1 coordinated request(s): +1 added, ~0 modified, -0 deleted
+  sync                            199  ok, 1 coordinated request(s): +1 added, ~0 modified, -0 deleted
+  fence_repair                     39  ok, 0 coordinated request(s): no malformed fences to repair.
+  fence_repair                     51  ok, 0 coordinated request(s): no malformed fences to repair.
+  content_repair                   29  ok, 0 coordinated request(s): no content holds to repair (slug-conflicts).
+  content_repair                   39  ok, 0 coordinated request(s): no content holds to repair (slug-conflicts).
+  unindexed_files                  16  ok, 0 coordinated request(s): checked 1 committed file(s) in 1 managed Git source(s); 1 had no page and no hold (clean 1); 1 scheduled for a
+  unindexed_files                  17  ok, 0 coordinated request(s): checked 1 committed file(s) in 1 managed Git source(s); 1 had no page and no hold (clean 1); 1 scheduled for a
+  synthesize                      403  ok, 3 coordinated request(s): 1 transcript(s) synthesized in 0.4s
+  synthesize                      302  ok, 3 coordinated request(s): 1 transcript(s) synthesized in 0.3s
+  extract                          90  ok, 0 coordinated request(s): 1 link(s), 1 timeline entries
+  extract                          43  ok, 0 coordinated request(s): 1 link(s), 1 timeline entries
+  extract_facts                   196  ok, 1 coordinated request(s): 1 fact(s) reconciled across 1 page(s)
+  extract_facts                   127  ok, 1 coordinated request(s): 1 fact(s) reconciled across 1 page(s)
+  extract_atoms                   365  ok, 3 coordinated request(s): extract_atoms: 1 atoms from 0/0 transcripts + 1/1 pages
+  extract_atoms                   155  ok, 3 coordinated request(s): extract_atoms: 1 atoms from 0/0 transcripts + 1/1 pages
+  resolve_symbol_edges              7  ok, 0 coordinated request(s): no chunks needed symbol resolution
+  resolve_symbol_edges              9  ok, 0 coordinated request(s): no chunks needed symbol resolution
+  patterns                        143  ok, 1 coordinated request(s): 1 pattern page(s) written/updated (completed)
+  patterns                        153  ok, 1 coordinated request(s): 1 pattern page(s) written/updated (completed)
+  synthesize_concepts             124  ok, 2 coordinated request(s): synthesize_concepts: 1 concepts (T1=0 T2=0 T3=1)
+  synthesize_concepts             110  ok, 2 coordinated request(s): synthesize_concepts: 1 concepts (T1=0 T2=0 T3=1)
+  recompute_emotional_weight       16  ok, 0 coordinated request(s): recompute_emotional_weight (1 updated / 1 evaluated)
+  recompute_emotional_weight       11  ok, 0 coordinated request(s): recompute_emotional_weight (1 updated / 1 evaluated)
+  consolidate                     120  ok, 1 coordinated request(s): promoted 3 facts into 1 takes across 1 buckets
+  consolidate                     104  ok, 1 coordinated request(s): promoted 3 facts into 1 takes across 1 buckets
+  propose_takes                    13  ok, 0 coordinated request(s): propose_takes: scanned 1 pages, 0 cached, 1 new proposals, 0 empty (run propose-20261213025927-6debd365)
+  propose_takes                    14  ok, 0 coordinated request(s): propose_takes: scanned 1 pages, 0 cached, 1 new proposals, 0 empty (run propose-20261213025927-2c3b90d3)
+  grade_takes                      43  ok, 0 coordinated request(s): grade_takes: scanned 1 takes (0 too recent, 0 cached, 1 new verdicts, 0 auto-applied)
+  grade_takes                      44  ok, 0 coordinated request(s): grade_takes: scanned 1 takes (0 too recent, 0 cached, 1 new verdicts, 0 auto-applied)
+  calibration_profile              12  ok, 0 coordinated request(s): calibration_profile: holder=self brier=0.09 (5 resolved, 1 patterns, 0 bias tags, gate fell back to template)
+  calibration_profile              21  ok, 0 coordinated request(s): calibration_profile: holder=self brier=0.09 (5 resolved, 1 patterns, 0 bias tags, gate fell back to template)
+  edge_contradictions             155  ok, 1 coordinated request(s): judged 1/1 subject(s): 1 proposal(s), 1 applied, 0 compatible, 0 undated, 0 same-date. Cost: $0.0100 / $1.00 w
+  edge_contradictions             108  ok, 1 coordinated request(s): judged 1/1 subject(s): 1 proposal(s), 1 applied, 0 compatible, 0 undated, 0 same-date. Cost: $0.0100 / $1.00 w
+  claim_conflicts                  16  ok, 0 coordinated request(s): 1 pair(s) found, 1 proposal(s) written, 0 deferred by the cap (max_pairs 500), 2 source(s)
+  claim_conflicts                  12  ok, 0 coordinated request(s): 1 pair(s) found, 1 proposal(s) written, 0 deferred by the cap (max_pairs 500), 2 source(s)
+  synthesize_people                38  ok, 0 coordinated request(s): 1 people candidate(s) labelled
+  synthesize_people                38  ok, 0 coordinated request(s): 1 people candidate(s) labelled
+  drift                            73  ok, 1 coordinated request(s): judged 1/1 candidates: 1 drifted → reports/drift-2026-12-13. Cumulative cost: $0.3205 / $1.00. Report-only: au
+  drift                            54  ok, 1 coordinated request(s): judged 1/1 candidates: 1 drifted → reports/drift-2026-12-13. Cumulative cost: $0.3205 / $1.00. Report-only: au
+  standing_questions              123  ok, 1 coordinated request(s): 1 refreshed, 0 blocked, 0 failed, 0 conflicts of 1 due; $0.1469 / $1.00
+  standing_questions               92  ok, 1 coordinated request(s): 1 refreshed, 0 blocked, 0 failed, 0 conflicts of 1 due; $0.1469 / $1.00
+  chronicle                       127  ok, 2 coordinated request(s): chronicle: 1 page(s) judged, 1 event(s) written, 0 retired, 0 failed, ~$0.0002 spent
+  chronicle                        94  ok, 2 coordinated request(s): chronicle: 1 page(s) judged, 1 event(s) written, 0 retired, 0 failed, ~$0.0002 spent
+  facts_drain                     255  ok, 2 coordinated request(s): 5 page(s) extracted (1 facts, $0.000), 0 still queued
+  facts_drain                      11  skipped, 0 coordinated request(s): Postgres brains run facts-absorb jobs on the job worker
+  conversation_facts_backfill     291  ok, 1 coordinated request(s): 1 facts inserted across 2/2 sources, ~$0.0000 spent
+  conversation_facts_backfill     285  ok, 1 coordinated request(s): 1 facts inserted across 2/2 sources, ~$0.0000 spent
+  enrich_thin                     160  ok, 1 coordinated request(s): 1 page(s) enriched across 2/2 sources, ~$0.0001 spent
+  enrich_thin                     138  ok, 1 coordinated request(s): 1 page(s) enriched across 2/2 sources, ~$0.0001 spent
+  skillopt                        108  ok, 0 coordinated request(s): optimized 0/1 skills (1 no-improvement, 0 errored, 0 skipped over brain-wide cap)
+  skillopt                         70  ok, 0 coordinated request(s): optimized 0/1 skills (1 no-improvement, 0 errored, 0 skipped over brain-wide cap)
+  embed                            59  ok, 0 coordinated request(s): 1 chunk(s) newly embedded (0 already had embeddings)
+  embed                            64  ok, 0 coordinated request(s): 1 chunk(s) newly embedded (0 already had embeddings)
+  orphans                           6  warn, 0 coordinated request(s): 1 orphan page(s) out of 1 total
+  orphans                          17  warn, 0 coordinated request(s): 1 orphan page(s) out of 1 total
+  schema-suggest                    5  ok, 0 coordinated request(s): 0 suggestions emitted
+  schema-suggest                   17  ok, 0 coordinated request(s): 0 suggestions emitted
+  learning_derive                  18  ok, 0 coordinated request(s): recorded 1 learning item(s); 1 older claim conflict(s) wait as a count
+  learning_derive                  18  ok, 0 coordinated request(s): recorded 1 learning item(s); 1 older claim conflict(s) wait as a count
+  purge                           163  ok, 1 coordinated request(s): purged 0 source(s), 1 page(s), and 0 orphan clone temp dir(s)
+  purge                           130  ok, 1 coordinated request(s): purged 0 source(s), 1 page(s), and 0 orphan clone temp dir(s)
+  bookkeeping_gc                   39  ok, 0 coordinated request(s): 1 stale op_checkpoint(s), 0 stale brainstorm checkpoint(s), 0 stale batch-retry audit file(s) and 0 stale volu
+  bookkeeping_gc                   41  ok, 0 coordinated request(s): 1 stale op_checkpoint(s), 0 stale brainstorm checkpoint(s), 0 stale batch-retry audit file(s) and 0 stale volu
+  sync                            299  ok, 1 coordinated request(s): +1 added, ~0 modified, -0 deleted
+  sync                            147  ok, 1 coordinated request(s): +1 added, ~0 modified, -0 deleted
+[phase-matrix] total 20791 ms
+
+test/serve-http-ingest-legacy-key-retry.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[import] notes/legacy-retry-pglite: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a retry to the same slug gets the recorded job, queues nothing, and the newer edit survives [125.73ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a slug-less retry gets the recorded slug-less job [7.54ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a legacy row for another slug never answers for this one (#8769 stays fixed) [35.97ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a dead legacy row frees the capture for a fresh job [21.20ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a completed legacy row with SQL NULL authority still answers the retry [7.30ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (pglite) > a waiting legacy row with SQL NULL authority answers 409 and queues nothing [9.67ms]
+[import] notes/legacy-retry-postgres: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a retry to the same slug gets the recorded job, queues nothing, and the newer edit survives [115.41ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a slug-less retry gets the recorded slug-less job [9.60ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a legacy row for another slug never answers for this one (#8769 stays fixed) [48.97ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a dead legacy row frees the capture for a fresh job [37.08ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a completed legacy row with SQL NULL authority still answers the retry [18.34ms]
+(pass) POST /ingest retry of a capture recorded under the pre-v0.60.609.0 key (postgres) > a waiting legacy row with SQL NULL authority answers 409 and queues nothing [18.97ms]
+
+test/integrity.test.ts:
+(pass) findBareTweetHits > catches "tweeted about X" without URL [0.31ms]
+(pass) findBareTweetHits > catches "in a tweet" style phrasing [0.11ms]
+(pass) findBareTweetHits > skips line that already has a tweet URL [0.03ms]
+(pass) findBareTweetHits > skips fenced code blocks entirely [0.03ms]
+(pass) findBareTweetHits > detects twitter.com URLs as already-cited too [0.02ms]
+(pass) findBareTweetHits > catches "posted on X" [0.03ms]
+(pass) findBareTweetHits > catches possessive phrasing ("his recent tweet") [0.02ms]
+(pass) findBareTweetHits > does NOT trigger on already-cited "via X/handle" form [0.02ms]
+(pass) findBareTweetHits > only one hit per line even if multiple phrases match [0.02ms]
+(pass) findExternalLinks > extracts http+https URLs [0.40ms]
+(pass) findExternalLinks > ignores wikilinks without scheme [0.03ms]
+(pass) findExternalLinks > ignores links inside fenced code [0.03ms]
+(pass) findExternalLinks > line numbers are 1-based and accurate [0.03ms]
+(pass) extractXHandleFromFrontmatter > reads x_handle [0.07ms]
+(pass) extractXHandleFromFrontmatter > reads twitter [0.02ms]
+(pass) extractXHandleFromFrontmatter > reads twitter_handle [0.02ms]
+(pass) extractXHandleFromFrontmatter > strips leading @ [0.02ms]
+(pass) extractXHandleFromFrontmatter > returns null on undefined frontmatter [0.02ms]
+(pass) extractXHandleFromFrontmatter > returns null when no handle key is present [0.02ms]
+(pass) extractXHandleFromFrontmatter > returns null on empty string [0.02ms]
+(pass) extractXHandleFromFrontmatter > preference order: x_handle > twitter > twitter_handle > x [0.02ms]
+  Setting up brain schema (v350)...
+(pass) scanIntegrity > counts bare-tweet + external-link hits across pages [8.64ms]
+(pass) scanIntegrity > skips pages with validate:false frontmatter [5.46ms]
+(pass) scanIntegrity > honors limit [1.77ms]
+(pass) scanIntegrity > honors typeFilter prefix match [0.27ms]
+(pass) scanIntegrity > topPages sorted by hit count [1.26ms]
+(pass) runIntegrity CLI dispatch > --help prints help without touching engine [0.35ms]
+(pass) runIntegrity CLI dispatch > no subcommand behaves like --help [0.09ms]
+(pass) runIntegrity CLI dispatch > unknown subcommand prints error + exits [0.17ms]
+
+test/household-template-matrix.test.ts:
+  Setting up brain schema (v350)...
+[access] restamping: 54 pages scanned, 48 restamped
+(pass) household template privacy matrix (W1b) > the template applies with every step done and one key per member besides the owner, each in a 0600 file [0.32ms]
+(pass) household template privacy matrix (W1b) > children get no member and no key [0.27ms]
+(pass) household template privacy matrix (W1b) > every rule the template wrote names the owner, so readers_omit_owner never fires [0.81ms]
+(pass) household template privacy matrix (W1b) > access check reads each key as its member, every one labelled-only, in their own groups [3.47ms]
+(pass) household template privacy matrix (W1b) > a page outside the household that nothing labels stays the owner's: no member key reads it [111.66ms]
+(pass) household template privacy matrix (W1b) > direct reads: every record of every kind against every key [990.91ms]
+(pass) household template privacy matrix (W1b) > derived reads: household_due items, counts and digest hold only what each key may read [41.22ms]
+(pass) household template privacy matrix (W1b) > the room: the owner in the family chat sees every item, and the adults-only ones are marked unreadable by the room [18.30ms]
+(pass) household template privacy matrix (W1b) > the status proof reads every key and finds each one reading exactly the set the table expects [689.38ms]
+(pass) household template privacy matrix (W1b) > no generative model call and no network besides page embedding [0.07ms]
+
+test/serve-http-github-push-webhook.test.ts:
+  Setting up brain schema (v350)...
+webhook: push for source source-unset refused: no webhook secret is set (run: gbrain sources webhook set source-unset)
+(pass) unverified GitHub push webhooks > a registered repo, an unregistered repo and a repo with no secret get the same 401 [19.03ms]
+(pass) unverified GitHub push webhooks > a verified push for another branch is still acknowledged as ref_mismatch [0.81ms]
+(pass) #10064: the push lookup can use the v92 partial index > the statement the handler runs plans onto sources_github_repo_idx [1.80ms]
+webhook: push for source source-unset refused: no webhook secret is set (run: gbrain sources webhook set source-unset)
+(pass) unverified webhooks compute the HMAC whatever the repository (#8768) > a push for an unknown repo, a repo with no secret and a signed repo each compute one HMAC [1.86ms]
+(pass) unverified webhooks compute the HMAC whatever the repository (#8768) > a malformed signature header still computes the HMAC [1.03ms]
+(pass) unverified webhooks compute the HMAC whatever the repository (#8768) > an item event computes as many HMACs for a covered, a legacy-registered and an unknown repo [2.42ms]
+
+test/storage-manifest-adopt-hosted.test.ts:
+  Setting up brain schema (v350)...
+(pass) storage adopt on a brain with a Git checkout > adopt and import wait for storage init; then cards are committed first and originals are tagged, then finalized [2179.02ms]
+  Setting up brain schema (v350)...
+(pass) storage adopt on a brain with a Git checkout > the adopt apply leaves its own commits indexed: the shelf checkpoint reaches HEAD with no hand-run sync [2144.95ms]
+
+test/community-wave-2026-12-01.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) #10820 / #10823 — Hermes oversized store surfaces in conversation archive > surfaces the 512 MiB cap error in archive run errors instead of reporting no readable sessions [81.95ms]
+(pass) #10820 / #10823 — Hermes oversized store surfaces in conversation archive > multi-file harnesses still skip a corrupt file rather than failing the reader [38.14ms]
+(pass) #10820 / #10823 — Hermes oversized store surfaces in conversation archive > isolates a malformed Hermes session so both earlier and later valid sessions archive while surfacing the error [229.64ms]
+(pass) #10820 / #10823 — Hermes oversized store surfaces in conversation archive > surfaces Hermes sessions schema failure as a reader error while treating genuinely empty store as ok [71.03ms]
+(pass) #10820 / #10823 — Hermes oversized store surfaces in conversation archive > preserves run-scoped EMFILE errors while keeping item-scoped Hermes errors isolated from sibling harnesses [102.91ms]
+(pass) #10825 / #10827 — find_pages rejects explicit blank type selectors > rejects blank types/type selectors on both local and remote callers while keeping omitted/empty-array unfiltered [54.62ms]
+(pass) #10839 / #10845 — synthesize_people honors pricing.overrides (loaded once per phase) > labels multiple candidates using pricing.overrides and loads overrides once per phase [113.17ms]
+(pass) #10824 — subagent_health warns on non-42P01 lease-query errors and skips only missing table > returns warn on transient ECONNRESET and unrelated missing-table errors [38.09ms]
+(pass) #10824 — subagent_health warns on non-42P01 lease-query errors and skips only missing table > returns warn when minion_jobs query fails after lease-pressure bounces exist [38.62ms]
+(pass) #10824 — subagent_health warns on non-42P01 lease-query errors and skips only missing table > control: genuine missing minion_lease_pressure_log table still returns ok skip [38.57ms]
+(pass) #10826 — person_title_duplicates warns with boundUnknownDetails when scan cap hides unchecked pages > returns warn and bound-unknown details when 200+ unmatched titled pages precede a matching pair [538.11ms]
+(pass) #10826 — person_title_duplicates warns with boundUnknownDetails when scan cap hides unchecked pages > multi-source capped scan also warns with bound-unknown details and notes per-source --source narrowing [507.75ms]
+(pass) #10826 — person_title_duplicates warns with boundUnknownDetails when scan cap hides unchecked pages > stays ok when one source has exactly PAIR_SCAN_CAP titled pages and remaining sources have none [936.30ms]
+(pass) #10826 — person_title_duplicates warns with boundUnknownDetails when scan cap hides unchecked pages > control: uncapped scan with zero pairs stays ok [47.57ms]
+
+test/engine-parity/text-order-pin.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts, ORDER BY id) > lists source ids [166.80ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets by source id [149.92ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets of one source by slug [132.86ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > lists the qualified names a symbol is contained in [128.00ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > cuts the list at its limit in that order [111.63ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members by source id [99.52ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one source by generation kind [99.87ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one kind by owner key [98.91ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders the members of one generation by item key [90.25ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates by source id [126.93ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one source by generation kind [137.93ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one kind by owner key [133.20ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders the candidates of one activation by slug [106.68ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the link sources of a source [140.51ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the hold codes of a source [94.47ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [93.61ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read a source by name [90.05ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listFileRowsForVerify orders by storage path [92.02ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFilePaths orders by storage path [92.54ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of one page by filename [107.92ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of every page by page slug [118.30ms]
+[pglite arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/text-order-pin.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/access-setup-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) member-key setup members (engine-sql/access-setup.ts) > a brain with no access tokens has no unbound client, no live key and no key reading a source [174.20ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > minted keys and registered clients: unbound client ids by id, the live key by name, its setup reads and a revoke by id [148.32ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > the company counts are the live pages of the source and those under company/calls/ [179.99ms]
+(pass) the Rust arm compares every access-setup-member case, refusing none [0.08ms]
+[pglite arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-setup-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/e2e/integrity-batch.test.ts:
+(pass) scanIntegrity batch parity (E2E, Postgres-only) > dedup > multi-source duplicate slugs scan ONE PER (source, slug) PAIR (v0.32.8 bug-class fix) [710.14ms]
+(pass) scanIntegrity batch parity (E2E, Postgres-only) > hits > bareHits and externalHits arrays match between paths [694.04ms]
+(pass) scanIntegrity batch parity (E2E, Postgres-only) > validate > validate:false (boolean) page is skipped on both paths [696.76ms]
+(pass) scanIntegrity batch parity (E2E, Postgres-only) > soft-deleted pages > tombstones are skipped on both paths, and do not consume the sample [692.63ms]
+(pass) scanIntegrity batch parity (E2E, Postgres-only) > topPages > topPages ordering matches between paths [692.04ms]
+
+test/large-pages/segmented-maintenance-commands.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] content-sanity warn: people/inline-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/segmented-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: people/segmented-twin shares content_hash with people/inline-twin (69edc86d) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/inline-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/segmented-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: people/segmented-twin shares content_hash with people/inline-twin (69edc86d) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/inline-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/segmented-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: people/segmented-twin shares content_hash with people/inline-twin (69edc86d) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) maintenance commands over a segmented page > integrity check: the segmented twin gets the inline twin's hits, read block by block (sequential and batch paths) [170.64ms]
+(pass) maintenance commands over a segmented page > integrity auto --dry-run: the CLI walks past the segmented page and counts its hits like the inline twin's [832.55ms]
+[reconcile_links.scan] start
+[reconcile_links.scan] 2/2 (100%) people/segmented-twin (+5 refs)
+[reconcile_links.scan] 2/2 (100%) done
+[reconcile_links.scan] start
+[reconcile_links.scan] 2/2 (100%) people/segmented-twin (+5 refs)
+[reconcile_links.scan] 2/2 (100%) done
+[reconcile_links.scan] start
+[reconcile_links.scan] 2/2 (100%) people/segmented-twin (+5 refs)
+[reconcile_links.scan] 2/2 (100%) done
+[reconcile_links.scan] start
+[reconcile_links.scan] 2/2 (100%) people/segmented-twin (+5 refs)
+[reconcile_links.scan] 2/2 (100%) done
+(pass) maintenance commands over a segmented page > reconcile-links: the segmented twin yields the inline twin's code refs and the walk completes [147.43ms]
+[reindex.aliases] start
+[reindex.aliases] 2/2 (100%)
+[reindex.aliases] 2/2 (100%) done
+[reindex.aliases] start
+[reindex.aliases] 2/2 (100%)
+[reindex.aliases] 2/2 (100%) done
+(pass) maintenance commands over a segmented page > reindex --aliases: the segmented twin gets the inline twin's alias rows, declared ones included [103.04ms]
+[gbrain] content-sanity warn: people/inline-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: people/inline-twin (1250990 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) maintenance commands over a segmented page > quarantine scan: the segmented page is listed as not re-checked and the scan goes on [1134.90ms]
+
+1 tests failed:
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+
+ 350 pass
+ 1 fail
+ 2598 expect() calls
+Ran 351 tests across 25 files. [135.91s]

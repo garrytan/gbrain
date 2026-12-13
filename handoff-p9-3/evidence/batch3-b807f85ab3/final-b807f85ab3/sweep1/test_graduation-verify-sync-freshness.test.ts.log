@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-verify-sync-freshness.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the verifying target of this run inherits the source flag; every other combination still fails never-synced [179.07ms]
+
+ 1 pass
+ 0 fail
+ 24 expect() calls
+Ran 1 test across 1 file. [7.26s]

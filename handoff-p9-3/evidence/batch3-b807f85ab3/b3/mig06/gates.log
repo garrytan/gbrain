@@ -1,0 +1,9 @@
+typecheck=0
+check:module-size=0
+check:function-size=0
+check:engine-sql-ratchet=0
+check:engine-raw-sql-ratchet=0
+check:engine-sql-dynamic=0
+check:engine-sql-brands=0
+error-codes docs: up to date
+errcodes=0

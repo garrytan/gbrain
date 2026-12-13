@@ -1,0 +1,6 @@
+[vorflux/part9 7c4333c81a] test(engine-swap): a replaced Rust store is found before anything is fenced or accepted on it, and --resume verifies it again (MIG-01 review)
+ Date: Sun Dec 13 00:33:30 2026 +0000
+ 2 files changed, 72 insertions(+), 3 deletions(-)
+[vorflux/part9 c7ce3775b7] fix(engine-swap): each store fence call names the verified brain, and a store replaced before the switch sends the run back to verify it again (MIG-01 review)
+ Date: Sun Dec 13 00:43:26 2026 +0000
+ 4 files changed, 102 insertions(+), 29 deletions(-)

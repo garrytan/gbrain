@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-older-release-fetch.test.ts:
+(pass) graduation older-release helper against an origin that accepts and never answers > listing release tags gives up on its bound, retries, and names the timeout [3028.74ms]
+(pass) graduation older-release helper against an origin that accepts and never answers > fetching an uncached release tag gives up on its bound, retries, and names the timeout [3028.87ms]
+
+ 2 pass
+ 0 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [6.17s]

@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-serve-guard.serial.test.ts:
+(pass) serve start during a run > a live run marker refuses with graduation_in_progress; a dead one or none does not [4.10ms]
+(pass) serve start during a run > a relaunched `gbrain serve` exits 75 with the envelope and touches nothing [135.37ms]
+(pass) stale config after cutover > a tombstoned path is status-only engine_graduated with the config fix [1.58ms]
+(pass) stale config after cutover > identity change, a new tombstone or a run start exits the status/degraded serve for relaunch [0.78ms]
+(pass) doctor and engine status > graduation_interrupted fails for a dead run, is ok for a live one, exempts the verify child, silent otherwise [1.20ms]
+(pass) doctor and engine status > pglite_leftovers reports the retained copy with size and stays silent mid-run [0.75ms]
+(pass) doctor and engine status > doctor pglite_leftovers says a rollback refuses once the copy is deleted, and names no discard flag [65.33ms]
+(pass) doctor and engine status > engine status --json carries the graduation block [123.35ms]
+(pass) resident serve hand-off > a stdio serve holding a real PGLite brain releases it and exits 75 when a live run writes its marker [5641.67ms]
+
+ 9 pass
+ 0 fail
+ 41 expect() calls
+Ran 9 tests across 1 file. [6.43s]

@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/page-row-deleters-guard-6712.test.ts:
+(pass) no page-row deleter outside the reviewed callers [315.83ms]
+(pass) the deleters a managed Git source reaches write the deletion marker right before the delete [144.04ms]
+
+ 2 pass
+ 0 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [566.00ms]

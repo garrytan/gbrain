@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/shared-exposure-serves.test.ts:
+  Setting up brain schema (v350)...
+(pass) one-person brain > doctor: not applicable when the member count says one person [43.13ms]
+(pass) one-person brain > doctor: not applicable when access.serves is one, even with a wired bot harness (R94) [25.96ms]
+(pass) one-person brain > the notice is silent for every subject when the brain serves one person [0.22ms]
+(pass) brain that serves several people > doctor warns and its fix binds the credential to a member [28.17ms]
+(pass) brain that serves several people > the fix text leads with binding and names a source rescope only as an unbound narrowing [0.24ms]
+139 |     mkdirSync(ws, { recursive: true });
+140 |     const setup = JSON.parse((await runCli(['setup', 'openclaw', '--workspace', ws, '--gbrain-bin', b.bin, '--dry-run', '--json'], { env: b.env, cwd: b.root })).stdout);
+141 |     expect((setup.notices ?? []).map((n: any) => n.code)).not.toContain(CODE);
+142 |     const several = await runCli(['config', 'set', 'access.serves', 'several'], { env: b.env, cwd: b.root });
+143 |     expect(several.exitCode).toBe(0);
+144 |     expect((await runCli(['auth', 'create', 'shared-bot', '--reads-unscoped', '--yes'], { env: b.env, cwd: b.root })).stderr).toContain(CODE);
+                                                                                                                                    ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "unscoped_multi_user_token"
+Received: ""
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/shared-exposure-serves.test.ts:144:127)
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [8531.00ms]
+
+ 5 pass
+ 1 fail
+ 32 expect() calls
+Ran 6 tests across 1 file. [10.96s]

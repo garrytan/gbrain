@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-errors.test.ts:
+(pass) graduation error contract > every GRADUATION_ERROR_CODES entry has a registry row, a docs anchor and at least one fixture row [1.46ms]
+(pass) graduation error contract > graduation_source_writer_held (live stdio serve) renders why, fix.next=tell_user_to_run, argv and a read-only verify [3.92ms]
+(pass) graduation error contract > graduation_source_writer_held (daemon, no serve owner) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.25ms]
+(pass) graduation error contract > graduation_unclassified_table (newer target) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.23ms]
+(pass) graduation error contract > graduation_unclassified_table (missing inventory row) renders why, fix.next=report, argv and a read-only verify [0.10ms]
+(pass) graduation error contract > graduation_embedding_dimension_mismatch (existing target) renders why, fix.next=ask_user, argv and a read-only verify [0.16ms]
+(pass) graduation error contract > graduation_drain_timeout (blockers progressing) renders why, fix.next=run, argv and a read-only verify [0.19ms]
+(pass) graduation error contract > graduation_drain_timeout (blocker needs a person) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.14ms]
+(pass) graduation error contract > graduation_target_not_empty (foreign target) renders why, fix.next=ask_user, argv and a read-only verify [0.21ms]
+(pass) graduation error contract > graduation_foreign_host_binding (two-host transfer) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.24ms]
+(pass) graduation error contract > graduation_verify_failed (first mismatch) renders why, fix.next=run, argv and a read-only verify [0.15ms]
+(pass) graduation error contract > graduation_verify_failed (repeated mismatch) renders why, fix.next=report, argv and a read-only verify [0.09ms]
+(pass) graduation error contract > graduation_interrupted (crashed run) renders why, fix.next=run, argv and a read-only verify [0.17ms]
+(pass) graduation error contract > graduation_in_progress (live run) renders why, fix.next=wait, argv and a read-only verify [0.16ms]
+(pass) graduation error contract > graduation_split_brain (stray brain) renders why, fix.next=ask_user, argv and a read-only verify [0.13ms]
+(pass) graduation error contract > graduation_rollback_writes_lost (confirmable page loss) renders why, fix.next=ask_user, argv and a read-only verify [0.17ms]
+(pass) graduation error contract > graduation_rollback_writes_lost (withdrawal on target: final) renders why, fix.next=report, argv and a read-only verify [0.12ms]
+(pass) graduation error contract > graduation_target_auth_failed (password rotated) renders why, fix.next=ask_user, argv and a read-only verify [0.19ms]
+(pass) graduation error contract > graduation_target_ddl_unreachable (IPv6-only direct host) renders why, fix.next=ask_user, argv and a read-only verify [0.11ms]
+(pass) graduation error contract > graduation_target_unsupported (no vector extension) renders why, fix.next=ask_user, argv and a read-only verify [0.11ms]
+(pass) graduation error contract > graduation_unsupported_platform (Windows with history) renders why, fix.next=ask_user, argv and a read-only verify [0.10ms]
+(pass) graduation error contract > engine_graduated (graduating host (manifest past cutover)) renders why, fix.next=run, argv and a read-only verify [0.17ms]
+(pass) graduation error contract > engine_graduated (stale CLI on another machine) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.10ms]
+(pass) graduation error contract > engine_graduated (stale MCP server config) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.07ms]
+(pass) graduation error contract > no refusal text or argv carries a URL password [1.21ms]
+(pass) graduation error contract > a stale MCP config fix names the client restart; a stale CLI fix is one config command [0.09ms]
+(pass) graduation error contract > a final rollback refusal offers no approval command [0.05ms]
+
+ 27 pass
+ 0 fail
+ 557 expect() calls
+Ran 27 tests across 1 file. [127.00ms]

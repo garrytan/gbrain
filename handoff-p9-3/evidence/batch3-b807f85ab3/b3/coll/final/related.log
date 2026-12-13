@@ -1,0 +1,13 @@
+== pglite
+pglite rc=0
+== postgres
+pg rc=1
+related-pglite
+ 271 pass
+ 8 skip
+ 0 fail
+related-pg
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+ 350 pass
+ 1 fail

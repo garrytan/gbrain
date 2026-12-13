@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-type-proliferation-plan.test.ts:
+  Setting up brain schema (v350)...
+(pass) the check reads pages once, through index probes only, and gets every live typed pair [20.87ms]
+
+ 1 pass
+ 0 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [4.00s]

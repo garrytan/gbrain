@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/pathological/d9-dream-summary-overwrite.test.ts:
+  Setting up brain schema (v350)...
+(pass) D-9 dream summary rewritten by a repeat run on the same date (pglite) > D-9 file-newer: an unimported summary file edit is kept and reported; the replaced database body is kept in page_versions [1754.86ms]
+  Setting up brain schema (v350)...
+(pass) D-9 dream summary rewritten by a repeat run on the same date (pglite) > D-9 db-newer: a database-only summary edit is kept in page_versions, and the file it never reached is not replaced blind [1478.18ms]
+  Setting up brain schema (v350)...
+(pass) D-9 dream summary rewritten by a repeat run on the same date (pglite) > D-9 write-through off: the database row is replaced (prior body versioned) and the file is not written [1439.03ms]
+  Setting up brain schema (v350)...
+(pass) D-9 dream summary rewritten by a repeat run on the same date (pglite) > D-9 concurrent file edit after the comparison: the editor's bytes survive and the summary file is reported [1470.95ms]
+  Setting up brain schema (v350)...
+(pass) D-9 dream summary rewritten by a repeat run on the same date (pglite) > D-9 control, agreeing copies: the repeat run rewrites the file and keeps the replaced body in page_versions [1418.38ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) D-9 dream summary rewritten by a repeat run on the same date (postgres) > D-9 file-newer: an unimported summary file edit is kept and reported; the replaced database body is kept in page_versions [5111.14ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) D-9 dream summary rewritten by a repeat run on the same date (postgres) > D-9 db-newer: a database-only summary edit is kept in page_versions, and the file it never reached is not replaced blind [4852.06ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) D-9 dream summary rewritten by a repeat run on the same date (postgres) > D-9 write-through off: the database row is replaced (prior body versioned) and the file is not written [4721.27ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) D-9 dream summary rewritten by a repeat run on the same date (postgres) > D-9 concurrent file edit after the comparison: the editor's bytes survive and the summary file is reported [4780.44ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) D-9 dream summary rewritten by a repeat run on the same date (postgres) > D-9 control, agreeing copies: the repeat run rewrites the file and keeps the replaced body in page_versions [4794.75ms]
+
+ 10 pass
+ 0 fail
+ 40 expect() calls
+Ran 10 tests across 1 file. [32.31s]

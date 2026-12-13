@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-target.test.ts:
+(pass) routes, identity and redaction > --url-env reads the URL from the named variable; displays never carry the password [0.59ms]
+(pass) routes, identity and redaction > Supabase transaction pooler derives the direct DDL route; an explicit override wins and is final [0.20ms]
+(pass) routes, identity and redaction > missing, doubled and non-Postgres targets refuse with --url-env commands [0.40ms]
+(pass) routes, identity and redaction > the identity hashes host, port, database and user, never the password [0.24ms]
+(pass) plan blockers from a probe > a ready target has none [0.15ms]
+(pass) plan blockers from a probe > each unmet prerequisite names itself [0.10ms]
+(pass) plan blockers from a probe > a non-superuser role gets the exact SQL a DBA runs for vector, BYPASSRLS and the auto-RLS event trigger [0.12ms]
+(pass) plan blockers from a probe > auth failure, unreachable DDL route and the forced bypass [0.25ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Postgres probes and the route cross-check > empty, seed-only and non-empty targets; probes never write [4281.14ms]
+(pass) Postgres probes and the route cross-check > a wrong password is an auth failure with nothing secret in the refusal [31.45ms]
+(pass) Postgres probes and the route cross-check > a non-superuser owner cannot use replica mode but owns its tables; a non-owner has no bypass [78.35ms]
+(pass) Postgres probes and the route cross-check > the nonce cross-check passes for one database and refuses a DDL route to another [79.33ms]
+
+ 12 pass
+ 0 fail
+ 51 expect() calls
+Ran 12 tests across 1 file. [4.94s]

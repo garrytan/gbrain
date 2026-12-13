@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/calibration-owner-holder.test.ts:
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolves holder=self to owner identity slug + aliases when emotional_weight.user_holder is unset, generates profile, and keeps remote doctor free of ownerIdentity reads [245.02ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > explicit emotional_weight.user_holder naming another person does not merge ownerIdentity takes, and shared aliases stay excluded [104.07ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > works on repo-less brain when only emotional_weight.user_holder config is set [103.96ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > distinguishes unresolved/undated bets from unmapped holder in calibration_profile diagnostics [82.94ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > gbrain takes grades --limit 100 --json serializes bigint take_id and row_num safely [41.15ms]
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > takes scorecard --group-by holder runs a single journal scan without N+1 belief-ledger coverage queries [3235.42ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolveOwnerHolders and getCalibrationProfileOp fail closed when remote is true or omitted, validate holder, and keep canonical first [66.61ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > aggregateDomainScorecards aggregates scalar_brier, weighted_brier, and count_based across multi-holder aliases [78.73ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > cold-start diagnostics count non-bet takes and scope to source without misclassifying as unmapped_holder [53.49ms]
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > batchSlugCuts handles empty slugs, exact equivalence with coverageAt, and uncovered sources [1797.52ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > runCalibration --regenerate preserves owner alias aggregation instead of collapsing to canonical slug [96.90ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > runThink withCalibration fails closed when remote is omitted/true and respects source scoping [245.65ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolveOwnerHolders tolerates pre-migration access_member_sources/alias_text errors and ignores archived source aliases [78.25ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > rejects slash-shaped aliases on owner page, allows holder: null in MCP op, and omits existing_holders on remote cold-start [63.09ms]
+
+ 14 pass
+ 0 fail
+ 78 expect() calls
+Ran 14 tests across 1 file. [8.61s]

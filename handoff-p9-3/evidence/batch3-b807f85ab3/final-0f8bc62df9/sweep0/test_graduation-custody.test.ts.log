@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-custody.test.ts:
+(pass) intent marker and tombstone files > the marker is replaced atomically with mode 0600; an unreadable one is never read as "no graduation" [13.80ms]
+(pass) intent marker and tombstone files > the tombstone is created exclusively, 0600, and only its own run removes it [5.73ms]
+(pass) inspectGraduationPath and marker liveness > none, in_progress, interrupted, graduated and split_brain [40.01ms]
+(pass) inspectGraduationPath and marker liveness > a serve hands off only to a live requester on another process [17.24ms]
+(pass) lock-retaining close and held-lock move-aside > the kernel lock never gaps from close through rename and tombstone; the tombstone then refuses every opener [1371.13ms]
+(pass) lock-retaining close and held-lock move-aside > a held lock moves only its own datastore, and a held-lock open adopts it without a gap [1167.03ms]
+(pass) lock-retaining close and held-lock move-aside > a kernel-only lock on a tombstoned path creates nothing and excludes openers [4.58ms]
+(pass) PGLite open-path refusals > a dead run before cutover lets the source open; past cutover it is interrupted and the lock is released [1096.70ms]
+(pass) PGLite open-path refusals > a live run on another process refuses before the lock, and the refusal names the status command [5.79ms]
+
+ 9 pass
+ 0 fail
+ 44 expect() calls
+Ran 9 tests across 1 file. [3.95s]

@@ -1,0 +1,5 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 4.3s)

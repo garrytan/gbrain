@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it
+(skip) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs
+(skip) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > an ordinary leaf in another schema under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > detaching the foreign leaf lifts the blocker and the fence installs
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+
+ 0 pass
+ 23 skip
+ 0 fail
+Ran 23 tests across 1 file. [408.00ms]

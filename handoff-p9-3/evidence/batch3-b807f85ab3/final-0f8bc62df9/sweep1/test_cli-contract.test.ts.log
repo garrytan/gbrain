@@ -1,0 +1,60 @@
+bun test v1.4.5 (a7733435c)
+
+test/cli-contract.test.ts:
+(pass) D5 help contract (shrink-only baseline) > every CLI-only command: --help exits 0, is not a stub, lists curated flags, shows --yes where parsed [14014.47ms]
+(pass) D5 json contract: one success and one failure per json-declared command > every json-declared record has a contract row [0.28ms]
+(pass) D5 json contract: one success and one failure per json-declared command > errors --json: success shape and failure envelope [232.31ms]
+(pass) D5 json contract: one success and one failure per json-declared command > telemetry --json: success shape and failure envelope [236.76ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay status --json: success shape and failure envelope [371.74ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay canary --json: success shape and failure envelope [492.12ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay catalog-refresh --json: success shape and failure envelope [164.40ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay token --json: success shape and failure envelope [394.25ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay grant --json: success shape and failure envelope [427.00ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay session --json: success shape and failure envelope [164.67ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay worker --json: success shape and failure envelope [325.85ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay webhook --json: success shape and failure envelope [385.75ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay sync-decision --json: success shape and failure envelope [368.75ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay homework-push --json: success shape and failure envelope [156.38ms]
+(pass) D5 json contract: one success and one failure per json-declared command > relay digest-list --json: success shape and failure envelope [365.16ms]
+(pass) D5 json contract: one success and one failure per json-declared command > usage --json: success shape and failure envelope [278.17ms]
+(pass) D5 json contract: one success and one failure per json-declared command > bundled-skill --json: success shape and failure envelope [293.99ms]
+(pass) D5 json contract: one success and one failure per json-declared command > init --json: success shape and failure envelope [3653.21ms]
+(pass) D5 json contract: one success and one failure per json-declared command > bench --json: success shape and failure envelope [241.00ms]
+(pass) D5 json contract: one success and one failure per json-declared command > db-repair --json: success shape and failure envelope [118.39ms]
+181 | const JSON_DECLARED: ReadonlyArray<{ name: string; mode: 'document' | 'ndjson' }> = CLI_COMMANDS.flatMap(c => c.json
+182 |   ? [{ name: c.name, mode: c.json }]
+183 |   : Object.entries(c.jsonSubcommands ?? {}).map(([sub, mode]) => ({ name: `${c.name} ${sub}`, mode })));
+184 | 
+185 | function assertFailureShape(name: string, mode: 'document' | 'ndjson', r: CliResult): void {
+186 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: setup: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain-part9/test/cli-contract.test.ts:186:72)
+      at <anonymous> (/code/garrytan/gbrain-part9/test/cli-contract.test.ts:236:11)
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11729.43ms]
+(pass) D5 json contract: one success and one failure per json-declared command > post-upgrade --json: success shape and failure envelope [755.30ms]
+(pass) D5 json contract: one success and one failure per json-declared command > apply-migrations --json: success shape and failure envelope [1784.35ms]
+(pass) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [1720.32ms]
+(pass) D5 json contract: one success and one failure per json-declared command > dream --json: success shape and failure envelope [1211.68ms]
+(pass) D5 json contract: one success and one failure per json-declared command > import --json: success shape and failure envelope [1897.90ms]
+(pass) D5 json contract: one success and one failure per json-declared command > embed --json: success shape and failure envelope [1264.25ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval export --json: success shape and failure envelope [1190.80ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval replay --json: success shape and failure envelope [1252.68ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval gate --json: success shape and failure envelope [1971.85ms]
+(pass) D5 json contract: one success and one failure per json-declared command > sync --json: success shape and failure envelope [2632.61ms]
+(pass) D5 json contract: one success and one failure per json-declared command > diag --json: success shape and failure envelope [1514.45ms]
+(pass) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [894.69ms]
+(pass) D5 json contract: one success and one failure per json-declared command > profile --json: success shape and failure envelope [1513.12ms]
+(pass) D5 json contract: one success and one failure per json-declared command > beliefs --json: success shape and failure envelope [1176.18ms]
+(pass) D5 json contract: one success and one failure per json-declared command > trust --json: success shape and failure envelope [1279.75ms]
+
+1 tests failed:
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11729.43ms]
+
+ 35 pass
+ 1 fail
+ 166 expect() calls
+Ran 36 tests across 1 file. [60.59s]

@@ -1,0 +1,5 @@
+rows 3 total 8944
+(('links', 'pages'), '26', '27')
+(('chunks', 'pages'), '61', '66')
+(('cli_reads', 'link_queries'), '6', '7')
+{'Against the order, the importer is in `core`': (50, 325), 'Against the order, only types or constants imported': (18, 103), 'Against the order, other functions imported': (189, 1878), 'Against the order, tests only': (15, 64), 'Against the order, only pure Postgres-semantics helpers (and types) imported': (26, 111), 'Allowed direction': (384, 6463)}

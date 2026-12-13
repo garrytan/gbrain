@@ -1,0 +1,1014 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-fence.test.ts:
+(skip) a swap run on a Postgres primary > (unnamed)
+(skip) a swap run on a Postgres primary > the database under test sorts text in an ICU locale, not byte order
+(skip) a swap run on a Postgres primary > the final digest walks keys in byte order on an ICU database
+(skip) a swap run on a Postgres primary > the fence refuses every other session; only the run writes; cutover keeps the fence
+(skip) a swap run on a Postgres primary > a resumed run repairs a fence trigger that went missing, and keeps the run row
+(skip) a swap run on a Postgres primary > (unnamed)
+(skip) the fingerprint guard on a Postgres primary > (unnamed)
+(skip) the fingerprint guard on a Postgres primary > a clean probe passes and is recorded
+(skip) the fingerprint guard on a Postgres primary > a stored fact with a differing code point stops the swap with fingerprint_semantics_differ
+(skip) the fingerprint guard on a Postgres primary > an affected fact stops the swap even when the record says pass
+(skip) the fingerprint guard on a Postgres primary > a probe error stops the swap; it never reads as a pass
+(skip) the fingerprint guard on a Postgres primary > a primary without the fingerprint functions stops the swap instead of passing unchecked
+(skip) the fingerprint guard on a Postgres primary > (unnamed)
+
+test/graduation-serve-guard.serial.test.ts:
+(pass) serve start during a run > a live run marker refuses with graduation_in_progress; a dead one or none does not [2.81ms]
+(pass) serve start during a run > a relaunched `gbrain serve` exits 75 with the envelope and touches nothing [130.64ms]
+(pass) stale config after cutover > a tombstoned path is status-only engine_graduated with the config fix [1.58ms]
+(pass) stale config after cutover > identity change, a new tombstone or a run start exits the status/degraded serve for relaunch [0.76ms]
+(pass) doctor and engine status > graduation_interrupted fails for a dead run, is ok for a live one, exempts the verify child, silent otherwise [1.24ms]
+(pass) doctor and engine status > pglite_leftovers reports the retained copy with size and stays silent mid-run [0.73ms]
+(pass) doctor and engine status > doctor pglite_leftovers says a rollback refuses once the copy is deleted, and names no discard flag [64.61ms]
+(pass) doctor and engine status > engine status --json carries the graduation block [115.43ms]
+(pass) resident serve hand-off > a stdio serve holding a real PGLite brain releases it and exits 75 when a live run writes its marker [5551.07ms]
+
+test/error-catalogue.test.ts:
+(pass) error catalogue docs anchors > every entry points at docs/guides/repair.md or write-refusals.md and its anchor exists [60.18ms]
+(pass) error catalogue docs anchors > the anchor resolver rejects a heading that does not exist [0.21ms]
+(pass) error catalogue docs anchors > the DX-O2 codes are catalogued with their stable codes, and the legacy refusal keeps permission_denied [0.08ms]
+(pass) catalogue refusals on the wire > OperationError.toJSON carries code, message, hint as suggestion and the anchor as docs [0.22ms]
+(pass) catalogue refusals on the wire > the StructuredError envelope names them hint and docs_url [0.13ms]
+(pass) error code registry (agent contract v1) > every literal code thrown in src/ is registered [3722.84ms]
+(pass) error code registry (agent contract v1) > the collector sees conditional and StructuredError literals [0.63ms]
+(pass) error code registry (agent contract v1) > every registry docs anchor resolves [257.93ms]
+(pass) error code registry (agent contract v1) > codes are snake_case with no transport prefix [0.57ms]
+(pass) error code registry (agent contract v1) > docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are fresh (bun run build:error-codes) [21.13ms]
+(pass) error code registry (agent contract v1) > scripts/build-error-codes.ts --check exits 0 when both generated files are fresh [48.54ms]
+
+test/engine-swap-store-fence-owner.test.ts:
+(skip) the engine swap store fence through the owner > (unnamed)
+(skip) the engine swap store fence through the owner > with an owner running, the fence call reaches it; the owner refuses its own writes until the run accepts
+(skip) the engine swap store fence through the owner > with no owner, the fence call opens the store itself and never creates a missing one
+(skip) the engine swap store fence through the owner > a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced
+(skip) the engine swap store fence through the owner > an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check
+(skip) the engine swap store fence through the owner > a remote caller is refused in process and over the owner socket, and no fence is put in place
+(skip) the engine swap store fence through the owner > (unnamed)
+
+test/graduation-errors.test.ts:
+(pass) graduation error contract > every GRADUATION_ERROR_CODES entry has a registry row, a docs anchor and at least one fixture row [1.35ms]
+(pass) graduation error contract > graduation_source_writer_held (live stdio serve) renders why, fix.next=tell_user_to_run, argv and a read-only verify [1.21ms]
+(pass) graduation error contract > graduation_source_writer_held (daemon, no serve owner) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.19ms]
+(pass) graduation error contract > graduation_unclassified_table (newer target) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.39ms]
+(pass) graduation error contract > graduation_unclassified_table (missing inventory row) renders why, fix.next=report, argv and a read-only verify [0.14ms]
+(pass) graduation error contract > graduation_embedding_dimension_mismatch (existing target) renders why, fix.next=ask_user, argv and a read-only verify [0.16ms]
+(pass) graduation error contract > graduation_drain_timeout (blockers progressing) renders why, fix.next=run, argv and a read-only verify [0.25ms]
+(pass) graduation error contract > graduation_drain_timeout (blocker needs a person) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.13ms]
+(pass) graduation error contract > graduation_target_not_empty (foreign target) renders why, fix.next=ask_user, argv and a read-only verify [0.18ms]
+(pass) graduation error contract > graduation_foreign_host_binding (two-host transfer) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.21ms]
+(pass) graduation error contract > graduation_verify_failed (first mismatch) renders why, fix.next=run, argv and a read-only verify [0.40ms]
+(pass) graduation error contract > graduation_verify_failed (repeated mismatch) renders why, fix.next=report, argv and a read-only verify [0.15ms]
+(pass) graduation error contract > graduation_interrupted (crashed run) renders why, fix.next=run, argv and a read-only verify [0.18ms]
+(pass) graduation error contract > graduation_in_progress (live run) renders why, fix.next=wait, argv and a read-only verify [0.19ms]
+(pass) graduation error contract > graduation_split_brain (stray brain) renders why, fix.next=ask_user, argv and a read-only verify [0.15ms]
+(pass) graduation error contract > graduation_rollback_writes_lost (confirmable page loss) renders why, fix.next=ask_user, argv and a read-only verify [0.25ms]
+(pass) graduation error contract > graduation_rollback_writes_lost (withdrawal on target: final) renders why, fix.next=report, argv and a read-only verify [0.15ms]
+(pass) graduation error contract > graduation_target_auth_failed (password rotated) renders why, fix.next=ask_user, argv and a read-only verify [0.19ms]
+(pass) graduation error contract > graduation_target_ddl_unreachable (IPv6-only direct host) renders why, fix.next=ask_user, argv and a read-only verify [0.18ms]
+(pass) graduation error contract > graduation_target_unsupported (no vector extension) renders why, fix.next=ask_user, argv and a read-only verify [0.42ms]
+(pass) graduation error contract > graduation_unsupported_platform (Windows with history) renders why, fix.next=ask_user, argv and a read-only verify [0.12ms]
+(pass) graduation error contract > engine_graduated (graduating host (manifest past cutover)) renders why, fix.next=run, argv and a read-only verify [0.10ms]
+(pass) graduation error contract > engine_graduated (stale CLI on another machine) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.10ms]
+(pass) graduation error contract > engine_graduated (stale MCP server config) renders why, fix.next=tell_user_to_run, argv and a read-only verify [0.06ms]
+(pass) graduation error contract > no refusal text or argv carries a URL password [1.20ms]
+(pass) graduation error contract > a stale MCP config fix names the client restart; a stale CLI fix is one config command [0.09ms]
+(pass) graduation error contract > a final rollback refusal offers no approval command [0.04ms]
+
+test/graduation-inventory.test.ts:
+  Setting up brain schema (v350)...
+(pass) graduation inventory > rows are unique, classified once, and match the reviewed class counts [5.01ms]
+(pass) graduation inventory > every relation of a fresh schema has a row on each engine [3.93ms]
+(pass) graduation inventory > an unclassified or missing relation refuses with graduation_unclassified_table [7.54ms]
+(pass) graduation inventory > a schema newer than this binary names the upgrade instead of a maintainer bug [5.00ms]
+(pass) graduation inventory > transforms and row filters name real, non-key columns of copied tables [20.21ms]
+(pass) graduation inventory > every copied table has a primary key [39.85ms]
+(pass) graduation inventory > the FK graph is acyclic apart from known self-references, and copied tables reference only copied tables [8.61ms]
+(pass) graduation inventory > copy order holds every carry and rebind table, parents first [13.44ms]
+(pass) graduation inventory > fkClosure returns the relation and every transitive child in topological order [17.49ms]
+(pass) graduation inventory > topologicalOrder throws on a cycle and ignores self-references [0.16ms]
+
+test/engine-swap-refresh-drain.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses the plan with the full refusal, before any criterion is read [10.70ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the human-readable refusal says what to do [4.03ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a draining refresh refuses [2.18ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a fenced refresh refuses [2.36ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a merged refresh refuses [2.11ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a syncing refresh refuses [2.33ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a recovery_required refresh refuses [2.02ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a completed refresh does not refuse [31.04ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a aborted refresh does not refuse [22.00ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the same brain plans once the refresh finishes [17.38ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > several unfinished refreshes are all named, and a source-less one asks the user [1.84ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan writes nothing [2.04ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait) [15.97ms]
+(pass) engine swap refuses a brain with an unfinished worktree refresh (L7-1, pglite) > the plan reports the count the final check read [18.18ms]
+
+test/shadow-usage-deleted.test.ts:
+(pass) a usage flush after the shadow directory was deleted writes nothing and recreates nothing [0.37ms]
+(pass) a usage flush into a live shadow directory still records [1.17ms]
+
+test/migrate-graduation-usage.test.ts:
+(pass) every graduation usage refusal names its own next step and offers the migrate help [6.03ms]
+
+test/graduation-older-release-fetch.test.ts:
+(pass) graduation older-release helper against an origin that accepts and never answers > listing release tags gives up on its bound, retries, and names the timeout [3027.33ms]
+(pass) graduation older-release helper against an origin that accepts and never answers > fetching an uncached release tag gives up on its bound, retries, and names the timeout [3027.27ms]
+
+test/engine-swap-pg-partition.test.ts:
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it
+(skip) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs
+(skip) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > an ordinary leaf in another schema under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > detaching the foreign leaf lifts the blocker and the fence installs
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+
+test/engine-swap-cli.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap --plan > a running swap refuses an ambient DATABASE_URL before opening any engine [1.24ms]
+(pass) engine swap --plan > a service definition that cannot be read is marked unread, not listed as setting nothing [36.43ms]
+(pass) engine swap --plan > prints one JSON plan with names only, never values [23.41ms]
+(pass) engine swap --plan > the human plan states the way back, its known limits, what failback does not carry and the fingerprint rule [28.96ms]
+(pass) engine swap --plan > the human plan matches the master canonical form: no readiness policy line [13.41ms]
+(pass) engine swap --plan > the human plan prints the minimum in force under criterion 1: the 2-day override until the end of Dec 13 PST, then 14 days [26.90ms]
+(pass) engine swap --plan > the plan hash ignores volatile readings and moves with the routes [40.08ms]
+(pass) engine swap --plan > the plan hash moves when the minimum in force changes, even when every criterion state stays the same [27.84ms]
+(pass) engine swap --plan > ["--to","rust","--yes"] is refused as usage, before the brain is opened [0.38ms]
+(pass) engine swap --plan > ["--to","rust","--plan","--resume"] is refused as usage, before the brain is opened [0.06ms]
+(pass) engine swap --plan > ["--to","pglite","--resume","--expect","abcd1234abcd1234"] is refused as usage, before the brain is opened [0.05ms]
+(pass) engine swap --plan > ["--to","postgres","--resume","--expect","abcd1234abcd1234"] is refused as usage, before the brain is opened [0.03ms]
+(pass) engine swap --plan > ["--to","rust","--bogus"] is refused as usage, before the brain is opened [0.05ms]
+(pass) engine swap --plan > ["--to","mysql","--plan"] is refused as usage, before the brain is opened [0.04ms]
+(pass) engine swap --plan > ["--plan"] is refused as usage, before the brain is opened [0.06ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a mounted brain is refused before anything is opened [0.28ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > --brain reaches the brain resolver [0.14ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > the global --brain flag (stripped before dispatch) reaches the resolver [0.13ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > an existing empty directory is not a brain: refused, and nothing is created in it [0.63ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a configured PGLite path that does not exist is refused and never created [0.42ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a resume from the Rust route whose recorded PGLite primary is gone is refused, creates nothing, and leaves no custody behind [0.95ms]
+  Setting up brain schema (v350)...
+(pass) a resume from the Rust route reads its run record again once the old primary is locked > a run another process finished in between is reported finished, and its record is not rewritten [220.54ms]
+(pass) a resume from the Rust route reads its run record again once the old primary is locked > a record another run replaced in between is refused brain_in_use and left as the other run wrote it [182.64ms]
+(pass) engine_swap_refused recovery table > the registry entry lists exactly the recovery table reasons [0.14ms]
+(pass) engine_swap_refused recovery table > refresh_unsettled has a complete row and a guide anchor [0.09ms]
+(pass) engine_swap_refused recovery table > managed_storage has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > no_shadow has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > not_ready has a complete row and a guide anchor [0.03ms]
+(pass) engine_swap_refused recovery table > multiple_writer_hosts has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > writer_coverage_unknown has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > team_brain has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > follower_behind has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > digest_mismatch has a complete row and a guide anchor [0.03ms]
+(pass) engine_swap_refused recovery table > route_override has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > host_access_unbound has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > host_access_changed has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > fingerprint_semantics_differ has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > folder_rules_unserved has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > remote_access_unserved has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > brain_in_use has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > verification_incomplete has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > checkpoint_unavailable has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > failback_unavailable has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > failback_mismatch has a complete row and a guide anchor [0.04ms]
+(pass) engine_swap_refused recovery table > evidence_epoch_changed has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > unsupported_partition_layout has a complete row and a guide anchor [0.02ms]
+(pass) the swap report names each write type criterion 5 does not compare > some families sampled and some not give exactly these lines, in the JSON row and in the text report [29.85ms]
+(pass) the swap report names each write type criterion 5 does not compare > forget's raw fact withdrawal insert lands in fact_withdrawals, and the fact withdrawals line reads that family [13.47ms]
+(pass) the swap report names each write type criterion 5 does not compare > with nothing sampled every named type reads not sampled and the other line reads none [13.63ms]
+(pass) the swap report names each write type criterion 5 does not compare > the JSON row only gains lines: the old keys and the old sentence are unchanged, and only criterion 1 also has lines [13.78ms]
+(pass) the swap report names each write type criterion 5 does not compare > the sentence, the guide and the named loss are pinned [0.18ms]
+(pass) the swap report names each write type criterion 5 does not compare > the table loss names exactly the tables the side and bookkeeping lines read, plus the named types raw writes reach [0.14ms]
+(pass) the swap report names each write type criterion 5 does not compare > classifying raw_sql and unmapped samples moves no comparable count: state, the bar part of the detail and the bar are unchanged [26.26ms]
+(pass) the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.64ms]
+(pass) the swap report names each write type criterion 5 does not compare > the short coverage sentence says the pilot writes, in the report, the status line, the guide and engines-internals.md [1.52ms]
+(pass) the swap report names each write type criterion 5 does not compare > every write family a non-pilot write is counted under is named, a pages or links key, or on the other line [0.36ms]
+(pass) the swap report names each write type criterion 5 does not compare > the attribution fill counts each phase on the line the raw backfill counted it on [28.17ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, a fact_withdrawals sample prints on its own line (saved in 1 batches) [766.65ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, a fact_withdrawals sample prints on its own line (saved in 2 batches) [774.03ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, every key a report line names keeps its own count (saved in 1 batches) [786.62ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, every key a report line names keeps its own count (saved in 2 batches) [774.03ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a brain that is never settled for 60 s refuses criterion 5 with exactly "brain busy: no 60 s lull with all samples settled; retry when idle", after waiting 60 s and no longer [14.20ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a brain with a lull passes on its first settled read: it stops waiting at once and reads criterion 5 from that read [13.49ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a settled status, or no shadow at all, is read once and never waits [27.26ms]
+
+test/error-registry-retired.test.ts:
+(pass) no registered fix, suggestion or reason names a retired config key [17.91ms]
+(pass) the retired config keys are no longer accepted [0.18ms]
+(pass) every flag a registered fix passes to gbrain is one that command still accepts [1.07ms]
+(pass) a retired code renders superseded: its fix is read-only, needs no consent, and its suggestion is a plain rerun [0.58ms]
+(pass) no source line outside the key table and the historical notices names a retired config key [1406.41ms]
+(pass) sync and config help name no retired key and no rollback key [11.94ms]
+(pass) no registered fix, fault reason or source line tells a sync to pass the deprecated --retry-failed [187.49ms]
+(pass) sync --help mentions --retry-failed only as its own deprecated entry [0.43ms]
+
+test/graduation-verify-sync-freshness.test.ts:
+  Setting up brain schema (v350)...
+(pass) the verifying target of this run inherits the source flag; every other combination still fails never-synced [97.71ms]
+
+test/engine-swap-readiness.test.ts:
+(pass) swap readiness > a complete passing document is READY, with all 11 criteria listed [1.29ms]
+(pass) swap readiness > no shadow: NOT READY, every gating criterion missing, reason no_shadow [0.28ms]
+(pass) swap readiness > criterion 8 (speed) is reported, never gating (D23, C1 ruling 2026-11-19) > a speed loss keeps the verdict READY and is reported [0.54ms]
+(pass) swap readiness > criterion 8 (speed) is reported, never gating (D23, C1 ruling 2026-11-19) > no speed evidence keeps the verdict READY and adds no missing field [0.25ms]
+(pass) swap readiness > fewer than 14 days fails criterion 1 and the verdict [0.24ms]
+(pass) swap readiness > lag p99 at 60 s fails criterion 1 and the verdict [0.16ms]
+(pass) swap readiness > two clean reconciles fails criterion 1 and the verdict [0.17ms]
+(pass) swap readiness > an unseeded gap fails criterion 1 and the verdict [0.23ms]
+(pass) swap readiness > under 10,000 reads fails criterion 2 and the verdict [0.20ms]
+(pass) swap readiness > a class under its minimum fails criterion 2 and the verdict [0.17ms]
+(pass) swap readiness > capability_missing in 7 days fails criterion 2 and the verdict [0.16ms]
+(pass) swap readiness > an unresolved rust_error fails criterion 3 and the verdict [0.14ms]
+(pass) swap readiness > an unexplained diverged fails criterion 3 and the verdict [0.15ms]
+(pass) swap readiness > a trigram disagreement fails criterion 4 and the verdict [0.15ms]
+(pass) swap readiness > recall under 0.98 fails criterion 4 and the verdict [0.16ms]
+(pass) swap readiness > recall under the primary fails criterion 4 and the verdict [0.16ms]
+(pass) swap readiness > a default ranker without E1/E2 fails criterion 4 and the verdict [0.14ms]
+(pass) swap readiness > under 1,000 write comparisons fails criterion 5 and the verdict [0.14ms]
+(pass) swap readiness > an unexplained write difference fails criterion 5 and the verdict [0.15ms]
+(pass) swap readiness > a privacy_diverged event fails criterion 6 and the verdict [0.14ms]
+(pass) swap readiness > a fingerprint mismatch fails criterion 7 and the verdict [0.06ms]
+(pass) swap readiness > unverified allocators fails criterion 7 and the verdict [0.09ms]
+(pass) swap readiness > a panic fails criterion 9 and the verdict [0.10ms]
+(pass) swap readiness > a child fault fails criterion 9 and the verdict [0.07ms]
+(pass) swap readiness > no restore drill fails criterion 10 and the verdict [0.09ms]
+(pass) swap readiness > no eval gates fails criterion 10 and the verdict [0.06ms]
+(pass) swap readiness > not a preview target fails criterion 11 and the verdict [0.05ms]
+(pass) swap readiness > criterion 2 names the capability_missing reasons, a named refusal apart from its capability [0.13ms]
+(pass) swap readiness > a missing epoch_started_at is missing evidence, never a pass [0.12ms]
+(pass) swap readiness > a missing seed.unseeded_gap_rows_total is missing evidence, never a pass [0.10ms]
+(pass) swap readiness > a missing reads.ops is missing evidence, never a pass [0.08ms]
+(pass) swap readiness > a missing search.vector_recall_at_10 is missing evidence, never a pass [0.06ms]
+(pass) swap readiness > a missing write_comparisons.state is missing evidence, never a pass [0.05ms]
+(pass) swap readiness > a missing privacy_diverged is missing evidence, never a pass [0.05ms]
+(pass) swap readiness > a missing allocators.verified is missing evidence, never a pass [0.12ms]
+(pass) swap readiness > a missing child.faults is missing evidence, never a pass [0.11ms]
+(pass) swap readiness > a missing drills.backup_restore_passed is missing evidence, never a pass [0.10ms]
+(pass) swap readiness > missing current follower evidence is never caught up (no lag, queue or watermark) [0.10ms]
+(pass) swap readiness > malformed evidence (NaN lag) never passes [0.08ms]
+(pass) swap readiness > malformed evidence (a string count) never passes [0.07ms]
+(pass) swap readiness > malformed evidence (a malformed reads row) never passes [0.06ms]
+(pass) swap readiness > malformed evidence (an unparsable epoch start) never passes [0.08ms]
+(pass) swap readiness > ts_rank keyword disagreements fail, and a default ranker with E1 and E2 passes [0.17ms]
+(pass) swap readiness > write comparisons the shadow cannot make refuse (capability_missing) [0.07ms]
+(pass) swap readiness > a fingerprint probe that was not run is missing evidence [0.06ms]
+(pass) swap readiness > maps to team_brain [0.07ms]
+(pass) swap readiness > maps to multiple_writer_hosts [0.05ms]
+(pass) swap readiness > maps to writer_coverage_unknown [0.05ms]
+(pass) swap readiness > maps to writer_coverage_unknown [0.08ms]
+(pass) swap readiness > maps to fingerprint_semantics_differ [0.06ms]
+(pass) swap readiness > maps to follower_behind [0.08ms]
+(pass) swap readiness > maps to follower_behind [0.06ms]
+(pass) swap readiness > maps to follower_behind [0.09ms]
+(pass) swap readiness > zero observed writer hosts is no writer evidence: NOT READY, writer_coverage_unknown [0.12ms]
+(pass) swap readiness > a fractional host count is no writer evidence: NOT READY, writer_coverage_unknown [0.06ms]
+(pass) swap readiness > an invalid watermark names its reason and the last seal's in the criterion 1 detail (follower_behind) [0.16ms]
+(pass) swap readiness > a follower in state stopped fails criterion 1 with follower_behind, whatever its last lag and queue [0.11ms]
+(pass) swap readiness > a follower in state needs_reseed fails criterion 1 with follower_behind, whatever its last lag and queue [0.05ms]
+(pass) swap readiness > a follower in state not_seeded fails criterion 1 with follower_behind, whatever its last lag and queue [0.04ms]
+(pass) swap readiness > a follower without a state is missing evidence, never caught up [0.08ms]
+(pass) swap readiness > a malformed privacy_diverged (-1) is missing evidence for criterion 6, never a pass [0.13ms]
+(pass) swap readiness > a malformed child.panics (-2) is missing evidence for criterion 9, never a pass [0.06ms]
+(pass) swap readiness > a malformed child.faults (1.5) is missing evidence for criterion 9, never a pass [0.04ms]
+(pass) swap readiness > a malformed fingerprints.mismatches (-3) is missing evidence for criterion 7, never a pass [0.06ms]
+(pass) swap readiness > a malformed write_comparisons.unexplained_difference (-4) is missing evidence for criterion 5, never a pass [0.11ms]
+(pass) swap readiness > a malformed write_comparisons.comparable (1500.5) is missing evidence for criterion 5, never a pass [0.08ms]
+(pass) swap readiness > a malformed reads.rust_error_unresolved_7d (-1) is missing evidence for criterion 3, never a pass [0.07ms]
+(pass) swap readiness > a malformed reads.diverged_unexplained_7d (0.5) is missing evidence for criterion 3, never a pass [0.04ms]
+(pass) swap readiness > a malformed reads.capability_missing_7d (-1) is missing evidence for criterion 2, never a pass [0.06ms]
+(pass) swap readiness > a malformed search.trigram_exact_disagreements (-1) is missing evidence for criterion 4, never a pass [0.07ms]
+(pass) swap readiness > a malformed search.keyword_title.exact_disagreements (-1) is missing evidence for criterion 4, never a pass [0.05ms]
+(pass) swap readiness > a malformed search.vector_recall_at_10 (1.5) is missing evidence for criterion 4, never a pass [0.05ms]
+(pass) swap readiness > a malformed search.vector_recall_at_10 (-0.1) is missing evidence for criterion 4, never a pass [0.05ms]
+(pass) swap readiness > a malformed search.primary_recall_at_10 (1.2) is missing evidence for criterion 4, never a pass [0.06ms]
+(pass) swap readiness > a malformed follower.lag_ms (-500) is missing evidence for criterion 1, never a pass [0.05ms]
+(pass) swap readiness > a malformed follower.lag_ms_p99_epoch (-1) is missing evidence for criterion 1, never a pass [0.04ms]
+(pass) swap readiness > a malformed follower.queue_depth (-1) is missing evidence for criterion 1, never a pass [0.04ms]
+(pass) swap readiness > a malformed follower.queue_depth (0.5) is missing evidence for criterion 1, never a pass [0.03ms]
+(pass) swap readiness > a malformed reconcile.consecutive_clean_full_passes (3.5) is missing evidence for criterion 1, never a pass [0.04ms]
+(pass) swap readiness > a malformed seed.unseeded_gap_rows_total (-5) is missing evidence for criterion 1, never a pass [0.05ms]
+(pass) swap readiness > a malformed eligibility.unknown_writer_paths (-1) is missing evidence for criterion 11, never a pass [0.04ms]
+(pass) swap readiness > a reads.ops row with a negative successful count is malformed: criterion 2 missing [0.10ms]
+(pass) swap readiness > a reads.ops row with a fractional successful count is malformed: criterion 2 missing [0.06ms]
+(pass) swap readiness > a reads.ops row with a zero minimum is malformed: criterion 2 missing [0.06ms]
+(pass) swap readiness > a reads.ops row with a negative minimum is malformed: criterion 2 missing [0.07ms]
+(pass) swap readiness > criterion 7 with a fractional checked_rows is missing evidence, never a pass [0.08ms]
+(pass) swap readiness > criterion 7 with a negative relation_level_fact_writes is missing evidence, never a pass [0.05ms]
+(pass) swap readiness > criterion 7 with a fractional relation_level_fact_writes is missing evidence, never a pass [0.05ms]
+(pass) swap readiness > the edges stay valid: zero counts, recall of exactly 0 and 1, and a fractional lag pass [0.12ms]
+(pass) swap readiness > a topology reason outranks every other failure [0.07ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > a clean full pass that finished 23 h ago passes, and the detail says how long ago [0.09ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the last clean full pass finished exactly 24 h ago fails criterion 1 and the verdict [0.12ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the last clean full pass finished 3 days ago fails criterion 1 and the verdict [0.09ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the last clean full pass no clean full pass (null) fails criterion 1 and the verdict [0.06ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the last clean full pass a finish time in the future fails criterion 1 and the verdict [0.06ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the last clean full pass a finish time that is not a time fails criterion 1 and the verdict [0.08ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > three clean passes are not enough when the newest is stale, even with every other part of criterion 1 passing [0.13ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > a status without the field (an older build) is missing evidence, never a pass [0.09ms]
+(pass) swap readiness > criterion 1 needs a clean full pass that finished in the last 24 h (an evaluator rule, not a policy value) > the rule changes no policy: READINESS_POLICY has no freshness field and policyHash is the frozen value [0.05ms]
+(pass) criterion 7 with relation-level fact writes > fact writes rechecked only table-level and no fingerprinted row: missing, not pass [0.11ms]
+(pass) criterion 7 with relation-level fact writes > an unreadable count is missing; fingerprinted rows still pass [0.19ms]
+(pass) criterion 7 at zero checked rows > zero checked rows and no relation-level fact write: missing, not pass, and the verdict is NOT READY [0.10ms]
+(pass) criterion 7 at zero checked rows > an absent or unreadable checked-row count is missing too [0.15ms]
+(pass) criterion 7 at zero checked rows > one fingerprinted row is enough to pass when nothing else fails [0.06ms]
+(pass) criterion 7 at zero checked rows > a mismatch or a failed probe still fails at zero checked rows: fail outranks no evidence [0.11ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > a brain without managed storage and 2 shadow days passes on Dec 13 PST and fails once the override expires [0.36ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > a managed brain fails at every time: the override never applies to it [0.15ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > the criterion 1 row prints the minimum in force and where it comes from [0.34ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > while the override applies, an epoch 172799999 ms old gives fail: the two days are still checked [0.09ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > while the override applies, an epoch 172800000 ms old gives pass: the two days are still checked [0.04ms]
+(pass) criterion 1 uses the minimum in force (override c1-dec1-swap) > the fix opens no evidence epoch: policyHash of the shipped policy is unchanged [0.03ms]
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.23ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.13ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.05ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.07ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.07ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.04ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.08ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.19ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [45.73ms]
+
+test/engine-swap-run-postgres.serial.test.ts:
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a managed-mode write that commits while the fence waits for its lock is refused, not read through a stale snapshot
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a source claim that commits while the fence waits for its lock is refused inside the fence, and the fence and custody row roll back
+
+test/engine-swap-failback-sequence.test.ts:
+  Setting up brain schema (v350)...
+(pass) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [6.61ms]
+(pass) failback replay of explicit ids on PGLite > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [2.29ms]
+(pass) failback replay of explicit ids on PGLite > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [2.41ms]
+(pass) failback replay of explicit ids on PGLite > a replay of no rows does not touch the sequence [0.53ms]
+(pass) failback replay of explicit ids on PGLite > a sequence that has not issued 100 yet (is_called = false) still issues 100 after a replay of ids 79 and 80 [2.21ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence at 100 moves to 151 after a replay of id 150, and to 101 after a replay of id 100 [3.09ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence stays uncalled and in place when the replayed ids are below it [1.58ms]
+
+test/engine-swap-shadow-status.test.ts:
+  Setting up brain schema (v350)...
+(pass) the engine swap reads the shadow status document > the swap reads exactly the document `gbrain engine shadow status --json` prints [5.27ms]
+(pass) the engine swap reads the shadow status document > the epoch re-check names the epoch the status document names, and none when no epoch or no shadow [49.55ms]
+(pass) the engine swap reads the shadow status document > no shadow for this brain: NOT READY with reason no_shadow, pointing at `gbrain engine shadow start` [29.98ms]
+(pass) the engine swap reads the shadow status document > a failed fingerprint probe in the shadow files fails criterion 7 [27.96ms]
+(pass) the engine swap reads the shadow status document > extra fields the shadow adds under fingerprints.probe are ignored; criterion 7 still passes [27.51ms]
+(pass) the engine swap reads the shadow status document > the evaluator names no_shadow for a missing document [0.15ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) the production `gbrain engine swap` command > it hands its open brain to the status document: criterion 11 reads the brain's own writer rows [178.32ms]
+(pass) the production `gbrain engine swap` command > a brain whose evidence table is broken leaves the writer fields out: criterion 11 is missing, never pass [133.21ms]
+
+test/engine-swap-seed-block.test.ts:
+  Setting up brain schema (v350)...
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > a shared_skill_state row names the token loss in seed.named_losses and the text plan, and its absence does not change the plan hash [46.65ms]
+(pass) the plan JSON keeps its bytes, and the seed block is not bound by the plan hash > the seed block (time, digest, source) does not move the hash while criterion 1 keeps its state [27.23ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a clean seed with a positive fresh count fails criterion 1, flips the verdict and the hash, and the text plan names the same count [25.44ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a seed that recorded gaps, now cleared on the primary, passes criterion 1 on the fresh zero [25.73ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a fresh count that fails makes criterion 1 missing on a historically clean seed, never a pass on the seed's number [13.28ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > no fresh reader wired is the same missing, not the seed's number [13.01ms]
+(pass) criterion 1 reads the plan's fresh gap count, and the text and the plan hash agree with it > a status with no seed record stays missing whatever the fresh count says [13.16ms]
+(pass) a fresh count that fails is reported as the seed number, with its error > the thrown code and message reach fresh_error [13.12ms]
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > the plan names the accepted losses with counts before anything is written > the plan names the accepted losses with counts before anything is written [174.20ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines [1202.18ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a page failback rewrites keeps the old primary body as a page version, as the plan promises > a page failback rewrites keeps the old primary body as a page version, as the plan promises [1126.89ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a page soft-deleted on Rust is carried as a soft delete and can be restored; a page purged on Rust is deleted outright > a page soft-deleted on Rust is carried as a soft delete and can be restored; a page purged on Rust is deleted outright [991.85ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a page that exists on Rust only as a soft delete is listed and carried, with no primary row before > a page that exists on Rust only as a soft delete is listed and carried, with no primary row before [990.55ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > raw JSON with a __proto__ member is compared, copied back and verified as own data > raw JSON with a __proto__ member is compared, copied back and verified as own data [952.27ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a fact added on Rust after the plan was approved is not replayed > a fact added on Rust after the plan was approved is not replayed [340.92ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a page changed on Rust after the plan was approved is not replayed > a page changed on Rust after the plan was approved is not replayed [342.41ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a final comparison that throws after the route was restored resumes to succeeded > a final comparison that throws after the route was restored resumes to succeeded [1149.00ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a journal write that fails after the route was restored resumes to succeeded > a journal write that fails after the route was restored resumes to succeeded [1180.24ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1104.09ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > verification fails when a changed page is not copied back, and authority stays on Rust > verification fails when a changed page is not copied back, and authority stays on Rust [344.49ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a fact added on Rust after the swap refuses failback by name, before any write > a fact added on Rust after the swap refuses failback by name, before any write [132.39ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a changed page with an image chunk refuses failback by name, before any write > a changed page with an image chunk refuses failback by name, before any write [71.12ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > failback refuses while a writer is active, before any write > failback refuses while a writer is active, before any write [132.40ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > failback refuses without a succeeded swap, and on a changed plan > failback refuses without a succeeded swap, and on a changed plan [186.11ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > identical chunks, sealed on Rust, unsealed on the old primary: the plan names the page and failback makes the freshness agree > identical chunks, sealed on Rust, unsealed on the old primary: the plan names the page and failback makes the freshness agree [975.85ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > identical chunks, unsealed on Rust, sealed on the old primary: the plan names the page and failback makes the freshness agree > identical chunks, unsealed on Rust, sealed on the old primary: the plan names the page and failback makes the freshness agree [974.09ms]
+(pass) failback canonical form keeps special JSON member names > __proto__, constructor and toString round-trip as own properties, nested and in arrays [0.31ms]
+
+test/shadow-status-document-epoch.test.ts:
+(pass) the shadow status document > an epoch that rotates while the document is assembled never mixes two epochs [22.43ms]
+(pass) the shadow status document > a stable epoch: the follower and the evidence fields name it [0.79ms]
+(pass) the earliest READY date follows the minimum in force > an unmanaged brain gets two days while the override is in force, and 14 once it has expired [1.58ms]
+(pass) the earliest READY date follows the minimum in force > two days that would end at or after the expiry give the 14-day date, since the override is gone by then [1.32ms]
+(pass) the earliest READY date follows the minimum in force > the recorded storage mode does not change the date: an unread mode, an older state or a mode changed since start get the plan's two days [1.82ms]
+(pass) the earliest READY date follows the minimum in force > the saved report gives the same date as status, and the text keeps the hour that decides whether it beats the expiry [1.25ms]
+(pass) the earliest READY date follows the minimum in force > the text rounds the earliest READY time up to the next minute, so no reader acts early; the JSON keeps the exact time [0.35ms]
+(pass) the earliest READY date follows the minimum in force > two days that end in the last minute before the expiry print the exact time to the millisecond, never the expiry itself [0.41ms]
+(pass) the earliest READY date follows the minimum in force > two days that end in the last millisecond before the expiry print that millisecond, never the second before it [0.39ms]
+(pass) the earliest READY date follows the minimum in force > two days that end exactly at the expiry print the 14-day date in the text and the JSON [0.38ms]
+(pass) the earliest READY date follows the minimum in force > when start recorded managed storage, status and the report label the shortened date as applying only to brains without managed mode [2.64ms]
+
+test/graduation-custody.test.ts:
+(pass) intent marker and tombstone files > the marker is replaced atomically with mode 0600; an unreadable one is never read as "no graduation" [11.61ms]
+(pass) intent marker and tombstone files > the tombstone is created exclusively, 0600, and only its own run removes it [5.50ms]
+(pass) inspectGraduationPath and marker liveness > none, in_progress, interrupted, graduated and split_brain [37.08ms]
+(pass) inspectGraduationPath and marker liveness > a serve hands off only to a live requester on another process [15.98ms]
+(pass) lock-retaining close and held-lock move-aside > the kernel lock never gaps from close through rename and tombstone; the tombstone then refuses every opener [1183.28ms]
+(pass) lock-retaining close and held-lock move-aside > a held lock moves only its own datastore, and a held-lock open adopts it without a gap [1163.89ms]
+(pass) lock-retaining close and held-lock move-aside > a kernel-only lock on a tombstoned path creates nothing and excludes openers [14.72ms]
+(pass) PGLite open-path refusals > a dead run before cutover lets the source open; past cutover it is interrupted and the lock is released [1070.19ms]
+(pass) PGLite open-path refusals > a live run on another process refuses before the lock, and the refusal names the status command [6.50ms]
+
+test/engine-swap-managed-storage.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap refuses a brain that uses managed storage (pglite) > a managed brain is refused with managed_storage, before any criterion is read, and nothing is written [6.81ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > managed storage turned on during the settled-status wait is refused with managed_storage [27.55ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > the human-readable refusal names managed storage and the guide [1.12ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > an unmanaged brain still gets its plan [20.46ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > a READY shadow on a stable epoch gives a READY plan; after the last storage-mode check only the epoch file is read [16.97ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > an epoch that opens during the last storage-mode check refuses evidence_epoch_changed, never READY on the old epoch [14.94ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > managed storage turned on during any read after the first status read refuses managed_storage, never READY [14.55ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > the plan never judges an older status than one it read: a same-epoch privacy divergence it saw is not READY [14.26ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a run whose write fence is not up reads the plan again: a plan that is not ready refuses before the run starts, and the record does not move [42.40ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a checkpointed run whose write fence is up on only some tables reads the plan again: an OAuth client added on an unfenced table since the stop refuses the resume [81.53ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes [51.47ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one [2.37ms]
+
+test/engine-swap-policy-freeze.test.ts:
+(pass) the frozen readiness policy > policyHash() of the shipped policy is the frozen value [0.22ms]
+(pass) the frozen readiness policy > the hash covers exactly the version, criterion 1 duration and the unwaivable list [0.10ms]
+(pass) the frozen readiness policy > brain_ref is not an input: binding the override to a brain leaves the hash unchanged [0.09ms]
+(pass) the frozen readiness policy > the hash moves when a frozen input moves, so the pin is not vacuous [0.03ms]
+(pass) the frozen readiness policy > the shipped override is the B1 ruling: two days for every brain without managed storage, until the end of Dec 13 PST [0.04ms]
+
+test/graduation-digest.test.ts:
+  Setting up brain schema (v350)...
+(pass) canonicalRowText > timestamptz text and Date render the same UTC ISO instant [0.46ms]
+(pass) canonicalRowText > jsonb objects render like jsonb text output, bytea as hex, arrays as literals, nulls as null [0.30ms]
+(pass) digestTable > the root is independent of batch size; batches are keyset pages in C order [11.25ms]
+(pass) digestTable > a changed value or row changes the digest; transforms apply only when asked and never to keys [35.37ms]
+(pass) digestTable > a row filter scopes the digest [1.59ms]
+(skip) digestTable > identical content digests identically on PGLite and on an en_US.utf8 Postgres
+
+test/engine-swap-failback-cli.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) engine swap --to pglite (failback) CLI > --plan shows the copy, every accepted loss with its count and the fingerprint rule, and writes nothing > --plan shows the copy, every accepted loss with its count and the fingerprint rule, and writes nothing [55.07ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) engine swap --to pglite (failback) CLI > a run without --yes gives confirmation_required with the plan hash > a run without --yes gives confirmation_required with the plan hash [49.39ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) engine swap --to pglite (failback) CLI > failback runs only to the engine the brain swapped from > failback runs only to the engine the brain swapped from [0.54ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) engine swap --to pglite (failback) CLI > another owner of the Rust store refuses failback with brain_in_use before any write > another owner of the Rust store refuses failback with brain_in_use before any write [91.02ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) engine swap --to pglite (failback) CLI > --yes --expect <hash> copies back, verifies and moves authority to the old engine > --yes --expect <hash> copies back, verifies and moves authority to the old engine [927.76ms]
+
+test/engine-swap-refusals-s5b.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run refusals (before any write) > no approval gives confirmation_required (exit 3) with the plan hash [49.20ms]
+(pass) engine swap run refusals (before any write) > a changed plan gives preview_changed [19.86ms]
+(pass) engine swap run refusals (before any write) > NOT READY refuses with the readiness reason and points to the report, never an override [55.27ms]
+(pass) engine swap run refusals (before any write) > folder rules refuse with folder_rules_unserved [30.09ms]
+(pass) engine swap run refusals (before any write) > folder rules stop blocking once the Rust engine serves access_control (the access-serves-rust member table) [26.69ms]
+(pass) engine swap run refusals (before any write) > an access token, an OAuth client or remote MCP refuses with remote_access_unserved [28.05ms]
+(pass) engine swap run refusals (before any write) > an engine-selecting variable refuses with route_override and names it, never its value [13.78ms]
+(pass) engine swap run refusals (before any write) > another process holding the brain refuses with brain_in_use before the brain is opened [0.50ms]
+(pass) engine swap run refusals (before any write) > a missing addon refuses with its own code [27.40ms]
+(pass) engine swap run refusals (before any write) > --resume with no recorded run is a usage error, and --status says nothing is recorded [13.77ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > 14 days by default: a 6-day epoch fails criterion 1 [13.67ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > a shorter approved duration or not_required changes the verdict and the plan hash [40.04ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > the shipped dated override names its ruling and expiry, and applies to every opt-in brain [13.85ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > bound to this brain, the dated override sets the duration, and the plan hash changes [27.52ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > an expired value falls back to 14 days [13.60ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > no policy waives caught-up following: a lagging follower fails criterion 1 even when duration is not required [13.56ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume [0.80ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a postgres brain: the message names host and database and never the user or password [0.65ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > the same brain, or no config file at all: same brain passes, a missing file refuses [0.31ms]
+
+test/graduation-custody-probes.test.ts:
+(pass) markerLiveness with an unavailable local probe > a recorded boot id with no local boot id is unknown [71.83ms]
+(pass) markerLiveness with an unavailable local probe > a recorded pid namespace with no local pid namespace is unknown [44.05ms]
+(pass) markerLiveness with an unavailable local probe > a marker that recorded neither probe still follows the pid [85.33ms]
+
+test/graduation-rollback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > before cutover: the target is abandoned and stays fenced; the source is released writable [1121.76ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > after graduation with no target writes: the datastore, routing and mounts are restored [2556.53ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > retained copy gone before the rollback starts: not_found before any fence, nothing recreated [2109.40ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a copy left by a different run does not stand in for this run's copy [2136.58ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > retained copy deleted while the rollback waits at its fence: refused under the kernel lock, target back to authority [2217.86ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a run interrupted in cutover before the move-aside still rolls back from the datastore at the old path [2167.85ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a target page-style edit is listed and rolls back only with the expect hash; it is never written back [2919.68ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a fact withdrawal on the target refuses finally, with and without --yes [2473.78ms]
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a token revocation on the target (the row is deleted) refuses finally [2292.55ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) graduation rollback (pglite target) > a crash after fencing returns the target to authority; a crash after approval rolls forward [14877.36ms]
+(pass) retainedCopyMissingError > is a report-only not_found that names the run and the missing path [0.47ms]
+(pass) retainedCopyMissingError > verifies read-only and tells the user the brain stays on Postgres [0.15ms]
+
+test/engine-swap-pg-source.test.ts:
+(pass) the swap source gate > a Postgres brain is a swap source; a Rust brain is not [0.08ms]
+(pass) the swap source gate > a config with only a database_url (no engine) is recorded as Postgres, so a resume and a restore reopen Postgres [1.75ms]
+(skip) a Postgres swap source > (unnamed)
+(skip) a Postgres swap source > the checkpoint is a pg_dump under the gbrain home, 0600, hashed, listing every table
+(skip) a Postgres swap source > the checkpoint TOC includes populated ordinary leaves but not a partition parent
+(skip) a Postgres swap source > a checkpoint path outside the gbrain home is refused
+(skip) a Postgres swap source > a dump that lost a table, or changed after it was written, does not verify
+(skip) a Postgres swap source > pg_dump missing, older than the server, or a short disk: checkpoint_unavailable names what is needed, nothing written
+(skip) a Postgres swap source > another gbrain session on the database counts as in use; this process does not
+(skip) a Postgres swap source > the switch moves database_url out of the config and back, and never into the run record
+(skip) a Postgres swap source > (unnamed)
+
+test/graduation-verify.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) verifyGraduation > a faithful, fenced copy of a brain with history verifies green, with transforms applied to the source side [546.55ms]
+(pass) verifyGraduation > each kind of damage is reported with its table, first key and column [1189.69ms]
+(pass) verifyGraduation > after cutover the fence must be gone; missing receipts are failures [470.48ms]
+(pass) replayProbe > resubmits the drained request with the original caller input and leaves nothing behind [7.47ms]
+(pass) replayProbe > a revoked principal, an archived source and a changed topology report not_available [14.80ms]
+(pass) replayProbe > without a named request verify picks the newest uncompacted terminal request and needs its caller input [446.75ms]
+
+test/migrate-graduation-cli.serial.test.ts:
+(pass) routing > PGLite --to postgres|supabase routes to graduation; other forms fall through [0.40ms]
+(pass) routing > opt-out and Windows keep the legacy copier for the bare run; run-scoped verbs always route [0.14ms]
+(pass) parseGraduationArgs > modes, aliases and escape hatches [0.26ms]
+(pass) parseGraduationArgs > usage error ["--plan","--status"] [0.11ms]
+(pass) parseGraduationArgs > usage error ["--resume","--rollback-to-source"] [0.04ms]
+(pass) parseGraduationArgs > usage error ["--to","mysql"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","pglite","--plan"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--plan"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--url","u","--url-env","V"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--drain-timeout","0"] [0.02ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--trigger-bypass","off"] [0.03ms]
+(pass) parseGraduationArgs > usage error ["--status","--yes"] [0.08ms]
+(pass) parseGraduationArgs > usage error ["--to","postgres","--url"] [0.02ms]
+(pass) runMigrateGraduation > bare run: exit 3 consent payload bound to the plan, never the password [72.26ms]
+(pass) runMigrateGraduation > --yes without --expect re-plans and refuses with the fresh hash; --expect alone on a changed plan is preview_changed [0.80ms]
+(pass) runMigrateGraduation > --force and escape hatches are echoed into the approved command [0.26ms]
+(pass) runMigrateGraduation > --plan: exit 0, one document with the plan and the next command [0.31ms]
+(pass) runMigrateGraduation > the approved run: receipt, retained copy, doctor, mcp expose, credentials and MCP restart notes [0.47ms]
+(pass) runMigrateGraduation > --url - reads the URL from stdin and passes it only to the orchestrator [0.15ms]
+(pass) runMigrateGraduation > --url-env naming an unset variable is a usage error (exit 2) [0.24ms]
+(pass) runMigrateGraduation > run-scoped verbs need no target flags [0.38ms]
+(pass) runMigrateGraduation > exit-code map: drain timeout 11 (blocked 1), in progress 75, SIGINT 130, refusal 1 [1.19ms]
+{
+  "error": "invalid_params",
+  "code": "invalid_params",
+  "message": "Engine graduation is turned off on this machine (migrate.graduation = false), so there is no plan to show.",
+  "suggestion": "Turn it back on with `gbrain config unset migrate.graduation`, or run the legacy copier with `gbrain migrate --to postgres --url <url>` (it refuses brains with write history). Next: gbrain migrate --help",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#invalid_params",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "migrate",
+      "--help"
+    ],
+    "command": "gbrain migrate --help",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "The help lists every graduation flag.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "invalid_params"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+Error [invalid_params]: Engine graduation is turned off on this machine (migrate.graduation = false), so there is no plan to show.
+Fix: gbrain migrate --help
+(pass) runMigrateGraduation > migrate.graduation=false refuses the plan instead of silently running the legacy copier [0.70ms]
+
+test/engine-swap-record-write.test.ts:
+(pass) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [9.94ms]
+(pass) writeSwapRecord with short writes > a write that stops in the middle of a multibyte character is continued from the next byte [7.55ms]
+(pass) writeSwapRecord with short writes > a write that makes no progress is refused and the previous record stays [7.19ms]
+(pass) writeSwapRecord with short writes > a write that stalls after partial progress is refused and the previous record stays [7.20ms]
+(pass) writeSwapRecord with short writes > a write that fails after partial progress is refused and the previous record stays [6.94ms]
+(pass) writeSwapRecord with short writes > a write that reports more bytes than it was given is refused [0.18ms]
+
+test/engine-swap-kill.serial.test.ts:
+(skip) an engine swap killed mid-run > a SIGKILL at planned leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at checkpointed leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at fenced leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at verified leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at switched leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at store_fenced leaves the store fenced until the probe passed; --resume finishes
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at probe_wait leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at store_accepted leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at primary_cutover leaves the store fenced until the probe passed; --resume finishes through the command
+
+test/graduation-copy.test.ts:
+(pass) column contract > copies matching columns and never inserts generated ones [0.35ms]
+(pass) column contract > refuses missing, retyped, target-only and differently generated columns, naming each [0.18ms]
+(pass) column contract > an allowlisted column may differ [0.06ms]
+(pass) column contract > every inventory transform carries the SQL the copier selects [0.11ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > session_replication_role: verbatim copy, seed rows replaced, owned config kept, transforms, self-FK, exact sequences [3071.39ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > disable_trigger: verbatim copy, seed rows replaced, owned config kept, transforms, self-FK, exact sequences [3077.26ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > session_replication_role: a changed table is re-copied with its whole FK closure [3593.09ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > disable_trigger: a changed table is re-copied with its whole FK closure [3811.78ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > a sequence behind the target column maximum is raised to it [2986.05ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > a DISABLE TRIGGER copy keeps the ENABLE ALWAYS fence on and passes it with the run identity [2851.14ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > column contract refuses a reshaped target table, and the allowlist admits it [2868.87ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > deferred HNSW and GIN indexes: dropped, recorded in a target-owned row that survives the config copy, rebuilt [2887.60ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) PGLite -> pglite copyTable > trigger bypass detection and re-enabling [2830.28ms]
+
+test/engine-swap-policy-dec3.test.ts:
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > the shipped override is the B1 ruling: 2 days for every opt-in brain until the end of Dec 13 PST [0.18ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > a brain that is not the owner's gets 2 days too, and so does a brain with no persistence identity [11.85ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > the override ends at the end of Dec 13 PST: 14 days stand from that instant on [0.54ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > every other criterion still gates: a 3-day epoch with a lagging follower fails criterion 1 [0.34ms]
+(pass) shadow days count only on the exact Rust build > a new Rust build opens a new epoch, and criterion 1 counts its days from the new start, override or not [1.60ms]
+(pass) shadow days count only on the exact Rust build > renaming or re-dating the override leaves the evidence epoch input unchanged, so no running shadow restarts [0.11ms]
+
+test/graduation-target.test.ts:
+(pass) routes, identity and redaction > --url-env reads the URL from the named variable; displays never carry the password [0.43ms]
+(pass) routes, identity and redaction > Supabase transaction pooler derives the direct DDL route; an explicit override wins and is final [0.14ms]
+(pass) routes, identity and redaction > missing, doubled and non-Postgres targets refuse with --url-env commands [0.36ms]
+(pass) routes, identity and redaction > the identity hashes host, port, database and user, never the password [0.15ms]
+(pass) plan blockers from a probe > a ready target has none [0.06ms]
+(pass) plan blockers from a probe > each unmet prerequisite names itself [0.16ms]
+(pass) plan blockers from a probe > a non-superuser role gets the exact SQL a DBA runs for vector, BYPASSRLS and the auto-RLS event trigger [0.15ms]
+(pass) plan blockers from a probe > auth failure, unreachable DDL route and the forced bypass [0.23ms]
+(skip) Postgres probes and the route cross-check > empty, seed-only and non-empty targets; probes never write
+(skip) Postgres probes and the route cross-check > a wrong password is an auth failure with nothing secret in the refusal
+(skip) Postgres probes and the route cross-check > a non-superuser owner cannot use replica mode but owns its tables; a non-owner has no bypass
+(skip) Postgres probes and the route cross-check > the nonce cross-check passes for one database and refuses a DDL route to another
+(skip) Postgres probes and the route cross-check > (unnamed)
+
+test/graduation-state.test.ts:
+(pass) transition tables > manifest: assertTransition admits exactly the listed transitions [0.68ms]
+(pass) transition tables > target: assertTransition admits exactly the listed transitions [0.22ms]
+(pass) transition tables > source: assertTransition admits exactly the listed transitions [0.03ms]
+(pass) transition tables > every manifest state is reachable from planned, and terminal states have no exit [0.10ms]
+(pass) manifest v3 > written 0600 atomically, round-trips, redaction drops the URLs, illegal transitions throw [9.52ms]
+  Setting up brain schema (v350)...
+(pass) row state machine, connect and admission checks > target row transitions follow TARGET_TRANSITIONS; connect and admission refuse until authority [7.06ms]
+  Setting up brain schema (v350)...
+(pass) row state machine, connect and admission checks > a source row at cutover refuses: interrupted before the tombstone exists [1556.40ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > plan -> run reaches one authoritative engine; the source path is a tombstone [1041.84ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > the fence refuses other writers while the copy runs; the run itself writes [2384.89ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at quiesced resumes to exactly one authoritative engine [2211.83ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at drain_started resumes to exactly one authoritative engine [2186.62ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at drained resumes to exactly one authoritative engine [2182.58ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at target_fenced resumes to exactly one authoritative engine [2213.21ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at table_copied resumes to exactly one authoritative engine [2178.45ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at copied resumes to exactly one authoritative engine [2195.74ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at verified resumes to exactly one authoritative engine [2181.43ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at source_cutover resumes to exactly one authoritative engine [2162.23ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at source_closed resumes to exactly one authoritative engine [2218.96ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at moved_aside resumes to exactly one authoritative engine [2041.66ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at tombstoned resumes to exactly one authoritative engine [2068.94ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at authoritative resumes to exactly one authoritative engine [5065.82ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at config_flipped resumes to exactly one authoritative engine [2059.15ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a crash at registry_rewritten resumes to exactly one authoritative engine [2077.31ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a source write during a lock gap after verify reaches the target [2354.96ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a stray datastore at the old path is split brain; the target stays non-authoritative [3115.83ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a path occupied when the live run creates the tombstone refuses as split brain [1979.78ms]
+(pass) graduation run (pglite target) > a changed plan refuses before anything is fenced and leaves the source writable [1410.04ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a live serve that never hands off refuses with the two-step writer-held fix; one that does is waited for [3031.24ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > a drain timeout and a verify failure are resumable; the source stays writable in between [2496.70ms]
+  Setting up brain schema (v350)...
+(pass) graduation run (pglite target) > --status performs zero mutations at a crash point [1995.03ms]
+
+test/wave7-graduation-resume-tombstone.test.ts:
+  Setting up brain schema (v350)...
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > writes missing tombstone, clears doctor graduation_interrupted, and stays idempotent [38.65ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > refuses with graduation_split_brain instead of clobbering an unexpected file at dataDir [18.35ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > does not recreate dataDir when the retained .graduated directory was already removed [14.37ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > refuses to write tombstone and omits --resume from status when target is not authoritative for the run [13.29ms]
+
+test/error-registry-6317-contract.test.ts:
+(pass) #6317 codes are registered with a full envelope > drain_stalled: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [1.27ms]
+(pass) #6317 codes are registered with a full envelope > two_consumers_on_host: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.69ms]
+(pass) #6317 codes are registered with a full envelope > consumers_without_heartbeat: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.60ms]
+(pass) #6317 codes are registered with a full envelope > host_identity_mismatch: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.54ms]
+(pass) #6317 codes are registered with a full envelope > managed_sync_not_moving: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.54ms]
+(pass) #6317 codes are registered with a full envelope > the generated catalogue (docs/reference/error-codes-catalog.md) has a section per code [1.80ms]
+(pass) #6317 codes are registered with a full envelope > every doctor-check code points its fix.verify at its own doctor check, so an agent closes the loop with one read [0.19ms]
+(pass) #6317 codes are registered with a full envelope > fix.next follows the v1 decision table: agent fixes run on the CLI and relay over stdio; the host_admin fix relays everywhere [0.09ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > owner_wedged_here is a registered reason beside the earlier causes, and the row says what changed [0.07ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > the rendered CLI envelope fills --source from the receipt and names the owner in why [0.42ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > the write-refusals row and the live-sync outcome table carry the new meaning, not the old one [0.62ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > two_consumers_on_host [0.11ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > consumers_without_heartbeat [0.03ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > host_identity_mismatch [0.03ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > managed_sync_not_moving [0.02ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > owner_wedged_here [0.02ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > the parked-catch-up section is a two-call journey and the transcript names each step [0.35ms]
+(pass) the contract scanner accepts writer status and movement as read-only verify steps > sources writer status|movement pass; sources writer claim is still flagged [3.99ms]
+
+test/migrate-graduation-windows.test.ts:
+  Setting up brain schema (v350)...
+(pass) Windows engine migration routing > a history-free PGLite brain passes on win32 (legacy copier proceeds) [3.47ms]
+(pass) Windows engine migration routing > a brain with write history is refused with graduation_unsupported_platform on win32 only [0.34ms]
+
+test/engine-swap-run.serial.test.ts:
+(skip) engine swap run on PGLite > a run checkpoints, fences, verifies, switches and probes; a write after the seed reaches the store
+(skip) engine swap run on PGLite > a kill before checkpointed leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before fenced leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before verified leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before switched leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a full disk while recording the checkpoint stops the run before the fence, and --resume finishes it
+(skip) engine swap run on PGLite > a failed final digest keeps the old authority and the fence, and is resumable
+(skip) engine swap run on PGLite > a failed route probe undoes the switch at once, so authority never points at an unverified engine
+(skip) engine swap run on PGLite > C3: a write to the Rust store while the probe waits is refused, so a failed probe and restore lose nothing
+(skip) engine swap run on PGLite > a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps the switch so earlier writes are not stranded
+(skip) engine swap run on PGLite > another run's live store fence refuses the switch: nothing switches and the store stays fenced for that run
+(skip) engine swap run on PGLite > a checkpoint changed after it was written is never trusted
+(skip) engine swap run on PGLite > a route override found before the switch refuses it and changes nothing
+(skip) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconciles it first
+(skip) engine swap run on PGLite > a Rust store that changes while the store fence goes in is refused under the fence, with nothing switched
+(skip) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two failed probes
+(skip) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced
+(skip) engine swap run on PGLite > a client that appears inside the fence transaction is refused there, and the fence and its custody row roll back
+(skip) engine swap run on PGLite > an eligibility change that lands between the pre-drain check and the fence transaction rolls the fence back
+(skip) engine swap run on PGLite > remote MCP configured after the run stopped at fenced refuses the resume before anything is verified, fenced on the store or switched
+(skip) engine swap run on PGLite > remote MCP configured after the run stopped at verified refuses the resume before anything is verified, fenced on the store or switched
+(skip) engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the late eligibility check) and the old engine keeps authority
+(skip) engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the switch's own check of the config file) and the old engine keeps authority
+(skip) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwritten
+(skip) engine swap run on PGLite > a config changed to another postgres brain while the run verified is refused at the switch and that brain's route is not overwritten
+(skip) engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched
+(skip) engine swap run on PGLite > MIG-04: remote MCP configured during the journal write refuses the switch and the config keeps the operator's change
+(skip) engine swap run on PGLite > MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes
+(skip) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared
+(skip) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched
+(skip) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched
+(skip) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store
+(skip) engine swap run on PGLite > swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same
+(skip) engine swap run on PGLite > a page soft-deleted on the primary before the swap is held by the Rust store as a soft delete
+(skip) engine swap run on PGLite > swap, soft-delete on the Rust engine, failback: the old primary holds the row with deleted_at and restore_page works; a page that exists on Rust only as a soft delete is carried
+(skip) engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back
+(skip) engine swap run on PGLite > a page whose links changed on the Rust engine before it was soft-deleted there carries the Rust links to the old primary
+(skip) engine swap run on PGLite > managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays
+(skip) engine swap run on PGLite > a brain that turns managed inside the fence transaction is refused there, and the fence and the change roll back
+(skip) engine swap run on PGLite > a persistence state that goes missing before the fence keeps its storage_error, not a fence failure
+(skip) engine swap run on PGLite > a source a writer claims while managed storage is off refuses the run before the drain, so the claim stays and classic sync still refuses the source
+(skip) engine swap run on PGLite > a run stopped after its fence committed but before the record said fenced is refused as fenced on resume, never as before the fence
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a fresh initSchema brain with the seed fixture has no gap row: the store-free seed plan counts 0
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row written after the seed (0 at seed time) refuses verification_incomplete at the fence, and authority stays
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a shared-skill catalog row (still a gap) refuses the same way
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row the seed counted and that is gone by the fence does not block: the run succeeds with 0 gaps
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > the store-free seed plan answers while the shadow child holds the store, opens nothing there, and equals the store's plan
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a run whose plan counted with another seed plan refuses at the fence; the matching digest runs
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > the matching seed plan digest is recorded and the run succeeds
+
+test/graduation-legacy-fixture.test.ts:
+  Setting up brain schema (v350)...
+(pass) graduation legacy fixture > the built brain matches every source expectation in expected.json [37.27ms]
+(pass) graduation legacy fixture > the queued admission is recorded with its caller intent for a cross-process replay probe [0.18ms]
+(pass) graduation legacy fixture > the target checker reports exactly the graduation transforms when handed the untransformed source [110.30ms]
+
+test/error-registry-brain-missing.test.ts:
+(pass) brain_missing registry entry matches what doctor does > is registered, exits 1, is not retryable, and only the user can fix it [0.10ms]
+(pass) brain_missing registry entry matches what doctor does > the meaning says doctor refused before connecting, created nothing in the folder, and covers a mount and an empty folder [0.09ms]
+(pass) brain_missing registry entry matches what doctor does > the why names the real init command for the host brain and says init is not the way for a mount [0.05ms]
+(pass) brain_missing registry entry matches what doctor does > the shared entry is the PGLite text, byte for byte: the Rust store wording lives in the Rust refusal [0.02ms]
+(pass) brain_missing registry entry matches what doctor does > the generated guide and catalog rows carry the same meaning, why and exit [0.74ms]
+
+test/graduation-drain.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: request-only drain of a history brain, blockers, and the frozen source [4067.15ms]
+(pass) drainTimeoutError > progressing requests resume with twice the timeout [0.25ms]
+(pass) drainTimeoutError > a blocker with its own action is named instead of a longer wait [0.09ms]
+
+119 tests skipped:
+(skip) a swap run on a Postgres primary > (unnamed)
+(skip) a swap run on a Postgres primary > the database under test sorts text in an ICU locale, not byte order
+(skip) a swap run on a Postgres primary > the final digest walks keys in byte order on an ICU database
+(skip) a swap run on a Postgres primary > the fence refuses every other session; only the run writes; cutover keeps the fence
+(skip) a swap run on a Postgres primary > a resumed run repairs a fence trigger that went missing, and keeps the run row
+(skip) a swap run on a Postgres primary > (unnamed)
+(skip) the fingerprint guard on a Postgres primary > (unnamed)
+(skip) the fingerprint guard on a Postgres primary > a clean probe passes and is recorded
+(skip) the fingerprint guard on a Postgres primary > a stored fact with a differing code point stops the swap with fingerprint_semantics_differ
+(skip) the fingerprint guard on a Postgres primary > an affected fact stops the swap even when the record says pass
+(skip) the fingerprint guard on a Postgres primary > a probe error stops the swap; it never reads as a pass
+(skip) the fingerprint guard on a Postgres primary > a primary without the fingerprint functions stops the swap instead of passing unchecked
+(skip) the fingerprint guard on a Postgres primary > (unnamed)
+(skip) the engine swap store fence through the owner > (unnamed)
+(skip) the engine swap store fence through the owner > with an owner running, the fence call reaches it; the owner refuses its own writes until the run accepts
+(skip) the engine swap store fence through the owner > with no owner, the fence call opens the store itself and never creates a missing one
+(skip) the engine swap store fence through the owner > a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced
+(skip) the engine swap store fence through the owner > an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check
+(skip) the engine swap store fence through the owner > a remote caller is refused in process and over the owner socket, and no fence is put in place
+(skip) the engine swap store fence through the owner > (unnamed)
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it
+(skip) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs
+(skip) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped
+(skip) a swap run on a Postgres primary with a partitioned table > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker
+(skip) a swap of a Postgres brain whose partitioned table has a leaf in another schema > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > an ordinary leaf in another schema under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > detaching the foreign leaf lifts the blocker and the fence installs
+(skip) a swap of a Postgres brain whose partitioned table has a foreign table leaf > (unnamed)
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a managed-mode write that commits while the fence waits for its lock is refused, not read through a stale snapshot
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a source claim that commits while the fence waits for its lock is refused inside the fence, and the fence and custody row roll back
+(skip) digestTable > identical content digests identically on PGLite and on an en_US.utf8 Postgres
+(skip) a Postgres swap source > (unnamed)
+(skip) a Postgres swap source > the checkpoint is a pg_dump under the gbrain home, 0600, hashed, listing every table
+(skip) a Postgres swap source > the checkpoint TOC includes populated ordinary leaves but not a partition parent
+(skip) a Postgres swap source > a checkpoint path outside the gbrain home is refused
+(skip) a Postgres swap source > a dump that lost a table, or changed after it was written, does not verify
+(skip) a Postgres swap source > pg_dump missing, older than the server, or a short disk: checkpoint_unavailable names what is needed, nothing written
+(skip) a Postgres swap source > another gbrain session on the database counts as in use; this process does not
+(skip) a Postgres swap source > the switch moves database_url out of the config and back, and never into the run record
+(skip) a Postgres swap source > (unnamed)
+(skip) an engine swap killed mid-run > a SIGKILL at planned leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at checkpointed leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at fenced leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at verified leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed mid-run > a SIGKILL at switched leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at store_fenced leaves the store fenced until the probe passed; --resume finishes
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at probe_wait leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at store_accepted leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) an engine swap killed around the Rust store fence > a SIGKILL at primary_cutover leaves the store fenced until the probe passed; --resume finishes through the command
+(skip) Postgres probes and the route cross-check > empty, seed-only and non-empty targets; probes never write
+(skip) Postgres probes and the route cross-check > a wrong password is an auth failure with nothing secret in the refusal
+(skip) Postgres probes and the route cross-check > a non-superuser owner cannot use replica mode but owns its tables; a non-owner has no bypass
+(skip) Postgres probes and the route cross-check > the nonce cross-check passes for one database and refuses a DDL route to another
+(skip) Postgres probes and the route cross-check > (unnamed)
+(skip) engine swap run on PGLite > a run checkpoints, fences, verifies, switches and probes; a write after the seed reaches the store
+(skip) engine swap run on PGLite > a kill before checkpointed leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before fenced leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before verified leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a kill before switched leaves authority on the old engine, and --resume finishes the run
+(skip) engine swap run on PGLite > a full disk while recording the checkpoint stops the run before the fence, and --resume finishes it
+(skip) engine swap run on PGLite > a failed final digest keeps the old authority and the fence, and is resumable
+(skip) engine swap run on PGLite > a failed route probe undoes the switch at once, so authority never points at an unverified engine
+(skip) engine swap run on PGLite > C3: a write to the Rust store while the probe waits is refused, so a failed probe and restore lose nothing
+(skip) engine swap run on PGLite > a run recorded switched before the store fence existed fences the store before it probes, and a failed probe keeps the switch so earlier writes are not stranded
+(skip) engine swap run on PGLite > another run's live store fence refuses the switch: nothing switches and the store stays fenced for that run
+(skip) engine swap run on PGLite > a checkpoint changed after it was written is never trusted
+(skip) engine swap run on PGLite > a route override found before the switch refuses it and changes nothing
+(skip) engine swap run on PGLite > a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconciles it first
+(skip) engine swap run on PGLite > a Rust store that changes while the store fence goes in is refused under the fence, with nothing switched
+(skip) engine swap run on PGLite > MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two failed probes
+(skip) engine swap run on PGLite > an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced
+(skip) engine swap run on PGLite > a client that appears inside the fence transaction is refused there, and the fence and its custody row roll back
+(skip) engine swap run on PGLite > an eligibility change that lands between the pre-drain check and the fence transaction rolls the fence back
+(skip) engine swap run on PGLite > remote MCP configured after the run stopped at fenced refuses the resume before anything is verified, fenced on the store or switched
+(skip) engine swap run on PGLite > remote MCP configured after the run stopped at verified refuses the resume before anything is verified, fenced on the store or switched
+(skip) engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the late eligibility check) and the old engine keeps authority
+(skip) engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the switch's own check of the config file) and the old engine keeps authority
+(skip) engine swap run on PGLite > a config changed to another pglite brain while the run verified is refused at the switch and that brain's route is not overwritten
+(skip) engine swap run on PGLite > a config changed to another postgres brain while the run verified is refused at the switch and that brain's route is not overwritten
+(skip) engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched
+(skip) engine swap run on PGLite > MIG-04: remote MCP configured during the journal write refuses the switch and the config keeps the operator's change
+(skip) engine swap run on PGLite > MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes
+(skip) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared
+(skip) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched
+(skip) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched
+(skip) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store
+(skip) engine swap run on PGLite > swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same
+(skip) engine swap run on PGLite > a page soft-deleted on the primary before the swap is held by the Rust store as a soft delete
+(skip) engine swap run on PGLite > swap, soft-delete on the Rust engine, failback: the old primary holds the row with deleted_at and restore_page works; a page that exists on Rust only as a soft delete is carried
+(skip) engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back
+(skip) engine swap run on PGLite > a page whose links changed on the Rust engine before it was soft-deleted there carries the Rust links to the old primary
+(skip) engine swap run on PGLite > managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays
+(skip) engine swap run on PGLite > a brain that turns managed inside the fence transaction is refused there, and the fence and the change roll back
+(skip) engine swap run on PGLite > a persistence state that goes missing before the fence keeps its storage_error, not a fence failure
+(skip) engine swap run on PGLite > a source a writer claims while managed storage is off refuses the run before the drain, so the claim stays and classic sync still refuses the source
+(skip) engine swap run on PGLite > a run stopped after its fence committed but before the record said fenced is refused as fenced on resume, never as before the fence
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a fresh initSchema brain with the seed fixture has no gap row: the store-free seed plan counts 0
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row written after the seed (0 at seed time) refuses verification_incomplete at the fence, and authority stays
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a shared-skill catalog row (still a gap) refuses the same way
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a gap row the seed counted and that is gone by the fence does not block: the run succeeds with 0 gaps
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > the store-free seed plan answers while the shadow child holds the store, opens nothing there, and equals the store's plan
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > a run whose plan counted with another seed plan refuses at the fence; the matching digest runs
+(skip) the swap recounts seed gaps behind the fence (the seed count is stale) > the matching seed plan digest is recorded and the run succeeds
+
+ 521 pass
+ 119 skip
+ 0 fail
+ 4530 expect() calls
+Ran 640 tests across 46 files. [276.31s]

@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run-postgres.serial.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a managed-mode write that commits while the fence waits for its lock is refused, not read through a stale snapshot [4921.73ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a source claim that commits while the fence waits for its lock is refused inside the fence, and the fence and custody row roll back [4511.85ms]
+
+ 2 pass
+ 0 fail
+ 12 expect() calls
+Ran 2 tests across 1 file. [9.86s]

@@ -1,0 +1,46 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-gateway.test.ts:
+(pass) engine_scope_missing > an engine without settings.ai refuses embed, chat and rerank; no process key or process gateway is used and nothing is sent [1165.74ms]
+(pass) engine_scope_missing > a provider the settings do not name refuses while the named one answers [954.08ms]
+(pass) engine_scope_missing > a disconnected engine drops its gateway: its next call refuses [893.15ms]
+(pass) two engines in one process > each call reaches its own engine's provider, key, base URL and model; the same query is never served across engines [1856.60ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) two engines in one process > an operation handler runs in its engine's scope: query embeds with that engine's key, no scope entered by the host [3306.93ms]
+(pass) settings.ai validation > each malformed ai setting refuses engine_settings_invalid, names the setting and never echoes the key [0.93ms]
+(pass) process base URLs never reach an engine > an engine that names a provider without baseUrl calls that provider's default endpoint [918.81ms]
+(pass) process base URLs never reach an engine > a directly built Anthropic client takes only the engine's key and endpoint, and refuses without its provider [2751.09ms]
+(pass) keys stay scrubbed past disconnect and in shared slots > two providers that read one key slot open when given the same key [950.85ms]
+  Setting up brain schema (v350)...
+[gbrain] Error [embedding_auth_failed]: The OpenAI embedding provider rejected its key (HTTP 401); no API key is set in this process (OPENAI_API_KEY or openai_api_key), so it authenticated another way (an injected gateway environment or a token such as Azure Entra).
+Fix: Run `gbrain config set openai_api_key <valid key>`, restart that process, then run `gbrain embed --stale`.
+Docs: docs/guides/write-refusals.md#embedding_auth_failed
+(pass) keys stay scrubbed past disconnect and in shared slots > a call still in flight when its engine disconnects (1 times) scrubs that engine's key from its error [1438.69ms]
+  Setting up brain schema (v350)...
+(pass) keys stay scrubbed past disconnect and in shared slots > a call still in flight when its engine disconnects (2 times) scrubs that engine's key from its error [1408.97ms]
+(pass) availability follows the engine's providers > a keyless provider the engine does not name reads as unavailable [889.24ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) chat usage and unscoped calls > chat usage lands in the in-scope engine's database, and a local-scope call never books to an embedded engine [4598.10ms]
+(pass) chat usage and unscoped calls > a process holding an embedded engine refuses an unscoped AI call engine_scope_required, also with a process gateway; a local scope uses it [943.15ms]
+(pass) facts queue > a queued facts job runs in the scope it was enqueued from, whichever engine started the pump [1883.22ms]
+(pass) search reranking on an engine > search uses the engine's settings.ai.models.reranker unless the brain or the call names one [912.37ms]
+(pass) search reranking on an engine > a reranker provider the engine was not given is a quiet no_key skip, not a provider failure [924.97ms]
+  Setting up brain schema (v350)...
+(pass) the subagent handler's Anthropic client > a provider error that echoes the engine's key leaves the handler scrubbed [1453.69ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) the subagent handler's Anthropic client > is built for the handler's engine, whatever scope built the handler, and only when a job calls it [2805.13ms]
+  Setting up brain schema (v350)...
+(pass) the persistence consumer stays in its engine's scope > a wake from outside every scope still ticks for the consumer's engine [1575.70ms]
+  Setting up brain schema (v350)...
+(pass) the gateway follows engineKey > a page transaction, a forwarding proxy and a recovered degraded engine share their engine's gateway [1426.92ms]
+(pass) an engine that openEngine did not open > keeps the process gateway byte for byte, in its own scope and with embedded engines open [889.64ms]
+(pass) keys stay out of errors, logs, doctor output and read-back > a canary key never appears anywhere the engine reports [5177.87ms]
+
+ 23 pass
+ 0 fail
+ 98 expect() calls
+Ran 23 tests across 1 file. [39.61s]

@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/shared-exposure-serves.test.ts:
+  Setting up brain schema (v350)...
+(pass) one-person brain > doctor: not applicable when the member count says one person [46.46ms]
+(pass) one-person brain > doctor: not applicable when access.serves is one, even with a wired bot harness (R94) [25.44ms]
+(pass) one-person brain > the notice is silent for every subject when the brain serves one person [0.19ms]
+(pass) brain that serves several people > doctor warns and its fix binds the credential to a member [28.46ms]
+(pass) brain that serves several people > the fix text leads with binding and names a source rescope only as an unbound narrowing [0.24ms]
+128 |     expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { env: b.env, cwd: b.root, timeoutMs: 120_000 })).exitCode).toBe(0);
+129 |     for (const [i, title] of ['#alpha-team, Jul 2', '#beta-team, Jul 3'].entries()) {
+130 |       const file = join(b.root, 'p' + i + '.md');
+131 |       writeFileSync(file, page(title));
+132 |       const put = Bun.spawnSync(['sh', '-c', '\'' + b.bin + '\' put chats/p' + i + ' < \'' + file + '\''], { env: Object.fromEntries(Object.entries({ ...process.env, ...b.env }).filter(([, v]) => v !== undefined)) as Record<string, string> });
+133 |       expect(put.exitCode).toBe(0);
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 1
+
+      at <anonymous> (/var/tmp/p9/wt-p8chk/test/shared-exposure-serves.test.ts:133:28)
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3429.27ms]
+
+ 5 pass
+ 1 fail
+ 26 expect() calls
+Ran 6 tests across 1 file. [5.85s]

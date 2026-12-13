@@ -908,3 +908,518 @@ batch2-f425215720/d2/gateway-isolation.log
 batch2-f425215720/d2/green-gateway.log	38	0	
 batch2-f425215720/d2/green-remediation.log	4	1	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.29ms]
 batch2-f425215720/d2/red-serial-files.log	10	1	scripts/serial-files.tsv (serial lane manifest) > lists exactly the serial files on disk, each with a class and a real reason [15.14ms]
+batch3-b807f85ab3/ses-base.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3446.86ms]
+batch3-b807f85ab3/ses-head.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [8169.80ms]
+batch3-b807f85ab3/ses-master.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3356.07ms]
+batch3-b807f85ab3/ses-p8.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3429.27ms]
+batch3-b807f85ab3/b3/coll-1cbb948a85.txt			
+batch3-b807f85ab3/b3/coll-HEAD.txt			
+batch3-b807f85ab3/b3/coll-dfa5fca286.txt			
+batch3-b807f85ab3/b3/cov-final.log			
+batch3-b807f85ab3/b3/cp-addon.log			
+batch3-b807f85ab3/b3/cp-coll.log			
+batch3-b807f85ab3/b3/cp-mig01b.log			
+batch3-b807f85ab3/b3/cp-mig01c.log			
+batch3-b807f85ab3/b3/cp-mig01f.log			
+batch3-b807f85ab3/b3/cp-mig01t.log			
+batch3-b807f85ab3/b3/cp-mig03.log			
+batch3-b807f85ab3/b3/cp-mig04.log			
+batch3-b807f85ab3/b3/cp-mig04b.log			
+batch3-b807f85ab3/b3/cp-mig06.log			
+batch3-b807f85ab3/b3/cp-mig06b.log			
+batch3-b807f85ab3/b3/m9-cov.log			
+batch3-b807f85ab3/b3/m9-docrows.log			
+batch3-b807f85ab3/b3/m9-sb.log			
+batch3-b807f85ab3/b3/m9-sbt.log	281	0	
+batch3-b807f85ab3/b3/m9-status.log			
+batch3-b807f85ab3/b3/merge9.log			
+batch3-b807f85ab3/b3/trial-merge.log			
+batch3-b807f85ab3/b3/mig01b/fnsize.log			
+batch3-b807f85ab3/b3/mig01b/green-owner.log	6	0	
+batch3-b807f85ab3/b3/mig01b/green-run.log	51	0	
+batch3-b807f85ab3/b3/mig01b/modsize.log			
+batch3-b807f85ab3/b3/mig01b/red-owner.log	5	1	the engine swap store fence through the owner > a fence call that names a brain id writes nothing on a store holding another brain, through the owner and without one (MIG-01) [38.05ms]
+batch3-b807f85ab3/b3/mig01b/red-run.log	2	4	engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [7765.22ms]
+batch3-b807f85ab3/b3/mig01b/related.log	434	0	
+batch3-b807f85ab3/b3/mig01b/revert-owner.log	5	1	the engine swap store fence through the owner > a fence call that names a brain id writes nothing on a store holding another brain, through the owner and without one (MIG-01) [36.96ms]
+batch3-b807f85ab3/b3/mig01b/revert-run.log	2	4	engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [8211.31ms]
+batch3-b807f85ab3/b3/mig01b/typecheck.log			
+batch3-b807f85ab3/b3/mig06/check:engine-raw-sql-ratchet.log			
+batch3-b807f85ab3/b3/mig06/check:engine-sql-brands.log			
+batch3-b807f85ab3/b3/mig06/check:engine-sql-dynamic.log			
+batch3-b807f85ab3/b3/mig06/check:engine-sql-ratchet.log			
+batch3-b807f85ab3/b3/mig06/check:function-size.log			
+batch3-b807f85ab3/b3/mig06/check:module-size.log			
+batch3-b807f85ab3/b3/mig06/gates.log			
+batch3-b807f85ab3/b3/mig06/green.log	10	0	
+batch3-b807f85ab3/b3/mig06/red.log	5	5	a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [16.69m
+batch3-b807f85ab3/b3/mig06/related-nopg.log	508	0	
+batch3-b807f85ab3/b3/mig06/related-pg.log	636	0	
+batch3-b807f85ab3/b3/mig06/revert-red.log	5	5	a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [22.68m
+batch3-b807f85ab3/b3/mig06/typecheck.log			
+batch3-b807f85ab3/b3/run/base-run.log	40	0	
+batch3-b807f85ab3/b3/run/mig01-gates.log			
+batch3-b807f85ab3/b3/run/mig01-green-full.log	49	0	
+batch3-b807f85ab3/b3/run/mig01-green.log	4	0	
+batch3-b807f85ab3/b3/run/mig01-red.log	0	4	engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [7609.64ms]
+batch3-b807f85ab3/b3/run/mig01-related.log	411	0	
+batch3-b807f85ab3/b3/run/mig01-revertred.log	0	4	engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [6746.83ms]
+batch3-b807f85ab3/b3/run/mig03-gates.log			
+batch3-b807f85ab3/b3/run/mig03-green.log	42	0	
+batch3-b807f85ab3/b3/run/mig03-red.log	0	2	engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the late eligibility check) and the old engine keeps authority [7308.66ms]
+batch3-b807f85ab3/b3/run/mig03-related.log	105	0	
+batch3-b807f85ab3/b3/run/mig03-revertred.log	0	2	engine swap run on PGLite > remote MCP configured after the store fence went in refuses the switch (the late eligibility check) and the old engine keeps authority [7721.53ms]
+batch3-b807f85ab3/b3/run/mig04-gates.log			
+batch3-b807f85ab3/b3/run/mig04-green.log	45	0	
+batch3-b807f85ab3/b3/run/mig04-red.log	0	3	engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched [7473.26ms]
+batch3-b807f85ab3/b3/run/mig04-related.log	95	0	
+batch3-b807f85ab3/b3/run/mig04-revertred.log	0	3	engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched [7540.68ms]
+batch3-b807f85ab3/b3/fbk/30bed27aae.log	2	0	
+batch3-b807f85ab3/b3/fbk/55ae956f41.log	2	0	
+batch3-b807f85ab3/b3/fbk/7ff598b5cb.log	2	0	
+batch3-b807f85ab3/b3/fbk/b914bb777c.log	1	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/fbk/dbg.log	1	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/fbk/head.log	1	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig04b/failback-pg.log	38	0	
+batch3-b807f85ab3/b3/mig04b/green.log	52	0	
+batch3-b807f85ab3/b3/mig04b/red.log	3	1	engine swap run on PGLite > MIG-04: a switch with no approved config (failback undoing its route restore) still publishes over a file that names no brain on its own [2551.88ms]
+batch3-b807f85ab3/b3/mig04b/revert-red.log	3	1	engine swap run on PGLite > MIG-04: a switch with no approved config (failback undoing its route restore) still publishes over a file that names no brain on its own [2536.20ms]
+batch3-b807f85ab3/b3/mig04b/tc.log			
+batch3-b807f85ab3/b3/d1addons/coverage-write.log			
+batch3-b807f85ab3/b3/d1addons/coverage.log	10	1	engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [628.23ms]
+batch3-b807f85ab3/b3/d1addons/coverage2.log	11	0	
+batch3-b807f85ab3/b3/d1addons/green-pglite.log	29	0	
+batch3-b807f85ab3/b3/d1addons/green-postgres.log	29	0	
+batch3-b807f85ab3/b3/d1addons/green-rust-pg.log	29	0	
+batch3-b807f85ab3/b3/d1addons/green-rust.log	29	0	
+batch3-b807f85ab3/b3/d1addons/revert-pglite.log	0	3	engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [156.76ms]
+batch3-b807f85ab3/b3/d1addons/revert-postgres.log	0	3	engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [165.67ms]
+batch3-b807f85ab3/b3/d1addons/revert-rust-oldaddon.log	0	3	engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [191.15ms]
+batch3-b807f85ab3/b3/d1addons/rust-first.log	3	0	
+batch3-b807f85ab3/b3/d1addons/typecheck.log			
+batch3-b807f85ab3/b3/coll/green-report.txt	10	0	
+batch3-b807f85ab3/b3/coll/green1.txt	33	0	
+batch3-b807f85ab3/b3/coll/green2.txt	47	0	
+batch3-b807f85ab3/b3/coll/red-report.txt	9	1	the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.15ms]
+batch3-b807f85ab3/b3/coll/red-textorder.txt	0	1	engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [
+batch3-b807f85ab3/b3/coll/red2-report.txt	10	1	the collation_order_differs report > the member keys that still read a source are a listed site: master sorts key names by the database collation [0.12ms]
+batch3-b807f85ab3/b3/coll/red2.txt	11	2	part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT name, member_id, federated_read FROM acc [0.17ms]
+batch3-b807f85ab3/b3/coll/related-pg.txt	349	2	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [13282.27ms]
+batch3-b807f85ab3/b3/coll/related-pglite.txt	268	0	
+batch3-b807f85ab3/b3/coll/related.log	349	2	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [13282.27ms]
+batch3-b807f85ab3/b3/coll/revert-red.txt	32	11	the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.16ms]
+batch3-b807f85ab3/b3/coll/revert-red2.txt	44	3	the collation_order_differs report > the member keys that still read a source are a listed site: master sorts key names by the database collation [0.12ms]
+batch3-b807f85ab3/b3/coll/ses-base.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3446.86ms]
+batch3-b807f85ab3/b3/coll/ses-head.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [8169.80ms]
+batch3-b807f85ab3/b3/coll/ses-master.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3356.07ms]
+batch3-b807f85ab3/b3/coll/ses-p8.txt	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3429.27ms]
+batch3-b807f85ab3/b3/coll/gates/function-size.log			
+batch3-b807f85ab3/b3/coll/gates/master-preserved.log			
+batch3-b807f85ab3/b3/coll/gates/module-size.log			
+batch3-b807f85ab3/b3/coll/gates/postgres-lanes.log			
+batch3-b807f85ab3/b3/coll/gates/raw-sql-ratchet.log			
+batch3-b807f85ab3/b3/coll/gates/regen-all.log			
+batch3-b807f85ab3/b3/coll/gates/rust-ci-evidence.log	12	0	
+batch3-b807f85ab3/b3/coll/gates/store-boundary-tests.log	281	0	
+batch3-b807f85ab3/b3/coll/gates/store-boundary.log			
+batch3-b807f85ab3/b3/coll/gates/typecheck.log			
+batch3-b807f85ab3/b3/coll/gates/verify.log			
+batch3-b807f85ab3/b3/coll/final/related-pg.txt	350	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+batch3-b807f85ab3/b3/coll/final/related-pglite.txt	271	0	
+batch3-b807f85ab3/b3/coll/final/related.log	350	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [3434.70ms]
+batch3-b807f85ab3/b3/coll/final/gates/function-size.log			
+batch3-b807f85ab3/b3/coll/final/gates/master-preserved.log			
+batch3-b807f85ab3/b3/coll/final/gates/module-size.log			
+batch3-b807f85ab3/b3/coll/final/gates/postgres-lanes.log			
+batch3-b807f85ab3/b3/coll/final/gates/raw-sql-ratchet.log			
+batch3-b807f85ab3/b3/coll/final/gates/regen-all.log			
+batch3-b807f85ab3/b3/coll/final/gates/rust-ci-evidence.log	12	0	
+batch3-b807f85ab3/b3/coll/final/gates/store-boundary-tests.log	281	0	
+batch3-b807f85ab3/b3/coll/final/gates/store-boundary.log			
+batch3-b807f85ab3/b3/coll/final/gates/typecheck.log			
+batch3-b807f85ab3/b3/coll/final/gates/verify.log			
+batch3-b807f85ab3/b3/mig06b/catalog.log			
+batch3-b807f85ab3/b3/mig06b/check-function-size.log			
+batch3-b807f85ab3/b3/mig06b/check-module-size.log			
+batch3-b807f85ab3/b3/mig06b/check:engine-raw-sql-ratchet.log			
+batch3-b807f85ab3/b3/mig06b/check:engine-sql-brands.log			
+batch3-b807f85ab3/b3/mig06b/check:engine-sql-dynamic.log			
+batch3-b807f85ab3/b3/mig06b/check:engine-sql-ratchet.log			
+batch3-b807f85ab3/b3/mig06b/failback-b3d.log	2	0	
+batch3-b807f85ab3/b3/mig06b/failback-b3e-t.log	1	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig06b/failback-prefix.log	37	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig06b/failback-rerun.log	37	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig06b/failback-s0.log	37	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig06b/failback-s3.log			
+batch3-b807f85ab3/b3/mig06b/files.txt			
+batch3-b807f85ab3/b3/mig06b/gates.log			
+batch3-b807f85ab3/b3/mig06b/green.log	16	0	
+batch3-b807f85ab3/b3/mig06b/red.log	9	7	a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [16.16m
+batch3-b807f85ab3/b3/mig06b/related-nopg.log	521	0	
+batch3-b807f85ab3/b3/mig06b/related-pg.log	654	1	failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies be
+batch3-b807f85ab3/b3/mig06b/revert-red.log	9	7	a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [17.08m
+batch3-b807f85ab3/b3/mig06b/typecheck.log			
+batch3-b807f85ab3/b3/mig01c/fn.log			
+batch3-b807f85ab3/b3/mig01c/green-mig01.log	7	0	
+batch3-b807f85ab3/b3/mig01c/mod.log			
+batch3-b807f85ab3/b3/mig01c/red.log	6	1	engine swap run on PGLite > MIG-01: the verified store put back after a replacement refusal finishes on --resume, though it already carries this run's fence [7548.99ms]
+batch3-b807f85ab3/b3/mig01c/revert-red.log	6	1	engine swap run on PGLite > MIG-01: the verified store put back after a replacement refusal finishes on --resume, though it already carries this run's fence [7512.07ms]
+batch3-b807f85ab3/b3/mig01c/tc.log			
+batch3-b807f85ab3/final-0f8bc62df9/arm3.txt			
+batch3-b807f85ab3/final-0f8bc62df9/census-fails.txt			#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.24ms]
+batch3-b807f85ab3/final-0f8bc62df9/ci-census.log	2812	5	R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list [80.37ms]
+batch3-b807f85ab3/final-0f8bc62df9/list.txt			
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-swap-failback.test.ts.log	38	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-swap-pg-partition.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pg-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-swap-failback.test.ts.log	19	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-swap-pg-partition.test.ts.log	0	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/pglite-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-swap-failback.test.ts.log	19	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-swap-pg-partition.test.ts.log	0	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/arm3/rust-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_backup-cli.serial.test.ts.log	27	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_backup-pending-continuation.serial.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_bootstrap-verify-probe-facts.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_calibration-owner-holder.test.ts.log	14	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11729.43ms]
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_concept-rebuild-holds-unmanaged-9653.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_concept-rebuild-races-9653.test.ts.log	20	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_doctor-backup-coverage.serial.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_doctor-early-stop-golden.serial.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_doctor-sync-policy.test.ts.log	12	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_doctor.test.ts.log	105	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-gateway.test.ts.log	23	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_calibration-profiles-direct.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_chunks.test.ts.log	18	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_probe-page-facts-direct.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-surface-coverage.test.ts.log	22	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-collation-report.test.ts.log	9	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-failback-sequence.test.ts.log	14	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-kill.serial.test.ts.log	8	2	an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [9687.85ms]
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-pg-fence.test.ts.log	9	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-pg-source.test.ts.log	9	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-policy-freeze.test.ts.log	5	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-record-write.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-refusals-s5b.test.ts.log	19	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_engine-swap-shadow-status.test.ts.log	8	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_error-catalogue.test.ts.log	11	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_error-registry-brain-missing.test.ts.log	5	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_export-surface-golden.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_extraction-lag-jit-off.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_google-status-linked-sources-refusal.serial.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-custody-probes.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-digest.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-errors.test.ts.log	27	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-legacy-fixture.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-rollback.test.ts.log	22	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-state.test.ts.log	53	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_graduation-verify-sync-freshness.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_import-capability-refusal.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_large-pages_segment-vector-reuse.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_migrate-graduation-usage.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_migration-host-work-owed.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_page-row-deleters-guard-6712.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_part5-rule409-surface-absence.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_pathological_d9-dream-summary-overwrite.test.ts.log	10	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_persistence-journal-statements.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_recall-facts-calibration-6590.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_remediation-command-resolution.test.ts.log	4	1	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.25ms]
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-engine-private-reads.test.ts.log	104	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-frames.test.ts.log	21	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-remote-mark-tools.test.ts.log	10	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_rust-owner-ipc-remote.test.ts.log	14	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_scripts_serial-files.test.ts.log	11	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_setup-verify-hardening.test.ts.log	28	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_skillpack-brain-resident-locate-dotdot-folder.test.ts.log	7	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_sources-push-cli.serial.test.ts.log	17	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_sync-rename-reconcile.serial.test.ts.log	63	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep1/test_think-with-calibration.test.ts.log	11	0	
+batch3-b807f85ab3/final-0f8bc62df9/gates/function-size.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/master-preserved.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/module-size.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/postgres-lanes.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/raw-sql-ratchet.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/regen-all.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/rust-ci-evidence.log	12	0	
+batch3-b807f85ab3/final-0f8bc62df9/gates/store-boundary-tests.log	281	0	
+batch3-b807f85ab3/final-0f8bc62df9/gates/store-boundary.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/typecheck.log			
+batch3-b807f85ab3/final-0f8bc62df9/gates/verify.log			
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_advisor-backup-coverage.serial.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_backup-coverage.serial.test.ts.log	56	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_backup-verification.serial.test.ts.log	20	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_calibration-cli.test.ts.log	23	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_calibration-profile.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_concept-rebuild-holds-managed-9653.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_concept-rebuild-purge-9653.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_config-set.test.ts.log	55	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_doctor-calibration-checks.test.ts.log	15	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_doctor-sync-freshness-working-tree.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_doctor-type-proliferation-plan.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_e2e_sync-status-pglite.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-landing-members.test.ts.log	69	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-parity_calibration-profiles.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-parity_coverage.test.ts.log	11	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-parity_hard-delete-holds.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-parity_pages.test.ts.log	28	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-parity_raw-sql.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-sql-sql-text.test.ts.log	15	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-cli.test.ts.log	64	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-failback-cli.test.ts.log	5	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-failback.test.ts.log	38	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-managed-storage.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-pg-partition.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-policy-dec3.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-readiness.test.ts.log	111	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-refresh-drain.test.ts.log	28	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-run-postgres.serial.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-seed-block.test.ts.log	8	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_error-registry-6317-contract.test.ts.log	18	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_error-registry-retired.test.ts.log	8	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_extract-rollup-schema-diagnostics.test.ts.log	7	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_get-status-snapshot-op.test.ts.log	7	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-copy.test.ts.log	22	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-custody.test.ts.log	9	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-drain.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-inventory.test.ts.log	10	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-older-release-fetch.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-serve-guard.serial.test.ts.log	9	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-target.test.ts.log	12	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_graduation-verify.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_import-extract-links.test.ts.log	14	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_migrate-graduation-cli.serial.test.ts.log	23	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_migrate-graduation-windows.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_ops-error-fixes-g3.test.ts.log	10	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_part5-rule409-reachable-guards.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_part7-exact21-caller-output-capture.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_persistence-contextual-embedding.test.ts.log	20	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_refresh-barrier-state-audit.test.ts.log	0	1	every open-state list of write requests either names deferred or is a recorded decision [66.11ms]
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_remote-read-floor.test.ts.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [193.83ms]
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-codec.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-facts-remote.test.ts.log	3	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-limits.test.ts.log	14	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-peer.test.ts.log	10	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc-remote-scope.test.ts.log	6	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_rust-owner-ipc.test.ts.log	50	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_scripts_sql-move-check.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_shared-skills-catalog.test.ts.log	24	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_skillpack-brain-resident-locate.test.ts.log	16	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_sync-all-parallel.test.ts.log	18	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_test-sprawl-ratchet-registry.test.ts.log	4	0	
+batch3-b807f85ab3/final-0f8bc62df9/sweep0/test_trust-owner-ipc.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3.txt			
+batch3-b807f85ab3/final-b807f85ab3/census-fails.txt			#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.26ms]
+batch3-b807f85ab3/final-b807f85ab3/ci-census.log	2814	5	R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list [91.10ms]
+batch3-b807f85ab3/final-b807f85ab3/list.txt			
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-parity_access-setup-members.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-parity_text-order-pin.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-swap-collation-report.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-swap-failback.test.ts.log	38	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-swap-pg-partition.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_part9-master-order-pin.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pg-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-parity_access-setup-members.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-parity_text-order-pin.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-swap-collation-report.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-swap-failback.test.ts.log	19	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-swap-pg-partition.test.ts.log	0	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_part9-master-order-pin.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/pglite-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-parity_access-setup-members.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-parity_text-order-pin.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-swap-collation-report.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-swap-failback.test.ts.log	19	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-swap-pg-partition.test.ts.log	0	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_part9-master-order-pin.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/arm3/rust-test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_backup-cli.serial.test.ts.log	27	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_backup-pending-continuation.serial.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_bootstrap-verify-probe-facts.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_calibration-owner-holder.test.ts.log	14	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11454.20ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_concept-rebuild-holds-unmanaged-9653.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_concept-rebuild-races-9653.test.ts.log	20	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_doctor-backup-coverage.serial.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_doctor-early-stop-golden.serial.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_doctor-sync-policy.test.ts.log	12	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_doctor.test.ts.log	105	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-gateway.test.ts.log	23	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_access-setup-members.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_calibration-profiles-direct.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_chunks.test.ts.log	18	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_delta-facts-provenance.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_links.test.ts.log	29	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_probe-page-facts-direct.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-parity_take-nudges-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-surface-coverage.test.ts.log	22	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-collation-report.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-failback-sequence.test.ts.log	14	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-kill.serial.test.ts.log	8	2	an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [9740.08ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-pg-fence.test.ts.log	9	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-pg-source.test.ts.log	9	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-policy-freeze.test.ts.log	5	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-record-write.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-refusals-s5b.test.ts.log	19	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-run.serial.test.ts.log	53	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_engine-swap-shadow-status.test.ts.log	8	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_error-catalogue.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_error-registry-brain-missing.test.ts.log	5	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_export-surface-golden.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_extraction-lag-jit-off.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_google-status-linked-sources-refusal.serial.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-custody-probes.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-digest.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-errors.test.ts.log	27	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-legacy-fixture.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-rollback.test.ts.log	22	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-state.test.ts.log	53	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_graduation-verify-sync-freshness.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_import-capability-refusal.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_large-pages_segment-vector-reuse.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_migrate-graduation-usage.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_migration-host-work-owed.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_page-row-deleters-guard-6712.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_part5-rule409-surface-absence.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_part9-master-order-pin.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_pathological_d9-dream-summary-overwrite.test.ts.log	10	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_persistence-journal-statements.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_recall-facts-calibration-6590.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_remediation-command-resolution.test.ts.log	4	1	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.28ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-engine-private-reads.test.ts.log	104	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-frames.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-nudge-advice.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-remote-mark-tools.test.ts.log	10	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_rust-owner-ipc-remote.test.ts.log	14	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_scripts_serial-files.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_setup-verify-hardening.test.ts.log	28	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_skillpack-brain-resident-locate-dotdot-folder.test.ts.log	7	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_sources-push-cli.serial.test.ts.log	17	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_sync-rename-reconcile.serial.test.ts.log	63	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep1/test_think-with-calibration.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/gates/function-size.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/master-preserved.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/module-size.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/postgres-lanes.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/raw-sql-ratchet.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/regen-all.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/rust-ci-evidence.log	12	0	
+batch3-b807f85ab3/final-b807f85ab3/gates/store-boundary-tests.log	281	0	
+batch3-b807f85ab3/final-b807f85ab3/gates/store-boundary.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/typecheck.log			
+batch3-b807f85ab3/final-b807f85ab3/gates/verify.log			
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_advisor-backup-coverage.serial.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_backup-coverage.serial.test.ts.log	56	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_backup-verification.serial.test.ts.log	20	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_calibration-cli.test.ts.log	23	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_calibration-profile.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_concept-rebuild-holds-managed-9653.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_concept-rebuild-purge-9653.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_config-set.test.ts.log	55	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_doctor-calibration-checks.test.ts.log	15	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_doctor-sync-freshness-working-tree.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_doctor-type-proliferation-plan.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_e2e_sync-status-pglite.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-landing-members.test.ts.log	69	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_calibration-profiles.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_coverage.test.ts.log	11	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_hard-delete-holds.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_pages.test.ts.log	28	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_raw-sql.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-parity_text-order-pin.test.ts.log	21	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-sql-sql-text.test.ts.log	15	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-cli.test.ts.log	64	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-failback-cli.test.ts.log	5	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-failback.test.ts.log	38	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-managed-storage.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-pg-partition.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-policy-dec3.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-readiness.test.ts.log	111	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-refresh-drain.test.ts.log	28	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-run-postgres.serial.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-seed-block.test.ts.log	8	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_engine-swap-store-fence-owner.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_error-registry-6317-contract.test.ts.log	18	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_error-registry-retired.test.ts.log	8	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_extract-rollup-schema-diagnostics.test.ts.log	7	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_get-status-snapshot-op.test.ts.log	7	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-copy.test.ts.log	22	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-custody.test.ts.log	9	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-drain.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-inventory.test.ts.log	10	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-older-release-fetch.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-serve-guard.serial.test.ts.log	9	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-target.test.ts.log	12	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_graduation-verify.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_import-extract-links.test.ts.log	14	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_migrate-graduation-cli.serial.test.ts.log	23	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_migrate-graduation-windows.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_ops-error-fixes-g3.test.ts.log	10	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_part5-rule409-reachable-guards.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_part7-exact21-caller-output-capture.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_persistence-contextual-embedding.test.ts.log	20	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_refresh-barrier-state-audit.test.ts.log	0	1	every open-state list of write requests either names deferred or is a recorded decision [66.47ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_remote-read-floor.test.ts.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [196.35ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-codec.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-facts-remote.test.ts.log	3	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-limits.test.ts.log	14	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-nudge-backdated.test.ts.log	2	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-peer.test.ts.log	10	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc-remote-scope.test.ts.log	6	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_rust-owner-ipc.test.ts.log	50	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_scripts_sql-move-check.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_shared-exposure-serves.test.ts.log	5	1	install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [8531.00ms]
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_shared-skills-catalog.test.ts.log	24	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_skillpack-brain-resident-locate.test.ts.log	16	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_sync-all-parallel.test.ts.log	18	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_test-sprawl-ratchet-registry.test.ts.log	4	0	
+batch3-b807f85ab3/final-b807f85ab3/sweep0/test_trust-owner-ipc.test.ts.log	6	0	

@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-partition.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap run on a Postgres primary with a partitioned table > the fence covers the parent and every leaf: no session writes to a leaf behind it [57.71ms]
+(pass) a swap run on a Postgres primary with a partitioned table > the final digest compares the partitioned parent and refuses a destination that differs [25.36ms]
+(pass) a swap run on a Postgres primary with a partitioned table > a planned relation the primary lacks is still skipped [1.58ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > a partitioned table whose leaves are all in the current schema stays eligible [57.46ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the plan lists the blocker, naming the leaf and no row data [14.80ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > a run refuses before anything is fenced or recorded [32.58ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence transaction refuses the same layout before it drains or installs anything [4.19ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence install fails closed instead of skipping the leaf [2.07ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > with fl_other.fl_leaf_away attached to fl_parent > the fence status reports the leaf as unfenced [1.33ms]
+(pass) a swap of a Postgres brain whose partitioned table has a leaf in another schema > moving the leaf into the current schema lifts the blocker [34.21ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced [48.84ms]
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced [36.92ms]
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced [33.21ms]
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > an ordinary leaf in another schema under a sub-partitioned table of the current schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced [38.06ms]
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > a foreign leaf under a sub-partitioned table in another schema: the plan lists the blocker, a run refuses, the fence install fails closed and the status reports it unfenced [31.79ms]
+(pass) a swap of a Postgres brain whose partitioned table has a foreign table leaf > detaching the foreign leaf lifts the blocker and the fence installs [54.47ms]
+
+ 16 pass
+ 0 fail
+ 81 expect() calls
+Ran 16 tests across 1 file. [14.92s]

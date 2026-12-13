@@ -1,0 +1,67 @@
+master-preserved	0
+module-size	0
+function-size	0
+raw-sql-ratchet	0
+rust-ci-evidence	0
+store-boundary	0
+store-boundary-tests	0
+postgres-lanes	0
+regen-all	0
+typecheck	0
+verify	0
+pglite test/rust-owner-ipc-nudge-advice.test.ts rc=0  3 pass 0 fail 
+postgres test/rust-owner-ipc-nudge-advice.test.ts rc=0  3 pass 0 fail 
+rust test/rust-owner-ipc-nudge-advice.test.ts rc=0  3 pass 0 fail 
+pglite test/rust-owner-ipc-nudge-backdated.test.ts rc=0  2 pass 0 fail 
+postgres test/rust-owner-ipc-nudge-backdated.test.ts rc=0  2 pass 0 fail 
+rust test/rust-owner-ipc-nudge-backdated.test.ts rc=0  2 pass 0 fail 
+pglite test/engine-parity/take-nudges-backdated.test.ts rc=0  2 pass 0 fail 
+postgres test/engine-parity/take-nudges-backdated.test.ts rc=0  2 pass 0 fail 
+rust test/engine-parity/take-nudges-backdated.test.ts rc=0  2 pass 0 fail 
+pglite test/engine-parity/delta-facts-provenance.test.ts rc=0  4 pass 0 fail 
+postgres test/engine-parity/delta-facts-provenance.test.ts rc=0  4 pass 0 fail 
+rust test/engine-parity/delta-facts-provenance.test.ts rc=0  4 pass 0 fail 
+pglite test/engine-parity/links.test.ts rc=0  29 pass 0 fail 
+postgres test/engine-parity/links.test.ts rc=0  29 pass 0 fail 
+rust test/engine-parity/links.test.ts rc=0  29 pass 0 fail 
+pglite test/engine-swap-run.serial.test.ts rc=0  53 pass 0 fail 
+postgres test/engine-swap-run.serial.test.ts rc=0  53 pass 0 fail 
+rust test/engine-swap-run.serial.test.ts rc=0  53 pass 0 fail 
+pglite test/engine-swap-pg-partition.test.ts rc=0  0 pass 0 fail 
+postgres test/engine-swap-pg-partition.test.ts rc=0  16 pass 0 fail 
+rust test/engine-swap-pg-partition.test.ts rc=0  0 pass 0 fail 
+pglite test/engine-swap-store-fence-owner.test.ts rc=0  6 pass 0 fail 
+postgres test/engine-swap-store-fence-owner.test.ts rc=0  6 pass 0 fail 
+rust test/engine-swap-store-fence-owner.test.ts rc=0  6 pass 0 fail 
+pglite test/engine-swap-failback.test.ts rc=0  19 pass 0 fail 
+postgres test/engine-swap-failback.test.ts rc=0  38 pass 0 fail 
+rust test/engine-swap-failback.test.ts rc=0  19 pass 0 fail 
+pglite test/part9-master-order-pin.test.ts rc=0  11 pass 0 fail 
+postgres test/part9-master-order-pin.test.ts rc=0  11 pass 0 fail 
+rust test/part9-master-order-pin.test.ts rc=0  11 pass 0 fail 
+pglite test/engine-parity/text-order-pin.test.ts rc=0  21 pass 0 fail 
+postgres test/engine-parity/text-order-pin.test.ts rc=0  21 pass 0 fail 
+rust test/engine-parity/text-order-pin.test.ts rc=0  21 pass 0 fail 
+pglite test/engine-parity/access-setup-members.test.ts rc=0  4 pass 0 fail 
+postgres test/engine-parity/access-setup-members.test.ts rc=0  4 pass 0 fail 
+rust test/engine-parity/access-setup-members.test.ts rc=0  4 pass 0 fail 
+pglite test/engine-swap-collation-report.test.ts rc=0  11 pass 0 fail 
+postgres test/engine-swap-collation-report.test.ts rc=0  11 pass 0 fail 
+rust test/engine-swap-collation-report.test.ts rc=0  11 pass 0 fail 
+test/refresh-barrier-state-audit.test.ts	1	0	1
+test/remote-read-floor.test.ts	1	1	1
+test/shared-exposure-serves.test.ts	1	5	1
+test/cli-contract.test.ts	1	35	1
+test/engine-swap-kill.serial.test.ts	1	8	2
+test/remediation-command-resolution.test.ts	1	4	1
+sweep files: 133 red: 6
+census=123
+ 2814 pass
+ 51 skip
+ 47 todo
+ 5 fail
+ 28169 expect() calls
+Ran 2917 tests across 206 files. [460.28s]
+5
+trim=179 to_lowercase=228 is_whitespace=1 float_to_string=28
+59

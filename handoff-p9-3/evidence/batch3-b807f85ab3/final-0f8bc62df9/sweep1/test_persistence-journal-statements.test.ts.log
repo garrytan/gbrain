@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-journal-statements.test.ts:
+(pass) written-out write-journal statements > the head-blocker probe copies the journal's claimable test, earlier-head, sync-kind and backoff fragments [0.97ms]
+
+ 1 pass
+ 0 fail
+ 8 expect() calls
+Ran 1 test across 1 file. [289.00ms]

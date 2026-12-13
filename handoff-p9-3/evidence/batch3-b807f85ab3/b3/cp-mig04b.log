@@ -1,0 +1,6 @@
+[vorflux/part9 7d3f5dd575] test(engine-swap): failback's switch back to Rust publishes over a config file that names no brain on its own (MIG-04 regression)
+ Date: Sun Dec 13 01:08:47 2026 +0000
+ 1 file changed, 10 insertions(+)
+[vorflux/part9 8ef7d33e8b] fix(engine-swap): compare the config's route keys as written before the publish, so failback's switch back to Rust is not refused (MIG-04 regression)
+ Date: Sun Dec 13 01:22:26 2026 +0000
+ 1 file changed, 9 insertions(+), 5 deletions(-)

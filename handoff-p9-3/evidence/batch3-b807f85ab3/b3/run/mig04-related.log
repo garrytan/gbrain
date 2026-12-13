@@ -1,0 +1,135 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-store-fence-owner.test.ts:
+(pass) the engine swap store fence through the owner > with an owner running, the fence call reaches it; the owner refuses its own writes until the run accepts [74.86ms]
+(pass) the engine swap store fence through the owner > with no owner, the fence call opens the store itself and never creates a missing one [83.57ms]
+(pass) the engine swap store fence through the owner > a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced [10.11ms]
+(pass) the engine swap store fence through the owner > an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check [1.36ms]
+(pass) the engine swap store fence through the owner > a remote caller is refused in process and over the owner socket, and no fence is put in place [32.56ms]
+
+test/engine-swap-cli.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap --plan > a running swap refuses an ambient DATABASE_URL before opening any engine [2.70ms]
+(pass) engine swap --plan > a service definition that cannot be read is marked unread, not listed as setting nothing [44.90ms]
+(pass) engine swap --plan > prints one JSON plan with names only, never values [25.81ms]
+(pass) engine swap --plan > the human plan states the way back, its known limits, what failback does not carry and the fingerprint rule [36.22ms]
+(pass) engine swap --plan > the human plan matches the master canonical form: no readiness policy line [16.75ms]
+(pass) engine swap --plan > the human plan prints the minimum in force under criterion 1: the 2-day override until the end of Dec 13 PST, then 14 days [31.31ms]
+(pass) engine swap --plan > the plan hash ignores volatile readings and moves with the routes [44.59ms]
+(pass) engine swap --plan > the plan hash moves when the minimum in force changes, even when every criterion state stays the same [27.85ms]
+(pass) engine swap --plan > ["--to","rust","--yes"] is refused as usage, before the brain is opened [0.51ms]
+(pass) engine swap --plan > ["--to","rust","--plan","--resume"] is refused as usage, before the brain is opened [0.08ms]
+(pass) engine swap --plan > ["--to","pglite","--resume","--expect","abcd1234abcd1234"] is refused as usage, before the brain is opened [0.08ms]
+(pass) engine swap --plan > ["--to","postgres","--resume","--expect","abcd1234abcd1234"] is refused as usage, before the brain is opened [0.08ms]
+(pass) engine swap --plan > ["--to","rust","--bogus"] is refused as usage, before the brain is opened [0.05ms]
+(pass) engine swap --plan > ["--to","mysql","--plan"] is refused as usage, before the brain is opened [0.05ms]
+(pass) engine swap --plan > ["--plan"] is refused as usage, before the brain is opened [0.06ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a mounted brain is refused before anything is opened [0.35ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > --brain reaches the brain resolver [0.18ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > the global --brain flag (stripped before dispatch) reaches the resolver [0.16ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > an existing empty directory is not a brain: refused, and nothing is created in it [0.67ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a configured PGLite path that does not exist is refused and never created [0.49ms]
+(pass) engine swap --plan opens only the host brain, and only if it exists > a resume from the Rust route whose recorded PGLite primary is gone is refused, creates nothing, and leaves no custody behind [1.00ms]
+  Setting up brain schema (v350)...
+(pass) a resume from the Rust route reads its run record again once the old primary is locked > a run another process finished in between is reported finished, and its record is not rewritten [228.02ms]
+(pass) a resume from the Rust route reads its run record again once the old primary is locked > a record another run replaced in between is refused brain_in_use and left as the other run wrote it [209.64ms]
+(pass) engine_swap_refused recovery table > the registry entry lists exactly the recovery table reasons [0.16ms]
+(pass) engine_swap_refused recovery table > refresh_unsettled has a complete row and a guide anchor [0.07ms]
+(pass) engine_swap_refused recovery table > managed_storage has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > no_shadow has a complete row and a guide anchor [0.04ms]
+(pass) engine_swap_refused recovery table > not_ready has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > multiple_writer_hosts has a complete row and a guide anchor [0.04ms]
+(pass) engine_swap_refused recovery table > writer_coverage_unknown has a complete row and a guide anchor [0.03ms]
+(pass) engine_swap_refused recovery table > team_brain has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > follower_behind has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > digest_mismatch has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > route_override has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > host_access_unbound has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > host_access_changed has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > fingerprint_semantics_differ has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > folder_rules_unserved has a complete row and a guide anchor [0.03ms]
+(pass) engine_swap_refused recovery table > remote_access_unserved has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > brain_in_use has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > verification_incomplete has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > checkpoint_unavailable has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > failback_unavailable has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > failback_mismatch has a complete row and a guide anchor [0.02ms]
+(pass) engine_swap_refused recovery table > evidence_epoch_changed has a complete row and a guide anchor [0.02ms]
+(pass) the swap report names each write type criterion 5 does not compare > some families sampled and some not give exactly these lines, in the JSON row and in the text report [30.44ms]
+(pass) the swap report names each write type criterion 5 does not compare > forget's raw fact withdrawal insert lands in fact_withdrawals, and the fact withdrawals line reads that family [18.42ms]
+(pass) the swap report names each write type criterion 5 does not compare > with nothing sampled every named type reads not sampled and the other line reads none [14.34ms]
+(pass) the swap report names each write type criterion 5 does not compare > the JSON row only gains lines: the old keys and the old sentence are unchanged, and only criterion 1 also has lines [20.38ms]
+(pass) the swap report names each write type criterion 5 does not compare > the sentence, the guide and the named loss are pinned [0.17ms]
+(pass) the swap report names each write type criterion 5 does not compare > the table loss names exactly the tables the side and bookkeeping lines read, plus the named types raw writes reach [0.21ms]
+(pass) the swap report names each write type criterion 5 does not compare > classifying raw_sql and unmapped samples moves no comparable count: state, the bar part of the detail and the bar are unchanged [38.45ms]
+(pass) the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.75ms]
+(pass) the swap report names each write type criterion 5 does not compare > the short coverage sentence says the pilot writes, in the report, the status line, the guide and engines-internals.md [1.27ms]
+(pass) the swap report names each write type criterion 5 does not compare > every write family a non-pilot write is counted under is named, a pages or links key, or on the other line [0.38ms]
+(pass) the swap report names each write type criterion 5 does not compare > the attribution fill counts each phase on the line the raw backfill counted it on [37.83ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, a fact_withdrawals sample prints on its own line (saved in 1 batches) [750.24ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, a fact_withdrawals sample prints on its own line (saved in 2 batches) [743.77ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, every key a report line names keeps its own count (saved in 1 batches) [900.71ms]
+(pass) the swap report names each write type criterion 5 does not compare > after 129 unnamed families, every key a report line names keeps its own count (saved in 2 batches) [833.31ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a brain that is never settled for 60 s refuses criterion 5 with exactly "brain busy: no 60 s lull with all samples settled; retry when idle", after waiting 60 s and no longer [14.74ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a brain with a lull passes on its first settled read: it stops waiting at once and reads criterion 5 from that read [15.76ms]
+(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a settled status, or no shadow at all, is read once and never waits [26.98ms]
+
+test/engine-swap-refusals-s5b.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run refusals (before any write) > no approval gives confirmation_required (exit 3) with the plan hash [64.82ms]
+(pass) engine swap run refusals (before any write) > a changed plan gives preview_changed [21.18ms]
+(pass) engine swap run refusals (before any write) > NOT READY refuses with the readiness reason and points to the report, never an override [57.81ms]
+(pass) engine swap run refusals (before any write) > folder rules refuse with folder_rules_unserved [29.62ms]
+(pass) engine swap run refusals (before any write) > folder rules stop blocking once the Rust engine serves access_control (the access-serves-rust member table) [26.95ms]
+(pass) engine swap run refusals (before any write) > an access token, an OAuth client or remote MCP refuses with remote_access_unserved [32.25ms]
+(pass) engine swap run refusals (before any write) > an engine-selecting variable refuses with route_override and names it, never its value [14.38ms]
+(pass) engine swap run refusals (before any write) > another process holding the brain refuses with brain_in_use before the brain is opened [0.58ms]
+(pass) engine swap run refusals (before any write) > a missing addon refuses with its own code [26.89ms]
+(pass) engine swap run refusals (before any write) > --resume with no recorded run is a usage error, and --status says nothing is recorded [13.77ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > 14 days by default: a 6-day epoch fails criterion 1 [14.90ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > a shorter approved duration or not_required changes the verdict and the plan hash [45.61ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > the shipped dated override names its ruling and expiry, and applies to every opt-in brain [17.27ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > bound to this brain, the dated override sets the duration, and the plan hash changes [30.20ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > an expired value falls back to 14 days [14.38ms]
+(pass) the readiness policy (criterion 1 minimum shadow duration) > no policy waives caught-up following: a lagging follower fails criterion 1 even when duration is not required [16.01ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a pglite brain: the message names the approved brain and the keys to restore, and the fix is the resume [0.84ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > a postgres brain: the message names host and database and never the user or password [0.52ms]
+(pass) the refusal when the configured brain changed during verification (brain_in_use) > the same brain, or no config file at all: same brain passes, a missing file refuses [0.35ms]
+
+test/engine-swap-pg-source.test.ts:
+(pass) the swap source gate > a Postgres brain is a swap source; a Rust brain is not [0.17ms]
+(pass) the swap source gate > a config with only a database_url (no engine) is recorded as Postgres, so a resume and a restore reopen Postgres [1.99ms]
+(skip) a Postgres swap source > (unnamed)
+(skip) a Postgres swap source > the checkpoint is a pg_dump under the gbrain home, 0600, hashed, listing every table
+(skip) a Postgres swap source > the checkpoint TOC includes populated ordinary leaves but not a partition parent
+(skip) a Postgres swap source > a checkpoint path outside the gbrain home is refused
+(skip) a Postgres swap source > a dump that lost a table, or changed after it was written, does not verify
+(skip) a Postgres swap source > pg_dump missing, older than the server, or a short disk: checkpoint_unavailable names what is needed, nothing written
+(skip) a Postgres swap source > another gbrain session on the database counts as in use; this process does not
+(skip) a Postgres swap source > the switch moves database_url out of the config and back, and never into the run record
+(skip) a Postgres swap source > (unnamed)
+
+test/engine-swap-record-write.test.ts:
+(pass) writeSwapRecord with short writes > a write that takes a few bytes at a time still lands the whole multibyte record [6.62ms]
+(pass) writeSwapRecord with short writes > a write that stops in the middle of a multibyte character is continued from the next byte [8.77ms]
+(pass) writeSwapRecord with short writes > a write that makes no progress is refused and the previous record stays [6.73ms]
+(pass) writeSwapRecord with short writes > a write that stalls after partial progress is refused and the previous record stays [9.44ms]
+(pass) writeSwapRecord with short writes > a write that fails after partial progress is refused and the previous record stays [6.04ms]
+(pass) writeSwapRecord with short writes > a write that reports more bytes than it was given is refused [0.21ms]
+
+9 tests skipped:
+(skip) a Postgres swap source > (unnamed)
+(skip) a Postgres swap source > the checkpoint is a pg_dump under the gbrain home, 0600, hashed, listing every table
+(skip) a Postgres swap source > the checkpoint TOC includes populated ordinary leaves but not a partition parent
+(skip) a Postgres swap source > a checkpoint path outside the gbrain home is refused
+(skip) a Postgres swap source > a dump that lost a table, or changed after it was written, does not verify
+(skip) a Postgres swap source > pg_dump missing, older than the server, or a short disk: checkpoint_unavailable names what is needed, nothing written
+(skip) a Postgres swap source > another gbrain session on the database counts as in use; this process does not
+(skip) a Postgres swap source > the switch moves database_url out of the config and back, and never into the run record
+(skip) a Postgres swap source > (unnamed)
+
+ 95 pass
+ 9 skip
+ 0 fail
+ 553 expect() calls
+Ran 104 tests across 5 files. [10.73s]

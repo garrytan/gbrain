@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-sync-freshness-working-tree.test.ts:
+(pass) sync_freshness ignores uncommitted tracked edits that sync never imports > attached HEAD without opt-in: uncommitted edit is not sync work, so source is unchanged [18.14ms]
+(pass) sync_freshness ignores uncommitted tracked edits that sync never imports > detached HEAD: sync imports the working tree, so source stays stale [12.91ms]
+(pass) sync_freshness ignores uncommitted tracked edits that sync never imports > sync.include_working_tree=true: sync imports the working tree, so source stays stale [10.61ms]
+(pass) sync_freshness ignores uncommitted tracked edits that sync never imports > failed sync.include_working_tree config read never falsely marks an attached dirty source unchanged [10.66ms]
+
+ 4 pass
+ 0 fail
+ 8 expect() calls
+Ran 4 tests across 1 file. [689.00ms]

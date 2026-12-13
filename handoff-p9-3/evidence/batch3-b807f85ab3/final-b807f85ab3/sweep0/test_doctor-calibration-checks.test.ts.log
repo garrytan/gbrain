@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-calibration-checks.test.ts:
+(pass) checkAbandonedThreads > zero count → ok with no-abandoned message [0.81ms]
+(pass) checkAbandonedThreads > non-zero count → ok with count + hint [0.17ms]
+(pass) checkAbandonedThreads > engine throw → warn with diagnostic (non-blocking) [1.40ms]
+(pass) checkCalibrationFreshness > no profile yet → ok cold-brain message [0.83ms]
+(pass) checkCalibrationFreshness > fresh profile (1 day old) → ok [5.49ms]
+(pass) checkCalibrationFreshness > stale profile (>7 days) → warn with regenerate hint [0.17ms]
+(pass) checkCalibrationFreshness > boundary: 7 days old → still ok (NOT warn) [0.13ms]
+(pass) checkCalibrationFreshness > engine throw → warn with diagnostic [0.22ms]
+(pass) checkGradeConfidenceDrift > fewer than 30 applied → ok placeholder [0.24ms]
+(pass) checkGradeConfidenceDrift > >= 30 applied → ok placeholder with math-pending note [0.16ms]
+(pass) checkGradeConfidenceDrift > engine throw → warn with diagnostic [0.19ms]
+(pass) checkVoiceGateHealth > no profile in window → ok [0.28ms]
+(pass) checkVoiceGateHealth > low fail rate → ok [0.12ms]
+(pass) checkVoiceGateHealth > 30%+ fail rate → warn telling the agent to report it (no pointer into gbrain source) [0.10ms]
+(pass) checkVoiceGateHealth > engine throw → warn with diagnostic [0.15ms]
+
+ 15 pass
+ 0 fail
+ 36 expect() calls
+Ran 15 tests across 1 file. [671.00ms]

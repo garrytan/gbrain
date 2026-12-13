@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-inventory.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) graduation inventory > rows are unique, classified once, and match the reviewed class counts [5.46ms]
+(pass) graduation inventory > every relation of a fresh schema has a row on each engine [7.55ms]
+(pass) graduation inventory > an unclassified or missing relation refuses with graduation_unclassified_table [18.47ms]
+(pass) graduation inventory > a schema newer than this binary names the upgrade instead of a maintainer bug [6.48ms]
+(pass) graduation inventory > transforms and row filters name real, non-key columns of copied tables [39.52ms]
+(pass) graduation inventory > every copied table has a primary key [76.20ms]
+(pass) graduation inventory > the FK graph is acyclic apart from known self-references, and copied tables reference only copied tables [13.77ms]
+(pass) graduation inventory > copy order holds every carry and rebind table, parents first [20.69ms]
+(pass) graduation inventory > fkClosure returns the relation and every transitive child in topological order [30.40ms]
+(pass) graduation inventory > topologicalOrder throws on a cycle and ignores self-references [0.27ms]
+
+ 10 pass
+ 0 fail
+ 1049 expect() calls
+Ran 10 tests across 1 file. [6.58s]

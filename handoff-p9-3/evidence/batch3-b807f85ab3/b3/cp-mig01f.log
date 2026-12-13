@@ -1,0 +1,3 @@
+[vorflux/part9 e5ee8191b2] fix(engine-swap): refuse to switch, fence or accept a Rust store that was replaced after the final verification (MIG-01)
+ Date: Sun Dec 13 00:21:10 2026 +0000
+ 4 files changed, 69 insertions(+), 8 deletions(-)

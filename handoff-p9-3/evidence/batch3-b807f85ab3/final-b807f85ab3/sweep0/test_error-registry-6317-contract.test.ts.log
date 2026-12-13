@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/error-registry-6317-contract.test.ts:
+(pass) #6317 codes are registered with a full envelope > drain_stalled: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [2.11ms]
+(pass) #6317 codes are registered with a full envelope > two_consumers_on_host: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.65ms]
+(pass) #6317 codes are registered with a full envelope > consumers_without_heartbeat: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.64ms]
+(pass) #6317 codes are registered with a full envelope > host_identity_mismatch: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.82ms]
+(pass) #6317 codes are registered with a full envelope > managed_sync_not_moving: class, exit 1, not retryable, why, actor, fix with read-only verify, resolving docs anchor [0.54ms]
+(pass) #6317 codes are registered with a full envelope > the generated catalogue (docs/reference/error-codes-catalog.md) has a section per code [1.64ms]
+(pass) #6317 codes are registered with a full envelope > every doctor-check code points its fix.verify at its own doctor check, so an agent closes the loop with one read [0.35ms]
+(pass) #6317 codes are registered with a full envelope > fix.next follows the v1 decision table: agent fixes run on the CLI and relay over stdio; the host_admin fix relays everywhere [0.09ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > owner_wedged_here is a registered reason beside the earlier causes, and the row says what changed [0.06ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > the rendered CLI envelope fills --source from the receipt and names the owner in why [0.70ms]
+(pass) drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix > the write-refusals row and the live-sync outcome table carry the new meaning, not the old one [0.44ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > two_consumers_on_host [0.10ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > consumers_without_heartbeat [0.04ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > host_identity_mismatch [0.04ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > managed_sync_not_moving [0.02ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > owner_wedged_here [0.02ms]
+(pass) the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step > the parked-catch-up section is a two-call journey and the transcript names each step [0.28ms]
+(pass) the contract scanner accepts writer status and movement as read-only verify steps > sources writer status|movement pass; sources writer claim is still flagged [8.80ms]
+
+ 18 pass
+ 0 fail
+ 162 expect() calls
+Ran 18 tests across 1 file. [251.00ms]

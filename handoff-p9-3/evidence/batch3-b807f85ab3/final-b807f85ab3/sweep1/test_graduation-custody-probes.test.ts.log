@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/graduation-custody-probes.test.ts:
+(pass) markerLiveness with an unavailable local probe > a recorded boot id with no local boot id is unknown [42.15ms]
+(pass) markerLiveness with an unavailable local probe > a recorded pid namespace with no local pid namespace is unknown [41.90ms]
+(pass) markerLiveness with an unavailable local probe > a marker that recorded neither probe still follows the pid [83.63ms]
+
+ 3 pass
+ 0 fail
+ 4 expect() calls
+Ran 3 tests across 1 file. [273.00ms]

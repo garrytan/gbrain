@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/error-registry-brain-missing.test.ts:
+(pass) brain_missing registry entry matches what doctor does > is registered, exits 1, is not retryable, and only the user can fix it [1.55ms]
+(pass) brain_missing registry entry matches what doctor does > the meaning says doctor refused before connecting, created nothing in the folder, and covers a mount and an empty folder [0.13ms]
+(pass) brain_missing registry entry matches what doctor does > the why names the real init command for the host brain and says init is not the way for a mount [0.06ms]
+(pass) brain_missing registry entry matches what doctor does > the shared entry is the PGLite text, byte for byte: the Rust store wording lives in the Rust refusal [0.03ms]
+(pass) brain_missing registry entry matches what doctor does > the generated guide and catalog rows carry the same meaning, why and exit [0.88ms]
+
+ 5 pass
+ 0 fail
+ 19 expect() calls
+Ran 5 tests across 1 file. [113.00ms]

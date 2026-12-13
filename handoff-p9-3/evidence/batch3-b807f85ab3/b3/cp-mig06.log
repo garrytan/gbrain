@@ -1,0 +1,7 @@
+[vorflux/part9 32418c3fce] test(engine-swap): a Postgres brain whose partitioned table has a leaf in another schema is refused before any fence (MIG-06)
+ Date: Sat Dec 12 23:05:52 2026 +0000
+ 1 file changed, 107 insertions(+)
+Auto-merging src/commands/engine-swap-world/eligibility.ts
+[vorflux/part9 238c51967e] fix(engine-swap): refuse the switch when a partitioned table has a leaf in another schema, since the write fence cannot cover it (MIG-06)
+ Date: Sat Dec 12 23:27:24 2026 +0000
+ 8 files changed, 48 insertions(+), 8 deletions(-)

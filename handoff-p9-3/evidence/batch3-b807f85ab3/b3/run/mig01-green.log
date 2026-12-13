@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [6649.13ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [7292.12ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched [7221.26ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store [7306.16ms]
+
+ 4 pass
+ 45 filtered out
+ 0 fail
+ 22 expect() calls
+Ran 4 tests across 1 file. [28.87s]

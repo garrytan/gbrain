@@ -1,0 +1,6 @@
+[vorflux/part9 662f16bed7] test(engine-swap): a Postgres brain whose partitioned table has a foreign table leaf, at any level or schema, is refused before any fence (MIG-06)
+ Date: Sun Dec 13 00:32:35 2026 +0000
+ 1 file changed, 99 insertions(+), 17 deletions(-)
+[vorflux/part9 2b98fe988c] fix(engine-swap): refuse the switch when a partitioned table has a foreign table leaf, at any level or schema, since the write fence cannot cover it (MIG-06)
+ Date: Sun Dec 13 00:33:19 2026 +0000
+ 5 files changed, 33 insertions(+), 21 deletions(-)

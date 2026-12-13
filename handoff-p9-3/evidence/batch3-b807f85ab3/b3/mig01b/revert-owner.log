@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-store-fence-owner.test.ts:
+(pass) the engine swap store fence through the owner > with an owner running, the fence call reaches it; the owner refuses its own writes until the run accepts [71.32ms]
+(pass) the engine swap store fence through the owner > with no owner, the fence call opens the store itself and never creates a missing one [74.56ms]
+(pass) the engine swap store fence through the owner > a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced [8.20ms]
+(pass) the engine swap store fence through the owner > an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check [2.79ms]
+113 |     const owner: RustEngine = openRustEngine({ addon, databasePath: dir });
+114 |     await owner.connect({ engine: 'pglite', database_path: dir } as never);
+115 |     const fence = defaultStoreFence(dir, { env: ADDON_ENV });
+116 |     const held = (await defaultStoreIdentity(dir, { env: ADDON_ENV })());
+117 |     try {
+118 |       expect(await codeOf(fence('install', 'run-b', 'another-brain'))).toBe('store_replaced');
+                                                                             ^
+error: expect(received).toBe(expected)
+
+Expected: "store_replaced"
+Received: undefined
+
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-store-fence-owner.test.ts:118:72)
+(fail) the engine swap store fence through the owner > a fence call that names a brain id writes nothing on a store holding another brain, through the owner and without one (MIG-01) [36.96ms]
+(pass) the engine swap store fence through the owner > a remote caller is refused in process and over the owner socket, and no fence is put in place [31.72ms]
+
+ 5 pass
+ 1 fail
+ 34 expect() calls
+Ran 6 tests across 1 file. [634.00ms]

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/error-registry-retired.test.ts:
+(pass) no registered fix, suggestion or reason names a retired config key [2.73ms]
+(pass) the retired config keys are no longer accepted [0.13ms]
+(pass) every flag a registered fix passes to gbrain is one that command still accepts [0.56ms]
+(pass) a retired code renders superseded: its fix is read-only, needs no consent, and its suggestion is a plain rerun [0.32ms]
+(pass) no source line outside the key table and the historical notices names a retired config key [1406.74ms]
+(pass) sync and config help name no retired key and no rollback key [10.38ms]
+(pass) no registered fix, fault reason or source line tells a sync to pass the deprecated --retry-failed [179.62ms]
+(pass) sync --help mentions --retry-failed only as its own deprecated entry [0.54ms]
+
+ 8 pass
+ 0 fail
+ 24 expect() calls
+Ran 8 tests across 1 file. [1.89s]

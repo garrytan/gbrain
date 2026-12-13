@@ -1,0 +1,14 @@
+Auto-merging docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+CONFLICT (content): Merge conflict in docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+Auto-merging internal/docs/designs/rust-engine/status.md
+CONFLICT (content): Merge conflict in internal/docs/designs/rust-engine/status.md
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging scripts/structural-suites.tsv
+Auto-merging src/core/rust-engine/member-access.ts
+Auto-merging src/core/rust-engine/owner-ipc/confirming-reads.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/postgres-unit-arms.txt
+Automatic merge failed; fix conflicts and then commit the result.

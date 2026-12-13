@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-coverage.serial.test.ts:
+(pass) computeBackupCoverage — source repos > repo without origin → no_remote asset, overall warn [20.59ms]
+(pass) computeBackupCoverage — source repos > repo one commit ahead of a local bare origin → unpushed, overall stays ok [37.61ms]
+(pass) computeBackupCoverage — source repos > localGitProbes:false → unknown assets and getBackupStatus never persists [9.99ms]
+(pass) computeBackupCoverage — source repos > archived + null-path sources are skipped; a MISSING local_path surfaces as an unknown asset [9.54ms]
+(pass) computeBackupCoverage — source repos > remote added but NOTHING pushed → no_remote (nothing pushed), overall warn [21.79ms]
+(pass) computeBackupCoverage — source repos > gbrain.yml storage.db_only tiering → info asset with the export fix [13.96ms]
+  Setting up brain schema (v350)...
+[export.pages] start
+[export.pages] 1/1 (100%)
+[export.pages] 1/1 (100%) done
+[export.pages] start
+[export.pages] 1/1 (100%)
+[export.pages] 1/1 (100%) done
+(pass) computeBackupCoverage — source repos > following each db_only fix dumps every source, even when two share a slug [1922.09ms]
+(pass) computeBackupCoverage — db_content and empty brain > pglite brain with pages but no sources/receipt → db_content no_remote, pages at risk [0.57ms]
+(pass) computeBackupCoverage — db_content and empty brain > postgres brain with pages but no sources/receipt → db_content info, overall ok [0.30ms]
+(pass) computeBackupCoverage — db_content and empty brain > empty brain (0 pages, no sources, no receipt) → ok and never warn [0.23ms]
+(pass) computeBackupCoverage — bootstrap workspace > receipt without repo_url → bootstrap_workspace no_remote names both bootstrap repo and attach, fix_argv null [0.57ms]
+(pass) computeBackupCoverage — bootstrap workspace > receipt with repo_url and no failing push statuses → bootstrap_workspace ok [2.17ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) getBackupStatus — cache choke point > probed compute persists; fresh cache short-circuits; forceRefresh recomputes [1.82ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) getBackupStatus — cache choke point > a failed compute never clobbers — the prior cached verdict is returned [0.74ms]
+(pass) computeBackupCoverage — pages count unestablished > reads the live-page count through the typed engine member [0.29ms]
+(pass) computeBackupCoverage — pages count unestablished > empty rowset for the pages query → degraded verdict, never persisted [0.37ms]
+(pass) computeBackupCoverage — pages count unestablished > non-numeric n → degraded verdict, never persisted [0.28ms]
+(pass) getBackupStatus — host-brain cache scoping > non-host GBRAIN_BRAIN_ID: computes fresh (never reads the cache) and never persists [0.49ms]
+(pass) getBackupStatus — host-brain cache scoping > non-host brain + absent cache: a probed compute leaves the cache file absent [0.22ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) getBackupStatus — host-brain cache scoping > GBRAIN_BRAIN_ID='host' behaves exactly like unset (reads + persists) [0.29ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) maybeRefreshBackupStatusInProcess > absent cache → computes with probes and persists a serve-stamped verdict [52.05ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) maybeRefreshBackupStatusInProcess > two synchronous calls single-flight into one compute [125.95ms]
+(pass) maybeRefreshBackupStatusInProcess > fresh ok cache → does nothing (engine never touched) [152.52ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) maybeRefreshBackupStatusInProcess > warn cache older than 24h → recomputes even though the cache is not interval-stale [26.24ms]
+(pass) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > origin-backed pushed repo with a modified tracked file → dirty, overall stays ok [42.20ms]
+(pass) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > two sources in the SAME git repo (root + subdir) dedupe to ONE probed asset with joined ids [18.09ms]
+(pass) computeBackupCoverage — dirty tree, shared git roots, non-repo paths > existing plain directory (not a git repo) → unknown/not_a_git_repo; memoized per path, one asset PER SOURCE [2.88ms]
+(pass) computeBackupCoverage: API connector sources > managed + unbound Google source (connector_database) → connector info asset, not an unrecoverable repo [0.96ms]
+(pass) computeBackupCoverage: API connector sources > managed + unbound GitHub source whose cache dir is gone → connector info asset, not an unrecoverable repo [0.33ms]
+(pass) computeBackupCoverage: API connector sources > unmanaged Google source with a plain cache dir → connector info asset, not an unrecoverable repo [2.40ms]
+(pass) computeBackupCoverage: API connector sources > unmanaged Google source whose cache dir is gone → connector info asset, not an unrecoverable repo [0.28ms]
+(pass) computeBackupCoverage: API connector sources > managed + BOUND connector keeps the canonical-root Git contract (plain dir → not_a_git_repo) [2.44ms]
+(pass) computeBackupCoverage: API connector sources > connector-only pglite brain with pages → db_content no_remote (no git-backed asset) [0.42ms]
+(pass) computeBackupCoverage: API connector sources > connector-only postgres brain with pages → db_content info (no git-backed asset) [0.32ms]
+(pass) computeBackupCoverage: API connector sources > a failing persistence read degrades the verdict instead of exempting the connector [0.35ms]
+(pass) computeBackupCoverage: API connector sources > unmanaged connector whose local_path IS a git repo is probed like any repo [15.82ms]
+(pass) computeBackupCoverage — bootstrap workspace failing push > receipt WITH repo_url + a failing per-root push-status → failing asset with sanitized detail [2.39ms]
+(pass) computeBackupCoverage — bootstrap workspace failing push > a failing push status for a DIFFERENT root leaves the workspace ok [2.62ms]
+(pass) computeBackupCoverage — harness_skills info row > bridge state with one entry → one harness_skills info asset [1.39ms]
+(pass) degraded verdict never clobbers a probed cache > forceRefresh against a broken engine keeps the prior warn cache [1.12ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a failed maturity read degrades the verdict instead of reading as a young brain [1.32ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a degraded maturity verdict never overwrites a probed cache [0.82ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a cached young-brain verdict whose recount fails is degraded and drops the stale young count [0.66ms]
+[backup] could not read the brain's page+fact count: facts table unreadable
+(pass) computeBackupCoverage — unreadable maturity > a failed full refresh falls back to the cache without its stale young count [0.70ms]
+(pass) computeBackupCoverage — receipt read > a missing receipt is legitimately empty: no bootstrap asset, verdict ok [0.32ms]
+(pass) computeBackupCoverage — receipt read > an unreadable receipt (invalid JSON) is an unknown bootstrap asset that keeps the verdict in warn [0.54ms]
+(pass) computeBackupCoverage — receipt read > an unreadable receipt (written by a newer gbrain) is an unknown bootstrap asset that keeps the verdict in warn [0.35ms]
+(pass) computeBackupCoverage — receipt read > an unreadable receipt does not hide pages that live only in the local DB [0.52ms]
+(pass) computeBackupCoverage — receipt read > an unresolvable gbrain home is an unknown bootstrap asset, not an empty receipt [0.35ms]
+(pass) computeBackupCoverage — receipt directory that cannot be searched > a receipt behind a directory that cannot be searched is unknown, not an absent receipt [0.56ms]
+(pass) computeBackupCoverage — storage config read > an unreadable gbrain.yml is an unknown db_only row, not "no db_only tiering" [16.61ms]
+(pass) computeBackupCoverage — storage config read > an unreadable gbrain.yml keeps an otherwise verified verdict in warn [96.93ms]
+(pass) computeBackupCoverage — storage config read > an unreadable gbrain.yml in the bootstrap workspace is a warning, not ok [63.11ms]
+(pass) computeBackupCoverage — storage config read > a symlinked gbrain.yml behind a denied directory keeps the db_only row and warns [63.57ms]
+(pass) computeBackupCoverage — storage config read > a dangling gbrain.yml symlink (ENOENT) still means no config [59.44ms]
+(pass) computeBackupCoverage — storage config read > a repo with no gbrain.yml has no db_only row at all [13.29ms]
+
+ 56 pass
+ 0 fail
+ 225 expect() calls
+Ran 56 tests across 1 file. [3.15s]

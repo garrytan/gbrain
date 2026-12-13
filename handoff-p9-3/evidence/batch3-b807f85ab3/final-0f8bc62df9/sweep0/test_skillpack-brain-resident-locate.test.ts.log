@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/skillpack-brain-resident-locate.test.ts:
+(pass) loadResidentPacksForServer > finds brain_resident packs, skips plain sources [6.33ms]
+(pass) loadResidentPacksForServer > computes schema_pack_match server-side against per-source config (#7) [1.78ms]
+(pass) loadResidentPacksForServer > local-only source (no git remote) → scaffold_spec null [1.69ms]
+(pass) loadResidentPacksForServer > source scoping: out-of-scope source is excluded [1.23ms]
+(pass) getResidentSkillDetail > returns the SKILL.md body for an in-pack slug [2.75ms]
+(pass) getResidentSkillDetail > throws not_found for an unknown slug [1.34ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "../x" with invalid_params, zero engine calls [1.42ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "a/../b" with invalid_params, zero engine calls [1.11ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects "" with invalid_params, zero engine calls [1.08ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > rejects an over-long slug (65 chars > the 64-char regex cap) pre-engine [1.09ms]
+(pass) getResidentSkillDetail — slug shape gate (pre-FS, pre-engine) > boundary: a 64-char slug passes the shape gate (fails later as not_found) [1.11ms]
+(pass) getResidentSkillDetail — source scoping (anti-enumeration) > federated-array scope pointing away from the source → not_found [1.07ms]
+(pass) getResidentSkillDetail — source scoping (anti-enumeration) > scalar ctx.sourceId pointing away from the source → not_found [1.09ms]
+(pass) getResidentSkillDetail — source scoping (anti-enumeration) > anti-vacuity: the same skill IS fetchable by in-scope callers [1.95ms]
+(pass) getResidentSkillDetail — symlink escape confinement > a skill directory symlinked outside the pack root → storage_error [1.41ms]
+(pass) deriveBrainId > prefers git remote; falls back to path hash [1.28ms]
+
+ 16 pass
+ 0 fail
+ 44 expect() calls
+Ran 16 tests across 1 file. [497.00ms]

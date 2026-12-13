@@ -1,0 +1,6 @@
+[vorflux/part9 ccbbe98ec8] test(engine-swap): the verified store put back after a replacement refusal finishes on --resume (MIG-01 review 2)
+ Date: Sun Dec 13 01:28:46 2026 +0000
+ 1 file changed, 18 insertions(+)
+[vorflux/part9 0f8bc62df9] fix(engine-swap): the verified store put back after a replacement refusal goes on from its verification instead of being verified again under its own fence (MIG-01 review 2)
+ Date: Sun Dec 13 01:31:07 2026 +0000
+ 1 file changed, 15 insertions(+)

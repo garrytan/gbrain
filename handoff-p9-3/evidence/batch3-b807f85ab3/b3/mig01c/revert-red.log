@@ -1,0 +1,62 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: the verification records the identity of the store it compared [6821.43ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a store replaced while the store fence goes in is refused under the fence, with nothing switched [10504.86ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched [10395.18ms]
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the final verification stopped: the final reconcile failed (repair).
+ suggestion: "Up to 3 times with --resume; then report the diagnostics.",
+       docs: "docs/guides/engine-swap.md#verification_incomplete",
+     detail: "The old engine keeps authority; the write fence stays and diagnostics are kept.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "verification_incomplete",
+        why: "The primary keeps authority and stays fenced; the diagnostics are kept in the run record.",
+        fix: {
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#verification_incomplete",
+  verify: [Object ...],
+  why: "The final verification could not prove the engines equal: a reconcile pass failed or repaired rows, the allocators or the fingerprint probe did not pass, or the checkpoint no longer matches its digest.",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-b3g/src/core/ops/contract.ts:206:13)
+      at runSwapStates (/var/tmp/p9/wt-b3g/src/commands/engine-swap-world/run.ts:435:15)
+(fail) engine swap run on PGLite > MIG-01: the verified store put back after a replacement refusal finishes on --resume, though it already carries this run's fence [7512.07ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a store replaced while the run stopped at verified is found before anything is fenced on it, and --resume verifies it again [10269.40ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store [7446.76ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-01: a switched run whose store is replaced after its identity check is not fenced or accepted: each fence call names the store it expects [7512.75ms]
+
+ 6 pass
+ 46 filtered out
+ 1 fail
+ 48 expect() calls
+Ran 7 tests across 1 file. [60.88s]

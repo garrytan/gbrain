@@ -1,0 +1,61 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-04: a config repointed at another brain during the journal write is not overwritten, and the run is not left switched [7201.42ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-04: remote MCP configured during the journal write refuses the switch and the config keeps the operator's change [6588.29ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > MIG-04: an unrelated setting the operator changes during the journal write is kept when the switch publishes [6611.94ms]
+  Setting up brain schema (v350)...
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The swap is refused: the configured brain changed while this run verified the brain it approved (the approved brain). Point engine and database_path in the config file back at that brain, then run gbrain engine swap --to rust --resume.
+ suggestion: "Once, after the user stops that process.",
+       docs: "docs/guides/engine-swap.md#brain_in_use",
+     detail: "The current engine keeps authority; nothing was written.",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "brain_in_use",
+        why: "The switch would have published this run's Rust store over another brain's route, so nothing was switched and the config is as it was. The approved brain stays fenced: put its configuration back and run --resume, or leave it fenced and read gbrain engine swap --status.",
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "user",
+  requires_exclusive: false,
+  docs: "docs/guides/engine-swap.md#brain_in_use",
+  verify: [Object ...],
+  why: "The configured brain is not the one this run approved and verified; the approved brain stays fenced until the config names it again.",
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_swap_refused"
+
+      at opError (/var/tmp/p9/wt-b3g/src/core/ops/contract.ts:206:13)
+      at publishOver (/var/tmp/p9/wt-b3g/src/commands/engine-swap-world/route.ts:139:7)
+      at switchAuthority (/var/tmp/p9/wt-b3g/src/commands/engine-swap-world/route.ts:126:14)
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:578:50)
+      at withEnv (/var/tmp/p9/wt-b3g/test/helpers/with-env.ts:73:18)
+      at <anonymous> (/var/tmp/p9/wt-b3g/test/engine-swap-run.serial.test.ts:578:28)
+(fail) engine swap run on PGLite > MIG-04: a switch with no approved config (failback undoing its route restore) still publishes over a file that names no brain on its own [2551.88ms]
+
+ 3 pass
+ 48 filtered out
+ 1 fail
+ 15 expect() calls
+Ran 4 tests across 1 file. [23.36s]

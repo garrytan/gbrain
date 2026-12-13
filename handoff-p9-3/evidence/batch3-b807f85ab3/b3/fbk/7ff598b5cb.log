@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) failback to a PGLite primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [1120.10ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) failback to a Postgres primary > a run stopped before the route was restored resumes and reverifies before it releases the fence > a run stopped before the route was restored resumes and reverifies before it releases the fence [991.34ms]
+
+ 2 pass
+ 36 filtered out
+ 0 fail
+ 10 expect() calls
+Ran 2 tests across 1 file. [12.46s]

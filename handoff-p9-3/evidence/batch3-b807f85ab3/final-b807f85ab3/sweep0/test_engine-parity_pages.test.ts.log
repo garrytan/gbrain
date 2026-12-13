@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: pages > putPage then getPage round-trips the page [228.44ms]
+(pass) engine parity: pages > putPage on an existing slug updates in place [133.28ms]
+(pass) engine parity: pages > softDeletePage hides a page; restorePage brings it back [155.88ms]
+(pass) engine parity: pages > deletePage removes the page for good [123.79ms]
+(pass) engine parity: pages > listPages filters by type, tag, prefix and limit [161.37ms]
+(pass) engine parity: pages > resolveSlugs matches exact and partial slugs [146.69ms]
+(pass) engine parity: pages > addTag, getTags and removeTag keep a set per page [142.11ms]
+(pass) engine parity: pages > pages are scoped per source [110.05ms]
+(pass) engine parity: pages > readPageSnapshot and readPageSnapshotsBatch return page, tags and a revision [155.00ms]
+(pass) engine parity: pages > putPage refuses a stale expectedRevision [122.21ms]
+(pass) engine parity: pages > putPage records source_path and refuses a second live page of the same file [191.49ms]
+(pass) engine parity: pages > lockPageKeys holds keys inside a transaction [116.10ms]
+(pass) engine parity: pages > findDuplicatePage(s) match by content hash or frontmatter id, never the page itself [110.80ms]
+(pass) engine parity: pages > deletePages and softDeletePages report only real transitions [176.41ms]
+(pass) engine parity: pages > purgeDeletedPages only purges tombstones past the cutoff [227.02ms]
+(pass) engine parity: pages > purgeDeletedPages refuses an age that is NaN, negative or not finite, and deletes nothing [130.30ms]
+(pass) engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [261.35ms]
+(pass) engine parity: pages > purgeDeletedPages keeps retired pages inside their hold windows [332.48ms]
+(pass) engine parity: pages > purgeDeletedPages skips excludeIds and treats an empty list as no filter [260.12ms]
+(pass) engine parity: pages > resolveSlugsByPaths maps stored source paths to slugs [116.37ms]
+(pass) engine parity: pages > findPages matches name, prefix and glob patterns [128.32ms]
+(pass) engine parity: pages > countPagesBy counts live pages per source and type [140.61ms]
+(pass) engine parity: pages > listAllPageRefs lists every (source, slug) pair in order [123.72ms]
+(pass) engine parity: pages > listAllSources and updateSourceConfig merge config [105.49ms]
+(pass) engine parity: pages > same slug in two sources stays separate [129.16ms]
+(pass) engine parity: pages > listPrefixSampledPages and listCorpusSample sample live pages [141.58ms]
+(pass) engine parity: pages > listEntityKeyRows: live, unretired pages of the types, only the named keys, keyset-paged [157.44ms]
+(pass) engine parity: pages > listIdentityDecisions / applyIdentityDecisions: decisions by (source, slug), confirmed members linked, missing pages pending [134.36ms]
+[pglite arm] test/engine-parity/pages.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/pages.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/pages.test.ts: 25 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 28 pass
+ 0 fail
+ 502 expect() calls
+Ran 28 tests across 1 file. [12.01s]

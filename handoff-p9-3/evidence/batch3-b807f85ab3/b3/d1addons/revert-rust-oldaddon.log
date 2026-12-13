@@ -1,0 +1,48 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/links.test.ts:
+  Setting up brain schema (v350)...
+70 |   return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
+71 | };
+72 | 
+73 | /** Local-only failback read: every link row of one page, soft-deleted page, far end and origin included. */
+74 | export const listPageLinksForFailback: StoreMember<[slug: string, sourceId: string], Link[]> = (brain, slug, sourceId) =>
+75 |   storeCall({ member: 'listPageLinksForFailback', slug }, () => brain.listPageLinksForFailback(slug, sourceId));
+                                                                           ^
+TypeError: [rust] brain.listPageLinksForFailback is not a function. (In 'brain.listPageLinksForFailback(slug, sourceId)', 'brain.listPageLinksForFailback' is undefined)
+      at <anonymous> (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/links.ts:75:71)
+      at storeCall (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/common.ts:64:18)
+      at _runAdmitted (/var/tmp/p9/wt-b3d/src/core/rust-engine.ts:547:27)
+(fail) engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [191.15ms]
+70 |   return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
+71 | };
+72 | 
+73 | /** Local-only failback read: every link row of one page, soft-deleted page, far end and origin included. */
+74 | export const listPageLinksForFailback: StoreMember<[slug: string, sourceId: string], Link[]> = (brain, slug, sourceId) =>
+75 |   storeCall({ member: 'listPageLinksForFailback', slug }, () => brain.listPageLinksForFailback(slug, sourceId));
+                                                                           ^
+TypeError: [rust] brain.listPageLinksForFailback is not a function. (In 'brain.listPageLinksForFailback(slug, sourceId)', 'brain.listPageLinksForFailback' is undefined)
+      at <anonymous> (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/links.ts:75:71)
+      at storeCall (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/common.ts:64:18)
+      at _runAdmitted (/var/tmp/p9/wt-b3d/src/core/rust-engine.ts:547:27)
+(fail) engine parity: relational fan-out > listPageLinksForFailback keeps a link whose far end, origin or own page is rederive-hidden or private, in link-id order [156.47ms]
+70 |   return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
+71 | };
+72 | 
+73 | /** Local-only failback read: every link row of one page, soft-deleted page, far end and origin included. */
+74 | export const listPageLinksForFailback: StoreMember<[slug: string, sourceId: string], Link[]> = (brain, slug, sourceId) =>
+75 |   storeCall({ member: 'listPageLinksForFailback', slug }, () => brain.listPageLinksForFailback(slug, sourceId));
+                                                                           ^
+TypeError: [rust] brain.listPageLinksForFailback is not a function. (In 'brain.listPageLinksForFailback(slug, sourceId)', 'brain.listPageLinksForFailback' is undefined)
+      at <anonymous> (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/links.ts:75:71)
+      at storeCall (/var/tmp/p9/wt-b3d/src/core/rust-engine/store-members/common.ts:64:18)
+      at _runAdmitted (/var/tmp/p9/wt-b3d/src/core/rust-engine.ts:547:27)
+(fail) engine parity: relational fan-out > listPageLinksForFailback after a hard delete: a purged far end takes its link row with it, a purged origin leaves the link with null origin slug, and a soft-deleted far end stays [118.54ms]
+[pglite arm] test/engine-parity/links.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/links.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 26 filtered out
+ 3 fail
+ 26 expect() calls
+Ran 3 tests across 1 file. [2.61s]

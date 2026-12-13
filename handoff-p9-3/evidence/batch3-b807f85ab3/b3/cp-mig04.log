@@ -1,0 +1,6 @@
+[vorflux/part9 7ff598b5cb] test(engine-swap): a config the operator changes while the switch is journaled must not be overwritten (MIG-04)
+ Date: Sat Dec 12 23:15:21 2026 +0000
+ 1 file changed, 54 insertions(+)
+[vorflux/part9 b914bb777c] fix(engine-swap): refuse the switch when the config changed while it was journaled, instead of overwriting it (MIG-04)
+ Date: Sat Dec 12 23:25:24 2026 +0000
+ 2 files changed, 21 insertions(+), 2 deletions(-)

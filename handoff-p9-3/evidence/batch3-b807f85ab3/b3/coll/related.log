@@ -1,0 +1,15 @@
+== pglite
+pglite rc=0
+== postgres
+pg rc=1
+related-pglite
+ 268 pass
+ 8 skip
+ 0 fail
+related-pg
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [13282.27ms]
+(fail) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read 
+(fail) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [13282.27ms]
+(fail) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read 
+ 349 pass
+ 2 fail

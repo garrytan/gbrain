@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-peer.test.ts:
+(pass) the owner checks the peer uid > a peer with another uid gets owner_ipc_peer_refused peer_uid, its call never runs, and the socket closes [63.07ms]
+(pass) the owner checks the peer uid > a peer with an unreadable uid gets owner_ipc_peer_refused peer_uid, its call never runs, and the socket closes [51.69ms]
+(pass) the owner checks the peer uid > a peer with the same uid is served [2.26ms]
+(pass) the client checks the socket before it connects > a socket other users may open is refused with socket_mode, and the owner never sees a connection [0.65ms]
+(pass) the client checks the socket before it connects > a socket with open mode bits inside a private directory is still used: no other user can reach it there [0.93ms]
+(pass) the client checks the socket before it connects > a socket another user owns is refused with socket_owner [0.45ms]
+(pass) the client checks the socket before it connects > an owner whose uid is another user is refused with peer_uid after the connect [0.71ms]
+(pass) the client checks the socket before it connects > a missing socket still fails with ENOENT, which the election retries [0.23ms]
+(pass) with the platform reader, an owner and a client of the same user talk [0.84ms]
+(pass) owner_ipc_peer_refused is registered, not retryable, with every reason [0.08ms]
+
+ 10 pass
+ 0 fail
+ 31 expect() calls
+Ran 10 tests across 1 file. [346.00ms]

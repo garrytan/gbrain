@@ -1,0 +1,2243 @@
+bun test v1.4.5 (a7733435c)
+
+test/sync-rename-reconcile.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) updateSlug engine contract (#3056) > returns 1 when the old slug row is moved [120.79ms]
+(pass) updateSlug engine contract (#3056) > returns 0 when the old slug has no row (the silent no-op case) [43.29ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-zKPLPL...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-zKPLPL strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 86ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+  [sync] rename reconciled: soft-deleted stale row people/carol (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > collision: destination slug occupied → stale old row deleted after import lands [585.23ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-6LsVxt...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-6LsVxt strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 38ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+  [sync] rename reconciled: soft-deleted stale row people/carol (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > identity match against the old row never loses the only copy [366.87ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-R15pl7...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-R15pl7 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 40ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol-divergent (7b76e0f5) but not its frontmatter.id. Indexing both.
+  [sync] rename fallback: no active row has source_path people/carol.md; nothing left to reconcile.
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > reconcile never deletes by slug guess: unrelated manual row survives [355.23ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-e10Vxt...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-e10Vxt strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 35ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > happy path: clean git mv rename keeps page_id and touches nothing else [322.91ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-VVy9Ed...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-VVy9Ed strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): injected transient delete failure
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 57ed2580).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining 57ed2580..1440ceca (pinned target).
+[sync.renames] start
+  [sync] rename reconciled: soft-deleted stale row people/carol (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > reconcile failure blocks the bookmark and the next run retries to convergence [517.49ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-1SVlq3...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-1SVlq3 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 33ms imported=1 skipped=0 errors=0
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+  [sync] rename reconciled: soft-deleted stale row people/carol (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3056: rename fallback reconciles the stale old row > #3479: an errorless unchanged-skip AT the new slug counts as materialized — the stale row reconciles without any write [364.97ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-rUVmTE...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-rUVmTE strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 93ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): permission denied for table pages (injected permanent failure)
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 51a06881).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining 51a06881..a352e32e (pinned target).
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): permission denied for table pages (injected permanent failure)
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 51a06881).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining 51a06881..a352e32e (pinned target).
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): permission denied for table pages (injected permanent failure)
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 51a06881).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining 51a06881..a352e32e (pinned target).
+[sync.renames] start
+  [sync] rename fallback: no active row has source_path people/carol.md; nothing left to reconcile.
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3479 blocker 1: a permanent reconcile failure has a documented operator exit > hard-blocks every --skip-failed run, names the gbrain delete remedy, and the remedy converges it [919.71ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-HuPwmA...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-HuPwmA strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 38ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): injected transient delete failure
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 41120728).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] checkpoint target 56f864ee no longer reachable (history rewritten); restarting against HEAD.
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/dana.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3479 blocker 2: an orphaned rename sentinel self-clears; a real duplicate never does > force-push invalidates the pin: sentinel clears once the stale row is gone, stays open while it is real [578.31ms]
+(pass) #3479: rename sentinel error format round-trips > parseRenameReconcileFrom inverts renameReconcileErrorMessage for awkward paths [38.32ms]
+(pass) #3479: rename sentinel error format round-trips > anything else parses to undefined (fail-closed: never auto-clear on a misread) [37.74ms]
+(pass) #3479: rename sentinel error format round-trips > the PRE-#3479 unquoted shape parses when unambiguous, and only then [37.11ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-Yb8SUE...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-Yb8SUE strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 55ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/dana.md shares content_hash with people/carol (7b76e0f5) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row people/erin — a tracked file still derives to it (source_path people/carol.md is stale bookkeeping).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/dana.md>: rename reconcile failed (stale row "people/carol" for "people/carol.md" not removed): injected transient delete failure
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 871b7aec).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining 871b7aec..e0637d6d (pinned target).
+[sync.renames] start
+  [sync] rename reconcile: skipping live row people/erin — a tracked file still derives to it (source_path people/carol.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/carol (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/carol-duplicate (recoverable 72h; people/carol.md -> people/dana.md fell back to add).
+[sync.renames] 1/1 (100%) people/dana
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3479: non-unique source_path — a soft-deleted row must not mask a live duplicate > sentinel survives while ANY active row still carries the old path; reconcile removes every stale active one and spares the live row [577.34ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-qS5DQC...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-qS5DQC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 35ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/alpha.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/gamma.md shares content_hash with people/alpha (c6e25bd5) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row people/beta — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/gamma.md fell back to add).
+[sync.renames] 1/1 (100%) people/gamma
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) #3583 review: a live page sharing the stale source_path survives the reconcile > a LEGACY row still carrying an old source_path is not deleted by a later occupied-destination rename [734.21ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-6INVKv...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-6INVKv strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3583 review: --dry-run must not rewrite the failure ledger > quiet-repo dry run reports up_to_date and leaves the open sentinel untouched; the real run still self-heals it [175.81ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-aPhwrU...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-aPhwrU strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Sync dry run: 04237308..b2c2a29a
+  No syncable changes.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3583 review: --dry-run must not rewrite the failure ledger > totalChanges==0 sweep site: git advanced with no syncable changes — dry run preserves the row, the real run clears it [175.11ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-vs1RIZ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-vs1RIZ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=1 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3583 review: --dry-run must not rewrite the failure ledger > performFullSync pre-gate probe: a full sync self-heals an orphaned sentinel [135.84ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-IeIVMb...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-IeIVMb strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 57ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: frontmatter-fallback (CJK-wave) live rows survive the reconcile > emoji-filename row with a frontmatter slug is spared; the stale ghost sharing the path is still deleted [390.10ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-kr3cwS...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-kr3cwS strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 60ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 0 modified, 1 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: frontmatter-fallback (CJK-wave) live rows survive the reconcile > sparse-checkout shape: the emoji file absent from the working tree still resolves through the git index blob [405.75ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-KJ72Hx...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-KJ72Hx strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 56ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (1 untracked/added, 0 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+fatal: path '🎉.md' exists on disk, but not in the index
+  [sync] rename reconcile: could not fully resolve the slug of tracked file 🎉.md (unreadable, unmerged, or over the import size gate); staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 follow-up: an untracked (unstaged) fallback-regime file survives the reconcile > an unstaged emoji-filename file that collectSyncableFiles already imported is not misclassified as stale [331.43ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-6t5TN0...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-6t5TN0 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) #3583 review: --dry-run must not mutate persistent brain state > quiet named-source dry run leaves the last_sync_at heartbeat untouched; the real run bumps it [177.92ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-hcpMfb...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-hcpMfb strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Sync dry run: c181ea05..7490077e
+  No syncable changes.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  Soft-deleted un-syncable page (recoverable 72h): people/carol
+(pass) #3583 review: --dry-run must not mutate persistent brain state > a preview under a narrower strategy must not hard-delete the now-un-syncable page; the real run still does [283.62ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-6VDje6...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-6VDje6 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) #3583 review: orphan-sentinel self-heal probe/clear race > an active row materializing between the two probes keeps the sentinel open [156.26ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-HQEnqn...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-HQEnqn strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 52ms imported=2 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 1 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not fully resolve the slug of tracked file 🎉.md (unreadable, unmerged, or over the import size gate); staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: an over-size-gate fallback-regime file suspends deletes instead of losing the row > a live row whose emoji file grew past the import size gate is spared as unknown (and so is everything else) [379.70ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-kN24zQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-kN24zQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 58ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 1 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not fully resolve the slug of tracked file 🎉.md (unreadable, unmerged, or over the import size gate); staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: a rename left a stale duplicate that could not be removed:
+  <rename:people/beta.md>: rename reconcile failed (stale row ? for "people/alpha.md" not removed): staleness unprovable for 2 row(s) (people/alpha, people/ghost): the tracked-file slug index is incomplete, so no index miss proves a row stale, and this rename was already unresolved. Fix or remove the unreadable tracked file and re-run.
+
+The next 'gbrain sync' retries the reconcile from the same diff. If the delete keeps failing in your environment (RLS denying DELETE, an FK RESTRICT — anywhere UPDATE still works), remove the stale row yourself: 'gbrain delete <stale-slug>' with the stale slug named above (the reconcile only names rows whose backing file is gone from the working tree — never a live page). A sentinel reading 'stale row ?' names nothing on purpose: that run could not prove ANY row stale, usually because a tracked file could not be read — fix or remove that file instead of deleting a page. The reconcile then finds nothing left to delete and the sentinel clears on the next run.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 7012a115).
+(pass) #3583 review: an over-size-gate fallback-regime file suspends deletes instead of losing the row > R4_UNKNOWN_CLEARS_A_PRIOR_SENTINEL: an unprovable retry must not retire a rename an earlier run left open [350.82ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-E3aaJc...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-E3aaJc strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 57ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 1 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: both content states prove liveness — working tree AND index blob > an uncommitted edit that removes the slug: line must not un-prove the imported row [394.51ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-JcNSn6...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-JcNSn6 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 37ms imported=1 skipped=0 errors=0
+[gbrain] slug fallback: 🎉 → Party-Notes (frontmatter slug; path slugified empty)
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: both content states prove liveness — working tree AND index blob > an extensionless exotic file imports under its frontmatter slug and must count as live [354.23ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-Z26AIb...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-Z26AIb strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row outside-probe (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: both content states prove liveness — working tree AND index blob > a tracked markdown symlink is never followed: its out-of-repo target cannot prove liveness [358.07ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-laGDbC...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-laGDbC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 53ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 0 modified, 1 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+fatal: path '🎉.md' is in the index, but not at stage 0
+hint: Did you mean ':1:🎉.md'?
+  [sync] rename reconcile: could not fully resolve the slug of tracked file 🎉.md (unreadable, unmerged, or over the import size gate); staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+fatal: path '🎉.md' is in the index, but not at stage 0
+hint: Did you mean ':1:🎉.md'?
+  [sync] rename reconcile: could not fully resolve the slug of tracked file 🎉.md (unreadable, unmerged, or over the import size gate); staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: both content states prove liveness — working tree AND index blob > absent working copy plus unmerged index makes the fallback index incomplete and spares every miss [375.56ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-TfpTmb...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-TfpTmb strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 33ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] checkpoint target 73fc223c no longer reachable (history rewritten); restarting against HEAD.
+Sync dry run: 227a1ac3..52908179
+  Added: people/new-line.md
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] checkpoint target 73fc223c no longer reachable (history rewritten); restarting against HEAD.
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/new-line.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: both content states prove liveness — working tree AND index blob > unreachable checkpoint rows survive dry-run and are cleared by the real run [306.68ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-2eeJnZ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-2eeJnZ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 33ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+  [sync] restored 1 rename sentinel(s) — an active row re-acquired the old path after the clear, or verification was unavailable.
+(pass) #3583 review: a writer landing AFTER the second probe gets its sentinel restored > clear-then-verify detects the post-probe row and re-records the sentinel [160.38ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-za71R5...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-za71R5 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 53ms imported=2 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 1 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: HEAD keeps proving liveness through a STAGED uncommitted edit > staging the slug-line removal changes the working tree AND the staging index — HEAD still spares the row [421.39ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-s7zONQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-s7zONQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/newfile.md
+[sync.imports] 1/1 (100%) done
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+  [sync] restored 1 rename sentinel(s) — an active row re-acquired the old path after the clear, or verification was unavailable.
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: the failure-gate clear paths also verify-and-restore > incremental gate: a writer landing after the orphan verdict gets its sentinel restored post-gate [301.67ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-ZJ1rAm...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-ZJ1rAm strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 33ms imported=1 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+  [sync] restored 1 rename sentinel(s) — an active row re-acquired the old path after the clear, or verification was unavailable.
+(pass) #3583 review: the failure-gate clear paths also verify-and-restore > a verify probe that THROWS after the clear restores every cleared sentinel (fail-closed), verbatim [159.81ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-MtvuHf...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-MtvuHf strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) 🎉.md
+[sync.imports] 1/1 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  UNKNOWN: 1
+    🎉.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 1 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 7aa8bc76).
+(pass) #3583 review: the anchor commit keeps proving liveness when HEAD moved past it > a single commit that removes the slug: line AND carries the colliding rename must not delete the row imported at the anchor [403.17ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-Ii6dZ3...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-Ii6dZ3 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/newfile.md
+[sync.imports] 1/1 (100%) done
+(pass) #3583 review: a throwing bookmark advance can no longer lose a sentinel > the orphan sweep sits outside the gate: advance() throwing leaves the sentinel untouched [184.73ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-XyRPlT...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-XyRPlT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 55ms imported=2 skipped=0 errors=0
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.deletes] start
+[sync.deletes] 1/1 (100%) deletes 1/1
+[sync.deletes] 1/1 (100%) done
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) ✨.md
+[sync.imports] 1/1 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  UNKNOWN: 1
+    ✨.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 2 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 8c742312).
+(pass) #3583 review: the anchor tree is enumerated on its own paths, not looked up through current ones > renaming the exotic file itself (while dropping its slug) must not lose the anchor-imported row [385.54ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-4ARPQT...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-4ARPQT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 50ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+  [sync] refusing to touch 'notes/party' for removed path 'notes/party.md': that page originates from 'people/alpha.md' (#3942 — re-slugified paths can collide; remove the page directly if you really meant it).
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping row notes/party — another rename in this diff still carries it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename fallback: notes/party.md -> 🎉.md did not materialize at  (import skipped); old row left in place.
+[sync.renames] 2/2 (100%)
+[sync.renames] 2/2 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  UNKNOWN: 1
+    🎉.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 1 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at a742d8ec).
+(pass) #3583 review: GATE6 — the three anchor-enumeration refutations > a row carried by ANOTHER rename in the diff (ordinary path renamed to a slugless exotic path) survives [376.61ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-c8xpR7...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-c8xpR7 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → decoy-notes (frontmatter slug; path slugified empty)
+[gbrain] slug fallback:  🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+
+Import complete (0.1s):
+  3 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  3 chunks created
+[gbrain phase] sync.fullsync.import done 70ms imported=3 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE6 — the three anchor-enumeration refutations > a leading-space filename survives NUL-delimited listing intact (no trim corruption, no decoy read) [400.92ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-SKjQ5K...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-SKjQ5K strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 52ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE6 — the three anchor-enumeration refutations > a content filter configured for a fallback-regime file makes anchor-blob proof unprovable (spared, not trusted) [359.62ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-HhMANP...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-HhMANP strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 50ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping row notes/party — another rename in this diff still carries it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename reconciled: soft-deleted stale row people/ghost (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE7 — exclude-filtered carriers and filter-name impersonation > excluded carried rename is still part of the full diff proof [375.64ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-ULLF2Y...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-ULLF2Y strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) 🎉.md
+[sync.imports] 1/1 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  UNKNOWN: 1
+    🎉.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 1 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at a849588e).
+(pass) #3583 review: GATE7 — exclude-filtered carriers and filter-name impersonation > a configured filter literally named unspecified cannot impersonate no filter [363.19ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-E7lC0a...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-E7lC0a strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 59ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row party-notes stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE8 — a REMOVED filter driver cannot impersonate no filter > deleting filter.<name>.* config while .gitattributes still names it keeps the historically-smudged row alive [376.14ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-jDgfNt...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-jDgfNt strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row party-notes stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE9 — attribute mutations after the import cannot erase the anchor-time filter > resetting the attribute to !filter still leaves the anchor-imported row alive (anchor attrs consulted via --source) [363.08ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-oDHHcT...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-oDHHcT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 53ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/alpha.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (b42b305f) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row party-notes stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE9 — attribute mutations after the import cannot erase the anchor-time filter > a filter active only for a PAST interval (attr removal already absorbed by an earlier sync) still downgrades the proof [519.49ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-EFH0cf...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-EFH0cf strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of ✨.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row party-notes stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE10 — historical path-specific attributes survive a rename of the file > a reachable filter epoch on the pre-rename path must downgrade proof for the anchor-time path [405.47ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-0JryiR...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-0JryiR strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 55ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/alpha.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (b42b305f) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row party-notes stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE11 — filter epochs invisible to the default history walk > a filter epoch on a side branch discarded by a merge (-s ours) still downgrades the proof [551.84ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-shallow-o1fswT...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-shallow-o1fswT strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 54ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: could not resolve the slug of 🎉.md at the sync anchor; staleness is unprovable this run, so reconcile will not delete any row missing from the index.
+  [sync] rename reconcile: cannot prove row people/alpha stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename reconcile: skipping live row party-notes — a tracked file still derives to it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconcile: cannot prove row people/ghost stale — an unreadable tracked file could still own this slug, so it is spared rather than deleted.
+  [sync] rename fallback: every active row with source_path people/alpha.md was spared (live or unprovable); nothing stale to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE11 — filter epochs invisible to the default history walk > a shallow clone makes attribute history unprovable: no fallback-anchor delete on truncated history [381.83ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-uQoe4s...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-uQoe4s strategy=markdown
+[gbrain phase] import.collect_files done 0ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-uQoe4s...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-uQoe4s strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 13ms imported=0 skipped=1 errors=0
+(pass) #3583 review: GATE13 — a cheap rename repairs its bookkeeping when it lands > a cheap rename repairs source_path at the moment it lands, and the row survives a full sync [363.96ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-yDJN4P...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-yDJN4P strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 31ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] chunker_version gate: stored=gate13-stale, current=8;lua=1;typescript=2;tsx=2;javascript=2;python=2;ruby=2;elixir=1. Forcing full re-chunk pass (git HEAD unchanged but pipeline version advanced).
+Full-sync dry run (strategy=markdown): 1 file(s) would be imported from /tmp/gbrain-3056-yDJN4P @ bda9df7e.
+(pass) #3583 review: GATE13 — chunker_version is acknowledged only by a completed re-chunk > a chunker-version-gate dry run leaves chunker_version untouched [138.58ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-5YLzH2...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-5YLzH2 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] 1 uncommitted file(s) are invisible to commit-driven sync (0 untracked/added, 1 modified, 0 deleted). Commit them, or run 'gbrain sync --working-tree' to import uncommitted state.
+[sync] chunker_version gate: stored=gate13-stale, current=8;lua=1;typescript=2;tsx=2;javascript=2;python=2;ruby=2;elixir=1. Forcing full re-chunk pass (git HEAD unchanged but pipeline version advanced).
+Running full import of /tmp/gbrain-3056-5YLzH2...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-5YLzH2 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+  Skipped people/alpha.md: Invalid YAML frontmatter: key "title" at line 2 opens [ or { without closing it. Reading it would mean guessing, so it was not imported. Keep one line per key with its whole value quoted on that line, then import it again.
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=1
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (0 unchanged, 1 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 7ms imported=0 skipped=1 errors=1
+
+Full sync blocked: 1 file(s) failed:
+  UNKNOWN: 1
+    people/alpha.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the YAML and re-run, or use '--skip-failed'. A file that keeps failing auto-skips after 3 consecutive syncs.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] chunker_version gate: stored=gate13-stale, current=8;lua=1;typescript=2;tsx=2;javascript=2;python=2;ruby=2;elixir=1. Forcing full re-chunk pass (git HEAD unchanged but pipeline version advanced).
+Running full import of /tmp/gbrain-3056-5YLzH2...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-5YLzH2 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 11ms imported=0 skipped=1 errors=0
+(pass) #3583 review: GATE13 — chunker_version is acknowledged only by a completed re-chunk > a BLOCKED forced re-chunk keeps the version stale, so the retry actually re-runs [219.24ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-bHo0Ei...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-bHo0Ei strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 40ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-pY6XHH...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain] WARNING: writing to source 'default' on a multi-source brain (1 non-default source(s), 1 pages). Pass --source-id <id> to scope writes and avoid cross-source duplicate slugs. GBRAIN_SOURCE=<id> works too; GBRAIN_ALLOW_DEFAULT_WRITE=1 keeps 'default' on purpose.
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-pY6XHH strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 28ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3583 review: GATE14 — the cheap-rename bookkeeping repair is source-exact > the bookkeeping repair never crosses sources: an unscoped sync leaves an identical (slug, source_path) row in another source alone [428.90ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-1C92OL...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-1C92OL strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 52ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: people/beta.md shares content_hash with people/alpha (24cf129c) but not its frontmatter.id. Indexing both.
+  [sync] rename reconcile: skipping row notes/party — another rename in this diff still carries it (source_path people/alpha.md is stale bookkeeping).
+  [sync] rename reconciled: soft-deleted stale row people/alpha (recoverable 72h; people/alpha.md -> people/beta.md fell back to add).
+  [sync] rename notes/party.md -> 🎉.md failed: Invalid slug: "". Slugs cannot be empty, start with /, or contain path traversal.
+[sync.renames] 2/2 (100%)
+[sync.renames] 2/2 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  UNKNOWN: 1
+    🎉.md (UNKNOWN)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 1 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at 9a96daf2).
+(pass) #3583 review: FUGU — the carried-rename spare survives a decoy row displacing the DB resolve > a decoy row sharing the carrying rename's from-path cannot strip the path-derived slug from the spare set [356.29ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-Y0dilj...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-Y0dilj strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 50ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-Y0dilj...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-Y0dilj strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 10ms imported=0 skipped=1 errors=0
+  Reconciled 1 stale page(s) whose source file was removed (soft-deleted, recoverable 72h).
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3583 review: GATE24 — the post-purge sweep site converges in one run > a sentinel whose stale row the purge itself removes clears in the SAME full sync [293.39ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-iNCNxi...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-iNCNxi strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+  [sync] cleared 1 orphaned rename sentinel(s) — the stale row(s) they guarded no longer resolve.
+(pass) #3583 review: GATE25 — the upgrade path for someone already wedged by #3056 > a PRE-#3479 legacy sentinel self-heals on the first run after upgrading [152.06ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-sMxoU4...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-sMxoU4 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) #3583 review: GATE25 — the upgrade path for someone already wedged by #3056 > an AMBIGUOUS legacy sentinel is still left open — fail-closed survives the widening [148.39ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-qTHngC...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-qTHngC strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 35ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  SLUG_MISMATCH: 1
+    people/beta.md (SLUG_MISMATCH)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at fb10f84d).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining fb10f84d..9702ef75 (pinned target).
+[sync.renames] start
+  [sync] rename fallback: people/alpha.md -> people/beta.md did not materialize at people/beta (import skipped); old row left in place.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+
+Sync blocked: 1 file(s) failed to parse:
+  SLUG_MISMATCH: 1
+    people/beta.md (SLUG_MISMATCH)
+
+Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), fix the frontmatter and re-run, or use 'gbrain sync --skip-failed' to acknowledge and move on. A file that keeps failing auto-skips after 3 consecutive syncs.
+[sync] banked 0 file(s) this run; next 'gbrain sync' resumes from the checkpoint (last_commit unchanged at fb10f84d).
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync] resuming checkpoint: 0 file(s) already done; draining fb10f84d..9702ef75 (pinned target).
+[sync.renames] start
+  [sync] rename fallback: no active row has source_path people/alpha.md; nothing left to reconcile.
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) rename destination import: an errored skip must not checkpoint the rename as done > a frontmatter slug-authority rejection at the destination is retried, never falsely checkpointed [657.09ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-fiz4Q0...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain] WARNING: writing to source 'default' on a multi-source brain (1 non-default source(s), 1 pages). Pass --source-id <id> to scope writes and avoid cross-source duplicate slugs. GBRAIN_SOURCE=<id> works too; GBRAIN_ALLOW_DEFAULT_WRITE=1 keeps 'default' on purpose.
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-fiz4Q0 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 49ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) notes/renamed
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) the no-sourceId rename lane must stay source-scoped > e2e: a same-path row in a different source must not license a rename of an unrelated default-source page [302.70ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-kl7yoK...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-kl7yoK strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 33ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) extracts/propose/round-single.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+  [sync] refusing to touch 'extracts/propose/round-single' for removed path 'extracts/propose-/round-single.md': that page originates from 'extracts/propose/round-single.md' (#3942 — re-slugified paths can collide; remove the page directly if you really meant it).
+  [sync] rename fallback: no active row has source_path extracts/propose-/round-single.md; nothing left to reconcile.
+[sync.renames] 1/1 (100%) notes/renamed
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3942: the rename lane must not repoint a foreign-origin page > e2e (sourceId set, batched lane): renaming a legacy trailing-hyphen path must not corrupt a different, live page [471.43ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-u3j7Mz...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain] WARNING: writing to source 'default' on a multi-source brain (1 non-default source(s), 1 pages). Pass --source-id <id> to scope writes and avoid cross-source duplicate slugs. GBRAIN_SOURCE=<id> works too; GBRAIN_ALLOW_DEFAULT_WRITE=1 keeps 'default' on purpose.
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-u3j7Mz strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 34ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) extracts/propose/round-single.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+  [sync] refusing to touch 'extracts/propose/round-single' for removed path 'extracts/propose-/round-single.md': that page originates from 'extracts/propose/round-single.md' (#3942 — re-slugified paths can collide; remove the page directly if you really meant it).
+  [sync] rename fallback: no active row has source_path extracts/propose-/round-single.md; nothing left to reconcile.
+[sync.renames] 1/1 (100%) notes/renamed
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) #3942: the rename lane must not repoint a foreign-origin page > e2e (no sourceId, per-path lane): the same collision is guarded on the legacy no-sourceId lane too [430.74ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-QSLIxi...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-QSLIxi strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[gbrain] slug fallback: 🎉.md → Party-Notes (frontmatter slug; path slugified empty)
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 56ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[import] WARNING: notes/party.md shares content_hash with party-notes (bf5746e1) but not its frontmatter.id. Indexing both.
+  [sync] rename reconciled: soft-deleted stale row party-notes (recoverable 72h; 🎉.md -> notes/party.md fell back to add).
+[sync.renames] 1/1 (100%) notes/party
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) #4597: a fallback rename's own stale duplicate converges under incremental sync > the anchor blob at the rename's own from-path is not liveness proof: the pre-rename row is removed and the next run is quiet [393.84ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-b7amYX...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-b7amYX strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 32ms imported=1 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.renames] start
+[sync.renames] 1/1 (100%) people/beta
+[sync.renames] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-3056-b7amYX...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-3056-b7amYX strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=0 skipped=1 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  0 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  0 chunks created
+[gbrain phase] sync.fullsync.import done 15ms imported=0 skipped=1 errors=0
+(pass) #4588: a legacy row whose source_path names a pre-rename path self-heals on the next full sync > sync --full refreshes source_path on the unchanged-content skip instead of reconcile-deleting the live page [352.09ms]
+
+ 63 pass
+ 0 fail
+ 375 expect() calls
+Ran 63 tests across 1 file. [23.59s]

@@ -1,0 +1,6 @@
+[vorflux/part9 3bdbeea60f] test(engine-swap): a remote MCP server configured after the store fence went in must refuse the switch (MIG-03)
+ Date: Sat Dec 12 23:05:15 2026 +0000
+ 1 file changed, 24 insertions(+)
+[vorflux/part9 55ae956f41] fix(engine-swap): refuse the switch when remote MCP is configured after the final eligibility check (MIG-03)
+ Date: Sat Dec 12 23:14:06 2026 +0000
+ 3 files changed, 26 insertions(+), 1 deletion(-)
