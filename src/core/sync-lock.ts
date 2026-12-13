@@ -21,10 +21,12 @@ const emitJson = (text: string): void => { void writeJsonDocument(text); };
  */
 export class SyncLockBusyError extends Error {
   readonly lockKey: string;
-  constructor(message: string, lockKey: string) {
+  readonly holder?: import('./db-lock.ts').LockHolder;
+  constructor(message: string, lockKey: string, holder?: import('./db-lock.ts').LockHolder) {
     super(message);
     this.name = 'SyncLockBusyError';
     this.lockKey = lockKey;
+    this.holder = holder;
   }
 }
 

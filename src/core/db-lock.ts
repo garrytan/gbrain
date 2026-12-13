@@ -767,11 +767,20 @@ export async function liveSyncStatus(
  *  - lost ownership or unconfirmed TTL → abort work and reject its result
  *  - renewal timeout → cancel and drain the actual query before retry/release
  */
+/** Who holds a busy lock, read once when acquiring it failed (agent-output.ts reports it as sync_in_progress). */
+export interface LockHolder { pid: number; host: string; age_ms: number; expires_at: string }
+
 export class LockUnavailableError extends Error {
-  constructor(public readonly lockId: string) {
+  constructor(public readonly lockId: string, public readonly holder?: LockHolder) {
     super(`Lock '${lockId}' is held by another process and not yet expired`);
     this.name = 'LockUnavailableError';
   }
+}
+
+/** The holder of `lockId`, or undefined when its row cannot be read (the lock was busy either way). */
+export async function lockHolderOf(engine: BrainEngine, lockId: string): Promise<LockHolder | undefined> {
+  const snap = await inspectLock(engine, lockId).catch(() => null);
+  return snap ? { pid: snap.holder_pid, host: snap.holder_host, age_ms: snap.age_ms, expires_at: snap.ttl_expires_at.toISOString() } : undefined;
 }
 
 export interface WithRefreshingLockOpts {
@@ -810,7 +819,7 @@ export async function withRefreshingLock<T>(
   // extend our local authority beyond the database's actual TTL.
   const started = performance.now();
   const handle = await tryAcquireDbLock(engine, lockId, ttlMinutes);
-  if (!handle) throw new LockUnavailableError(lockId);
+  if (!handle) throw new LockUnavailableError(lockId, await lockHolderOf(engine, lockId));
   const controller = new AbortController();
   let lost: LockStolenError | null = null;
   let stopping = false;

@@ -584,6 +584,40 @@ const REFRESH_REFUSALS: ReadonlySet<string> = new Set([
 
 type Row = { match: (e: unknown) => boolean; map: (e: any, ctx: AgentErrorContext) => EnvelopeParts };
 
+/** db-lock.ts `syncLockId` prefix, spelled here so this module stays a leaf of the CLI graph. */
+const SYNC_LOCK_PREFIX = 'gbrain-sync:';
+/** Longest wait suggested for a held sync lock: a live holder releases it when its sync ends, at no time we can read. */
+const SYNC_LOCK_RETRY_MS = 30_000;
+
+/** sync_in_progress for a held sync lock: the holder's age and lease in `why`, a bounded retry-after, the source's status read. */
+function syncLockHeldParts(e: Error & { lockKey?: string; lockId?: string; holder?: { age_ms: number; expires_at: string } }, ctx: AgentErrorContext): EnvelopeParts {
+  const lockId = e.lockKey ?? e.lockId ?? '';
+  const source = lockId.startsWith(SYNC_LOCK_PREFIX) ? lockId.slice(SYNC_LOCK_PREFIX.length) : undefined;
+  const lapseMs = e.holder ? Date.parse(e.holder.expires_at) - Date.now() : NaN;
+  const retryAfterMs = Number.isFinite(lapseMs) ? Math.min(SYNC_LOCK_RETRY_MS, Math.max(1_000, lapseMs)) : SYNC_LOCK_RETRY_MS;
+  const secs = (ms: number) => Math.max(1, Math.round(ms / 1000));
+  const held = e.holder ? ` It has held the lock for ${secs(e.holder.age_ms)} s; its lease lapses at ${e.holder.expires_at} unless the holder renews it.` : '';
+  const what = source ? `source ${source}'s sync lock` : `sync lock ${lockId}`;
+  // performSync takes the lock before any of its work, so a SyncLockBusyError proves the sync never started; a bare
+  // LockUnavailableError may come from a lock a handler takes after earlier writes, so a non-idempotent write keeps
+  // the envelope's conservative retryable:false and is told to look before resubmitting.
+  const notStarted = named('SyncLockBusyError')(e);
+  const mayRepeat = notStarted || ctx.mutating !== true || ctx.idempotent === true;
+  return {
+    error: 'sync_in_progress', code: 'sync_in_progress', reason: 'sync_lock_held', retryable: true,
+    ...(notStarted ? { not_admitted: true } : {}),
+    // The CLI keeps the holder's pid, host and break-lock advice; agents get the same facts without the host.
+    message: ctx.transport === 'cli' ? e.message : `Another process holds ${what}, so this call did not take it.`,
+    why: `A sync or connector run of the same source is running and holds ${what}.${held} A live holder releases it when it finishes; one that died leaves it until the lease lapses.`,
+    suggestion: mayRepeat ? `Retry the same call in about ${secs(retryAfterMs)} s (retry_after_ms=${retryAfterMs}).`
+      : `Wait about ${secs(retryAfterMs)} s (retry_after_ms=${retryAfterMs}), then check the source's state before resubmitting: this call may have written before it needed the lock.`,
+    detail: `retry_after_ms=${retryAfterMs}`,
+    ...(source ? { fix: { argv: ['gbrain', 'sources', 'status', source, '--json'], mcp: { tool: 'sources_status', arguments: { id: source } },
+      consent: [], actor: 'provider' as const, requires_exclusive: false,
+      why: `Read-only: shows source ${source}'s sync state while the other run holds its lock; retry after retry_after_ms.` } } : {}),
+  };
+}
+
 /** RemoteMcpError transport reasons (no server envelope) → registry codes. */
 const REMOTE_REASON_CODE: Record<string, string> = {
   config: 'config_error', discovery: 'unavailable', auth: 'invalid_token', auth_after_refresh: 'invalid_token',
@@ -722,6 +756,11 @@ const ROWS: Row[] = [
       fix: { argv: ['gbrain', 'get', '--source', e.sourceId, '--', e.slug], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Reads the page as stored now (read-only) before the command is re-run.' },
     }),
+  },
+  {
+    // TODOS P1: a sync lock another process holds (a sync, a connector run) is a wait, not a server failure.
+    match: e => named('SyncLockBusyError')(e) || (named('LockUnavailableError')(e) && String((e as { lockId?: unknown }).lockId).startsWith(SYNC_LOCK_PREFIX)),
+    map: (e: Error & { lockKey?: string; lockId?: string; holder?: { age_ms: number; expires_at: string } }, ctx) => syncLockHeldParts(e, ctx),
   },
   {
     match: named('RelayV2StoreSecurityError'),
