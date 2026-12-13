@@ -33,6 +33,13 @@ function literalAt(src: string, anchor: string): string {
 
 interface Pin { file: string; anchor: string; master: string }
 
+/** Master's refusal-breaker caller statement (src/core/persistence/refusal-breaker.ts:69-73 at 1cbb948a85). */
+const SUPPRESSED_WRITES_MASTER = '`SELECT slug,error_code,\n'
+  + "      count(*)::text AS refusals,(array_agg(request_id::text ORDER BY sequence DESC))[1] AS last_request_id,(array_agg(error_detail->>'origin' ORDER BY sequence DESC))[1] AS cause\n"
+  + "    FROM persistence_requests WHERE source_id=$1 AND intent IS NOT NULL AND NOT compacted AND operation='submit_job' AND state IN ('failed','conflict')\n"
+  + "      AND error_code IS NOT NULL AND completed_at > now()-($2::double precision*interval '1 hour')\n"
+  + '    GROUP BY slug,digest,error_code HAVING count(*) >= $3 ORDER BY slug LIMIT $4`';
+
 const PINS: Pin[] = [
   {
     file: 'src/commands/diag.ts',
@@ -95,10 +102,29 @@ const PINS: Pin[] = [
     anchor: "'SELECT client_id FROM oauth_clients",
     master: "'SELECT client_id FROM oauth_clients WHERE deleted_at IS NULL AND member_id IS NULL ORDER BY client_id'",
   },
+  {
+    // Master's caller statement for the token names of `gbrain access serves` (src/commands/access-serves.ts:145 at 1cbb948a85).
+    file: 'src/core/engine-sql/access-setup.ts',
+    anchor: "'SELECT DISTINCT name FROM access_tokens",
+    master: "'SELECT DISTINCT name FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NULL ORDER BY name'",
+  },
+  {
+    // Master's caller statement for the sources holding a slug in `gbrain quarantine clear` (src/commands/quarantine.ts:215 at 1cbb948a85, quoted there in backticks).
+    file: 'src/core/engine-sql/part7b-71b.ts',
+    anchor: "'SELECT source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL",
+    master: "'SELECT source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL ORDER BY source_id'",
+  },
+  {
+    // Master's caller statement for the slugs the refusal breaker holds back (src/core/persistence/refusal-breaker.ts:69 at 1cbb948a85).
+    file: 'src/core/engine-sql/doctor-persistence.ts',
+    // The member listRefusalBreakerRows (master's own, COLLATE "C") shares every line but the last, so the anchor runs to it.
+    anchor: SUPPRESSED_WRITES_MASTER.slice(0, -1),
+    master: SUPPRESSED_WRITES_MASTER,
+  },
 ];
 
 describe('part 9 raw statements keep master text and order', () => {
-  expect(PINS.length).toBe(9);
+  expect(PINS.length).toBe(12);
   for (const pin of PINS) {
     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
