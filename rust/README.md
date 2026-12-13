@@ -286,6 +286,13 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
   (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its
   callers never read with lineage.
+- An import whose embedding column names a model other than the one the store records refuses on a Rust brain
+  (`engine_capability_missing`, `upsertChunks (option embeddingColumn)`) and writes nothing; a SQL brain writes that
+  column and labels each chunk with that model.
+- An import of a page over 1 MiB (stored as segments) stops on a Rust brain at the source incarnation read
+  (`src/core/page-body/ingest.ts`, raw SQL) before any segment is staged. A SQL brain imports it with no vectors
+  (an embedded import defers vectors for a large page), so the segment chunk member never receives a vector or an
+  embedding column.
 - A fresh `gbrain init --rust` brain is database-only, like `init --pglite --db-only`; its capabilities show no backup
   entry, sync not_applicable and no write scopes until managed content runs on Rust.
 - A Rust brain runs no automatic facts drain and no job worker yet (a worker's claim reads with raw SQL). Its
