@@ -1,15 +1,15 @@
-# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
-# other Postgres lane runs. The unit, serial and slow lanes unset
-# DATABASE_URL, so these arms run only where this list is read:
-#   - persistence-validation.yml `unit-postgres-arms` (shards by
-#     scripts/postgres-unit-arms.ts, one Bun process per file);
-#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
 #     a fresh database per iteration);
-#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
 #     and fails on a row for a missing file or a file with no gated arm.
+#     scripts/postgres-unit-arms.ts, one Bun process per file);
+#   - persistence-validation.yml `unit-postgres-arms` (shards by
+#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
+#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+# DATABASE_URL, so these arms run only where this list is read:
 # Docs: docs/TESTING.md#postgres-arm-lanes
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
+# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
+# other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/accept-fences-generalized-11314-10792.test.ts
 test/access-as.test.ts
@@ -81,6 +81,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-verify-probe-facts.test.ts
+test/c1-carry-fresh-rust-setup.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -208,6 +209,7 @@ test/engine-parity/c1-carry-reads.test.ts
 test/engine-parity/c1-carry-reads2.test.ts
 test/engine-parity/c1-carry-resolve.test.ts
 test/engine-parity/c1-carry-scoped-link-hint.test.ts
+test/engine-parity/c1-carry-setup-migration.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts
 test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-timeline-bytes.test.ts
