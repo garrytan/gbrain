@@ -525,7 +525,7 @@ test/engine-parity/served-arg-reads-entity.test.ts	2	0
 test/engine-parity/served-arg-reads-facts.test.ts	1	0
 test/engine-parity/served-arg-reads-relaxed.test.ts	1	0
 test/engine-parity/served-arg-reads-search.test.ts	3	0
-test/engine-parity/served-as-preview-deleted-guest-marks.test.ts	0	1	binding a member's personal source is raw SQL (bindMemberSource), which the Rust store refuses by design
+test/engine-parity/served-as-preview-deleted-guest-marks.test.ts	1	1	binding a member's personal source is raw SQL (bindMemberSource), which the Rust store refuses by design
 test/engine-parity/served-as-preview-page-id-guards.test.ts	2	0
 test/engine-parity/served-g5-member-reads.test.ts	9	0
 test/engine-parity/served-remote-access-control.test.ts	2	0
