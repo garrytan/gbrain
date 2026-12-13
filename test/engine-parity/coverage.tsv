@@ -583,7 +583,7 @@ listSupportedChunkIds	chunks_p8_83	yes	1	no	yes	yes	serves
 listSymbolLanguages	chunks_p8_83	yes	1	no	yes	yes	serves
 probeSlugSources	doctor_pages_p8_83	yes	1	no	yes	yes	serves
 listPageTypePairs	doctor_search_p8_83	yes	1	no	yes	yes	serves
-readCanonicalTwin	entity_identities_p8_83	yes	1	no	yes	yes	serves
+readCanonicalTwin	entity_identities_p8_83	yes	2	no	yes	yes	serves
 readImageSealProbe	entity_reads_p8_83	yes	1	no	yes	yes	serves
 readTextMentionPages	entity_reads_p8_83	yes	1	no	yes	yes	serves
 listFactsForPage	facts_cycle_p8_83	yes	1	no	yes	yes	serves
@@ -1245,7 +1245,7 @@ renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 releaseDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
 queuePageProjectionJob	projection_rebuild	no	0	no	-	-	-
 readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
-listExactIdentityCandidates	cli_reads_ops	yes	10	no	yes	yes	serves
+listExactIdentityCandidates	cli_reads_ops	yes	12	no	yes	yes	serves
 rankEntities	cli_reads_ops	yes	4	no	yes	yes	serves
 readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	no	0	no	-	-	-
@@ -1413,7 +1413,7 @@ getPage	pages	yes	118	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	532	yes	yes	yes	serves
+putPage	pages	yes	536	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1807,7 +1807,7 @@ readPageTitle	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 readPageAliasRows	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
 readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 listSlugAliases	alias_fanout_reads	no	0	no	-	-	-
-findPagesByTitles	alias_fanout_reads	yes	7	no	yes	yes	serves
+findPagesByTitles	alias_fanout_reads	yes	8	no	yes	yes	serves
 listExportPageKeys	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
 readExportWithdrawalLedgerBytes	cli_reads_export	no	0	no	-	-	-
 listExportWithdrawals	cli_reads_export	no	0	no	-	-	-

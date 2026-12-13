@@ -260,21 +260,20 @@ impl Store {
     /// it from any other group. False, with nothing written, when there is no live page there
     /// (the shell throws the identity page-not-found error).
     pub fn link_entity_identity(&self, input: &IdentityLink) -> Result<bool> {
-        reject_nul(
-            "linkEntityIdentityRow",
-            [
-                input.entity_id.as_str(),
-                input.slug.as_str(),
-                input.source_id.as_str(),
-                input.established_by.as_str(),
-            ],
-        )?;
+        // The SQL binds the group, slug and source to find the page, and `established_by` only in the insert a live page
+        // reaches: a missing page is refused as not found before that text is looked at.
+        reject_nul([
+            input.entity_id.as_str(),
+            input.slug.as_str(),
+            input.source_id.as_str(),
+        ])?;
         self.write(|tx| {
             let Some(page) =
                 read_page(tx, &input.source_id, &input.slug)?.filter(|p| p.deleted_at_us.is_none())
             else {
                 return Ok(false);
             };
+            reject_nul([input.established_by.as_str()])?;
             if input.canonical == Some(true) {
                 for member in group_pages(tx, &input.entity_id)? {
                     if let Some(mut rec) = record(tx, member)?
@@ -319,7 +318,7 @@ impl Store {
         slug: &str,
         source_id: &str,
     ) -> Result<bool> {
-        reject_nul("unlinkEntityIdentityRow", [entity_id, slug, source_id])?;
+        reject_nul([entity_id, slug, source_id])?;
         self.write(|tx| {
             let Some(page) = read_page(tx, source_id, slug)? else {
                 return Ok(false);
@@ -339,15 +338,20 @@ impl Store {
     /// slug, title, confidence, established_by, established_at, canonical }`, by entity id,
     /// canonical first, source, then slug.
     pub fn list_entity_identities(&self, filter: &IdentityFilter) -> Result<Vec<Value>> {
-        const MEMBER: &str = "listEntityIdentityRows";
-        let texts = [&filter.entity_id, &filter.slug, &filter.slug_source_id];
-        reject_nul(MEMBER, texts.iter().filter_map(|t| t.as_deref()))?;
+        // The SQL binds the source of the slug only with a slug to match.
+        let slug_source = filter.slug.as_ref().and(filter.slug_source_id.as_deref());
+        let texts = [
+            filter.entity_id.as_deref(),
+            filter.slug.as_deref(),
+            slug_source,
+        ];
+        reject_nul(texts.into_iter().flatten())?;
         let allowed: Option<HashSet<&str>> = filter
             .allowed_sources
             .as_ref()
             .map(|s| s.iter().map(String::as_str).collect());
         if let Some(sources) = &filter.allowed_sources {
-            reject_nul(MEMBER, sources.iter().map(String::as_str))?;
+            reject_nul(sources.iter().map(String::as_str))?;
         }
         let policy = filter.exclude_private.as_ref();
         let read = self.read()?;
@@ -440,8 +444,7 @@ impl Store {
         source_ids: &[String],
         slugs: &[String],
     ) -> Result<Vec<Value>> {
-        const MEMBER: &str = "readEntityIdentityIdsForPages";
-        reject_nul(MEMBER, source_ids.iter().chain(slugs).map(String::as_str))?;
+        reject_nul(source_ids.iter().chain(slugs).map(String::as_str))?;
         if source_ids.is_empty() || slugs.is_empty() {
             return Ok(Vec::new());
         }
@@ -472,7 +475,7 @@ impl Store {
     /// `readCanonicalTwin`: `{ slug, source_id }` of the live canonical members in another source
     /// of the group of the live page at `(source_id, slug)`, at most two, by source then slug.
     pub fn read_canonical_twin(&self, source_id: &str, slug: &str) -> Result<Vec<Value>> {
-        reject_nul("readCanonicalTwin", [source_id, slug])?;
+        reject_nul([source_id, slug])?;
         let read = self.read()?;
         let Some(page) = read_page(&*read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none())
         else {

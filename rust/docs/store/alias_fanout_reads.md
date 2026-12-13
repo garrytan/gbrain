@@ -29,8 +29,11 @@ value, a by-page value that is not `{ c, t? }`, or a by-alias key with no by-pag
 | `brain.readPageTitle(sourceId, slug)` | the title of the page at `(sourceId, slug)`, soft-deleted pages included; null with no page | `readPageTitle` |
 | `brain.readPageAliasRows(sourceIds, slugs)` | `{ slug, source_id, alias_norm, alias_text, origin }` rows of each listed slug in each listed source, by source, slug, alias, then origin in byte order. `alias_text` is the derived row's text, or null for a `frontmatter` row. A listed slug twice reads once | `readPageAliasRows` |
 
-Text that holds a NUL byte is `invalid_argument` in every member, as Postgres refuses a NUL in a text parameter. The
-TypeScript members return `[]` with no call when a list is empty, as the SQL members do.
+Text that holds a NUL byte is `invalid_byte_sequence` (22021, `invalid byte sequence for encoding "UTF8": 0x00`, no member
+name) in every member, as Postgres refuses a NUL in a text parameter. A member whose SQL returns `[]` before it binds
+anything when a list is empty (`findPagesByTitles`, `resolveCaseSensitiveAliases`, `readPageAliasRows`) answers `[]`
+for an empty list whatever text the other lists hold. The TypeScript members return `[]` with no call when a list is empty,
+as the SQL members do.
 
 The TypeScript `findPagesByTitles` member passes `excludePrivate` through `storePagePolicy`
 (`src/core/rust-engine/store-members/private-provenance.ts`). A caller whose record holds a reader identity and a

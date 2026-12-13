@@ -33,7 +33,14 @@ until a restore. A source delete removes its pages first, so the family needs no
 | `brain.readEntityIdentityIdsForPages(sourceIds, slugs)` | `{ entity_id, source_id, slug }` of each live member whose source is listed and whose slug is listed (the cross product), by source then slug | `readEntityIdentityIdsForPages` |
 | `brain.readCanonicalTwin(sourceId, slug)` | `{ slug, source_id }` of the live canonical members in another source of the live page's group, by source then slug, at most two | `readCanonicalTwin` |
 
-Text that holds a NUL byte is `invalid_argument` in every member, as Postgres refuses a NUL in a text parameter.
+Text that holds a NUL byte is refused as Postgres refuses it, with the same code and message: `invalid_byte_sequence`
+(22021, `invalid byte sequence for encoding "UTF8": 0x00`, no member name) for a text parameter, and
+`unsupported_unicode_escape` (22P05, `unsupported Unicode escape sequence`) for a NUL inside the `members` or `evidence`
+JSON of a decision. Only a text the SQL binds is checked: `linkEntityIdentity` checks `established_by` only for a live
+page, `listEntityIdentities` checks `slug_source_id` only with a `slug`, `listExactIdentityCandidates` checks the type
+filter (`types`, each `per_source` id and list) whatever the probes, `readCanonicalTwin` checks both texts, and
+`applyIdentityDecisions` answers a stale revision before it checks any text, then checks them in the order its statements
+bind them (removals, each decision's columns in order, then the plan).
 
 The TypeScript `listEntityIdentityRows` member passes `excludePrivate` through `storePagePolicy` with
 `callerReaders` (`src/core/rust-engine/store-members/private-provenance.ts`). A caller with a reader identity and a

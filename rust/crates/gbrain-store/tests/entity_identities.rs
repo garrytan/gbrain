@@ -5,6 +5,7 @@ mod common;
 
 use common::TempDir;
 use gbrain_store::entity_identities::{IdentityFilter, IdentityLink};
+use gbrain_store::error::StoreError;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::{OpenOptions, Store, SystemEnv};
@@ -216,23 +217,375 @@ fn a_soft_delete_hides_the_membership_until_a_restore() {
     assert_eq!(b.members(), ["g-alice:default:people/alice-example:false"]);
 }
 
+/// The error Postgres raises for a NUL byte in a text parameter: SQLSTATE 22021 (`invalid_byte_sequence`) and its own
+/// message, with no member name in front.
+fn nul() -> StoreError {
+    StoreError::new(
+        "invalid_byte_sequence",
+        "invalid byte sequence for encoding \"UTF8\": 0x00",
+    )
+}
+
+/// What Postgres raises for a NUL byte inside a `jsonb` parameter (`\u0000` after JSON encoding): SQLSTATE 22P05.
+fn nul_in_json() -> StoreError {
+    StoreError::new(
+        "unsupported_unicode_escape",
+        "unsupported Unicode escape sequence",
+    )
+}
+
+fn link_input(entity: &str, slug: &str, source: &str, by: &str) -> IdentityLink {
+    de(json!({
+        "entity_id": entity, "slug": slug, "source_id": source, "confidence": 1.0,
+        "established_by": by, "canonical": null,
+    }))
+}
+
 #[test]
 fn a_nul_byte_is_refused_before_any_write() {
     let b = Brain::new("ei-nul");
     b.page("default", "people/alice-example");
-    let err = b
-        .store
-        .link_entity_identity(&IdentityLink {
-            entity_id: "g\0x".into(),
-            slug: "people/alice-example".into(),
-            source_id: "default".into(),
-            confidence: 1.0,
-            established_by: "manual".into(),
-            canonical: None,
-        })
-        .unwrap_err();
-    assert!(err.to_string().contains("linkEntityIdentityRow"), "{err}");
+    for input in [
+        link_input("g\0x", "people/alice-example", "default", "manual"),
+        link_input("g-x", "people/al\0ice-example", "default", "manual"),
+        link_input("g-x", "people/alice-example", "def\0ault", "manual"),
+        link_input("g-x", "people/alice-example", "default", "man\0ual"),
+    ] {
+        assert_eq!(b.store.link_entity_identity(&input).unwrap_err(), nul());
+    }
     assert!(b.members().is_empty());
+}
+
+#[test]
+fn a_link_binds_the_established_by_only_for_a_live_page() {
+    let b = Brain::new("ei-nul-link-order");
+    b.page("default", "people/alice-example");
+    // The statements find the page first; a missing page answers before the insert binds `established_by`.
+    let by = link_input("g-x", "people/nobody", "default", "man\0ual");
+    assert!(!b.store.link_entity_identity(&by).unwrap());
+    // The page lookup binds the slug and the source id, so a NUL in either refuses even with no such page.
+    let slug = link_input("g-x", "people/no\0body", "default", "manual");
+    assert_eq!(b.store.link_entity_identity(&slug).unwrap_err(), nul());
+    let source = link_input("g-x", "people/nobody", "def\0ault", "manual");
+    assert_eq!(b.store.link_entity_identity(&source).unwrap_err(), nul());
+    assert!(b.members().is_empty());
+}
+
+#[test]
+fn every_identity_read_refuses_a_nul_the_way_postgres_does() {
+    let b = Brain::new("ei-nul-reads");
+    b.page("default", "people/alice-example");
+    let s = &b.store;
+    let list = |filter: Value| s.list_entity_identities(&de::<IdentityFilter>(filter));
+    assert_eq!(
+        s.unlink_entity_identity("g\0x", "people/a", "default")
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        s.unlink_entity_identity("g-x", "people/\0a", "default")
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        s.unlink_entity_identity("g-x", "people/a", "d\0efault")
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(list(json!({ "entity_id": "g\0x" })).unwrap_err(), nul());
+    assert_eq!(list(json!({ "slug": "people/\0a" })).unwrap_err(), nul());
+    assert_eq!(
+        list(json!({ "slug": "people/a", "slug_source_id": "d\0" })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        list(json!({ "allowed_sources": ["d\0"] })).unwrap_err(),
+        nul()
+    );
+    // The seed's source id is bound only with a slug: alone it is never bound, so it filters nothing and refuses nothing.
+    assert!(list(json!({ "slug_source_id": "d\0" })).unwrap().is_empty());
+    let texts = |items: &[&str]| items.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    // Both lists are bound whether or not the other is empty.
+    for (sources, slugs) in [
+        (texts(&["d\0"]), texts(&["x"])),
+        (texts(&["default"]), texts(&["x\0"])),
+        (texts(&[]), texts(&["x\0"])),
+        (texts(&["d\0"]), texts(&[])),
+    ] {
+        assert_eq!(
+            s.read_entity_identity_ids_for_pages(&sources, &slugs)
+                .unwrap_err(),
+            nul()
+        );
+    }
+    assert_eq!(s.read_canonical_twin("d\0", "people/a").unwrap_err(), nul());
+    assert_eq!(
+        s.read_canonical_twin("default", "people/\0a").unwrap_err(),
+        nul()
+    );
+}
+
+#[test]
+fn the_page_title_and_alias_reads_refuse_a_nul_the_way_postgres_does() {
+    use gbrain_store::alias_fanout_reads::TitleQuery;
+    let b = Brain::new("ei-nul-alias");
+    b.page("default", "people/alice-example");
+    let s = &b.store;
+    let texts = |items: &[&str]| items.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    let titles = |t: &[&str], src: &[&str], ty: &[&str]| {
+        s.find_pages_by_titles(&TitleQuery {
+            title_norms: texts(t),
+            source_ids: texts(src),
+            types: texts(ty),
+            exclude_private: None,
+        })
+    };
+    assert_eq!(
+        titles(&["a\0"], &["default"], &["person"]).unwrap_err(),
+        nul()
+    );
+    assert_eq!(titles(&["a"], &["d\0"], &["person"]).unwrap_err(), nul());
+    assert_eq!(titles(&["a"], &["default"], &["p\0"]).unwrap_err(), nul());
+    // An empty list answers [] before the statement binds anything.
+    assert!(titles(&[], &["d\0"], &["p\0"]).unwrap().is_empty());
+    assert!(titles(&["a\0"], &[], &["p\0"]).unwrap().is_empty());
+    assert!(titles(&["a\0"], &["d\0"], &[]).unwrap().is_empty());
+
+    assert_eq!(s.read_page_title("d\0", "people/a").unwrap_err(), nul());
+    assert_eq!(
+        s.read_page_title("default", "people/\0a").unwrap_err(),
+        nul()
+    );
+
+    assert_eq!(
+        s.resolve_case_sensitive_aliases(&texts(&["a\0"]), &texts(&["default"]))
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        s.resolve_case_sensitive_aliases(&texts(&["a"]), &texts(&["d\0"]))
+            .unwrap_err(),
+        nul()
+    );
+    assert!(
+        s.resolve_case_sensitive_aliases(&texts(&[]), &texts(&["d\0"]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.resolve_case_sensitive_aliases(&texts(&["a\0"]), &texts(&[]))
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        s.read_page_alias_rows(&texts(&["d\0"]), &texts(&["x"]))
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        s.read_page_alias_rows(&texts(&["default"]), &texts(&["x\0"]))
+            .unwrap_err(),
+        nul()
+    );
+    assert!(
+        s.read_page_alias_rows(&texts(&["d\0"]), &texts(&[]))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.read_page_alias_rows(&texts(&[]), &texts(&["x\0"]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_entity_key_and_restricted_member_reads_refuse_a_nul_the_way_postgres_does() {
+    use gbrain_store::facts::PrivacyPolicy;
+    use gbrain_store::identity_reviews::{EntityKeyRowsOpts, MemberRef};
+    let b = Brain::new("ei-nul-keys");
+    b.page("default", "people/alice-example");
+    let s = &b.store;
+    let rows = |extra: Value| {
+        let mut opts = json!({ "types": ["person"], "keys": ["name"], "limit": 10 });
+        opts.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        s.list_entity_key_rows(&de::<EntityKeyRowsOpts>(opts))
+    };
+    assert_eq!(rows(json!({ "types": ["p\0"] })).unwrap_err(), nul());
+    assert_eq!(rows(json!({ "keys": ["n\0"] })).unwrap_err(), nul());
+    assert_eq!(
+        rows(json!({ "after": { "source_id": "d\0", "slug": "x" } })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        rows(json!({ "after": { "source_id": "d", "slug": "x\0" } })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        rows(json!({ "members": [{ "source_id": "d\0", "slug": "x" }] })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        rows(json!({ "members": [{ "source_id": "d", "slug": "x\0" }] })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        rows(json!({ "tokens": { "values": ["v\0"], "fields": ["f"] } })).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        rows(json!({ "tokens": { "values": ["v"], "fields": ["f\0"] } })).unwrap_err(),
+        nul()
+    );
+    let policy = PrivacyPolicy::default();
+    let member = |source: &str, slug: &str| MemberRef {
+        source_id: source.into(),
+        slug: slug.into(),
+    };
+    assert_eq!(
+        s.list_restricted_identity_members(&[member("d\0", "x")], &policy)
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        s.list_restricted_identity_members(&[member("d", "x\0")], &policy)
+            .unwrap_err(),
+        nul()
+    );
+    assert!(
+        s.list_restricted_identity_members(&[], &policy)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order() {
+    use gbrain_store::identity_reviews::ApplyDecisions;
+    let b = Brain::new("ei-nul-decisions");
+    b.page("default", "people/alice-example");
+    let s = &b.store;
+    let decision = |over: Value| {
+        let mut d = json!({
+            "decision_id": "d1", "verdict": "same", "members": [{"source_id": "default", "slug": "people/alice-example"}],
+            "group_id": null, "entity_id": "e1", "canonical": null, "decided_by": "owner", "decided_at": null,
+            "origin": "database", "home_source_id": null, "git_blob": null,
+        });
+        d.as_object_mut()
+            .unwrap()
+            .extend(over.as_object().unwrap().clone());
+        d
+    };
+    let apply = |input: Value| s.apply_identity_decisions(&de::<ApplyDecisions>(input));
+    // A stale revision answers before any parameter is bound.
+    let stale = apply(json!({ "expect_revision": "nope", "remove": ["a\0"], "upsert": [decision(json!({ "decision_id": "a\0" }))] })).unwrap();
+    assert_eq!(stale["stale"], json!(true));
+    // No removal and no automatic plan to bind: nothing to refuse.
+    assert_eq!(apply(json!({ "remove": [] })).unwrap()["removed"], json!(0));
+    for (name, input) in [
+        ("remove", json!({ "remove": ["a\0"] })),
+        (
+            "decision_id",
+            json!({ "upsert": [decision(json!({ "decision_id": "a\0" }))] }),
+        ),
+        (
+            "verdict",
+            json!({ "upsert": [decision(json!({ "verdict": "same\0" }))] }),
+        ),
+        (
+            "group_id",
+            json!({ "upsert": [decision(json!({ "group_id": "a\0" }))] }),
+        ),
+        (
+            "entity_id",
+            json!({ "upsert": [decision(json!({ "entity_id": "a\0" }))] }),
+        ),
+        (
+            "canonical source",
+            json!({ "upsert": [decision(json!({ "canonical": { "source_id": "a\0", "slug": "x" } }))] }),
+        ),
+        (
+            "canonical slug",
+            json!({ "upsert": [decision(json!({ "canonical": { "source_id": "default", "slug": "x\0" } }))] }),
+        ),
+        (
+            "decided_by",
+            json!({ "upsert": [decision(json!({ "decided_by": "a\0" }))] }),
+        ),
+        (
+            "decided_at",
+            json!({ "upsert": [decision(json!({ "decided_at": "2026-01-01\0" }))] }),
+        ),
+        (
+            "origin",
+            json!({ "upsert": [decision(json!({ "origin": "a\0" }))] }),
+        ),
+        (
+            "home_source_id",
+            json!({ "upsert": [decision(json!({ "home_source_id": "a\0" }))] }),
+        ),
+        (
+            "git_blob",
+            json!({ "upsert": [decision(json!({ "git_blob": "a\0" }))] }),
+        ),
+        (
+            "git_export",
+            json!({ "upsert": [decision(json!({ "git_export": "never\0" }))] }),
+        ),
+        (
+            "auto unlink",
+            json!({ "auto": { "link": [], "unlink": ["a\0"] } }),
+        ),
+        (
+            "auto entity",
+            json!({ "auto": { "link": [{ "entity_id": "a\0", "canonical_page_id": 1, "members": [{ "source_id": "default", "page_id": 1, "generation": 1 }] }], "unlink": [] } }),
+        ),
+        (
+            "auto source",
+            json!({ "auto": { "link": [{ "entity_id": "e", "canonical_page_id": 1, "members": [{ "source_id": "a\0", "page_id": 1, "generation": 1 }] }], "unlink": [] } }),
+        ),
+    ] {
+        assert_eq!(apply(input).unwrap_err(), nul(), "{name}");
+    }
+    // A member or an evidence text is bound as jsonb, where the NUL is an escape Postgres cannot store (22P05).
+    let members = json!([{ "source_id": "a\0", "slug": "x" }]);
+    assert_eq!(
+        apply(json!({ "upsert": [decision(json!({ "members": members }))] })).unwrap_err(),
+        nul_in_json()
+    );
+    let evidence = json!({ "verdict": "different", "entity_id": null, "evidence": ["a\0"] });
+    assert_eq!(
+        apply(json!({ "upsert": [decision(evidence)] })).unwrap_err(),
+        nul_in_json()
+    );
+    // Empty evidence is bound as null; the parameters bind in column order, so the first bad one decides the error.
+    let empty = json!({ "verdict": "different", "entity_id": null, "evidence": [] });
+    assert_eq!(
+        apply(json!({ "upsert": [decision(empty)] })).unwrap()["upserted"],
+        json!(1)
+    );
+    let json_first = json!({ "members": [{ "source_id": "a\0", "slug": "x" }], "group_id": "a\0" });
+    assert_eq!(
+        apply(json!({ "upsert": [decision(json_first)] })).unwrap_err(),
+        nul_in_json()
+    );
+    let text_first =
+        json!({ "members": [{ "source_id": "a\0", "slug": "x" }], "decision_id": "a\0" });
+    assert_eq!(
+        apply(json!({ "upsert": [decision(text_first)] })).unwrap_err(),
+        nul()
+    );
+    // Nothing the refused calls carried was written.
+    assert_eq!(
+        s.list_identity_decisions().unwrap()["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
