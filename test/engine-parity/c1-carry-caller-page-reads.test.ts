@@ -7,9 +7,13 @@
  *  - Contract: under `excludePrivate` each read returns only the pages the caller's page policy
  *    (`privatePagesFilterForCaller('p')`) keeps. A private page, a page kept to named readers and a folder-ruled page
  *    the caller may not read stay hidden for every caller: a member, a member with a private-readable grant, a member
- *    whose record satisfies the folder rule (with and without the rule's prefix still being stamped), a member reading
- *    with lineage, a stranger, a caller of an unrestricted brain and a caller with no identity. Every arm gives the same
- *    answer, and a satisfied rule reads the ruled page on every arm.
+ *    whose record satisfies the folder rule (with and without the rule's prefix still being stamped), a stranger, a
+ *    caller of an unrestricted brain and a caller with no identity. Every arm gives the same answer, and a satisfied
+ *    rule reads the ruled page on every arm.
+ *  - Named limit: a member reading with lineage (`CallerAccess.lineage`, on only under access.members_read_lineage or
+ *    for an owner read) renders the lineage form of the page policy, which the store does not model. The Rust arm
+ *    must end that read on the typed refusal (fail closed, nothing read); the SQL arms pin the pages it may read. One
+ *    case per read, so no read can start answering it unnoticed.
  *  - Regression: the Rust store members sent these reads without the caller tiers, so the policy check refused every
  *    caller with a reader identity ("excludePrivate for a caller whose member pages, grants or lineage widen the
  *    policy"), and an MCP search, query or recall topic on a Rust brain stopped on that refusal.
@@ -102,7 +106,6 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
       member: await read({ identity: ALICE, hidePrivate: true }),
       memberSatisfied: await read({ identity: ALICE, hidePrivate: true, satisfiedRuleIds: covered.satisfiedRuleIds }),
       memberCovered: await read({ identity: ALICE, hidePrivate: true, ...covered }),
-      memberLineage: await read({ identity: ALICE, hidePrivate: true, lineage: true }),
       memberGranted: await read({ identity: ALICE, privateReadableSources: ['default'], hidePrivate: true }),
       stranger: await read({ identity: BOB, hidePrivate: true, folderCoverage: covered.folderCoverage }),
       strangerGranted: await read({ identity: BOB, privateReadableSources: ['default'], hidePrivate: true }),
@@ -114,7 +117,6 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
       member: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
       memberSatisfied: ['default:notes/kept-charlie', 'default:notes/secret'],
       memberCovered: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
-      memberLineage: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
       memberGranted: ['default:notes/kept-charlie', `${RULED}:notes/ruled`],
       stranger: ['default:notes/kept-alice', 'default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
       strangerGranted: ['default:notes/kept-alice', 'default:notes/kept-charlie', `${RULED}:notes/ruled`],
@@ -135,7 +137,6 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
       member: each('default:notes/kept-alice', 'default:notes/open'),
       memberSatisfied: each('default:notes/kept-alice', 'default:notes/open', `${RULED}:notes/ruled`),
       memberCovered: each('default:notes/kept-alice', 'default:notes/open'),
-      memberLineage: each('default:notes/kept-alice', 'default:notes/open'),
       memberGranted: each('default:notes/kept-alice', 'default:notes/open', 'default:notes/secret'),
       stranger: each('default:notes/open'),
       strangerGranted: each('default:notes/open', 'default:notes/secret'),
@@ -146,9 +147,31 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
   });
 });
 
-// Every case is served by the Rust store: a typed refusal fails here, not only a missing member.
-test('the Rust arm compares every case of this file, refusing none', () => {
+// The named limit: a lineage read. On Rust each read ends on the typed refusal; on the SQL arms it reads the member's
+// pages and no other.
+for (const member of MEMBERS) {
+  describe('C1 carry: a lineage read for a remote member', () => {
+    parityTest(`${member} for a member reading with lineage hides every page the member may not read, on every arm`, {
+      methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', member],
+    }, async (engine, backend) => {
+      await fixture(engine, backend);
+      const rows = await withCallerAccess({ identity: ALICE, hidePrivate: true, lineage: true }, async () => {
+        if (member === 'resolveAliases') {
+          const refs = (await engine.resolveAliases(['zephyr'], { sourceIds: ['default', RULED], excludePrivate: true } as never)).get('zephyr') ?? [];
+          return sorted(refs.map(r => `${r.source_id}:${r.slug}`));
+        }
+        const found = await engine[member]('zephyr', { limit: 20, excludePrivate: true });
+        return sorted(found.map(r => `${r.source_id}:${r.slug}`));
+      });
+      expect(rows).toEqual(['default:notes/kept-alice', 'default:notes/open']);
+      return rows;
+    });
+  });
+}
+
+// The caller case is served by the Rust store (its typed refusal fails the case); only the lineage reads refuse.
+test('the Rust arm compares every caller case of this file and refuses only the lineage reads', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-caller-page-reads.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: MEMBERS.length, diverged: 0 });
 });
