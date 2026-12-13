@@ -3,6 +3,7 @@
  * and mapping the store's rejections (store-errors.ts).
  */
 import type { Capability } from '../../engine-capabilities.ts';
+import { markStoreOrigin } from '../../engine-capability-refusal.ts';
 import { RetryAbortError } from '../../retry.ts';
 import { capabilityMissing, nameRefusal, type NamedRefusal } from '../errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
@@ -63,7 +64,7 @@ export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>
   try {
     return await run();
   } catch (error) {
-    throw mapStoreError(error, ctx);
+    throw markStoreOrigin(mapStoreError(error, ctx));
   }
 }
 
