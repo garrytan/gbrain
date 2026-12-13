@@ -59,3 +59,23 @@ parityTest('page purge receipt redaction clears intent and clamps terminal byte 
   expect(Number(counters[0].terminal_bytes)).toBe(0);
   return { intent: rows[0].intent, compacted: rows[0].compacted, outcome: rows[0].outcome, retained: Number(rows[0].terminal_reservation), counter: Number(counters[0].terminal_bytes) };
 });
+
+// Gemini paths r1 MF-2 (red only; the fix waits for a ruling). redactWriteRequestRow decodes its outcome and error detail
+// text through jsonb_param (persistence.rs:398, serde_json::from_str). A stored object whose first key is serde_json's
+// reserved raw-value name reads back changed on the Rust engine, where Postgres and PGLite keep it as written.
+const RESERVED = '$serde_json::private::RawValue';
+for (const [label, value] of [
+  ['top-level', { [RESERVED]: 'not JSON' }],
+  ['nested', { nested: [{ [RESERVED]: 'not JSON' }] }],
+] as const) {
+  parityTest(`Part8 a reserved key in a redacted outcome and error detail reads back as written: ${label}`, {
+    methods: ['insertWriteRequestGroup', 'redactWriteRequestRow', 'listWriteRequestsByRequestIds'],
+  }, async (engine, backend) => {
+    const requests = await engine.insertWriteRequestGroup(await setup(engine, backend));
+    await engine.redactWriteRequestRow({ id: requests[0].id, terminalReservation: 100, outcome: value, errorDetail: value });
+    const rows = await engine.listWriteRequestsByRequestIds([one]);
+    expect(rows[0].outcome).toEqual(value);
+    expect(rows[0].error_detail).toEqual(value);
+    return { outcome: rows[0].outcome, error_detail: rows[0].error_detail };
+  });
+}
