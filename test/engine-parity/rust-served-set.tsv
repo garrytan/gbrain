@@ -296,6 +296,7 @@ test/engine-parity/served-remote-write-requests.test.ts	served
 test/engine-parity/served-remote-writes.test.ts	served
 test/engine-parity/session-state-cap.test.ts	served
 test/engine-parity/shared-skill-members.test.ts	served
+test/engine-parity/shared-skills-owner-only-flag.test.ts	served
 test/engine-parity/slug-normalize.test.ts	served
 test/engine-parity/source-delete.test.ts	served
 test/engine-parity/source-federate-writes.test.ts	served

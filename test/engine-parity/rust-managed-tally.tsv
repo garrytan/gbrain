@@ -582,6 +582,7 @@ test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0
 test/engine-parity/shared-skill-adoption.test.ts	3	0
 test/engine-parity/shared-skill-members.test.ts	11	1
+test/engine-parity/shared-skills-owner-only-flag.test.ts	1	0
 test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slack-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
