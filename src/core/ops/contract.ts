@@ -262,6 +262,7 @@ export function verbError(
 export interface ParamDef {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array';
   required?: boolean;
+  nonBlank?: boolean;
   description?: string;
   default?: unknown;
   enum?: string[];

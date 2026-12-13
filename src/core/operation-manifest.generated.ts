@@ -2492,6 +2492,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "type": {
         "type": "string",
+        "nonBlank": true,
         "description": "Referrer type."
       },
       "group": {
@@ -8579,6 +8580,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "nonBlank": true,
         "description": "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers."
       },
       "all_sources": {
@@ -8614,6 +8616,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "nonBlank": true,
         "description": "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers."
       },
       "all_sources": {
@@ -8719,6 +8722,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "nonBlank": true,
         "description": "Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one."
       }
     },
@@ -8758,6 +8762,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "nonBlank": true,
         "description": "Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one."
       }
     },

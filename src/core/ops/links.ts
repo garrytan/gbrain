@@ -191,7 +191,7 @@ const add_link: Operation = {
 function requireNonemptySelector(ctx: OperationContext, op: string, param: string, value: unknown): void {
   if (typeof value === 'string' && value.trim() === '') {
     throw invalidParam(ctx, op, param, `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`, {
-      example: param === 'link_source' ? 'manual' : 'mentions',
+      example: param === 'type' ? 'untyped' : param === 'link_source' ? 'manual' : 'mentions',
     });
   }
 }
@@ -467,13 +467,14 @@ const get_backlinks: Operation = {
     as_of: STARTER_AS_OF_PARAM,
     source_id: LINK_SOURCE_ID_PARAM,
     all_sources: LINK_ALL_SOURCES_PARAM,
-    type: { type: 'string', description: 'Referrer type.' },
+    type: { type: 'string', nonBlank: true, description: 'Referrer type.' },
     group: { type: 'string', enum: ['page'], description: 'Per page.' },
     limit: { type: 'number', minimum: 1, description: `≤${LINK_READ_MAX_LIMIT}` },
     cursor: { type: 'string', description: 'Next.' },
     all: LINK_ALL_PARAM,
   },
   handler: async (ctx, p) => {
+    requireNonemptySelector(ctx, 'get_backlinks', 'type', p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
     const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
     const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;
