@@ -2,8 +2,9 @@ import { isEngineCapabilityRefusal } from '../../core/engine-capability-refusal.
 import type { Check } from '../doctor.ts';
 
 /** Observe typed engine refusals that existing doctor reads deliberately catch. */
-export function observeDoctorCapabilities<T extends object>(engine: T): { engine: T; refused: () => boolean } {
+export function observeDoctorCapabilities<T extends object>(engine: T): { engine: T; refused: () => boolean; observe: (error: unknown) => void } {
   let didRefuse = false;
+  const observe = (error: unknown): void => { if (isEngineCapabilityRefusal(error)) didRefuse = true; };
   const methods = new Map<PropertyKey, unknown>();
   const observed = new Proxy(engine, {
     get(target, property) {
@@ -11,7 +12,7 @@ export function observeDoctorCapabilities<T extends object>(engine: T): { engine
       try {
         value = Reflect.get(target, property, target);
       } catch (error) {
-        if (isEngineCapabilityRefusal(error)) didRefuse = true;
+        observe(error);
         throw error;
       }
       if (typeof value !== 'function') return value;
@@ -22,12 +23,12 @@ export function observeDoctorCapabilities<T extends object>(engine: T): { engine
           if (result instanceof Promise) {
             // Observe separately so callers receive the original promise unchanged.
             void result.then(undefined, (error: unknown) => {
-              if (isEngineCapabilityRefusal(error)) didRefuse = true;
+              observe(error);
             });
           }
           return result;
         } catch (error) {
-          if (isEngineCapabilityRefusal(error)) didRefuse = true;
+          observe(error);
           throw error;
         }
       };
@@ -35,7 +36,7 @@ export function observeDoctorCapabilities<T extends object>(engine: T): { engine
       return method;
     },
   });
-  return { engine: observed, refused: () => didRefuse };
+  return { engine: observed, refused: () => didRefuse, observe };
 }
 
 /** A doctor check must never represent a refused read as an empty or healthy result. */

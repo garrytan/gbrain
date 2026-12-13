@@ -53,29 +53,48 @@ async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[
     if (actsForAudience(row)) continue;
     credentials.push({ subject: { kind: 'legacy_token', name: String(row.name) }, grant: grantFromTokenRow(row), member: typeof row.member_id === 'string' ? row.member_id : null });
   }
-  for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM oauth_clients WHERE deleted_at IS NULL ORDER BY client_id')) {
-    if (actsForAudience(row)) continue;
-    const grant = grantFromRow(row);
-    credentials.push({ subject: { kind: 'oauth_client', id: grant.clientId, name: grant.clientName || undefined }, grant: grantFromClient(grant), member: typeof row.member_id === 'string' ? row.member_id : null });
+  try {
+    for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM oauth_clients WHERE deleted_at IS NULL ORDER BY client_id')) {
+      if (actsForAudience(row)) continue;
+      const grant = grantFromRow(row);
+      credentials.push({ subject: { kind: 'oauth_client', id: grant.clientId, name: grant.clientName || undefined }, grant: grantFromClient(grant), member: typeof row.member_id === 'string' ? row.member_id : null });
+    }
+  } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
   }
   const findings: Finding[] = [];
   for (const { subject, grant, member } of credentials) {
-    const c = await census(await credentialReadSources(engine, grant, member ?? null));
-    const reasons = exposureReasons({ census: c });
-    if (reasons.length) findings.push({ subject, label: subjectLabel(subject), reasons, census: c });
+    try {
+      const c = await census(await credentialReadSources(engine, grant, member ?? null));
+      const reasons = exposureReasons({ census: c });
+      if (reasons.length) findings.push({ subject, label: subjectLabel(subject), reasons, census: c });
+    } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+      if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
+    }
   }
   const local: Finding[] = [];
-  const mayActFor = await engine.getConfig(STDIO_MAY_ACT_FOR_KEY);
+  let mayActFor: string | null = null;
+  let audienceRead = true;
+  try { mayActFor = await engine.getConfig(STDIO_MAY_ACT_FOR_KEY); }
+  catch (error) {
+    if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error;
+    audienceRead = false;
+  }
   const entries = mayActFor?.trim() === 'none' ? [] : (mayActFor ?? '').split(',').map(s => s.trim()).filter(Boolean);
   const actsForStdioAudience = entries.length > 0 && entries.every(e => e === '*' || e === 'guest' || !!normalizePrincipal(e));
   if (!ctx.remote) {
     const plugins = claudeCodeChannelPlugins();
     const harnesses = [...new Set([
-      ...(actsForStdioAudience ? [] : readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness)),
+      ...(!audienceRead || actsForStdioAudience ? [] : readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness)),
       ...(plugins.length ? ['claude-code'] : []),
     ])];
-    const stdio = harnesses.length ? await census(await stdioReadSources(engine)) : null;
+    let stdio: ChatCensus | null = null;
+    if (harnesses.length) {
+      try { stdio = await census(await stdioReadSources(engine)); }
+      catch (error) { if (!doctorCapabilityWarning('unscoped_multi_user_token', error)) throw error; }
+    }
     for (const harness of harnesses) {
+      if (!stdio) continue;
       const subject: ExposureSubject = { kind: 'stdio', harness };
       local.push({ subject, label: subjectLabel(subject), census: stdio!,
         reasons: exposureReasons({ harness, channelPlugins: harness === 'claude-code' ? plugins : undefined, census: stdio }) });
@@ -114,11 +133,14 @@ async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
   try {
     const checks = await runUnscopedMultiUserTokenCore({ ...ctx, engine: observed.engine });
     // A later optional read may have refused after a real finding was emitted.
-    if (observed.refused() && checks.every(check => check.status === 'ok' || check.status === 'info')) {
-      return [doctorCapabilityWarning('unscoped_multi_user_token')!];
+    if (observed.refused()) {
+      if (checks.every(check => check.status === 'ok')) return [doctorCapabilityWarning('unscoped_multi_user_token')!];
+      return checks.map(check => ({ ...check,
+        message: `${check.message} Supporting exposure evidence could not be checked (engine_capability_missing); the result is unknown, not zero.`,
+        details: { ...check.details, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } }));
     }
     return checks;
-  } catch (error) {
+  } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
     const warning = doctorCapabilityWarning('unscoped_multi_user_token', error);
     if (!warning) throw error;
     return [warning];

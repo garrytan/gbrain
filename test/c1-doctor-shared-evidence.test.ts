@@ -8,6 +8,7 @@ import { openRustBrain, removeBrainDir } from './engine-parity/rust-arm.ts';
 import { observeDoctorCapabilities, doctorCapabilityWarning } from '../src/commands/doctor/capability-evidence.ts';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
 import { checkUnattendedMaintenance } from '../src/commands/doctor/checks/unattended-maintenance.ts';
+import { resolveWritebackConfig } from '../src/core/facts/writeback-config.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const capabilityRefusal = () => Object.assign(new Error('raw SQL unavailable'), {
@@ -35,6 +36,29 @@ function lateRefusal(engine: BrainEngine): BrainEngine {
   });
 }
 
+function cacheControlEngine(): BrainEngine {
+  let reads = 0;
+  return {
+    getConfig: () => ++reads <= 3 ? Promise.resolve('salient') : Promise.reject(ordinaryError()),
+  } as unknown as BrainEngine;
+}
+
+function swallowedRefusalThenOrdinaryOuterError(engine: BrainEngine): BrainEngine {
+  let calls = 0;
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop !== 'getConfig' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+      return (key: string) => {
+        calls++;
+        if (calls === 1) return Promise.reject(capabilityRefusal());
+        if (calls === 4) throw ordinaryError();
+        return value.call(target, key);
+      };
+    },
+  });
+}
+
 const backend = process.env.C1_DOCTOR_BACKEND ?? (process.env.DATABASE_URL ? 'postgres' : 'pglite');
 let engine: BrainEngine;
 let close: () => Promise<void>;
@@ -43,7 +67,7 @@ let home: string;
 
 beforeAll(async () => {
   if (backend === 'postgres') {
-    const fixture = await isolatedPersistencePostgres((process.env.C1_DOCTOR_DATABASE_URL ?? process.env.DATABASE_URL)!);
+    const fixture = await isolatedPersistencePostgres(process.env.C1_DOCTOR_DATABASE_URL ?? process.env.DATABASE_URL!);
     engine = fixture.engine;
     close = fixture.close;
   } else if (backend === 'rust') {
@@ -113,6 +137,38 @@ describe('doctor capability evidence', () => {
       const fallback = await buildMemoryWritebackCheck(intercept(engine, 'brain.audience', ordinaryError));
       expect(fallback.status).toBe('ok');
       expect(fallback.message).toContain('off (explicit)');
+    });
+  });
+
+  test('an earlier capability refusal cannot classify a later ordinary error as a refusal', () => {
+    const evidence = observeDoctorCapabilities({});
+    evidence.observe(capabilityRefusal());
+    expect(evidence.refused()).toBe(true);
+    expect(doctorCapabilityWarning('memory_writeback', ordinaryError())).toBeNull();
+  });
+
+  test('memory_writeback reports its actual later ordinary outer error after a swallowed refusal', async () => {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const result = await buildMemoryWritebackCheck(swallowedRefusalThenOrdinaryOuterError(engine));
+      expect(result).toMatchObject({ status: 'warn', details: {} });
+      expect(result.message).toContain('memory_writeback check failed: connection reset');
+      expect(result.message).not.toContain('engine_capability_missing');
+    });
+  });
+
+  test('writeback config keeps its original-engine last-known-good bundle through an ordinary read failure', async () => {
+    const flappy = cacheControlEngine();
+    expect((await resolveWritebackConfig(flappy)).mode).toBe('salient');
+    expect(await resolveWritebackConfig(flappy)).toMatchObject({ mode: 'salient' });
+  });
+
+  test('memory_writeback uses the original-engine LKG after a doctor-path config failure', async () => {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const flappy = cacheControlEngine();
+      expect((await resolveWritebackConfig(flappy)).mode).toBe('salient');
+      const result = await buildMemoryWritebackCheck(flappy);
+      expect(result.message).toContain('ambient writeback salient');
+      expect(result.message).not.toContain('could not be checked (engine_capability_missing)');
     });
   });
 

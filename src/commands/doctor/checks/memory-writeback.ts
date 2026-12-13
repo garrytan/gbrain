@@ -362,9 +362,10 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
         details: { mode: fileWb.mode, mode_valid: fileWb.mode_valid, transient_ttl: fileWb.transient_ttl, ttl_valid: fileWb.ttl_valid, plane: 'file-mirror-only' },
       };
     }
-    const observedEngine = evidence!.engine;
-    const withUnknown = (check: Check): Check => memoryWritebackUnknown(check, evidence.refused());
-    const wb = await resolveWritebackConfig(observedEngine, fileCfg);
+    const observedEvidence = evidence!;
+    const observedEngine: BrainEngine = observedEvidence.engine;
+    const withUnknown = (check: Check): Check => memoryWritebackUnknown(check, observedEvidence.refused());
+    const wb = await resolveWritebackConfig(engine, fileCfg, { onReadError: observedEvidence.observe });
     const fileWb = resolveWritebackConfigFromFile(fileCfg);
     const nudgeShown = await observedEngine.getConfig(AUTO_WRITEBACK_NOTICE_KEY).catch(() => null);
     const audience = await classifyBrainAudience(observedEngine, fileCfg);
@@ -384,7 +385,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       nudge_shown: nudgeShown === 'true',
       ...(wb.read_error ? { read_error: true } : {}),
       ...(wb.plane_drift ? { plane_drift: true } : {}),
-      capture_lanes: captureLaneStates(await resolveWritebackConfig(observedEngine, fileCfg, { gate: true })),
+      capture_lanes: captureLaneStates(await resolveWritebackConfig(engine, fileCfg, { gate: true, onReadError: observedEvidence.observe })),
       counters_note: `local, append-only, loss-tolerant observability over the last ${COUNTER_WINDOW_DAYS}d — never a source of truth`,
     };
 
@@ -627,7 +628,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     });
   } catch (e) {
     const warning = doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME, e);
-    if (warning || evidence?.refused()) return warning ?? doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME)!;
+    if (warning) return warning;
     return {
       name: MEMORY_WRITEBACK_CHECK_NAME,
       status: 'warn',

@@ -116,3 +116,176 @@ describe('doctor Route B capability evidence', () => {
     expect(check.message).toContain('unsupported');
   });
 });
+
+test('late authority refusal retains the known blocking fail and marks supporting evidence unknown', async () => {
+  let call = 0;
+  const engine = { capabilities: new Set(), executeRaw: async () => {
+    call++;
+    if (call === 1) return [{ id: 1, status: 'waiting', submission_authority: 'unsupported', legacy_authority_is_null: false }];
+    throw refusal;
+  } };
+  const [check] = await legacyJobAuthorityEntry.run(context(engine)) as Array<{ status: string; details: Record<string, unknown> }>;
+  expect(check.status).toBe('fail');
+  expect(check.details).toMatchObject({ unsupported: 1, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+});
+
+test('late unscoped refusal retains a preceding credential exposure finding', async () => {
+  let call = 0;
+  const engine = { capabilities: new Set(), getConfig: async (key: string) => key === 'access.serves' ? 'several' : null, executeRaw: async () => {
+    call++;
+    if (call === 1) return [];
+    if (call === 2) return [{ id: 'one', name: 'one', scopes: ['read'], source_grant: null, permissions: { source_id: 'first' } }, { id: 'two', name: 'two', scopes: ['read'], source_grant: null, permissions: { source_id: 'second' } }];
+    if (call === 3) return [];
+    if (call === 4) return [{ source_id: 'first', chat_pages: 2, channels: 2 }];
+    throw refusal;
+  } };
+  const [check] = await unscopedMultiUserTokenEntry.run(context(engine)) as Array<{ status: string; details: Record<string, unknown> }>;
+  expect(check.status).toBe('warn');
+  expect(check.details).toMatchObject({ flagged_count: 1, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+});
+
+test('late wakeshift member refusal retains an already-known dead-watch warning', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { encodeWakeshiftKey } = await import('../src/core/wakeshift/client.ts');
+  const { resetWakeshiftEnvKeyForTests } = await import('../src/core/wakeshift/config.ts');
+  const { withEnv } = await import('./helpers/with-env.ts');
+  const home = mkdtempSync(join(tmpdir(), 'c1-wakeshift-late-'));
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  const key = encodeWakeshiftKey(Buffer.alloc(32, 7));
+  writeFileSync(join(home, '.gbrain', 'wakeshift.key'), `${key}\n`, { mode: 0o600 });
+  chmodSync(join(home, '.gbrain', 'wakeshift.key'), 0o600);
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', wakeshift: { enabled: true } }), { mode: 0o600 });
+  try {
+    await withEnv({ GBRAIN_HOME: home, WAKESHIFT_API_KEY: undefined }, async () => {
+      resetWakeshiftEnvKeyForTests();
+      let call = 0;
+      const engine = { capabilities: new Set(), executeRaw: async () => {
+        call++;
+        if (call === 1) return [{ state: 'dead', id_reused: false, n: 1 }];
+        throw refusal;
+      } };
+      const [check] = await wakeshiftEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+      expect(check.status).toBe('warn');
+      expect(check.message).toContain('died');
+      expect(check.details).toMatchObject({ known_finding: true, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+    });
+  } finally { resetWakeshiftEnvKeyForTests(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('late unscoped stdio configuration refusal retains the credential finding with standard unknown evidence', async () => {
+  let call = 0;
+  const engine = {
+    capabilities: new Set(),
+    getConfig: async (key: string) => {
+      if (key === 'access.serves') return 'several';
+      if (key === 'mcp.stdio_may_act_for') throw refusal;
+      return null;
+    },
+    executeRaw: async () => {
+      call++;
+      if (call === 1) return [];
+      if (call === 2) return [{ id: 'one', name: 'one', scopes: ['read'], source_grant: null, permissions: { source_id: 'first' } }];
+      if (call === 3) return [];
+      return [{ source_id: 'first', chat_pages: 2, channels: 2 }];
+    },
+  };
+  const [check] = await unscopedMultiUserTokenEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+  expect(check.status).toBe('warn');
+  expect(check.message).toContain('unknown, not zero');
+  expect(check.details).toMatchObject({ flagged_count: 1, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+});
+
+test('late queued-spend refusal retains known authority failure with standard unknown evidence', async () => {
+  let call = 0;
+  const engine = { capabilities: new Set(), executeRaw: async () => {
+    call++;
+    if (call === 1) return [{ id: 1, status: 'waiting', submission_authority: 'unsupported', legacy_authority_is_null: false }];
+    if (call === 2 || call === 3) return [];
+    throw refusal;
+  } };
+  const [check] = await legacyJobAuthorityEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+  expect(check.status).toBe('fail');
+  expect(check.message).toContain('unknown, not zero');
+  expect(check.details).toMatchObject({ unsupported: 1, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+});
+
+test('terminal authority refusal retains successfully read active IDs without a terminal zero', async () => {
+  let call = 0;
+  const engine = { capabilities: new Set(), executeRaw: async () => {
+    call++;
+    if (call === 1) return [{ id: 1, status: 'waiting', submission_authority: 'unsupported', legacy_authority_is_null: false }];
+    if (call === 2) return [{ id: 42 }];
+    throw refusal;
+  } };
+  const [check] = await legacyJobAuthorityEntry.run(context(engine)) as Array<{ details: Record<string, unknown> }>;
+  expect(check.details.active_ids).toEqual([42]);
+  expect(check.details).not.toHaveProperty('terminal_keyed');
+  expect(check.details).not.toHaveProperty('terminal_keyed_total');
+});
+
+test('unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { withEnv } = await import('./helpers/with-env.ts');
+  const home = mkdtempSync(join(tmpdir(), 'c1-unscoped-stdio-'));
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'agent-instructions.json'), JSON.stringify({ entries: [{ harness: 'openclaw', path: join(home, 'SOUL.md'), status: 'installed', block_version: 1, access: { kind: 'mcp', server: 'gbrain' }, writer: 'gbrain setup openclaw' }] }));
+  try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      let call = 0;
+      const engine = {
+        capabilities: new Set(),
+        getConfig: async (key: string) => {
+          if (key === 'access.serves') return 'several';
+          if (key === 'mcp.stdio_may_act_for') throw refusal;
+          return null;
+        },
+        executeRaw: async () => {
+          call++;
+          if (call === 1) return [];
+          if (call === 2) return [{ id: 'token', name: 'token', scopes: ['read'], source_grant: null, permissions: { source_id: 'first' } }];
+          if (call === 3) return [];
+          return [{ source_id: 'first', chat_pages: 2, channels: 2 }];
+        },
+      };
+      const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false }) as { details: { flagged: Array<{ subject: { kind: string } }> } }[];
+      expect(check.details.flagged).toHaveLength(1);
+      expect(check.details.flagged[0]).toMatchObject({ subject: { kind: 'legacy_token', name: 'token' }, reasons: ['multi_channel_chat'], read_sources: ['first'], chat_sources: ['first'], chat_pages: 2, channels: 2 });
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('late wakeshift cron refusal retains the known terms-required finding', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { encodeWakeshiftKey } = await import('../src/core/wakeshift/client.ts');
+  const { resetWakeshiftEnvKeyForTests } = await import('../src/core/wakeshift/config.ts');
+  const { withEnv } = await import('./helpers/with-env.ts');
+  const home = mkdtempSync(join(tmpdir(), 'c1-wakeshift-terms-'));
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  const key = encodeWakeshiftKey(Buffer.alloc(32, 8));
+  writeFileSync(join(home, '.gbrain', 'wakeshift.key'), `${key}\n`, { mode: 0o600 });
+  chmodSync(join(home, '.gbrain', 'wakeshift.key'), 0o600);
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', wakeshift: { enabled: true } }), { mode: 0o600 });
+  try {
+    await withEnv({ GBRAIN_HOME: home, WAKESHIFT_API_KEY: undefined }, async () => {
+      resetWakeshiftEnvKeyForTests();
+      let call = 0;
+      const engine = { capabilities: new Set(), executeRaw: async () => {
+        call++;
+        if (call === 1) return [];
+        if (call === 2) return [{ n: 1 }];
+        throw refusal;
+      } };
+      const [check] = await wakeshiftEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+      expect(check.status).toBe('warn');
+      expect(check.message).toContain('every watch refuses');
+      expect(check.details).toMatchObject({ live_members: 1, terms_set: false, reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' });
+      expect(check.details).not.toHaveProperty('unregistered_crons_7d');
+    });
+  } finally { resetWakeshiftEnvKeyForTests(); rmSync(home, { recursive: true, force: true }); }
+});

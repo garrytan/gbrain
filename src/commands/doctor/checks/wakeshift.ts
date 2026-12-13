@@ -56,13 +56,46 @@ async function runWakeshiftCheck(ctx: DoctorContext): Promise<Check[]> {
         if (r.id_reused) counts.id_reused! += Number(r.n);
       }
       const engine = connectedEngine(ctx);
-      const members = await liveAccessMembers(engine);
+      let members: number;
+      try {
+        members = await liveAccessMembers(engine);
+      } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+        const warning = doctorCapabilityWarning('wakeshift', error);
+        if (!warning) throw error;
+        const known = counts.id_reused! > 0
+          ? `${counts.id_reused} watch(es) were refused with id_reused in the last 7 days: a gbrain bug, so please report it with this output.`
+          : counts.dead! > 0
+            ? `${counts.dead} wake(s) died in the last 7 days (5 failed attempts or a final Wakeshift refusal); the agents were told the watch ended. Check the key and the app with gbrain wakeshift test.`
+            : null;
+        if (!known) { checks.push(warning); return checks; }
+        checks.push({ name: 'wakeshift', status: 'warn', message: `${known} Supporting Wakeshift evidence could not be checked (engine_capability_missing); the result is unknown, not zero.`,
+          details: { enabled, key_source: read.source, kid, watches_7d: counts, known_finding: true,
+            reason: 'engine_capability_missing', health: 'unknown', count: 'unknown', docs: DOCS } });
+        return checks;
+      }
       const termsMissing = members > 0 && !operatorTerms(file);
-      const [extra] = await engine.executeRaw<{ unregistered: string[] | null; stale_forgets: number; dead_forgets: number }>(
+      let extra: { unregistered: string[] | null; stale_forgets: number; dead_forgets: number } | undefined;
+      try { [extra] = await engine.executeRaw<{ unregistered: string[] | null; stale_forgets: number; dead_forgets: number }>(
         `SELECT (SELECT array_agg(DISTINCT r.name ORDER BY r.name) FROM wake_cron_runs r
                   WHERE r.finished_at > now() - interval '7 days' AND NOT EXISTS (SELECT 1 FROM wake_crons c WHERE c.name = r.name)) AS unregistered,
                 (SELECT count(*)::int FROM wake_forgets WHERE state = 'pending' AND created_at < now() - interval '1 day') AS stale_forgets,
                 (SELECT count(*)::int FROM wake_forgets WHERE state = 'dead' AND updated_at > now() - interval '30 days') AS dead_forgets`);
+      } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+        const warning = doctorCapabilityWarning('wakeshift', error);
+        if (!warning) throw error;
+        const known = termsMissing
+          ? `This brain has ${members} live access member(s) but no operator terms links, so every watch refuses and open watches end without a wake. Fix: gbrain wakeshift enable --terms-url <https url> --privacy-url <https url>`
+          : counts.id_reused! > 0
+            ? `${counts.id_reused} watch(es) were refused with id_reused in the last 7 days: a gbrain bug, so please report it with this output.`
+            : counts.dead! > 0
+              ? `${counts.dead} wake(s) died in the last 7 days (5 failed attempts or a final Wakeshift refusal); the agents were told the watch ended. Check the key and the app with gbrain wakeshift test.`
+              : null;
+        if (!known) { checks.push(warning); return checks; }
+        checks.push({ name: 'wakeshift', status: 'warn', message: `${known} Supporting Wakeshift evidence could not be checked (engine_capability_missing); the result is unknown, not zero.`,
+          details: { enabled, key_source: read.source, kid, watches_7d: counts, ...(termsMissing ? { live_members: members, terms_set: false } : {}), known_finding: true,
+            reason: 'engine_capability_missing', health: 'unknown', count: 'unknown', docs: DOCS } });
+        return checks;
+      }
       const unregistered = (extra?.unregistered ?? []).slice(0, 10);
       const staleForgets = Number(extra?.stale_forgets ?? 0);
       const deadForgets = Number(extra?.dead_forgets ?? 0);

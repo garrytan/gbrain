@@ -23,9 +23,11 @@ export interface LegacyJobAuthorityState {
   unsupported_ids: number[];
   unsupported: number;
   /** Every active job (first 10 ids): legacy review needs none. */
-  active_ids: number[];
+  active_ids?: number[];
   /** Terminal keyed SQL NULL rows, by status. */
-  terminal_keyed: Record<string, number>;
+  terminal_keyed?: Record<string, number>;
+  /** A later supporting read was refused; the live failure remains authoritative. */
+  capability_unknown?: boolean;
 }
 
 export async function readLegacyJobAuthority(engine: BrainEngine): Promise<LegacyJobAuthorityState> {
@@ -36,18 +38,27 @@ export async function readLegacyJobAuthority(engine: BrainEngine): Promise<Legac
   const authorizable: Record<string, number> = {};
   for (const row of live) if (row.legacy_authority_is_null === true) authorizable[row.status] = (authorizable[row.status] ?? 0) + 1;
   const unsupported = live.filter(row => row.legacy_authority_is_null !== true);
-  const active = await engine.executeRaw<{ id: number }>("SELECT id FROM minion_jobs WHERE status = 'active' ORDER BY id LIMIT 10");
-  const terminal = await engine.executeRaw<{ status: string; count: number | string }>(
-    `SELECT status, count(*) AS count FROM minion_jobs
+  let active: { id: number }[] | undefined;
+  let terminal: { status: string; count: number | string }[] | undefined;
+  let capabilityUnknown = false;
+  try {
+    active = await engine.executeRaw<{ id: number }>("SELECT id FROM minion_jobs WHERE status = 'active' ORDER BY id LIMIT 10");
+    terminal = await engine.executeRaw<{ status: string; count: number | string }>(
+      `SELECT status, count(*) AS count FROM minion_jobs
       WHERE submission_authority IS NULL AND idempotency_key IS NOT NULL
         AND status IN ('completed','failed','dead','cancelled')
       GROUP BY status ORDER BY status`);
+  } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
+    if (!doctorCapabilityWarning('legacy_job_authority', error)) throw error;
+    capabilityUnknown = true;
+  }
   return {
     authorizable,
     unsupported_ids: unsupported.slice(0, 10).map(row => Number(row.id)),
     unsupported: unsupported.length,
-    active_ids: active.map(row => Number(row.id)),
-    terminal_keyed: Object.fromEntries(terminal.map(row => [row.status, Number(row.count)])),
+    ...(active === undefined ? {} : { active_ids: active.map(row => Number(row.id)) }),
+    ...(terminal === undefined ? {} : { terminal_keyed: Object.fromEntries(terminal.map(row => [row.status, Number(row.count)])) }),
+    ...(capabilityUnknown ? { capability_unknown: true } : {}),
   };
 }
 
@@ -84,15 +95,18 @@ export async function readQueuedSpend(engine: BrainEngine): Promise<QueuedSpendS
 export async function legacyJobAuthorityCheck(engine: BrainEngine): Promise<Check> {
   const state = await readLegacyJobAuthority(engine);
   const authorizable = sum(state.authorizable);
-  const terminal = sum(state.terminal_keyed);
+  const terminal = sum(state.terminal_keyed ?? {});
   const live = authorizable + state.unsupported;
-  const details = { ...state, live, authorizable_total: authorizable, terminal_keyed_total: terminal, docs: ERROR_CATALOGUE.legacy_job_authority.docs };
+  const details = { ...state, live, authorizable_total: authorizable, ...(state.capability_unknown ? {} : { terminal_keyed_total: terminal }), docs: ERROR_CATALOGUE.legacy_job_authority.docs,
+    ...(state.capability_unknown ? { reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } : {}) };
   if (!live) {
     return {
-      name: 'legacy_job_authority', status: 'ok', details,
-      message: terminal
-        ? `${terminal} finished job row(s) from before the upgrade still hold idempotency keys; resubmissions reuse completed or failed ones and release dead or cancelled ones, so no action is needed.`
-        : 'No queued job predates submission authority.',
+      name: 'legacy_job_authority', status: state.capability_unknown ? 'warn' : 'ok', details,
+      message: state.capability_unknown
+        ? 'legacy_job_authority could not be fully checked (engine_capability_missing); the result is unknown, not zero.'
+        : terminal
+          ? `${terminal} finished job row(s) from before the upgrade still hold idempotency keys; resubmissions reuse completed or failed ones and release dead or cancelled ones, so no action is needed.`
+          : 'No queued job predates submission authority.',
     };
   }
   const unsupported = state.unsupported
@@ -101,7 +115,7 @@ export async function legacyJobAuthorityCheck(engine: BrainEngine): Promise<Chec
   return {
     name: 'legacy_job_authority', status: 'fail', details,
     message: `${live} queued job(s) predate submission authority and block every worker (${authorizable} authorizable with SQL NULL authority, ${state.unsupported} unsupported). `
-      + `${legacyRecoveryHint(state.active_ids)}${unsupported} See ${ERROR_CATALOGUE.legacy_job_authority.docs}.`,
+      + `${state.capability_unknown ? 'Supporting authority evidence could not be checked (engine_capability_missing); the result is unknown, not zero. ' : legacyRecoveryHint(state.active_ids ?? [])}${unsupported} See ${ERROR_CATALOGUE.legacy_job_authority.docs}.`,
   };
 }
 
@@ -112,14 +126,20 @@ async function runLegacyJobAuthority(ctx: DoctorContext): Promise<Check[]> {
   let authority: Check;
   try {
     authority = await legacyJobAuthorityCheck(engine);
-  } catch (error) {
+  } catch (error) { // capability-refusal-ok: Doctor preserves proven findings and explicitly marks missing evidence unknown.
     const warning = doctorCapabilityWarning('legacy_job_authority', error);
     if (!warning) throw error;
     return [warning];
   }
   const { status, message, details } = authority;
   const spend = await readQueuedSpend(engine).catch(() => null);
-  if (observed.refused() && status === 'ok') return [doctorCapabilityWarning('legacy_job_authority')!];
+  if (observed.refused()) {
+    if (status === 'ok') return [doctorCapabilityWarning('legacy_job_authority')!];
+    const knownDetails = { ...(details ?? {}), reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' };
+    checks.push({ name: 'legacy_job_authority', status, details: knownDetails,
+      message: `${message} Supporting authority evidence could not be checked (engine_capability_missing); the result is unknown, not zero.` });
+    return checks;
+  }
   // null: the worker registry is unreadable, so the live-worker count is unknown (never zero).
   let workers: number | null = 0;
   let registryFailure: { errno: string; path: string | null } | null = null;
