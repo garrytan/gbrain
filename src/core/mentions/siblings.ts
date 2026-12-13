@@ -83,7 +83,8 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
         WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
           AND (lower(title) = $3 OR lower(title) LIKE $4)${privacy}
         ORDER BY slug LIMIT ${SIBLING_GROUP_CAP + 2}`,
-      [sourceId, types, subject, like]);
+      [sourceId, types, subject, like],
+      { jitOff: true });
     const members = rows.filter(r => normalizeAlias(titleName(r.title ?? '')) === subject);
     if (!members.some(r => r.slug === page.slug) || members.length < 2) return { pages: [], capped: false };
     const verdict = siblingVerdict(members, pack, policy);
