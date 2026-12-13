@@ -2,7 +2,7 @@
 //! the directory holds. It is read before the record file is opened, so a directory written by a
 //! newer build is refused without being touched.
 
-use crate::error::{FORMAT_UNKNOWN, Result, STORE_IO, StoreError};
+use crate::error::{FORMAT_UNKNOWN, Result, STORE_CORRUPT, STORE_IO, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -249,9 +249,13 @@ pub(crate) fn read_in_as(
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| StoreError::new(malformed, "FORMAT has no format_version"))?;
     check_version_in(version, known)?;
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(|e| StoreError::new(malformed, format!("FORMAT is malformed: {e}")))
+    let record: FormatRecord = serde_json::from_value(value)
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is malformed: {e}")))?;
+    // `Value` keeps the last of two equal keys; the record read straight from the bytes refuses a field named twice,
+    // such as two `brain_id` values, instead of letting the last one win.
+    serde_json::from_slice::<FormatRecord>(&bytes)
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is malformed: {e}")))?;
+    Ok(Some(record))
 }
 
 /// Writes `FORMAT` by temporary file and atomic rename, so a reader sees the old or the new file.
