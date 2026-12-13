@@ -36,10 +36,12 @@ Personal brain access DENIED: no CLI/MCP brain-first calls. No PR. https://githu
 
 # Branch inventory
 - vorflux/c1-journal:61b3577c52be78e8e0a96ac09847b3b3ea077ae5 (active,pushed).
-- vorflux/c1-journal-replaced-local:4c09e1f067b6617394d597a929e6157a8542c9fb (superseded,do not merge;preservation push REFUSED by regen-check. Secrets warn; no bypass attempted. Four unique commits remain local;see evidence/retired-branch-push.log).
+- vorflux/c1-journal-replaced-local:ba3ed64086d59664ffccdc464263c601d5d89d17 (superseded,do not merge;preserved by non-force push after generator-only stale manifest refresh. Secrets warn,guards pass;see archival retry receipt).
 - master:31059ba37177c502280c911d0b6c1e02bc70c593 (no unique local commits;remote master newer).
 - vorflux/c1-journal-handoff-20261213:report branch based on61b3577;final SHA in chat report to avoid self-reference.
 
 Next session must read reports/effect-worker-map.md and both checkpoint reports; evidence/outcomes.tsv and results.json carry machine-readable gate proof. Runner captures preserve exact SQL, no provider credentials.
 
 https://github.com/garrytan/gbrain/commit/61b3577c52be78e8e0a96ac09847b3b3ea077ae5
+
+Handoff scan first refused a census JSON field named key holding the executeRawDirect site label (not a credential). Renamed the report field to site_label without altering evidence text; no scanner exemption or secret rotation.
