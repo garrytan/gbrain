@@ -25,7 +25,7 @@ export async function writeCodeReferenceLinks(engine: BrainEngine, slug: string,
   let written = 0;
   for (const edge of edges) {
     if (!(await exists(edge.from_slug)) || !(await exists(edge.to_slug))) continue;
-    await engine.addLink(edge.from_slug, edge.to_slug, edge.context, edge.link_type, 'markdown', slug, 'compiled_truth', sources);
+    await engine.addLink(edge.from_slug, edge.to_slug, edge.context, edge.link_type, 'markdown', slug, 'compiled_truth', sources); // gbrain-allow-direct-insert: import code-reference projection inside the caller's guarded savepoint
     written++;
   }
   return written;
