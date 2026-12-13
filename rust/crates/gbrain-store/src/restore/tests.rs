@@ -302,6 +302,26 @@ fn the_known_lists_match_the_key_files() {
             .collect(),
         "classify a new key tag in restore.rs (a tag that holds authority must refuse, since nothing revokes it)"
     );
+    // The two-byte family tags (`~x`): each one is classified (`KNOWN_FAMILIES`) or pinned here as one that refuses,
+    // with a test that seeds a real record of it.
+    const UNCLASSIFIED_FAMILIES: &[u8] = b"egp";
+    let families: BTreeSet<u8> = keys_rs
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim_start().strip_prefix("pub const ")?;
+            let value = rest.split_once(": [u8; 2] = family_tag(b'")?.1;
+            value.strip_suffix("');")?.bytes().next()
+        })
+        .collect();
+    assert_eq!(
+        families,
+        KNOWN_FAMILIES
+            .iter()
+            .map(|f| f[1])
+            .chain(UNCLASSIFIED_FAMILIES.iter().copied())
+            .collect(),
+        "classify a new `~` family in restore.rs, or pin it as unclassified with a refusal test"
+    );
     let mut jobs = BTreeSet::new();
     for text in [
         include_str!("../jobs.rs"),
@@ -1564,4 +1584,92 @@ fn a_keyed_brain_holding_a_guest_mark_still_refuses_restore_by_name() {
             .message,
         "unclassified_state: 1 (tag 0x7e)"
     );
+}
+
+/// Seeds `notes/a` and returns its page id, for the families keyed by a page.
+fn seed_page(store: &Store) -> u64 {
+    let input: PageInput = serde_json::from_value(serde_json::json!({
+        "type": "note", "title": "Alpha", "compiled_truth": "red apple",
+    }))
+    .unwrap();
+    let opts: PutPageOptions =
+        serde_json::from_value(serde_json::json!({"sourceId": "default"})).unwrap();
+    store.put_page("notes/a", &input, &opts).unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The refusal of a brain holding one unclassified record: the census names it, and the restore refuses by that name
+/// with nothing published (the brain id stays, and the census still finds the record).
+fn assert_refuses_by_name(store: &Store, name: &str) {
+    assert_eq!(store.restore_census(&[]).unwrap().unclassified, [name]);
+    let brain_id = store.brain_id();
+    assert_eq!(
+        store
+            .restore_quarantine(&default_only())
+            .unwrap_err()
+            .message,
+        format!("unclassified_state: 1 ({name})")
+    );
+    assert_eq!(
+        store.brain_id(),
+        brain_id,
+        "a refused restore rotates nothing"
+    );
+    assert_eq!(store.restore_census(&[]).unwrap().unclassified, [name]);
+}
+
+/// A brain holding a secret store entry (`3`, `secret_store.rs`) refuses restore by name: tag 3 stays unclassified.
+#[test]
+fn a_brain_holding_a_secret_store_entry_refuses_restore_by_name() {
+    let store = store();
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        Vec::<String>::new()
+    );
+    let entry: crate::secret_store::SecretEntryInsert = serde_json::from_value(serde_json::json!({
+        "id": "ss_0123456789ab", "sourceId": "default", "rule": "test_rule", "ciphertext": "00", "nonce": "00",
+        "tag": "00", "keyId": "0123456789abcdef", "keyHost": "h1", "valueMac": "ab".repeat(32),
+    }))
+    .unwrap();
+    store.insert_secret_entry(&entry, "any").unwrap();
+    assert_refuses_by_name(&store, "tag 0x33");
+}
+
+/// A brain holding page extraction state (`~e`, `page_extraction_state.rs`) refuses restore by name: the family is not
+/// classified, so the escape tag refuses as `tag 0x7e`.
+#[test]
+fn a_brain_holding_page_extraction_state_refuses_restore_by_name() {
+    let store = store();
+    let page_id = seed_page(&store);
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        Vec::<String>::new()
+    );
+    let commit: crate::page_extraction_state::CommitInput = serde_json::from_value(serde_json::json!({
+        "pageId": page_id, "pipeline": "facts_backstop", "pipelineVersion": 1, "watermarkBytes": 4,
+        "watermarkSha256": "a".repeat(64), "receipt": null, "keepReceipt": false,
+    }))
+    .unwrap();
+    store.commit_page_extraction(&commit).unwrap();
+    assert_refuses_by_name(&store, "tag 0x7e");
+}
+
+/// A brain holding a guest promotion link (`~p`, `guest_promotions.rs`) refuses restore by name: the family is not
+/// classified, so the escape tag refuses as `tag 0x7e`.
+#[test]
+fn a_brain_holding_a_guest_promotion_refuses_restore_by_name() {
+    let store = store();
+    let page_id = seed_page(&store);
+    assert_eq!(
+        store.restore_census(&[]).unwrap().unclassified,
+        Vec::<String>::new()
+    );
+    let link: crate::guest_promotions::GuestPromotionLink = serde_json::from_value(serde_json::json!({
+        "guestPageId": page_id, "targetSource": "default", "targetSlug": "notes/b", "byKind": "oauth_client",
+        "byId": "broker-a", "requestId": "00000000-0000-4000-8000-000000000001",
+    }))
+    .unwrap();
+    store.link_guest_promotion(&link).unwrap();
+    assert_refuses_by_name(&store, "tag 0x7e");
 }
