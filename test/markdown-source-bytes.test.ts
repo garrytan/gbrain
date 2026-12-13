@@ -215,6 +215,74 @@ for (const backend of testBackends()) {
     durableGitRepo(root, ['clean.md']);
   } }), 120_000);
 
+  test(`working encoding holds follow committed repairs and later working edits (${backend})`, () => managedBrain(async ({ engine, root }) => {
+    const page = (slug: string) => engine.getPage(slug, opts);
+    const holds = async () => (await readGitSourceHolds(engine, { sourceIds: ['default'] })).flatMap(row => row.holds);
+    const working = () => performSync(engine, { ...opts, workingTree: true });
+    const commit = async (body: string) => {
+      writeFileSync(join(root, 'sibling.md'), note(body));
+      git(root, 'add', 'changed.md', 'new.md', 'sibling.md');
+      git(root, 'commit', '-qm', body);
+      await performSync(engine, opts);
+      expect(await cursor(engine)).toBe(git(root, 'rev-parse', 'HEAD').trim());
+      expect((await page('sibling'))?.compiled_truth).toContain(body);
+    };
+    const changed = join(root, 'changed.md'), fresh = join(root, 'new.md');
+    await performSync(engine, opts);
+    const before = await engine.readPageSnapshot('changed', opts);
+    writeFileSync(changed, legacy);
+    writeFileSync(fresh, legacy);
+    await working();
+    const initial = await holds();
+    expect(initial).toHaveLength(2);
+    for (const hold of initial) expect(hold).toMatchObject({ code: 'file_unreadable', upstream_version: sha256(legacy), meta: { working: true, reason: 'not_utf8' } });
+    await working();
+    expect(await holds()).toEqual(initial);
+    writeFileSync(join(root, 'sibling.md'), note('sibling only'));
+    git(root, 'add', 'sibling.md');
+    git(root, 'commit', '-qm', 'Leave working bytes untouched');
+    await performSync(engine, opts);
+    expect((await page('sibling'))?.compiled_truth).toContain('sibling only');
+    expect((await holds()).find(h => h.path === 'changed.md')).toMatchObject({ code: 'file_unreadable', upstream_version: sha256(legacy), meta: { working: true } });
+    expect(await engine.readPageSnapshot('changed', opts)).toEqual(before);
+    expect(readFileSync(changed)).toEqual(legacy);
+    await working();
+    expect(await holds()).toHaveLength(2);
+    const other = Buffer.from(note('caf\xe8'), 'latin1');
+    writeFileSync(changed, other);
+    writeFileSync(fresh, note('newly repaired'));
+    await commit('first sibling edit');
+    expect((await page('new'))?.compiled_truth).toContain('newly repaired');
+    expect(await holds()).toMatchObject([{ path: 'changed.md', code: 'file_unreadable', upstream_version: sha256(other) }]);
+    expect(await engine.readPageSnapshot('changed', opts)).toEqual(before);
+    expect(readFileSync(changed)).toEqual(other);
+    writeFileSync(changed, legacy);
+    await working();
+    expect(await holds()).toMatchObject([{ path: 'changed.md', upstream_version: sha256(legacy), meta: { working: true } }]);
+    await commit('same malformed bytes');
+    expect(await holds()).toMatchObject([{ path: 'changed.md', upstream_version: sha256(legacy) }]);
+    expect(await engine.readPageSnapshot('changed', opts)).toEqual(before);
+    expect(readFileSync(changed)).toEqual(legacy);
+    writeFileSync(changed, note('verified repair'));
+    await commit('second sibling edit');
+    expect(await holds()).toEqual([]);
+    expect((await page('changed'))?.compiled_truth).toContain('verified repair');
+    writeFileSync(changed, note('later edit'));
+    await commit('third sibling edit');
+    expect((await page('changed'))?.compiled_truth).toContain('later edit');
+    writeFileSync(changed, legacy);
+    await commit('committed malformed bytes');
+    expect((await page('changed'))?.compiled_truth).toContain('later edit');
+    expect(await holds()).toMatchObject([{ code: 'file_unreadable', path: 'changed.md' }]);
+    writeFileSync(changed, note('working repair'));
+    await working();
+    expect(await holds()).toEqual([]);
+    expect((await page('changed'))?.compiled_truth).toContain('working repair');
+  }, { databaseUrl, setup({ root }) {
+    writeFileSync(join(root, 'changed.md'), note('last good'));
+    durableGitRepo(root, ['changed.md']);
+  } }), 120_000);
+
   test(`an ordinary tag cannot publish over the original bytes of a legacy lossy page (${backend})`, () => managedBrain(async ({ engine, root, ctx }) => {
     const path = join(root, 'legacy.md');
     writeFileSync(path, legacy.toString('utf8'));

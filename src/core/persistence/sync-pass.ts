@@ -947,7 +947,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const claimed = claimants.get(path);
     const { ambiguous } = claimed ? selectOriginClaimant(claimed.map(page => ({ deleted_at: pages.deleted(page) ? true : null }))) : { ambiguous: null };
     const named = ambiguous ? claimed!.filter(page => ambiguous === 'several_tombstones' || !pages.deleted(page)) : [], ambiguousOrigin = ambiguous ? { kind: ambiguous, slugs: named.map(page => pages.slug[page]!), ids: named.map(page => Number(pages.id[page])) } : undefined;
-    if (mode === 'committed' && tree.has(path) && (!settledBeforeDirtiness.has(result.cls) || result.restored || staged)) { candidates.push(path); candidateAt.push(paths.length); }
+    const checkWorkingBytes = result.cls === 'held' && workingEncodingHold(holdByGitPath.get(path));
+    if (mode === 'committed' && tree.has(path) && (!settledBeforeDirtiness.has(result.cls) || result.restored || staged || checkWorkingBytes)) { candidates.push(path); candidateAt.push(paths.length); }
     else {
       // The row's fields the level keeps are copied onto the entry; only a candidate's row is read again (its dirtiness re-classifies it).
       if (!keepClaims) byOrigin.delete(path);
@@ -1303,6 +1304,10 @@ function readPresent(root: string, gitPath: string, scope: string): boolean {
  * (sync-holds.ts holdRescreenDue) also compares the page with the file's earlier committed versions.
  */
 const unscreenedDrift = (hold: GitHoldRecord) => hold.code === 'file_drift' && fileDriftSide(hold.meta) === 'unknown' && ((hold.meta.drift_version ?? 0) < FILE_DRIFT_VERSION || hold.meta.history_unread === true);
+
+function workingEncodingHold(hold: GitHoldRecord | undefined): boolean {
+  return hold?.meta.working === true && hold.code === 'file_unreadable' && hold.meta.reason === 'not_utf8';
+}
 
 /** Whether a hold still describes the path at level `L`, in the hold's own domain (a pinned blob, working bytes, or a deletion). */
 function holdAtLevel(hold: GitHoldRecord, level: string | null, diskSha256: string | null): boolean {
