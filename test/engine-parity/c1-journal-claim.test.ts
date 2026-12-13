@@ -26,7 +26,7 @@
 import { describe, expect, test } from 'bun:test';
 import { hostname } from 'node:os';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { claimNextWrite, hasClaimableWrite } from '../../src/core/persistence/journal.ts';
+import { claimNextWrite, completeWrite, hasClaimableWrite } from '../../src/core/persistence/journal.ts';
 import { publicationConcurrency } from '../../src/core/persistence/pool-capacity.ts';
 import { syncLockId } from '../../src/core/db-lock.ts';
 import { createSource, parityArms, rustArmTally, type ParityBackend } from './harness.ts';
@@ -119,6 +119,24 @@ describe('engine parity: C1 journal write claim', () => {
     return answers;
   });
 
+  parityTest('completeWrite ends the write the claim took in its own transaction and frees its counters', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'transactionDirect', 'transaction', 'requireSynchronousCommit',
+      'declarePersistence', 'lockWriteRequest', 'completeWriteRow', 'readWriteRequestById'],
+  }, async engine => {
+    await admit(engine, FIRST);
+    const claimed = await strictly(() => claimNextWrite(engine, HOST, 60_000));
+    const done = await strictly(() => engine.transaction(tx => completeWrite(tx, claimed!, 'failed', { status: 'parity' }, { code: 'parity_error', message: 'parity' })));
+    const stored = await strictly(() => engine.readWriteRequestById(claimed!.id));
+    const brain = (await engine.lockPersistenceCounters(KEYS)).find(row => row.key === 'brain');
+    const ended = (row: typeof done | null) => row && { request: row.request_id, state: row.state, errorCode: row.error_code, keepsToken: row.execution_token === claimed!.execution_token,
+      completed: row.completed_at != null };
+    const answers = { claimed: claimed?.request_id ?? null, done: ended(done), stored: ended(stored),
+      brain: brain && { outstanding: Number(brain.outstanding_count), intentBytes: Number(brain.intent_bytes), lifetimeIds: Number(brain.lifetime_ids) } };
+    expect(answers).toEqual({ claimed: FIRST, done: { request: FIRST, state: 'failed', errorCode: 'parity_error', keepsToken: true, completed: true },
+      stored: { request: FIRST, state: 'failed', errorCode: 'parity_error', keepsToken: true, completed: true }, brain: { outstanding: 0, intentBytes: 0, lifetimeIds: 1 } });
+    return answers;
+  });
+
   parityTest('a short-lived consumer leaves a sync row to a live drain lease holder and claims it from a dead one', {
     methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'acquireCycleLock', 'transactionDirect'],
   }, async (engine, backend) => {
@@ -159,5 +177,5 @@ async function syncLeaseCase(engine: BrainEngine, backend: ParityBackend) {
 test('the Rust arm compares every C1 journal claim case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-claim.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

@@ -416,6 +416,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPersistenceBrainId', 'readProposalReviewRates', 'readQueueDivergence', 'readQueueHealthSignals',
   'readSegmentDerivations', 'readSegmentTexts', 'readSourceIncarnation', 'readSourceRow', 'readTransactionSettings',
   'readWedgeSignals', 'readWriterAdminState', 'relationalChainHop', 'relationalFanout', 'resolveAliases',
+  // A no-op that calls no store method: the store commit is already durable (store-members/c1-carry-journal.ts).
+  'requireSynchronousCommit',
   'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword',
   'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector',
   'searchTitles', 'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
