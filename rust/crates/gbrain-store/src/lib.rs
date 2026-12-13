@@ -22,6 +22,8 @@ pub mod cli_reads;
 pub mod commit_profile;
 pub mod concept_rebuild;
 pub mod config;
+#[cfg(test)]
+mod damage_refusal_tests;
 pub mod env;
 pub mod error;
 #[cfg(test)]

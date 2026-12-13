@@ -293,3 +293,111 @@ fn an_open_whose_scan_cannot_write_judges_the_short_policy_as_flagged() {
     );
     assert!(hidden("atoms/from-closed", &PrivacyPolicy::default()));
 }
+
+// Issue 11110 item 5c: an open whose scan cannot read the page records (an unreadable leaf of the record file) is
+// refused, not opened with the flag assumed. Assuming the flag hides the damage until some later read meets it.
+
+/// Whether a scan from `start` reads the page records (`keys::PAGE`).
+fn reads_pages(start: &[u8]) -> bool {
+    start.first() == Some(&keys::PAGE)
+}
+
+fn unreadable_leaf() -> gbrain_store::StoreError {
+    gbrain_store::StoreError::new(
+        gbrain_store::error::STORE_CORRUPT,
+        "record store: a page record leaf does not read",
+    )
+}
+
+/// Reads through `inner`, but a scan of the page records fails as an unreadable leaf does.
+struct UnreadablePageRead<R>(R);
+
+impl<R: std::ops::Deref<Target = T>, T: gbrain_store::KvRead + ?Sized> gbrain_store::KvRead
+    for UnreadablePageRead<R>
+{
+    fn get(&self, key: &[u8]) -> gbrain_store::Result<Option<Vec<u8>>> {
+        self.0.get(key)
+    }
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> gbrain_store::Result<()> {
+        if reads_pages(start) {
+            return Err(unreadable_leaf());
+        }
+        self.0.scan(start, end, reverse, f)
+    }
+}
+
+impl gbrain_store::KvWrite for UnreadablePageRead<Box<dyn gbrain_store::KvWrite>> {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> gbrain_store::Result<()> {
+        self.0.put(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> gbrain_store::Result<()> {
+        self.0.delete(key)
+    }
+    fn commit(self: Box<Self>) -> gbrain_store::Result<u64> {
+        self.0.commit()
+    }
+}
+
+/// Record access over `inner` whose snapshots and write transactions cannot read the page records.
+struct UnreadablePages(Arc<dyn Kv>);
+
+impl Kv for UnreadablePages {
+    fn snapshot(&self) -> gbrain_store::Result<Box<dyn gbrain_store::KvRead>> {
+        Ok(Box::new(UnreadablePageRead(self.0.snapshot()?)))
+    }
+    fn versioned_snapshot(
+        &self,
+    ) -> gbrain_store::Result<(Box<dyn gbrain_store::KvRead + Send>, u64)> {
+        let (read, version) = self.0.versioned_snapshot()?;
+        Ok((Box::new(UnreadablePageRead(read)), version))
+    }
+    fn begin_write(&self) -> gbrain_store::Result<Box<dyn gbrain_store::KvWrite>> {
+        Ok(Box::new(UnreadablePageRead(self.0.begin_write()?)))
+    }
+    fn version(&self) -> gbrain_store::Result<u64> {
+        self.0.version()
+    }
+}
+
+#[test]
+fn an_open_whose_scan_cannot_read_the_page_records_is_refused_and_writes_nothing() {
+    let dir = TempDir::new("access-flag-unreadable");
+    let (kv, store) = raw_store(&dir);
+    put(&store, "notes/open", json!({"tags": ["a"]}));
+    drop(store);
+    forget_flag(&kv);
+    let version = kv.version().unwrap();
+    let err = Store::open_kv(
+        Arc::new(UnreadablePages(kv.clone())),
+        Arc::new(SystemEnv),
+        OpenOptions::default(),
+    )
+    .err()
+    .expect("an open whose scan cannot read the page records must be refused");
+    assert_eq!(
+        err.code,
+        gbrain_store::error::STORE_CORRUPT,
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("leaf does not read"),
+        "{}",
+        err.message
+    );
+    let snapshot = kv.snapshot().unwrap();
+    assert!(snapshot.get(&keys::meta(SCAN_DONE)).unwrap().is_none());
+    assert!(
+        snapshot
+            .get(&keys::text(keys::CONFIG, &[FLAG]))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(kv.version().unwrap(), version, "the refused open committed");
+}

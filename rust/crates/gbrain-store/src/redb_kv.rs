@@ -1184,6 +1184,106 @@ impl Kv for RedbKv {
 mod tests {
     use super::*;
 
+    /// Writes the pre-format-3 commit sequence key into the closed record file at `path` (created when absent): a file
+    /// an older build left, or, beside the current key, the damage no commit leaves.
+    fn put_legacy_sequence(path: &Path, value: u64) {
+        let db = Database::create(path).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TABLE)
+            .unwrap()
+            .insert(LEGACY_SEQ_KEY, value.to_be_bytes().as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// Issue 11110 item 5a: both commit sequence keys in one record file are refused with `store_corrupt` naming both
+    /// values, by the open and by every read of the sequence (a commit reads it before it writes the next one), and
+    /// the refused open writes nothing.
+    #[test]
+    fn both_commit_sequence_keys_are_refused_and_nothing_is_written() {
+        let both = |key: &[u8]| -> Result<Option<Vec<u8>>> {
+            Ok(Some(
+                if key == SEQ_KEY { 7u64 } else { 41 }
+                    .to_be_bytes()
+                    .to_vec(),
+            ))
+        };
+        let assert_refused = |e: StoreError| {
+            assert_eq!(e.code, STORE_CORRUPT, "{}", e.message);
+            assert!(
+                e.message.contains("commit sequence")
+                    && e.message.contains(" 7")
+                    && e.message.contains(" 41"),
+                "{}",
+                e.message
+            );
+        };
+        assert_refused(read_seq(&mut |k| both(k)).err().expect("read_seq"));
+        let dir = std::env::temp_dir().join(format!("redb-two-seq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("records.redb");
+        RedbSink::create_path(&path).unwrap().finish(7).unwrap();
+        put_legacy_sequence(&path, 41);
+        let keys_now = || {
+            let db = Database::open(&path).unwrap();
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(TABLE).unwrap();
+            [SEQ_KEY, LEGACY_SEQ_KEY].map(|k| table.get(k).unwrap().map(|v| v.value().to_vec()))
+        };
+        let expect = [
+            Some(7u64.to_be_bytes().to_vec()),
+            Some(41u64.to_be_bytes().to_vec()),
+        ];
+        assert_eq!(keys_now(), expect);
+        assert_refused(
+            RedbKv::open_path(&path)
+                .err()
+                .expect("the open must refuse"),
+        );
+        assert_eq!(keys_now(), expect);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Issue 11110 item 5a, through the store: a brain whose record file holds both commit sequence keys is refused
+    /// with `store_corrupt` by the plain open and by the read-only open, and the refused open writes nothing.
+    #[test]
+    fn a_brain_with_both_commit_sequence_keys_is_refused_by_the_store_open() {
+        let dir = std::env::temp_dir().join(format!("redb-two-seq-brain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(crate::Store::open_dir(&dir, crate::OpenOptions::default()).unwrap());
+        let path = dir.join(crate::format::RECORDS_FILE);
+        put_legacy_sequence(&path, 3);
+        let all_records = || {
+            let db = Database::open(&path).unwrap();
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(TABLE).unwrap();
+            table
+                .iter()
+                .unwrap()
+                .map(|e| {
+                    let (k, v) = e.unwrap();
+                    (k.value().to_vec(), v.value().to_vec())
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = all_records();
+        let err = crate::Store::open_dir(&dir, crate::OpenOptions::default())
+            .err()
+            .expect("two commit sequences must be refused");
+        assert_eq!(err.code, STORE_CORRUPT, "{}", err.message);
+        assert!(err.message.contains("commit sequence"), "{}", err.message);
+        assert!(all_records() == before, "the refused open changed records");
+        let err = crate::Store::open_dir_read_only(&dir)
+            .err()
+            .expect("a read-only open must refuse two commit sequences too");
+        assert_eq!(err.code, STORE_CORRUPT, "{}", err.message);
+        assert!(
+            all_records() == before,
+            "the refused read-only open changed records"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_record_file_that_is_not_writable_still_opens_to_read() {
         // A read-only filesystem gives `ReadOnlyFilesystem`, a file without write permission gives `PermissionDenied`;
@@ -1222,15 +1322,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("redb-seq-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("records.redb");
-        {
-            let db = Database::create(&path).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(TABLE)
-                .unwrap()
-                .insert(LEGACY_SEQ_KEY, 41u64.to_be_bytes().as_slice())
-                .unwrap();
-            tx.commit().unwrap();
-        }
+        put_legacy_sequence(&path, 41);
         let legacy_at = |kv: &RedbKv| {
             let read = kv.db.begin_read().unwrap();
             let table = read.open_table(TABLE).unwrap();
