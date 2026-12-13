@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { seedPage } from '../helpers/keyword-paging-fixture.ts';
-import { narrowOrFallbackTokens, orTokenSharesSql } from '../../src/core/search/keyword-or-narrow.ts';
+import { OR_FALLBACK_MATCH_CAP, narrowOrFallbackTokens, orTokenSharesSql } from '../../src/core/search/keyword-or-narrow.ts';
 import { KEYWORD_RANK_CANDIDATES } from '../../src/core/search/keyword-chunk-match.ts';
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
@@ -83,4 +83,32 @@ run('keyword OR fallback narrowing on Postgres', () => {
     expect([...slugs].some(s => s.startsWith('notes/quasar-log-'))).toBe(true);
     expect(rows.every(r => r.keyword_relaxed === true)).toBe(true);
   });
+
+  // #10755: the retry drops its most common words on any corpus with more than OR_FALLBACK_MATCH_CAP matches.
+  test('dropping common words is reported only when the narrowed retry finds nothing', async () => {
+    const bulk = async (slug: string, body: string, copies: number) => {
+      await seedPage(engine, slug, body);
+      await engine.executeRaw(
+        `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality)
+         SELECT cc.page_id, cc.chunk_index + g, cc.chunk_text || ' entry ' || g, cc.chunk_source, cc.modality
+         FROM content_chunks cc JOIN pages p ON p.id = cc.page_id, generate_series(1, $1::int) g
+         WHERE p.slug = $2 AND cc.chunk_index = 0`, [copies, slug]);
+    };
+    await bulk('notes/bulk-log', 'The commonlex everylex bulk log.', OR_FALLBACK_MATCH_CAP + 5_000);
+    await bulk('notes/every-log', 'The everylex log.', 2_000);
+    await seedPage(engine, 'people/alice-example', 'Everylex notes about alice-example.', { type: 'person' });
+    await seedPage(engine, 'notes/rarelex-field', 'Field notes on the rarelex deposit.');
+    await engine.executeRaw('ANALYZE content_chunks');
+
+    // The retry keeps the rare word and finds its page: skipping chunks that hold only the dropped word is its design.
+    const found: string[] = [];
+    const rows = await engine.searchKeyword('commonlex everylex rarelex', { limit: 10, orFallback: true, onKeywordIncomplete: reason => found.push(reason) });
+    expect(rows.map(r => r.slug)).toContain('notes/rarelex-field');
+    expect(found).toEqual([]);
+
+    // Nothing kept matches inside this filter, and the dropped word would have: an empty result here is not "not found".
+    const empty: string[] = [];
+    expect(await engine.searchKeyword('commonlex everylex zzqxv', { limit: 10, orFallback: true, types: ['person'], onKeywordIncomplete: reason => empty.push(reason) })).toEqual([]);
+    expect(empty).toEqual(['candidate_budget']);
+  }, 300_000);
 });
