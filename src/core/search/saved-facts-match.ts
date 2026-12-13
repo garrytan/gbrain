@@ -6,6 +6,7 @@
  * Tests: test/search-saved-facts-match.test.ts, test/search-saved-facts.test.ts,
  * test/search/saved-facts-probe.test.ts.
  */
+import { lacksRawSql } from '../engine-capabilities.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { trustRankSql, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
@@ -59,10 +60,10 @@ function namedWords(heads: string[], terms: string[], words: Set<number>, stems:
 /** Which query terms each name head matches after stemming with the brain's full-text language, as the keyword scan matches words; empty on a read error. */
 async function headStems(engine: OperationContext['engine'], lang: string, heads: string[], terms: string[]): Promise<Map<string, Set<number>>> {
   if (heads.length === 0) return new Map();
-  const rows = await engine.executeRaw<{ h: string; i: unknown[] }>(
+  const rows = await (lacksRawSql(engine) ? engine.matchHeadStems(heads, terms) : engine.executeRaw<{ h: string; i: unknown[] }>(
     `SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
        WHERE to_tsvector('${lang}'::regconfig, h) @@ plainto_tsquery('${lang}'::regconfig, t.term)) AS i
-     FROM unnest($1::text[]) AS h`, [heads, terms]).catch(() => []);
+     FROM unnest($1::text[]) AS h`, [heads, terms])).catch(() => []);
   return new Map(rows.map(r => [r.h, new Set(r.i.map(Number))]));
 }
 
@@ -141,7 +142,10 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     // The threshold is applied before the cut: a fact matching every word is never crowded
     // out by newer facts that match fewer.
     // Cue rows below the threshold rank in a pool of their own, so full matches never push a correction past the cut.
-    const rows = await ctx.engine.executeRaw<SavedFactMatch & CollapseColumns & { at: unknown; matched: unknown[]; need: unknown; cue: boolean; trust_rank: unknown; pool_rank: unknown; dimension: string | null }>(
+    const rows = lacksRawSql(ctx.engine) ? await ctx.engine.matchSavedFacts({
+      sources, terms, pats, cue: CORRECTION_CUE, supersede, excludePrivate,
+      worldOnly: worldOnlyFacts(ctx.remote), minTrust: scope.minTrust,
+    }) : await ctx.engine.executeRaw<SavedFactMatch & CollapseColumns & { at: unknown; matched: unknown[]; need: unknown; cue: boolean; trust_rank: unknown; pool_rank: unknown; dimension: string | null }>(
       `WITH w AS (
          SELECT t.i, t.pat, plainto_tsquery('${lang}'::regconfig, t.term) AS tq
          FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t(term, pat, i)

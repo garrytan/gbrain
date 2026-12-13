@@ -725,3 +725,33 @@ fn slot_rows_read_the_active_conversation_rows_of_the_named_slots_oldest_first()
         "invalid_argument"
     );
 }
+
+#[test]
+fn saved_facts_coalesce_undated_save_times_at_full_microsecond_precision() {
+    let b = brain("saved-match-coalesce");
+    b.clock.set(T0 + 900);
+    insert(&b, json!({"fact":"Fixture alpha newer", "source":"s"}));
+    b.clock.set(T0 + 100);
+    insert(&b, json!({"fact":"Fixture alpha older", "source":"s"}));
+    insert(
+        &b,
+        json!({"fact":"Fixture alpha middle", "source":"s", "valid_from":gbrain_store::env::iso(T0 + 500)}),
+    );
+    insert(
+        &b,
+        json!({"fact":"Fixture alpha tied", "source":"s", "valid_from":gbrain_store::env::iso(T0 + 900)}),
+    );
+    let rows = saved(&b, &["fixture", "alpha"], json!([null, null]), false);
+    assert_eq!(
+        texts(&rows),
+        [
+            "Fixture alpha tied",
+            "Fixture alpha newer",
+            "Fixture alpha middle",
+            "Fixture alpha older"
+        ]
+    );
+    assert_eq!(rows[1]["valid_from"], Value::Null);
+    assert_eq!(rows[1]["at"], rows[1]["created_at"]);
+    assert_eq!(rows[1]["at"], json!(gbrain_store::env::iso(T0 + 900)));
+}
