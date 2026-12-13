@@ -1863,6 +1863,7 @@ export async function importImageFile(
     ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId, originSourceId: opts.sourceId }
     : undefined;
   const buf = opts.prepare && opts.bytes ? opts.bytes : readSourceFileSync(filePath);
+  if (buf.byteLength === 0) return { slug: imageSlug, status: 'error', chunks: 0, error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
   if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
   const hash = createHash('sha256').update(buf).digest('hex');
 
