@@ -66,6 +66,8 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
       if (expected === 'boolean' && typeof val !== 'boolean') return fail(`Parameter "${key}" must be a boolean`);
       if (expected === 'object' && (typeof val !== 'object' || Array.isArray(val))) return fail(`Parameter "${key}" must be an object`);
       if (expected === 'array' && !Array.isArray(val)) return fail(`Parameter "${key}" must be an array`);
+      // Beyond the safe-integer range a number reaches SQL or Date as "1e+21" and answers internal_error.
+      if (typeof val === 'number' && Math.abs(val) > Number.MAX_SAFE_INTEGER) return fail(`Parameter "${key}" is out of range`);
       // WP3: enum membership is a TYPE error, enforced in BOTH strict modes
       // (warn and reject). The message names the declared values only — the
       // caller's raw value is never echoed (it can land in persistent logs
