@@ -21,8 +21,72 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations } from './coverage.ts';
+import * as coverageModule from './coverage.ts';
+import type { CoverageReport, ParityDeclaration } from './coverage.ts';
 import { DOCTOR_MEMBERS } from '../../src/core/rust-engine/members/doctor.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
+
+/** The proof-baseline surface of coverage.ts (read through the namespace so this file loads before it exists). */
+interface ProofBaselineApi {
+  buildCoverage(methods?: string[], declarations?: ParityDeclaration[]): CoverageReport;
+  readProofBaseline(): unknown;
+  parseProofBaseline(text: string): unknown;
+  assertProofBaselineHeld(report: CoverageReport, baseline: unknown): void;
+  proofBaselineLosses(report: CoverageReport, baseline: unknown): string[];
+  renderProofBaseline(report: CoverageReport, previous: unknown): string;
+}
+const proofApi = coverageModule as unknown as ProofBaselineApi;
+
+/** Every parity case, with `member` taken out of each `methods` list (a case left with none is dropped). */
+function withoutMember(member: string): ParityDeclaration[] {
+  return parityDeclarations()
+    .map((decl) => ({ ...decl, methods: decl.methods.filter((m) => m !== member) }))
+    .filter((decl) => decl.methods.length > 0);
+}
+
+describe('served-proof baseline: a served member cannot lose its last parity case quietly', () => {
+  test('NEGATIVE: a baseline member dropped from every parity case fails the check, by name', () => {
+    const check = () => proofApi.assertProofBaselineHeld(
+      proofApi.buildCoverage(undefined, withoutMember('getCalibrationCurve')), proofApi.readProofBaseline());
+    expect(check).toThrow('1 member lost its last parity case: getCalibrationCurve');
+  });
+
+  test('control: the same member, still declared and called by its takes case, passes the check', () => {
+    const report = proofApi.buildCoverage(undefined, parityDeclarations());
+    expect(report.covered).toContain('getCalibrationCurve');
+    const takes = readFileSync(join(import.meta.dir, 'takes.test.ts'), 'utf8');
+    expect(takes).toContain("'resolveTake', 'getCalibrationCurve'] }");
+    expect(takes).toContain('await engine.getCalibrationCurve(');
+    expect(() => proofApi.assertProofBaselineHeld(report, proofApi.readProofBaseline())).not.toThrow();
+  });
+
+  test('the committed baseline holds at this head and lists every member covered when it was cut', () => {
+    const report = buildCoverage();
+    const baseline = proofApi.readProofBaseline();
+    expect(proofApi.proofBaselineLosses(report, baseline)).toEqual([]);
+    expect((baseline as { members: string[] }).members).toContain('getCalibrationCurve');
+    expect((baseline as { members: string[] }).members.length).toBeGreaterThanOrEqual(971);
+  });
+
+  test('the only exits: a removal line with a reason, or the member leaving BrainEngine', () => {
+    const report = proofApi.buildCoverage(undefined, withoutMember('getCalibrationCurve'));
+    expect(() => proofApi.parseProofBaseline('putPage\n-getCalibrationCurve\t \n')).toThrow('needs a reason');
+    expect(() => proofApi.parseProofBaseline('getCalibrationCurve\n-getCalibrationCurve\tmoved\n')).toThrow('both listed and removed');
+    const removed = proofApi.parseProofBaseline('putPage\n-getCalibrationCurve\tthe calibration case moved to the e2e suite\n');
+    expect(proofApi.proofBaselineLosses(report, removed)).toEqual([]);
+    const left = { methods: ['putPage'], covered: ['putPage'], text: '' };
+    expect(proofApi.proofBaselineLosses(left, proofApi.parseProofBaseline('putPage\ngetCalibrationCurve\n'))).toEqual([]);
+  });
+
+  test('regeneration adds newly covered members and never drops one that lost its case', () => {
+    const report = { methods: ['a', 'b', 'c'], covered: ['a', 'b'], text: '' };
+    const grown = proofApi.parseProofBaseline(proofApi.renderProofBaseline(report, proofApi.parseProofBaseline('a\n')));
+    expect((grown as { members: string[] }).members).toEqual(['a', 'b']);
+    expect(() => proofApi.renderProofBaseline(report, proofApi.parseProofBaseline('a\nc\n'))).toThrow('lost its last parity case: c');
+    const kept = proofApi.renderProofBaseline(report, proofApi.parseProofBaseline('a\n-c\tno longer compared\n'));
+    expect(kept).toContain('-c\tno longer compared');
+  });
+});
 
 describe('engine parity coverage list', () => {
   test('coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write)', () => {
