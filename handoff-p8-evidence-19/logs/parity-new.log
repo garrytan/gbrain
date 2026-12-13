@@ -1,0 +1,20 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/link-temporal-read.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) getLinks under each valid temporal scope returns the same rows and annotation on every arm [706.52ms]
+(pass) getBacklinks under each valid temporal scope returns the same rows and annotation on every arm [519.11ms]
+(pass) the Rust arm compares every valid temporal link read, refusing none [0.20ms]
+(pass) a temporal scope with a field outside EdgeTemporalOpts: pinned per engine [264.15ms]
+[pglite arm] test/engine-parity/link-temporal-read.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/link-temporal-read.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/link-temporal-read.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 28 expect() calls
+Ran 4 tests across 1 file. [4.78s]
+=== TOTAL: 4 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

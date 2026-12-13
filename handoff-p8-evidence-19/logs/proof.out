@@ -1,0 +1,16 @@
+NOTICE:  database "gbrain_test_tp2" does not exist, skipping
+rc=0
+[rust arm] test/engine-parity/link-temporal-read.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derived-link-options.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunk-safe-fence.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 22 pass, 0 fail, rc=0 (3 shared + 0 serial processes)
+parity rc=0
+private-reads rc=0
+ 104 pass
+ 0 fail
+tsc rc=0
+regen-all rc=0
+coverage-check rc=0
+ M test/engine-parity/coverage.tsv
+?? rust/target
+?? test/engine-parity/link-temporal-read.test.ts
