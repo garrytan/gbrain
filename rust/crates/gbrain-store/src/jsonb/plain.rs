@@ -161,6 +161,11 @@ pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
     }
 }
 
+/// A whole stored record as plain JSON, keeping its stored key order.
+pub(crate) fn from_slice(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice::<Plain>(bytes).map(|v| v.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

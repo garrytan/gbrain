@@ -34,6 +34,9 @@ pub(crate) trait JsonbColumn: Sized + Serialize + DeserializeOwned {
     fn render(&self) -> String;
     /// The value as jsonb, with `kept`'s digits for each number the value still holds.
     fn overlay(&self, kept: &Jsonb) -> Jsonb;
+    /// The value of a JSON text read with the plain reader (`jsonb::plain`), where every object
+    /// key is data; None for text that is not JSON of this type.
+    fn from_plain_text(text: &str) -> Option<Self>;
 }
 
 impl JsonbColumn for Value {
@@ -48,6 +51,10 @@ impl JsonbColumn for Value {
     fn overlay(&self, kept: &Jsonb) -> Jsonb {
         overlay(Some(kept), self)
     }
+
+    fn from_plain_text(text: &str) -> Option<Self> {
+        crate::jsonb::plain::from_slice(text.as_bytes()).ok()
+    }
 }
 
 impl JsonbColumn for Map<String, Value> {
@@ -61,6 +68,13 @@ impl JsonbColumn for Map<String, Value> {
 
     fn overlay(&self, kept: &Jsonb) -> Jsonb {
         overlay_map(Some(kept), self)
+    }
+
+    fn from_plain_text(text: &str) -> Option<Self> {
+        match crate::jsonb::plain::from_slice(text.as_bytes()).ok()? {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
     }
 }
 
@@ -127,10 +141,13 @@ fn same_number(text: &str, n: &Number) -> bool {
 /// How `value` prints after the store writes it with serde_json and reads it back. Without the
 /// `float_roundtrip` feature serde_json can read its own text of an f64 one bit off, so a value
 /// that prints Postgres's digits now (`29149138723805094000`) can print others after a reopen.
+/// The text is read back with the plain reader: serde_json's generic Value visitor would take a
+/// user key `$serde_json::private::RawValue` as its raw-value transport and change the value, so
+/// the compare in `with_text` would keep text for a value that lost no digits.
 fn reread<T: JsonbColumn>(value: &T) -> String {
     serde_json::to_string(value)
         .ok()
-        .and_then(|text| serde_json::from_str::<T>(&text).ok())
+        .and_then(|text| T::from_plain_text(&text))
         .map_or_else(|| value.render(), |back| back.ordered().render())
 }
 
